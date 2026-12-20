@@ -204,23 +204,182 @@ function unwrapExpressionInner(xml: string): string {
     : trimmed
 }
 
+function hasTopLevelLogicOp(inner: string, op: '||' | '&amp;&amp;'): boolean {
+  const trimmed = inner.trimStart()
+  if (/^(?:if|switch)\b/.test(trimmed)) return true
+  let paren = 0
+  let bracket = 0
+  let brace = 0
+  let inTag = false
+  let inStr: '"' | "'" | '`' | null = null
+  const templateBraceDepths: number[] = []
+  for (let i = 0; i < inner.length; i += 1) {
+    const ch = inner[i]
+    if (inTag) {
+      if (ch === '>') inTag = false
+      continue
+    }
+    if (inStr === '`') {
+      if (ch === '`') {
+        if (inner[i + 1] === '`') {
+          i += 1
+          continue
+        }
+        inStr = null
+        continue
+      }
+      if (ch === '\\' && inner[i + 1] === '$' && inner[i + 2] === '{') {
+        i += 2
+        continue
+      }
+      if (ch === '$' && inner[i + 1] === '{') {
+        templateBraceDepths.push(brace)
+        brace += 1
+        inStr = null
+        i += 1
+        continue
+      }
+      continue
+    }
+    if (inStr) {
+      if (ch === '\\') {
+        i += 1
+        continue
+      }
+      if (ch === inStr) inStr = null
+      continue
+    }
+    if (ch === '<') {
+      inTag = true
+      continue
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      inStr = ch
+      continue
+    }
+    if (ch === '(') paren += 1
+    else if (ch === ')' && paren > 0) paren -= 1
+    else if (ch === '[') bracket += 1
+    else if (ch === ']' && bracket > 0) bracket -= 1
+    else if (ch === '{') brace += 1
+    else if (ch === '}') {
+      if (brace > 0) brace -= 1
+      if (
+        templateBraceDepths.length > 0 &&
+        brace === templateBraceDepths[templateBraceDepths.length - 1]
+      ) {
+        templateBraceDepths.pop()
+        inStr = '`'
+      }
+    } else if (
+      paren === 0 &&
+      bracket === 0 &&
+      brace === 0 &&
+      inner.startsWith(op, i)
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+function hasTrailingLineComment(inner: string): boolean {
+  let brace = 0
+  let inStr: '"' | "'" | '`' | null = null
+  const templateBraceDepths: number[] = []
+  for (let i = 0; i < inner.length; i += 1) {
+    const ch = inner[i]
+    if (inStr === '`') {
+      if (ch === '`') {
+        if (inner[i + 1] === '`') {
+          i += 1
+          continue
+        }
+        inStr = null
+        continue
+      }
+      if (ch === '\\' && inner[i + 1] === '$' && inner[i + 2] === '{') {
+        i += 2
+        continue
+      }
+      if (ch === '$' && inner[i + 1] === '{') {
+        templateBraceDepths.push(brace)
+        brace += 1
+        inStr = null
+        i += 1
+        continue
+      }
+      continue
+    }
+    if (inStr) {
+      if (ch === '\\') {
+        i += 1
+        continue
+      }
+      if (ch === inStr) inStr = null
+      continue
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      inStr = ch
+      continue
+    }
+    if (ch === '<') {
+      const end = inner.indexOf('>', i + 1)
+      if (end !== -1) {
+        i = end
+        continue
+      }
+    }
+    if (ch === '/' && inner[i + 1] === '/') {
+      const nl = inner.indexOf('\n', i + 2)
+      if (nl === -1) return true
+      i = nl
+      continue
+    }
+    if (ch === '/' && inner[i + 1] === '*') {
+      const end = inner.indexOf('*/', i + 2)
+      if (end === -1) return false
+      i = end + 1
+      continue
+    }
+    if (ch === '{') brace += 1
+    else if (ch === '}') {
+      if (brace > 0) brace -= 1
+      if (
+        templateBraceDepths.length > 0 &&
+        brace === templateBraceDepths[templateBraceDepths.length - 1]
+      ) {
+        templateBraceDepths.pop()
+        inStr = '`'
+      }
+    }
+  }
+  return false
+}
+
+function wrapParenSafe(inner: string): string {
+  return hasTrailingLineComment(inner) ? `(${inner}\n)` : `(${inner})`
+}
+
 function flattenConditionInner(expr: ConditionExpr): string {
   if (typeof expr === 'string') return unwrapExpressionInner(expr)
   if (expr.op === 'leaf') return unwrapExpressionInner(expr.expr)
   if (expr.op === 'not') {
     const inner = flattenConditionInner(expr.item)
-    return inner === '' ? '' : `!(${inner})`
+    return inner === '' ? '' : `!${wrapParenSafe(inner)}`
   }
   const op = expr.op === 'and' ? ' &amp;&amp; ' : ' || '
+  const oppOp = expr.op === 'and' ? '||' : '&amp;&amp;'
   const parts = expr.items
     .map((item) => {
       const inner = flattenConditionInner(item)
       if (inner === '') return ''
       const needsParens =
-        typeof item !== 'string' &&
-        (item.op === 'and' || item.op === 'or') &&
-        item.op !== expr.op
-      return needsParens ? `(${inner})` : inner
+        hasTrailingLineComment(inner) ||
+        (typeof item === 'string' || item.op === 'leaf'
+          ? hasTopLevelLogicOp(inner, oppOp)
+          : (item.op === 'and' || item.op === 'or') && item.op !== expr.op)
+      return needsParens ? wrapParenSafe(inner) : inner
     })
     .filter((part) => part !== '')
   return parts.join(op)

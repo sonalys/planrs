@@ -9,17 +9,30 @@ import {
 } from '@/lib/api/wasm'
 import {
   type AutomationReport,
+  flattenConditionExprToXml,
   isValidRhaiBindingName,
   isValidRhaiIdentifier,
 } from './automations'
 import { scheduleProblem } from './automationSchedule'
+import { expressionValues } from './expressionValues'
 import type { ExpressionValues } from './expressionValues'
 import { computeTidyPositions } from './flowAutoLayout'
 import { compileFlowToRules, compileFlowWithMap } from './flowCompile'
 import { compileSlotInner, compileSlotToXml } from './flowCompileCodec'
 import { decompileHeader } from './flowDecompileCodec'
-import { graphProblems } from './flowDiagnostics'
-import { removeNode } from './flowGraphMutations'
+import {
+  graphProblems,
+  mapProblemsToNodes,
+  normalizeFlowRuleProblems,
+} from './flowDiagnostics'
+import {
+  addNode,
+  connectPorts,
+  createEmptyFlowGraph,
+  removeNode,
+  updateNode,
+} from './flowGraphMutations'
+import { findLoopEndNode } from './flowCatalog'
 import { hydrateFlowGraph } from './flowLegacyHydrator'
 import { aggregateOpsForType } from './flowOperators'
 import {
@@ -31,6 +44,7 @@ import { decompileSlotXml } from './flowSlotDecoder'
 import {
   loopItemFieldOutputs,
   mapInputFieldOutputs,
+  resolveSlotValueType,
   transformFieldOutputs,
 } from './flowTypeResolver'
 import type {
@@ -8079,5 +8093,4447 @@ describe('Wave 4 Round 2B core bug regressions', () => {
           p.message.includes('Invalid integer literal'),
       ),
     ).toEqual([])
+  })
+})
+
+describe('round 3 compiler, hydrator, codec, and diagnostic regressions', () => {
+  const R3_DOC = '0190a000-0000-7000-8000-000000000091'
+  const P_X = '0190a000-0000-7000-8000-000000000101'
+  const P_Y = '0190a000-0000-7000-8000-000000000102'
+  const P_FLAG = '0190a000-0000-7000-8000-000000000103'
+  const P_FLAG2 = '0190a000-0000-7000-8000-000000000104'
+  const P_OUT = '0190a000-0000-7000-8000-000000000105'
+  const P_OUT2 = '0190a000-0000-7000-8000-000000000106'
+  const P_LOG = '0190a000-0000-7000-8000-000000000107'
+  const P_NUMS = '0190a000-0000-7000-8000-000000000108'
+  const P_BOOLS = '0190a000-0000-7000-8000-000000000109'
+  const P_RECS = '0190a000-0000-7000-8000-00000000010a'
+  const P_MAT = '0190a000-0000-7000-8000-00000000010b'
+  const P_TEXT = '0190a000-0000-7000-8000-00000000010c'
+  const P_OBJ = '0190a000-0000-7000-8000-00000000010d'
+  const P_DUE = '0190a000-0000-7000-8000-00000000010e'
+  const R3_PLUGIN = '0190a000-0000-7000-8000-00000000a091'
+
+  const vKey = (propId: string) =>
+    `v_${R3_DOC.replaceAll('-', '_')}_prop_${propId.replaceAll('-', '_')}`
+
+  const PROP_SPECS = [
+    { id: P_X, name: 'x', type: 'integer' as const },
+    { id: P_Y, name: 'y', type: 'integer' as const },
+    { id: P_FLAG, name: 'flag', type: 'boolean' as const },
+    { id: P_FLAG2, name: 'flag2', type: 'boolean' as const },
+    { id: P_OUT, name: 'out', type: 'integer' as const },
+    { id: P_OUT2, name: 'out2', type: 'integer' as const },
+    {
+      id: P_LOG,
+      name: 'log',
+      type: 'list' as const,
+      item_type: 'string' as const,
+    },
+    {
+      id: P_NUMS,
+      name: 'nums',
+      type: 'list' as const,
+      item_type: 'integer' as const,
+    },
+    {
+      id: P_BOOLS,
+      name: 'bools',
+      type: 'list' as const,
+      item_type: 'boolean' as const,
+    },
+    {
+      id: P_RECS,
+      name: 'recs',
+      type: 'list' as const,
+      item_type: 'dict' as const,
+    },
+    {
+      id: P_MAT,
+      name: 'mat',
+      type: 'list' as const,
+      item_type: 'list' as const,
+    },
+    { id: P_TEXT, name: 'text', type: 'string' as const },
+    { id: P_OBJ, name: 'obj', type: 'dict' as const },
+    { id: P_DUE, name: 'due', type: 'date' as const },
+  ]
+
+  const R3_VALUES = expressionValues({
+    variables: PROP_SPECS.map(
+      (p): Parameters<typeof expressionValues>[0]['variables'][number] => ({
+        key: vKey(p.id),
+        name: p.name,
+        label: p.name,
+        description: '',
+        path: [],
+        handle:
+          p.type === 'list'
+            ? {
+                kind: 'property',
+                name: p.name,
+                type: 'list',
+                item_type: p.item_type,
+              }
+            : {
+                kind: 'property',
+                name: p.name,
+                type: p.type,
+              },
+      }),
+    ),
+    doc: R3_DOC,
+    property: (name) => {
+      const hit = PROP_SPECS.find((p) => p.name === name)
+      return hit ? { id: hit.id, name: hit.name } : null
+    },
+  })
+
+  const R3_HANDLES = Object.fromEntries(
+    PROP_SPECS.map((p) => [
+      vKey(p.id),
+      {
+        kind: 'property',
+        name: p.name,
+        type: p.type,
+        ...('item_type' in p && p.item_type ? { item_type: p.item_type } : {}),
+      },
+    ]),
+  )
+
+  const R3_CATALOG: PluginCatalog = {
+    plugins: [
+      {
+        id: R3_PLUGIN,
+        name: 'ProbePlugin',
+        summary: '',
+        functions: [
+          {
+            name: 'fetch_num',
+            wit_name: 'fetch-num',
+            kind: 'query',
+            about: '',
+            params: [{ name: 'k', type: { type: 'integer' }, about: '' }],
+            returns: { type: 'integer' },
+          },
+          {
+            name: 'do_cmd',
+            wit_name: 'do-cmd',
+            kind: 'command',
+            about: '',
+            params: [{ name: 'v', type: { type: 'integer' }, about: '' }],
+            returns: { type: 'integer' },
+          },
+        ],
+        triggers: [
+          {
+            name: 'on_ping',
+            wit_name: 'on-ping',
+            about: '',
+            params: [
+              { name: 'a', type: { type: 'string' }, about: '' },
+              { name: 'b', type: { type: 'string' }, about: '' },
+            ],
+            payload: { type: 'nothing' },
+          },
+        ],
+      },
+    ],
+  }
+
+  const pRef = (id: string) => ({
+    kind: 'page_value' as const,
+    attrs: { doc: R3_DOC, property: id },
+  })
+
+  const makeChangeGraph = (propId = P_X): { g: FlowGraph; t: string } => {
+    let g = createEmptyFlowGraph('r3_test', 'rules')
+    g.name = 'R3'
+    const t = Object.keys(g.nodes)[0]
+    g = updateNode(g, t, (nd) =>
+      nd.kind === 'trigger'
+        ? {
+            ...nd,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: R3_DOC, property: propId },
+                event: 'changed',
+              },
+            ],
+          }
+        : nd,
+    )
+    return { g, t }
+  }
+
+  const makeSchedGraph = (): { g: FlowGraph; t: string } => {
+    let g = createEmptyFlowGraph('r3_sched', 'rules')
+    g.name = 'R3Sched'
+    const t = Object.keys(g.nodes)[0]
+    g = updateNode(g, t, (nd) =>
+      nd.kind === 'trigger'
+        ? {
+            ...nd,
+            events: [
+              {
+                kind: 'schedule',
+                schedule: {
+                  kind: 'schedule',
+                  mode: 'interval',
+                  every: '60',
+                  unit: 'minutes',
+                },
+              },
+            ],
+          }
+        : nd,
+    )
+    return { g, t }
+  }
+
+  const analyzeAndRun = (
+    draft: RulesDraft,
+    env: Record<
+      string,
+      {
+        type: string
+        value: unknown
+        item_type?: string
+        changed?: boolean
+        old?: unknown
+      }
+    >,
+    firedKind: 'changed' | 'schedule' = 'changed',
+  ) => {
+    const auto = automationFromRulesDraft(draft)
+    const report = JSON.parse(
+      analyzeAutomation(
+        JSON.stringify(auto),
+        R3_DOC,
+        JSON.stringify(R3_HANDLES),
+        '{}',
+        '[]',
+      ),
+    ) as AutomationReport
+    const stored = Object.entries(env).map(([property, info]) => ({
+      property,
+      value: {
+        type: info.type,
+        value: info.value,
+        ...(info.item_type ? { item_type: info.item_type } : {}),
+      },
+      changed: Boolean(info.changed),
+      old:
+        info.old !== undefined
+          ? {
+              type: info.type,
+              value: info.old,
+              ...(info.item_type ? { item_type: info.item_type } : {}),
+            }
+          : null,
+    }))
+    const rawRun =
+      report.problems.length === 0
+        ? (JSON.parse(
+            runAutomation(
+              JSON.stringify(auto),
+              JSON.stringify(stored),
+              '{}',
+              '{}',
+              JSON.stringify({ kind: firedKind }),
+              Date.parse('2026-12-20T12:00:00Z'),
+              R3_DOC,
+              JSON.stringify(R3_HANDLES),
+              '{}',
+              '{}',
+              '{}',
+            ),
+          ) as {
+            outcome?: string
+            writes?: Array<{ property: string; value: unknown }>
+            rules?: Array<{ writes?: Array<{ property: string; value: unknown }> }>
+          })
+        : null
+    const writes = rawRun?.rules?.[0]?.writes ?? rawRun?.writes ?? []
+    return { report, run: rawRun, writes }
+  }
+
+  beforeAll(async () => {
+    await initWasm()
+  })
+
+  it('B1: preserves NOT wrapping an unequal-anchor OR gate', () => {
+    let { g, t } = makeChangeGraph(P_X)
+    const c1 = addNode(g, 'condition')!
+    g = updateNode(c1.graph, c1.nodeId, (nd) =>
+      nd.kind === 'condition'
+        ? {
+            ...nd,
+            row: {
+              kind: 'compare',
+              id: 'r1',
+              left: { kind: 'ref', ref: pRef(P_FLAG) },
+              operator: 'is_true',
+              right: { kind: 'empty' },
+            },
+          }
+        : nd,
+    )
+    const c2 = addNode(g, 'condition')!
+    g = updateNode(c2.graph, c2.nodeId, (nd) =>
+      nd.kind === 'condition'
+        ? {
+            ...nd,
+            row: {
+              kind: 'compare',
+              id: 'r2',
+              left: { kind: 'ref', ref: pRef(P_X) },
+              operator: 'gt',
+              right: { kind: 'literal', valueType: 'integer', value: 0 },
+            },
+          }
+        : nd,
+    )
+    const c3 = addNode(g, 'condition')!
+    g = updateNode(c3.graph, c3.nodeId, (nd) =>
+      nd.kind === 'condition'
+        ? {
+            ...nd,
+            row: {
+              kind: 'compare',
+              id: 'r3',
+              left: { kind: 'ref', ref: pRef(P_Y) },
+              operator: 'gt',
+              right: { kind: 'literal', valueType: 'integer', value: 0 },
+            },
+          }
+        : nd,
+    )
+    const orG = addNode(g, 'logic_gate', { gateOp: 'or' })!
+    g = orG.graph
+    const notG = addNode(g, 'logic_gate', { gateOp: 'not' })!
+    g = notG.graph
+    const s = addNode(g, 'set')!
+    g = updateNode(s.graph, s.nodeId, (nd) =>
+      nd.kind === 'set'
+        ? {
+            ...nd,
+            target: { doc: R3_DOC, property: P_OUT },
+            value: { kind: 'literal', valueType: 'integer', value: 999 },
+          }
+        : nd,
+    )
+    g = connectPorts(g, t, 'out', c1.nodeId, 'gate', R3_VALUES)
+    g = connectPorts(g, c1.nodeId, 'out', c2.nodeId, 'gate', R3_VALUES)
+    g = connectPorts(g, t, 'out', c3.nodeId, 'gate', R3_VALUES)
+    g = connectPorts(g, c2.nodeId, 'out', orG.nodeId, 'in:0', R3_VALUES)
+    g = connectPorts(g, c3.nodeId, 'out', orG.nodeId, 'in:1', R3_VALUES)
+    g = connectPorts(g, orG.nodeId, 'out', notG.nodeId, 'in:0', R3_VALUES)
+    g = connectPorts(g, notG.nodeId, 'out', s.nodeId, 'gate', R3_VALUES)
+
+    const compiled = compileFlowWithMap(g, R3_VALUES)
+    const resTrue = analyzeAndRun(compiled.draft, {
+      x: { type: 'integer', value: 5, changed: true, old: 0 },
+      y: { type: 'integer', value: -1 },
+      flag: { type: 'boolean', value: true },
+      out: { type: 'integer', value: 0 },
+    })
+    expect(resTrue.report.problems).toEqual([])
+    expect(resTrue.writes).toEqual([])
+
+    const resFalse = analyzeAndRun(compiled.draft, {
+      x: { type: 'integer', value: -5, changed: true, old: 0 },
+      y: { type: 'integer', value: -1 },
+      flag: { type: 'boolean', value: true },
+      out: { type: 'integer', value: 0 },
+    })
+    expect(resFalse.writes).toEqual([
+      { property: 'out', value: { type: 'integer', value: 999 } },
+    ])
+  })
+
+  it('B2: preserves NOT and OR in PluginQuery gate guards without double-invoking branch_1', () => {
+    setPluginCatalog(JSON.stringify(R3_CATALOG))
+    try {
+      let { g, t } = makeSchedGraph()
+      const c1 = addNode(g, 'condition', { catalog: R3_CATALOG })!
+      g = updateNode(c1.graph, c1.nodeId, (nd) =>
+        nd.kind === 'condition'
+          ? {
+              ...nd,
+              row: {
+                kind: 'compare',
+                id: 'r1',
+                left: { kind: 'ref', ref: pRef(P_FLAG) },
+                operator: 'is_true',
+                right: { kind: 'empty' },
+              },
+            }
+          : nd,
+      )
+      const notG = addNode(g, 'logic_gate', {
+        gateOp: 'not',
+        catalog: R3_CATALOG,
+      })!
+      g = notG.graph
+      const c2 = addNode(g, 'condition', { catalog: R3_CATALOG })!
+      g = updateNode(c2.graph, c2.nodeId, (nd) =>
+        nd.kind === 'condition'
+          ? {
+              ...nd,
+              row: {
+                kind: 'compare',
+                id: 'r2',
+                left: { kind: 'ref', ref: pRef(P_FLAG2) },
+                operator: 'is_true',
+                right: { kind: 'empty' },
+              },
+            }
+          : nd,
+      )
+      const andG = addNode(g, 'logic_gate', {
+        gateOp: 'and',
+        catalog: R3_CATALOG,
+      })!
+      g = andG.graph
+      const pq = addNode(g, 'plugin_query', { catalog: R3_CATALOG })!
+      g = updateNode(pq.graph, pq.nodeId, (nd) =>
+        nd.kind === 'transform'
+          ? {
+              ...nd,
+              config: {
+                kind: 'plugin_query',
+                pluginInstallationId: R3_PLUGIN,
+                functionName: 'fetch_num',
+                args: [{ kind: 'literal', valueType: 'integer', value: 1 }],
+              },
+            }
+          : nd,
+      )
+      const s = addNode(g, 'set', { catalog: R3_CATALOG })!
+      g = updateNode(s.graph, s.nodeId, (nd) =>
+        nd.kind === 'set'
+          ? {
+              ...nd,
+              target: { doc: R3_DOC, property: P_OUT },
+              value: { kind: 'empty' },
+            }
+          : nd,
+      )
+      g = connectPorts(g, t, 'out', c1.nodeId, 'gate', R3_VALUES, R3_CATALOG)
+      g = connectPorts(
+        g,
+        c1.nodeId,
+        'out',
+        notG.nodeId,
+        'in:0',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      g = connectPorts(g, t, 'out', c2.nodeId, 'gate', R3_VALUES, R3_CATALOG)
+      g = connectPorts(
+        g,
+        notG.nodeId,
+        'out',
+        andG.nodeId,
+        'in:0',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      g = connectPorts(
+        g,
+        c2.nodeId,
+        'out',
+        andG.nodeId,
+        'in:1',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      g = connectPorts(
+        g,
+        andG.nodeId,
+        'out',
+        pq.nodeId,
+        'gate',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      g = connectPorts(g, t, 'out', s.nodeId, 'gate', R3_VALUES, R3_CATALOG)
+      g = connectPorts(
+        g,
+        pq.nodeId,
+        'out',
+        s.nodeId,
+        'value',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+
+      const compiled = compileFlowWithMap(g, R3_VALUES, R3_CATALOG)
+      expect(compiled.draft.functions ?? []).toEqual([])
+      expect(JSON.stringify(compiled.draft.rules[0]?.if)).toContain(
+        '"op":"not"',
+      )
+      const { report } = analyzeAndRun(compiled.draft, {}, 'schedule')
+      expect(report.problems).toEqual([])
+
+      let { g: gOr, t: tOr } = makeSchedGraph()
+      const d1 = addNode(gOr, 'condition', { catalog: R3_CATALOG })!
+      gOr = updateNode(d1.graph, d1.nodeId, (nd) =>
+        nd.kind === 'condition'
+          ? {
+              ...nd,
+              row: {
+                kind: 'compare',
+                id: 'r1',
+                left: { kind: 'ref', ref: pRef(P_FLAG) },
+                operator: 'is_true',
+                right: { kind: 'empty' },
+              },
+            }
+          : nd,
+      )
+      const d2 = addNode(gOr, 'condition', { catalog: R3_CATALOG })!
+      gOr = updateNode(d2.graph, d2.nodeId, (nd) =>
+        nd.kind === 'condition'
+          ? {
+              ...nd,
+              row: {
+                kind: 'compare',
+                id: 'r2',
+                left: { kind: 'ref', ref: pRef(P_FLAG2) },
+                operator: 'is_true',
+                right: { kind: 'empty' },
+              },
+            }
+          : nd,
+      )
+      const orGate = addNode(gOr, 'logic_gate', {
+        gateOp: 'or',
+        catalog: R3_CATALOG,
+      })!
+      gOr = orGate.graph
+      const d3 = addNode(gOr, 'condition', { catalog: R3_CATALOG })!
+      gOr = updateNode(d3.graph, d3.nodeId, (nd) =>
+        nd.kind === 'condition'
+          ? {
+              ...nd,
+              row: {
+                kind: 'compare',
+                id: 'r3',
+                left: { kind: 'ref', ref: pRef(P_X) },
+                operator: 'gt',
+                right: { kind: 'literal', valueType: 'integer', value: 0 },
+              },
+            }
+          : nd,
+      )
+      const andGate = addNode(gOr, 'logic_gate', {
+        gateOp: 'and',
+        catalog: R3_CATALOG,
+      })!
+      gOr = andGate.graph
+      const pq2 = addNode(gOr, 'plugin_query', { catalog: R3_CATALOG })!
+      gOr = updateNode(pq2.graph, pq2.nodeId, (nd) =>
+        nd.kind === 'transform'
+          ? {
+              ...nd,
+              config: {
+                kind: 'plugin_query',
+                pluginInstallationId: R3_PLUGIN,
+                functionName: 'fetch_num',
+                args: [{ kind: 'literal', valueType: 'integer', value: 1 }],
+              },
+            }
+          : nd,
+      )
+      const s2 = addNode(gOr, 'set', { catalog: R3_CATALOG })!
+      gOr = updateNode(s2.graph, s2.nodeId, (nd) =>
+        nd.kind === 'set'
+          ? {
+              ...nd,
+              target: { doc: R3_DOC, property: P_OUT },
+              value: { kind: 'empty' },
+            }
+          : nd,
+      )
+      gOr = connectPorts(
+        gOr,
+        tOr,
+        'out',
+        d1.nodeId,
+        'gate',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      gOr = connectPorts(
+        gOr,
+        tOr,
+        'out',
+        d2.nodeId,
+        'gate',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      gOr = connectPorts(
+        gOr,
+        tOr,
+        'out',
+        d3.nodeId,
+        'gate',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      gOr = connectPorts(
+        gOr,
+        d1.nodeId,
+        'out',
+        orGate.nodeId,
+        'in:0',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      gOr = connectPorts(
+        gOr,
+        d2.nodeId,
+        'out',
+        orGate.nodeId,
+        'in:1',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      gOr = connectPorts(
+        gOr,
+        orGate.nodeId,
+        'out',
+        andGate.nodeId,
+        'in:0',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      gOr = connectPorts(
+        gOr,
+        d3.nodeId,
+        'out',
+        andGate.nodeId,
+        'in:1',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      gOr = connectPorts(
+        gOr,
+        andGate.nodeId,
+        'out',
+        pq2.nodeId,
+        'gate',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      gOr = connectPorts(
+        gOr,
+        tOr,
+        'out',
+        s2.nodeId,
+        'gate',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      gOr = connectPorts(
+        gOr,
+        pq2.nodeId,
+        'out',
+        s2.nodeId,
+        'value',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+
+      const compiledOr = compileFlowWithMap(gOr, R3_VALUES, R3_CATALOG)
+      expect(compiledOr.draft.functions ?? []).toEqual([])
+      expect(JSON.stringify(compiledOr.draft.rules[0]?.if)).toContain(
+        '"op":"or"',
+      )
+      expect(
+        analyzeAndRun(compiledOr.draft, {}, 'schedule').report.problems,
+      ).toEqual([])
+    } finally {
+      setPluginCatalog('{"plugins":[]}')
+    }
+  })
+
+  it('B3: enforces upstream branch execution on action-fed AND gates', () => {
+    let { g, t } = makeChangeGraph(P_X)
+    const c1 = addNode(g, 'condition')!
+    g = updateNode(c1.graph, c1.nodeId, (nd) =>
+      nd.kind === 'condition'
+        ? {
+            ...nd,
+            row: {
+              kind: 'compare',
+              id: 'r1',
+              left: { kind: 'ref', ref: pRef(P_X) },
+              operator: 'gt',
+              right: { kind: 'literal', valueType: 'integer', value: 0 },
+            },
+          }
+        : nd,
+    )
+    const c2 = addNode(g, 'condition')!
+    g = updateNode(c2.graph, c2.nodeId, (nd) =>
+      nd.kind === 'condition'
+        ? {
+            ...nd,
+            row: {
+              kind: 'compare',
+              id: 'r2',
+              left: { kind: 'ref', ref: pRef(P_Y) },
+              operator: 'gt',
+              right: { kind: 'literal', valueType: 'integer', value: 0 },
+            },
+          }
+        : nd,
+    )
+    const m1 = addNode(g, 'append')!
+    g = updateNode(m1.graph, m1.nodeId, (nd) =>
+      nd.kind === 'append'
+        ? {
+            ...nd,
+            target: { doc: R3_DOC, property: P_LOG },
+            value: { kind: 'literal', valueType: 'string', value: 'M1' },
+          }
+        : nd,
+    )
+    const c3 = addNode(g, 'condition')!
+    g = updateNode(c3.graph, c3.nodeId, (nd) =>
+      nd.kind === 'condition'
+        ? {
+            ...nd,
+            row: {
+              kind: 'compare',
+              id: 'r3',
+              left: { kind: 'ref', ref: pRef(P_FLAG) },
+              operator: 'is_true',
+              right: { kind: 'empty' },
+            },
+          }
+        : nd,
+    )
+    const andG = addNode(g, 'logic_gate', { gateOp: 'and' })!
+    g = andG.graph
+    const endA = addNode(g, 'append')!
+    g = updateNode(endA.graph, endA.nodeId, (nd) =>
+      nd.kind === 'append'
+        ? {
+            ...nd,
+            target: { doc: R3_DOC, property: P_LOG },
+            value: { kind: 'literal', valueType: 'string', value: 'END' },
+          }
+        : nd,
+    )
+    g = connectPorts(g, t, 'out', c1.nodeId, 'gate', R3_VALUES)
+    g = connectPorts(g, t, 'out', c2.nodeId, 'gate', R3_VALUES)
+    g = connectPorts(g, c2.nodeId, 'out', m1.nodeId, 'gate', R3_VALUES)
+    g = connectPorts(g, m1.nodeId, 'then', c3.nodeId, 'gate', R3_VALUES)
+    g = connectPorts(g, c3.nodeId, 'else', andG.nodeId, 'in:0', R3_VALUES)
+    g = connectPorts(g, c1.nodeId, 'else', andG.nodeId, 'in:1', R3_VALUES)
+    g = connectPorts(g, andG.nodeId, 'out', endA.nodeId, 'gate', R3_VALUES)
+
+    const compiled = compileFlowWithMap(g, R3_VALUES)
+    const rSkip = analyzeAndRun(compiled.draft, {
+      x: { type: 'integer', value: -5, changed: true, old: 0 },
+      y: { type: 'integer', value: -5 },
+      flag: { type: 'boolean', value: false },
+      log: { type: 'list', item_type: 'string', value: [] },
+    })
+    expect(rSkip.report.problems).toEqual([])
+    expect(rSkip.writes).toEqual([])
+
+    const rFire = analyzeAndRun(compiled.draft, {
+      x: { type: 'integer', value: -5, changed: true, old: 0 },
+      y: { type: 'integer', value: 5 },
+      flag: { type: 'boolean', value: false },
+      log: { type: 'list', item_type: 'string', value: [] },
+    })
+    expect(rFire.writes[0]?.value).toEqual({
+      type: 'list',
+      item_type: 'string',
+      value: ['M1', 'END'],
+    })
+  })
+
+  it('B4: avoids chained OR double execution and diamond PluginQuery double evaluation', () => {
+    let { g, t } = makeChangeGraph(P_X)
+    const c1 = addNode(g, 'condition')!
+    g = updateNode(c1.graph, c1.nodeId, (nd) =>
+      nd.kind === 'condition'
+        ? {
+            ...nd,
+            row: {
+              kind: 'compare',
+              id: 'r1',
+              left: { kind: 'ref', ref: pRef(P_X) },
+              operator: 'gt',
+              right: { kind: 'literal', valueType: 'integer', value: 0 },
+            },
+          }
+        : nd,
+    )
+    const a1 = addNode(g, 'append')!
+    g = updateNode(a1.graph, a1.nodeId, (nd) =>
+      nd.kind === 'append'
+        ? {
+            ...nd,
+            target: { doc: R3_DOC, property: P_LOG },
+            value: { kind: 'literal', valueType: 'string', value: 'M0' },
+          }
+        : nd,
+    )
+    const or1 = addNode(g, 'logic_gate', { gateOp: 'or' })!
+    g = or1.graph
+    const or2 = addNode(g, 'logic_gate', { gateOp: 'or' })!
+    g = or2.graph
+    const endA = addNode(g, 'append')!
+    g = updateNode(endA.graph, endA.nodeId, (nd) =>
+      nd.kind === 'append'
+        ? {
+            ...nd,
+            target: { doc: R3_DOC, property: P_LOG },
+            value: { kind: 'literal', valueType: 'string', value: 'END' },
+          }
+        : nd,
+    )
+    g = connectPorts(g, t, 'out', c1.nodeId, 'gate', R3_VALUES)
+    g = connectPorts(g, c1.nodeId, 'out', a1.nodeId, 'gate', R3_VALUES)
+    g = connectPorts(g, c1.nodeId, 'out', or1.nodeId, 'in:0', R3_VALUES)
+    g = connectPorts(g, a1.nodeId, 'then', or1.nodeId, 'in:1', R3_VALUES)
+    g = connectPorts(g, or1.nodeId, 'out', or2.nodeId, 'in:0', R3_VALUES)
+    g = connectPorts(g, a1.nodeId, 'then', or2.nodeId, 'in:1', R3_VALUES)
+    g = connectPorts(g, or2.nodeId, 'out', endA.nodeId, 'gate', R3_VALUES)
+
+    const compiledOr = compileFlowWithMap(g, R3_VALUES)
+    const runOr = analyzeAndRun(compiledOr.draft, {
+      x: { type: 'integer', value: 5, changed: true, old: 0 },
+      log: { type: 'list', item_type: 'string', value: [] },
+    })
+    expect(runOr.report.problems).toEqual([])
+    expect(runOr.writes[0]?.value).toEqual({
+      type: 'list',
+      item_type: 'string',
+      value: ['M0', 'END'],
+    })
+
+    setPluginCatalog(JSON.stringify(R3_CATALOG))
+    try {
+      let { g: gp, t: tp } = makeSchedGraph()
+      const pq = addNode(gp, 'plugin_query', { catalog: R3_CATALOG })!
+      gp = updateNode(pq.graph, pq.nodeId, (nd) =>
+        nd.kind === 'transform'
+          ? {
+              ...nd,
+              config: {
+                kind: 'plugin_query',
+                pluginInstallationId: R3_PLUGIN,
+                functionName: 'fetch_num',
+                args: [{ kind: 'literal', valueType: 'integer', value: 7 }],
+              },
+            }
+          : nd,
+      )
+      const cond = addNode(gp, 'condition', { catalog: R3_CATALOG })!
+      gp = updateNode(cond.graph, cond.nodeId, (nd) =>
+        nd.kind === 'condition'
+          ? {
+              ...nd,
+              row: {
+                kind: 'compare',
+                id: 'r1',
+                left: { kind: 'empty' },
+                operator: 'gt',
+                right: { kind: 'literal', valueType: 'integer', value: 0 },
+              },
+            }
+          : nd,
+      )
+      const side = addNode(gp, 'set', { catalog: R3_CATALOG })!
+      gp = updateNode(side.graph, side.nodeId, (nd) =>
+        nd.kind === 'set'
+          ? {
+              ...nd,
+              target: { doc: R3_DOC, property: P_OUT2 },
+              value: { kind: 'literal', valueType: 'integer', value: 1 },
+            }
+          : nd,
+      )
+      const merge = addNode(gp, 'set', { catalog: R3_CATALOG })!
+      gp = updateNode(merge.graph, merge.nodeId, (nd) =>
+        nd.kind === 'set'
+          ? {
+              ...nd,
+              target: { doc: R3_DOC, property: P_OUT },
+              value: { kind: 'empty' },
+            }
+          : nd,
+      )
+      gp = connectPorts(gp, tp, 'out', pq.nodeId, 'gate', R3_VALUES, R3_CATALOG)
+      gp = connectPorts(
+        gp,
+        pq.nodeId,
+        'out',
+        cond.nodeId,
+        'left',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      gp = connectPorts(
+        gp,
+        cond.nodeId,
+        'out',
+        side.nodeId,
+        'gate',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      gp = connectPorts(
+        gp,
+        side.nodeId,
+        'then',
+        merge.nodeId,
+        'gate',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      gp = connectPorts(
+        gp,
+        cond.nodeId,
+        'else',
+        merge.nodeId,
+        'gate',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      gp = connectPorts(
+        gp,
+        pq.nodeId,
+        'out',
+        merge.nodeId,
+        'value',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+
+      const compiledPq = compileFlowWithMap(gp, R3_VALUES, R3_CATALOG)
+      expect(compiledPq.draft.functions ?? []).toEqual([])
+      const json = JSON.stringify(compiledPq.draft.rules)
+      expect(json.match(/fetch_num/g)?.length).toBe(1)
+      expect(
+        analyzeAndRun(compiledPq.draft, {}, 'schedule').report.problems,
+      ).toEqual([])
+    } finally {
+      setPluginCatalog('{"plugins":[]}')
+    }
+  })
+
+  it('B5 & H8: hydrates structured ConditionExpr without node_id and expands let bindings safely', () => {
+    const legacyDraft = {
+      id: 'r3_leg_struct',
+      name: 'LegacyStruct',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${R3_DOC}" property="${P_X}"/>.changed</expression>`,
+          if: [],
+          actions: [
+            {
+              kind: 'let',
+              as: '_n1',
+              value: `<expression v="1"><value doc="${R3_DOC}" property="${P_X}"/> + 1</expression>`,
+            },
+            {
+              kind: 'set',
+              target: { doc: R3_DOC, property: P_OUT },
+              value: '<expression v="1">2 * _n1</expression>',
+            },
+            {
+              kind: 'set',
+              target: { doc: R3_DOC, property: P_TEXT },
+              value: '<expression v="1">`hello _n1 ${_n1}`</expression>',
+            },
+            {
+              kind: 'set',
+              target: { doc: R3_DOC, property: P_OBJ },
+              value: '<expression v="1">#{ _n1: _n1 }</expression>',
+            },
+            {
+              kind: 'if',
+              condition: {
+                op: 'and',
+                items: [
+                  {
+                    op: 'leaf',
+                    expr: `<expression v="1"><value doc="${R3_DOC}" property="${P_X}"/> &gt; 0</expression>`,
+                  },
+                  {
+                    op: 'leaf',
+                    expr: `<expression v="1"><value doc="${R3_DOC}" property="${P_Y}"/> &gt; 0</expression>`,
+                  },
+                ],
+              },
+              actions: [
+                {
+                  kind: 'set',
+                  target: { doc: R3_DOC, property: P_OUT2 },
+                  value: '<expression v="1">1</expression>',
+                },
+              ],
+              elseActions: [
+                {
+                  kind: 'set',
+                  target: { doc: R3_DOC, property: P_OUT2 },
+                  value: '<expression v="1">2</expression>',
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    } as unknown as RulesDraft
+
+    const hydrated = hydrateFlowGraph(legacyDraft, R3_VALUES)
+    const recompiled = compileFlowWithMap(hydrated, R3_VALUES)
+    const res = analyzeAndRun(recompiled.draft, {
+      x: { type: 'integer', value: 5, changed: true, old: 0 },
+      y: { type: 'integer', value: -1 },
+      out: { type: 'integer', value: 0 },
+      out2: { type: 'integer', value: 0 },
+      text: { type: 'string', value: '' },
+      obj: { type: 'dict', value: {} },
+    })
+    expect(res.report.problems).toEqual([])
+    const byProp = Object.fromEntries(
+      res.writes.map((w) => [w.property, w.value]),
+    )
+    expect(byProp.out).toEqual({ type: 'integer', value: 12 })
+    expect(byProp.text).toEqual({ type: 'string', value: 'hello _n1 6' })
+    expect(byProp.obj).toEqual({ type: 'dict', value: { _n1: 6 } })
+    expect(byProp.out2).toEqual({ type: 'integer', value: 2 })
+  })
+
+  it('H1: does not hoist division diamond above AND(x != 0, diamond(100/x) > 0)', () => {
+    let { g, t } = makeChangeGraph(P_X)
+    const divN = addNode(g, 'math')!
+    g = updateNode(divN.graph, divN.nodeId, (nd) =>
+      nd.kind === 'transform'
+        ? {
+            ...nd,
+            config: {
+              kind: 'math',
+              op: 'div',
+              left: { kind: 'literal', valueType: 'integer', value: 100 },
+              right: { kind: 'ref', ref: pRef(P_X) },
+            },
+          }
+        : nd,
+    )
+    let cur = divN.nodeId
+    for (let i = 0; i < 6; i += 1) {
+      const next = addNode(g, 'math')!
+      g = updateNode(next.graph, next.nodeId, (nd) =>
+        nd.kind === 'transform'
+          ? {
+              ...nd,
+              config: {
+                kind: 'math',
+                op: 'add',
+                left: { kind: 'empty' },
+                right: { kind: 'empty' },
+              },
+            }
+          : nd,
+      )
+      g = connectPorts(g, cur, 'out', next.nodeId, 'left', R3_VALUES)
+      g = connectPorts(g, cur, 'out', next.nodeId, 'right', R3_VALUES)
+      cur = next.nodeId
+    }
+    const c1 = addNode(g, 'condition')!
+    g = updateNode(c1.graph, c1.nodeId, (nd) =>
+      nd.kind === 'condition'
+        ? {
+            ...nd,
+            row: {
+              kind: 'compare',
+              id: 'r1',
+              left: { kind: 'ref', ref: pRef(P_X) },
+              operator: 'neq',
+              right: { kind: 'literal', valueType: 'integer', value: 0 },
+            },
+          }
+        : nd,
+    )
+    const c2 = addNode(g, 'condition')!
+    g = updateNode(c2.graph, c2.nodeId, (nd) =>
+      nd.kind === 'condition'
+        ? {
+            ...nd,
+            row: {
+              kind: 'compare',
+              id: 'r2',
+              left: { kind: 'empty' },
+              operator: 'gt',
+              right: { kind: 'literal', valueType: 'integer', value: 0 },
+            },
+          }
+        : nd,
+    )
+    const andG = addNode(g, 'logic_gate', { gateOp: 'and' })!
+    g = andG.graph
+    const s = addNode(g, 'set')!
+    g = updateNode(s.graph, s.nodeId, (nd) =>
+      nd.kind === 'set'
+        ? {
+            ...nd,
+            target: { doc: R3_DOC, property: P_OUT },
+            value: { kind: 'empty' },
+          }
+        : nd,
+    )
+    g = connectPorts(g, t, 'out', c1.nodeId, 'gate', R3_VALUES)
+    g = connectPorts(g, t, 'out', c2.nodeId, 'gate', R3_VALUES)
+    g = connectPorts(g, cur, 'out', c2.nodeId, 'left', R3_VALUES)
+    g = connectPorts(g, c1.nodeId, 'out', andG.nodeId, 'in:0', R3_VALUES)
+    g = connectPorts(g, c2.nodeId, 'out', andG.nodeId, 'in:1', R3_VALUES)
+    g = connectPorts(g, andG.nodeId, 'out', s.nodeId, 'gate', R3_VALUES)
+    g = connectPorts(g, cur, 'out', s.nodeId, 'value', R3_VALUES)
+
+    const compiled = compileFlowWithMap(g, R3_VALUES)
+    const rZero = analyzeAndRun(compiled.draft, {
+      x: { type: 'integer', value: 0, changed: true, old: 1 },
+      out: { type: 'integer', value: 0 },
+    })
+    expect(rZero.report.problems).toEqual([])
+    expect(rZero.run?.outcome).toBe('rules')
+    expect(rZero.writes).toEqual([])
+    const rTwo = analyzeAndRun(compiled.draft, {
+      x: { type: 'integer', value: 2, changed: true, old: 1 },
+      out: { type: 'integer', value: 0 },
+    })
+    expect(rTwo.writes).toEqual([
+      { property: 'out', value: { type: 'integer', value: 3200 } },
+    ])
+  })
+
+  it('H5 & H7: disambiguates nested lambda bindings and avoids Call.as let collisions', () => {
+    let { g, t } = makeChangeGraph(P_X)
+    const mapN = addNode(g, 'map_list')!
+    g = updateNode(mapN.graph, mapN.nodeId, (nd) =>
+      nd.kind === 'map_list'
+        ? {
+            ...nd,
+            itemName: 'item',
+            list: { kind: 'ref', ref: pRef(P_NUMS) },
+          }
+        : nd,
+    )
+    const endN = findLoopEndNode(g, mapN.nodeId)!
+    const aggN = addNode(g, 'column_aggregate', { parentLoopId: mapN.nodeId })!
+    g = updateNode(aggN.graph, aggN.nodeId, (nd) =>
+      nd.kind === 'transform'
+        ? {
+            ...nd,
+            config: {
+              kind: 'column_aggregate',
+              op: 'all',
+              source: pRef(P_BOOLS),
+            },
+          }
+        : nd,
+    )
+    g = connectPorts(g, aggN.nodeId, 'out', endN.id, 'result', R3_VALUES)
+    const s = addNode(g, 'set')!
+    g = updateNode(s.graph, s.nodeId, (nd) =>
+      nd.kind === 'set'
+        ? {
+            ...nd,
+            target: { doc: R3_DOC, property: P_BOOLS },
+            value: { kind: 'empty' },
+          }
+        : nd,
+    )
+    g = connectPorts(g, t, 'out', mapN.nodeId, 'gate', R3_VALUES)
+    g = connectPorts(g, mapN.nodeId, 'then', s.nodeId, 'gate', R3_VALUES)
+    g = connectPorts(g, mapN.nodeId, 'out', s.nodeId, 'value', R3_VALUES)
+
+    const compiledAgg = compileFlowWithMap(g, R3_VALUES)
+    expect(
+      analyzeAndRun(compiledAgg.draft, {
+        x: { type: 'integer', value: 1, changed: true, old: 0 },
+        nums: { type: 'list', item_type: 'integer', value: [1, 2] },
+        bools: { type: 'list', item_type: 'boolean', value: [true, true] },
+      }).report.problems,
+    ).toEqual([])
+
+    let { g: gObj, t: tObj } = makeChangeGraph(P_X)
+    const mObj = addNode(gObj, 'map_list')!
+    gObj = updateNode(mObj.graph, mObj.nodeId, (nd) =>
+      nd.kind === 'map_list'
+        ? {
+            ...nd,
+            itemName: 'entry',
+            list: { kind: 'ref', ref: pRef(P_NUMS) },
+          }
+        : nd,
+    )
+    const endObj = findLoopEndNode(gObj, mObj.nodeId)!
+    const objN = addNode(gObj, 'object_transform', {
+      parentLoopId: mObj.nodeId,
+    })!
+    gObj = updateNode(objN.graph, objN.nodeId, (nd) =>
+      nd.kind === 'transform'
+        ? {
+            ...nd,
+            config: {
+              kind: 'object_transform',
+              source: pRef(P_RECS),
+              sourceIsList: true,
+              itemName: 'entry',
+              mode: 'extract',
+              extractField: 'id',
+              fields: [],
+            },
+          }
+        : nd,
+    )
+    gObj = connectPorts(gObj, objN.nodeId, 'out', endObj.id, 'result', R3_VALUES)
+    const sObj = addNode(gObj, 'set')!
+    gObj = updateNode(sObj.graph, sObj.nodeId, (nd) =>
+      nd.kind === 'set'
+        ? {
+            ...nd,
+            target: { doc: R3_DOC, property: P_MAT },
+            value: { kind: 'empty' },
+          }
+        : nd,
+    )
+    gObj = connectPorts(gObj, tObj, 'out', mObj.nodeId, 'gate', R3_VALUES)
+    gObj = connectPorts(
+      gObj,
+      mObj.nodeId,
+      'then',
+      sObj.nodeId,
+      'gate',
+      R3_VALUES,
+    )
+    gObj = connectPorts(
+      gObj,
+      mObj.nodeId,
+      'out',
+      sObj.nodeId,
+      'value',
+      R3_VALUES,
+    )
+    const compiledObj = compileFlowWithMap(gObj, R3_VALUES)
+    expect(
+      analyzeAndRun(compiledObj.draft, {
+        x: { type: 'integer', value: 1, changed: true, old: 0 },
+        nums: { type: 'list', item_type: 'integer', value: [1] },
+        recs: { type: 'list', item_type: 'dict', value: [{ id: 5 }] },
+        mat: { type: 'list', item_type: 'list', value: [] },
+      }).report.problems,
+    ).toEqual([])
+
+    setPluginCatalog(JSON.stringify(R3_CATALOG))
+    try {
+      let { g: gc, t: tc } = makeSchedGraph()
+      const mathN = addNode(gc, 'math', { catalog: R3_CATALOG })!
+      gc = updateNode(mathN.graph, mathN.nodeId, (nd) =>
+        nd.kind === 'transform'
+          ? {
+              ...nd,
+              config: {
+                kind: 'math',
+                op: 'add',
+                left: { kind: 'ref', ref: pRef(P_X) },
+                right: { kind: 'literal', valueType: 'integer', value: 1 },
+              },
+            }
+          : nd,
+      )
+      const callN = addNode(gc, 'call', { catalog: R3_CATALOG })!
+      gc = updateNode(callN.graph, callN.nodeId, (nd) =>
+        nd.kind === 'call'
+          ? {
+              ...nd,
+              pluginInstallationId: R3_PLUGIN,
+              functionName: 'do_cmd',
+              as: `_${mathN.nodeId}`,
+              args: [{ kind: 'literal', valueType: 'integer', value: 1 }],
+            }
+          : nd,
+      )
+      const sC = addNode(gc, 'set', { catalog: R3_CATALOG })!
+      gc = updateNode(sC.graph, sC.nodeId, (nd) =>
+        nd.kind === 'set'
+          ? {
+              ...nd,
+              target: { doc: R3_DOC, property: P_OUT },
+              value: { kind: 'empty' },
+            }
+          : nd,
+      )
+      gc = connectPorts(gc, tc, 'out', callN.nodeId, 'gate', R3_VALUES, R3_CATALOG)
+      gc = connectPorts(
+        gc,
+        callN.nodeId,
+        'then',
+        mathN.nodeId,
+        'gate',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      gc = connectPorts(
+        gc,
+        mathN.nodeId,
+        'then',
+        sC.nodeId,
+        'gate',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      gc = connectPorts(
+        gc,
+        mathN.nodeId,
+        'out',
+        sC.nodeId,
+        'value',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      const compiledCall = compileFlowWithMap(gc, R3_VALUES, R3_CATALOG)
+      const letAction = compiledCall.draft.rules[0]?.actions.find(
+        (a) => a.kind === 'let',
+      )
+      expect(letAction?.kind === 'let' && letAction.as).not.toBe(
+        `_${mathN.nodeId}`,
+      )
+      expect(
+        analyzeAndRun(compiledCall.draft, {}, 'schedule').report.problems,
+      ).toEqual([])
+    } finally {
+      setPluginCatalog('{"plugins":[]}')
+    }
+  })
+
+  it('H6, H9, M4, M6, L3: parenthesizes operands, handles out-of-range entities/backticks/bigints/2D lists/nested sum', () => {
+    expect(() =>
+      decompileHeader('<expression v="1">&#x110000;</expression>'),
+    ).not.toThrow()
+    expect(() =>
+      decompileHeader('<expression v="1">&#9999999999;</expression>'),
+    ).not.toThrow()
+
+    const btEvents = decompileHeader(
+      `<expression v="1"><plugin id="${R3_PLUGIN}"/>.on_ping(\`foo\\\`, \`bar\`)</expression>`,
+    )
+    expect(btEvents).toHaveLength(1)
+    expect(
+      btEvents[0]?.kind === 'plugin_trigger' ? btEvents[0].args?.length : 0,
+    ).toBe(2)
+
+    const bigEvents = decompileHeader(
+      `<expression v="1"><plugin id="${R3_PLUGIN}"/>.on_ping(9223372036854775807)</expression>`,
+    )
+    expect(
+      bigEvents[0]?.kind === 'plugin_trigger' ? bigEvents[0].args?.[0] : null,
+    ).toEqual({
+      kind: 'expr',
+      xml: '<expression v="1">9223372036854775807</expression>',
+    })
+
+    const bigSlot = decompileSlotXml(
+      '<expression v="1">9223372036854775807</expression>',
+      {
+        ruleIndex: 0,
+        allocId: () => 'n1',
+        legacyIdMap: new Map<string, string>(),
+        conditions: [],
+        logicGates: [],
+        transforms: [],
+        transformByKey: new Map<string, string>(),
+        callAliases: new Set<string>(),
+        itemName: 'item',
+      },
+    )
+    expect(bigSlot).toEqual({
+      kind: 'expr',
+      xml: '<expression v="1">9223372036854775807</expression>',
+    })
+
+    let { g, t } = makeChangeGraph(P_X)
+    const condTx = addNode(g, 'conditional')!
+    g = updateNode(condTx.graph, condTx.nodeId, (nd) =>
+      nd.kind === 'transform'
+        ? {
+            ...nd,
+            config: {
+              kind: 'conditional',
+              condition: {
+                combinator: 'and',
+                rows: [
+                  {
+                    kind: 'expr',
+                    id: 'r1',
+                    xml: '<expression v="1">true || false</expression>',
+                  },
+                  {
+                    kind: 'compare',
+                    id: 'r2',
+                    left: { kind: 'literal', valueType: 'boolean', value: false },
+                    operator: 'is_true',
+                    right: { kind: 'empty' },
+                  },
+                ],
+              },
+              whenTrue: { kind: 'literal', valueType: 'integer', value: 111 },
+              whenFalse: { kind: 'literal', valueType: 'integer', value: 222 },
+            },
+          }
+        : nd,
+    )
+    const dateTx = addNode(g, 'date_calc')!
+    g = updateNode(dateTx.graph, dateTx.nodeId, (nd) =>
+      nd.kind === 'transform'
+        ? {
+            ...nd,
+            config: {
+              kind: 'date_calc',
+              op: 'add_days',
+              base: { kind: 'ref', ref: pRef(P_DUE) },
+              amount: { kind: 'expr', xml: '<expression v="1">1 + 2</expression>' },
+            },
+          }
+        : nd,
+    )
+    const sOut = addNode(g, 'set')!
+    g = updateNode(sOut.graph, sOut.nodeId, (nd) =>
+      nd.kind === 'set'
+        ? {
+            ...nd,
+            target: { doc: R3_DOC, property: P_OUT },
+            value: { kind: 'empty' },
+          }
+        : nd,
+    )
+    const sDue = addNode(g, 'set')!
+    g = updateNode(sDue.graph, sDue.nodeId, (nd) =>
+      nd.kind === 'set'
+        ? {
+            ...nd,
+            target: { doc: R3_DOC, property: P_DUE },
+            value: { kind: 'empty' },
+          }
+        : nd,
+    )
+    const sMat = addNode(g, 'set')!
+    g = updateNode(sMat.graph, sMat.nodeId, (nd) =>
+      nd.kind === 'set'
+        ? {
+            ...nd,
+            target: { doc: R3_DOC, property: P_MAT },
+            value: {
+              kind: 'list',
+              items: [
+                {
+                  kind: 'list',
+                  items: [
+                    { kind: 'literal', valueType: 'integer', value: 1 },
+                    { kind: 'literal', valueType: 'integer', value: 2 },
+                  ],
+                },
+                {
+                  kind: 'list',
+                  items: [
+                    { kind: 'literal', valueType: 'integer', value: 3 },
+                    { kind: 'literal', valueType: 'integer', value: 4 },
+                  ],
+                },
+              ],
+            },
+          }
+        : nd,
+    )
+    const cCmp = addNode(g, 'condition')!
+    g = updateNode(cCmp.graph, cCmp.nodeId, (nd) =>
+      nd.kind === 'condition'
+        ? {
+            ...nd,
+            row: {
+              kind: 'compare',
+              id: 'rc',
+              left: { kind: 'literal', valueType: 'boolean', value: false },
+              operator: 'eq',
+              right: {
+                kind: 'expr',
+                xml: '<expression v="1">false || true</expression>',
+              },
+            },
+          }
+        : nd,
+    )
+    const sNever = addNode(g, 'set')!
+    g = updateNode(sNever.graph, sNever.nodeId, (nd) =>
+      nd.kind === 'set'
+        ? {
+            ...nd,
+            target: { doc: R3_DOC, property: P_OUT2 },
+            value: { kind: 'literal', valueType: 'integer', value: 99 },
+          }
+        : nd,
+    )
+
+    g = connectPorts(g, t, 'out', condTx.nodeId, 'gate', R3_VALUES)
+    g = connectPorts(g, condTx.nodeId, 'then', sOut.nodeId, 'gate', R3_VALUES)
+    g = connectPorts(g, condTx.nodeId, 'out', sOut.nodeId, 'value', R3_VALUES)
+    g = connectPorts(g, t, 'out', dateTx.nodeId, 'gate', R3_VALUES)
+    g = connectPorts(g, dateTx.nodeId, 'then', sDue.nodeId, 'gate', R3_VALUES)
+    g = connectPorts(g, dateTx.nodeId, 'out', sDue.nodeId, 'value', R3_VALUES)
+    g = connectPorts(g, t, 'out', sMat.nodeId, 'gate', R3_VALUES)
+    g = connectPorts(g, t, 'out', cCmp.nodeId, 'gate', R3_VALUES)
+    g = connectPorts(g, cCmp.nodeId, 'out', sNever.nodeId, 'gate', R3_VALUES)
+
+    const compiled = compileFlowWithMap(g, R3_VALUES)
+    const res = analyzeAndRun(compiled.draft, {
+      x: { type: 'integer', value: 1, changed: true, old: 0 },
+      out: { type: 'integer', value: 0 },
+      out2: { type: 'integer', value: 0 },
+      due: { type: 'date', value: '2026-01-01' },
+      mat: { type: 'list', item_type: 'list', value: [] },
+    })
+    expect(res.report.problems).toEqual([])
+    const byProp = Object.fromEntries(
+      res.writes.map((w) => [w.property, w.value]),
+    )
+    expect(byProp.out).toEqual({ type: 'integer', value: 222 })
+    expect(byProp.due).toEqual({ type: 'date', value: '2026-01-04' })
+    expect(byProp.mat).toEqual({
+      type: 'list',
+      item_type: 'list',
+      value: [
+        [1, 2],
+        [3, 4],
+      ],
+    })
+    expect(byProp.out2).toBeUndefined()
+
+    let { g: gl, t: tl } = makeChangeGraph(P_X)
+    const outerM = addNode(gl, 'map_list')!
+    gl = updateNode(outerM.graph, outerM.nodeId, (nd) =>
+      nd.kind === 'map_list'
+        ? { ...nd, list: { kind: 'ref', ref: pRef(P_MAT) } }
+        : nd,
+    )
+    const outerEnd = findLoopEndNode(gl, outerM.nodeId)!
+    const innerM = addNode(gl, 'map_list', { parentLoopId: outerM.nodeId })!
+    gl = updateNode(innerM.graph, innerM.nodeId, (nd) =>
+      nd.kind === 'map_list'
+        ? {
+            ...nd,
+            list: {
+              kind: 'ref',
+              ref: { kind: 'item_field', item: 'item', loopId: outerM.nodeId },
+            },
+          }
+        : nd,
+    )
+    const innerEnd = findLoopEndNode(gl, innerM.nodeId)!
+    const mulN = addNode(gl, 'math', { parentLoopId: innerM.nodeId })!
+    gl = updateNode(mulN.graph, mulN.nodeId, (nd) =>
+      nd.kind === 'transform'
+        ? {
+            ...nd,
+            config: {
+              kind: 'math',
+              op: 'mul',
+              left: {
+                kind: 'ref',
+                ref: { kind: 'item_field', item: 'item', loopId: innerM.nodeId },
+              },
+              right: { kind: 'literal', valueType: 'integer', value: 10 },
+            },
+          }
+        : nd,
+    )
+    gl = connectPorts(gl, mulN.nodeId, 'out', innerEnd.id, 'result', R3_VALUES)
+    const sumN = addNode(gl, 'column_aggregate', {
+      parentLoopId: outerM.nodeId,
+    })!
+    gl = updateNode(sumN.graph, sumN.nodeId, (nd) =>
+      nd.kind === 'transform'
+        ? {
+            ...nd,
+            config: {
+              kind: 'column_aggregate',
+              op: 'sum',
+              source: { kind: 'transform_output', nodeId: innerM.nodeId },
+            },
+          }
+        : nd,
+    )
+    gl = connectPorts(gl, sumN.nodeId, 'out', outerEnd.id, 'result', R3_VALUES)
+    const sNums = addNode(gl, 'set')!
+    gl = updateNode(sNums.graph, sNums.nodeId, (nd) =>
+      nd.kind === 'set'
+        ? {
+            ...nd,
+            target: { doc: R3_DOC, property: P_NUMS },
+            value: { kind: 'empty' },
+          }
+        : nd,
+    )
+    gl = connectPorts(gl, tl, 'out', outerM.nodeId, 'gate', R3_VALUES)
+    gl = connectPorts(
+      gl,
+      outerM.nodeId,
+      'then',
+      sNums.nodeId,
+      'gate',
+      R3_VALUES,
+    )
+    gl = connectPorts(
+      gl,
+      outerM.nodeId,
+      'out',
+      sNums.nodeId,
+      'value',
+      R3_VALUES,
+    )
+
+    expect(
+      graphProblems(gl, R3_VALUES).filter((p) =>
+        p.message.includes('Type mismatch'),
+      ),
+    ).toEqual([])
+    const resL3 = analyzeAndRun(compileFlowToRules(gl, R3_VALUES), {
+      x: { type: 'integer', value: 1, changed: true, old: 0 },
+      mat: { type: 'list', item_type: 'list', value: [[1, 3], [], [4]] },
+      nums: { type: 'list', item_type: 'integer', value: [] },
+    })
+    expect(resL3.report.problems).toEqual([])
+    expect(resL3.writes).toEqual([
+      {
+        property: 'nums',
+        value: { type: 'list', item_type: 'integer', value: [40, 0, 40] },
+      },
+    ])
+  })
+
+  it('attributes nested Notify empty title, broken upstream If/Else, and needs-an-action to the true source nodes', () => {
+    let { g, t } = makeChangeGraph(P_X)
+    const cond = addNode(g, 'condition')!
+    g = updateNode(cond.graph, cond.nodeId, (nd) =>
+      nd.kind === 'condition'
+        ? {
+            ...nd,
+            row: {
+              kind: 'compare',
+              id: 'r1',
+              left: { kind: 'ref', ref: pRef(P_X) },
+              operator: 'gt',
+              right: { kind: 'literal', valueType: 'integer', value: 0 },
+            },
+          }
+        : nd,
+    )
+    const notify = addNode(g, 'notify')!
+    g = notify.graph
+    const condTx = addNode(g, 'conditional')!
+    g = condTx.graph
+    const setElse = addNode(g, 'set')!
+    g = updateNode(setElse.graph, setElse.nodeId, (nd) =>
+      nd.kind === 'set'
+        ? {
+            ...nd,
+            target: { doc: R3_DOC, property: P_OUT },
+            value: { kind: 'empty' },
+          }
+        : nd,
+    )
+    g = connectPorts(g, t, 'out', cond.nodeId, 'gate', R3_VALUES)
+    g = connectPorts(g, cond.nodeId, 'out', notify.nodeId, 'gate', R3_VALUES)
+    g = connectPorts(g, cond.nodeId, 'else', condTx.nodeId, 'gate', R3_VALUES)
+    g = connectPorts(
+      g,
+      condTx.nodeId,
+      'then',
+      setElse.nodeId,
+      'gate',
+      R3_VALUES,
+    )
+    g = connectPorts(
+      g,
+      condTx.nodeId,
+      'out',
+      setElse.nodeId,
+      'value',
+      R3_VALUES,
+    )
+
+    const compiled = compileFlowWithMap(g, R3_VALUES)
+    const rawWasm = analyzeAndRun(compiled.draft, {}).report.problems
+    const normalized = normalizeFlowRuleProblems(compiled.draft, rawWasm)
+    const mapped = mapProblemsToNodes(
+      g,
+      normalized,
+      compiled.ruleNodeMap,
+      compiled.functionNodeMap,
+    )
+    expect(mapped.byNode[cond.nodeId] ?? []).toEqual([])
+    expect(mapped.byNode[setElse.nodeId] ?? []).toEqual([])
+    expect(
+      (mapped.byNode[notify.nodeId] ?? []).some((p) =>
+        p.message.includes('notification title'),
+      ),
+    ).toBe(true)
+    expect((mapped.byNode[condTx.nodeId] ?? []).length).toBeGreaterThan(0)
+
+    const emptyG = makeChangeGraph(P_X)
+    const emptyCompiled = compileFlowWithMap(emptyG.g, R3_VALUES)
+    const emptyRaw = analyzeAndRun(emptyCompiled.draft, {}).report.problems
+    const emptyNorm = normalizeFlowRuleProblems(emptyCompiled.draft, emptyRaw)
+    expect(emptyNorm.some((p) => p.message === 'needs an action')).toBe(false)
+    expect(
+      emptyNorm.some(
+        (p) =>
+          p.nodeId === emptyG.t &&
+          p.message === 'Connect a trigger to at least one action',
+      ),
+    ).toBe(true)
+  })
+
+  it('R3-review #1: evaluates untriggered pure conditions as reachable in NOT, AND, and OR barriers', () => {
+    const mkPureCond = (
+      g: FlowGraph,
+      propId: string,
+    ): { g: FlowGraph; id: string } => {
+      const c = addNode(g, 'condition')!
+      return {
+        id: c.nodeId,
+        g: updateNode(c.graph, c.nodeId, (nd) =>
+          nd.kind === 'condition'
+            ? {
+                ...nd,
+                row: {
+                  kind: 'compare',
+                  id: 'r1',
+                  left: { kind: 'ref', ref: pRef(propId) },
+                  operator: 'gt',
+                  right: { kind: 'literal', valueType: 'integer', value: 0 },
+                },
+              }
+            : nd,
+        ),
+      }
+    }
+
+    {
+      let { g, t } = makeChangeGraph(P_X)
+      const a1 = addNode(g, 'append')!
+      g = updateNode(a1.graph, a1.nodeId, (nd) =>
+        nd.kind === 'append'
+          ? {
+              ...nd,
+              target: { doc: R3_DOC, property: P_LOG },
+              value: { kind: 'literal', valueType: 'string', value: 'A1' },
+            }
+          : nd,
+      )
+      const pureP = mkPureCond(g, P_X)
+      g = pureP.g
+      const notG = addNode(g, 'logic_gate', { gateOp: 'not' })!
+      g = notG.graph
+      const andG = addNode(g, 'logic_gate', { gateOp: 'and' })!
+      g = andG.graph
+      const sEnd = addNode(g, 'set')!
+      g = updateNode(sEnd.graph, sEnd.nodeId, (nd) =>
+        nd.kind === 'set'
+          ? {
+              ...nd,
+              target: { doc: R3_DOC, property: P_OUT },
+              value: { kind: 'literal', valueType: 'integer', value: 11 },
+            }
+          : nd,
+      )
+      g = connectPorts(g, t, 'out', a1.nodeId, 'gate', R3_VALUES)
+      g = connectPorts(g, pureP.id, 'out', notG.nodeId, 'in:0', R3_VALUES)
+      g = connectPorts(g, a1.nodeId, 'then', andG.nodeId, 'in:0', R3_VALUES)
+      g = connectPorts(g, notG.nodeId, 'out', andG.nodeId, 'in:1', R3_VALUES)
+      g = connectPorts(g, andG.nodeId, 'out', sEnd.nodeId, 'gate', R3_VALUES)
+
+      const compiled = compileFlowWithMap(g, R3_VALUES)
+      const blocked = analyzeAndRun(compiled.draft, {
+        x: { type: 'integer', value: 5, changed: true, old: 0 },
+        out: { type: 'integer', value: 0 },
+        log: { type: 'list', item_type: 'string', value: [] },
+      })
+      expect(blocked.report.problems).toEqual([])
+      expect(blocked.writes.find((w) => w.property === 'out')).toBeUndefined()
+
+      const allowed = analyzeAndRun(compiled.draft, {
+        x: { type: 'integer', value: -2, changed: true, old: 0 },
+        out: { type: 'integer', value: 0 },
+        log: { type: 'list', item_type: 'string', value: [] },
+      })
+      expect(allowed.writes.find((w) => w.property === 'out')?.value).toEqual({
+        type: 'integer',
+        value: 11,
+      })
+    }
+
+    {
+      let { g, t } = makeChangeGraph(P_X)
+      const a1 = addNode(g, 'append')!
+      g = updateNode(a1.graph, a1.nodeId, (nd) =>
+        nd.kind === 'append'
+          ? {
+              ...nd,
+              target: { doc: R3_DOC, property: P_LOG },
+              value: { kind: 'literal', valueType: 'string', value: 'A1' },
+            }
+          : nd,
+      )
+      const p1 = mkPureCond(g, P_X)
+      g = p1.g
+      const p2 = mkPureCond(g, P_Y)
+      g = p2.g
+      const pureAnd = addNode(g, 'logic_gate', { gateOp: 'and' })!
+      g = pureAnd.graph
+      const topAnd = addNode(g, 'logic_gate', { gateOp: 'and' })!
+      g = topAnd.graph
+      const sEnd = addNode(g, 'set')!
+      g = updateNode(sEnd.graph, sEnd.nodeId, (nd) =>
+        nd.kind === 'set'
+          ? {
+              ...nd,
+              target: { doc: R3_DOC, property: P_OUT },
+              value: { kind: 'literal', valueType: 'integer', value: 22 },
+            }
+          : nd,
+      )
+      g = connectPorts(g, t, 'out', a1.nodeId, 'gate', R3_VALUES)
+      g = connectPorts(g, p1.id, 'out', pureAnd.nodeId, 'in:0', R3_VALUES)
+      g = connectPorts(g, p2.id, 'out', pureAnd.nodeId, 'in:1', R3_VALUES)
+      g = connectPorts(g, a1.nodeId, 'then', topAnd.nodeId, 'in:0', R3_VALUES)
+      g = connectPorts(
+        g,
+        pureAnd.nodeId,
+        'out',
+        topAnd.nodeId,
+        'in:1',
+        R3_VALUES,
+      )
+      g = connectPorts(g, topAnd.nodeId, 'out', sEnd.nodeId, 'gate', R3_VALUES)
+
+      const compiled = compileFlowWithMap(g, R3_VALUES)
+      const bothTrue = analyzeAndRun(compiled.draft, {
+        x: { type: 'integer', value: 3, changed: true, old: 0 },
+        y: { type: 'integer', value: 4 },
+        out: { type: 'integer', value: 0 },
+        log: { type: 'list', item_type: 'string', value: [] },
+      })
+      expect(bothTrue.report.problems).toEqual([])
+      expect(bothTrue.writes.find((w) => w.property === 'out')?.value).toEqual({
+        type: 'integer',
+        value: 22,
+      })
+
+      const oneFalse = analyzeAndRun(compiled.draft, {
+        x: { type: 'integer', value: 3, changed: true, old: 0 },
+        y: { type: 'integer', value: -1 },
+        out: { type: 'integer', value: 0 },
+        log: { type: 'list', item_type: 'string', value: [] },
+      })
+      expect(oneFalse.writes.find((w) => w.property === 'out')).toBeUndefined()
+    }
+
+    {
+      let { g, t } = makeChangeGraph(P_X)
+      const c1 = mkPureCond(g, P_X)
+      g = c1.g
+      const a1 = addNode(g, 'append')!
+      g = updateNode(a1.graph, a1.nodeId, (nd) =>
+        nd.kind === 'append'
+          ? {
+              ...nd,
+              target: { doc: R3_DOC, property: P_LOG },
+              value: { kind: 'literal', valueType: 'string', value: 'A1' },
+            }
+          : nd,
+      )
+      const p2 = mkPureCond(g, P_Y)
+      g = p2.g
+      const orG = addNode(g, 'logic_gate', { gateOp: 'or' })!
+      g = orG.graph
+      const sEnd = addNode(g, 'set')!
+      g = updateNode(sEnd.graph, sEnd.nodeId, (nd) =>
+        nd.kind === 'set'
+          ? {
+              ...nd,
+              target: { doc: R3_DOC, property: P_OUT },
+              value: { kind: 'literal', valueType: 'integer', value: 33 },
+            }
+          : nd,
+      )
+      g = connectPorts(g, t, 'out', c1.id, 'gate', R3_VALUES)
+      g = connectPorts(g, c1.id, 'out', a1.nodeId, 'gate', R3_VALUES)
+      g = connectPorts(g, a1.nodeId, 'then', orG.nodeId, 'in:0', R3_VALUES)
+      g = {
+        ...g,
+        edges: [
+          ...g.edges,
+          {
+            id: 'e_pure_or',
+            kind: 'bool',
+            fromNodeId: p2.id,
+            fromPortId: 'out',
+            toNodeId: orG.nodeId,
+            toPortId: 'in:1',
+          },
+        ],
+      }
+      g = connectPorts(g, orG.nodeId, 'out', sEnd.nodeId, 'gate', R3_VALUES)
+
+      const compiled = compileFlowWithMap(g, R3_VALUES)
+      const viaPure = analyzeAndRun(compiled.draft, {
+        x: { type: 'integer', value: -5, changed: true, old: 0 },
+        y: { type: 'integer', value: 7 },
+        out: { type: 'integer', value: 0 },
+        log: { type: 'list', item_type: 'string', value: [] },
+      })
+      expect(viaPure.report.problems).toEqual([])
+      expect(viaPure.writes.find((w) => w.property === 'out')?.value).toEqual({
+        type: 'integer',
+        value: 33,
+      })
+    }
+  })
+
+  it('R3-review #2 & #3: keeps deduped branch invokes valid on recompilation and never prunes unconditional edges through conditional PQ paths', () => {
+    setPluginCatalog(JSON.stringify(R3_CATALOG))
+    {
+      let { g, t } = makeSchedGraph()
+      const pq = addNode(g, 'plugin_query', { catalog: R3_CATALOG })!
+      g = updateNode(pq.graph, pq.nodeId, (nd) =>
+        nd.kind === 'transform' && nd.config.kind === 'plugin_query'
+          ? {
+              ...nd,
+              config: {
+                ...nd.config,
+                pluginInstallationId: R3_PLUGIN,
+                functionName: 'fetch_num',
+                args: [{ kind: 'literal', valueType: 'integer', value: 7 }],
+              },
+            }
+          : nd,
+      )
+      const c4 = addNode(g, 'condition', { catalog: R3_CATALOG })!
+      g = updateNode(c4.graph, c4.nodeId, (nd) =>
+        nd.kind === 'condition'
+          ? {
+              ...nd,
+              row: {
+                kind: 'compare',
+                id: 'r1',
+                left: { kind: 'ref', ref: pRef(P_FLAG) },
+                operator: 'is_true',
+                right: { kind: 'empty' },
+              },
+            }
+          : nd,
+      )
+      const s = addNode(g, 'set', { catalog: R3_CATALOG })!
+      g = updateNode(s.graph, s.nodeId, (nd) =>
+        nd.kind === 'set'
+          ? {
+              ...nd,
+              target: { doc: R3_DOC, property: P_OUT },
+              value: { kind: 'empty' },
+            }
+          : nd,
+      )
+      g = connectPorts(g, t, 'out', pq.nodeId, 'gate', R3_VALUES, R3_CATALOG)
+      g = connectPorts(
+        g,
+        pq.nodeId,
+        'then',
+        c4.nodeId,
+        'gate',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      g = connectPorts(g, t, 'out', s.nodeId, 'gate', R3_VALUES, R3_CATALOG)
+      g = connectPorts(
+        g,
+        pq.nodeId,
+        'out',
+        s.nodeId,
+        'value',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      g = {
+        ...g,
+        edges: g.edges.filter(
+          (e) =>
+            !(
+              e.kind === 'bool' &&
+              e.fromNodeId === pq.nodeId &&
+              e.toNodeId === s.nodeId
+            ),
+        ),
+      }
+      g = connectPorts(
+        g,
+        c4.nodeId,
+        'out',
+        s.nodeId,
+        'gate',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+
+      const compiled = compileFlowWithMap(g, R3_VALUES, R3_CATALOG)
+      const { report } = analyzeAndRun(compiled.draft, {}, 'schedule')
+      expect(report.problems).toEqual([])
+      const ruleJson = JSON.stringify(compiled.draft.rules[0])
+      expect(ruleJson).not.toMatch(/^\{"trigger":.*,"if":\[.*"op":"leaf"/)
+    }
+
+    {
+      let { g, t } = makeChangeGraph(P_X)
+      const mkCond = (propId: string) => {
+        const c = addNode(g, 'condition')!
+        g = updateNode(c.graph, c.nodeId, (nd) =>
+          nd.kind === 'condition'
+            ? {
+                ...nd,
+                row: {
+                  kind: 'compare',
+                  id: 'r1',
+                  left: { kind: 'ref', ref: pRef(propId) },
+                  operator: 'is_true',
+                  right: { kind: 'empty' },
+                },
+              }
+            : nd,
+        )
+        return c.nodeId
+      }
+      const c1 = mkCond(P_FLAG)
+      const c2 = mkCond(P_FLAG2)
+      const a1 = addNode(g, 'append')!
+      g = updateNode(a1.graph, a1.nodeId, (nd) =>
+        nd.kind === 'append'
+          ? {
+              ...nd,
+              target: { doc: R3_DOC, property: P_LOG },
+              value: { kind: 'literal', valueType: 'string', value: 'M1' },
+            }
+          : nd,
+      )
+      const a2 = addNode(g, 'append')!
+      g = updateNode(a2.graph, a2.nodeId, (nd) =>
+        nd.kind === 'append'
+          ? {
+              ...nd,
+              target: { doc: R3_DOC, property: P_LOG },
+              value: { kind: 'literal', valueType: 'string', value: 'M2' },
+            }
+          : nd,
+      )
+      const sShared1 = addNode(g, 'append')!
+      g = updateNode(sShared1.graph, sShared1.nodeId, (nd) =>
+        nd.kind === 'append'
+          ? {
+              ...nd,
+              target: { doc: R3_DOC, property: P_LOG },
+              value: { kind: 'literal', valueType: 'string', value: 'S1' },
+            }
+          : nd,
+      )
+      const sShared2 = addNode(g, 'append')!
+      g = updateNode(sShared2.graph, sShared2.nodeId, (nd) =>
+        nd.kind === 'append'
+          ? {
+              ...nd,
+              target: { doc: R3_DOC, property: P_LOG },
+              value: { kind: 'literal', valueType: 'string', value: 'S2' },
+            }
+          : nd,
+      )
+      g = connectPorts(g, t, 'out', c1, 'gate', R3_VALUES)
+      g = connectPorts(g, t, 'out', c2, 'gate', R3_VALUES)
+      g = connectPorts(g, c1, 'out', a1.nodeId, 'gate', R3_VALUES)
+      g = connectPorts(g, c2, 'out', a2.nodeId, 'gate', R3_VALUES)
+      g = connectPorts(g, a1.nodeId, 'then', sShared1.nodeId, 'gate', R3_VALUES)
+      g = connectPorts(g, c1, 'out', sShared1.nodeId, 'gate', R3_VALUES)
+      g = connectPorts(g, a2.nodeId, 'then', sShared1.nodeId, 'gate', R3_VALUES)
+      g = connectPorts(g, c2, 'else', sShared2.nodeId, 'gate', R3_VALUES)
+      g = connectPorts(g, c1, 'else', sShared2.nodeId, 'gate', R3_VALUES)
+      const compiled = compileFlowWithMap(g, R3_VALUES)
+      const res = analyzeAndRun(compiled.draft, {
+        x: { type: 'integer', value: 1, changed: true, old: 0 },
+        flag: { type: 'boolean', value: true },
+        flag2: { type: 'boolean', value: true },
+        log: { type: 'list', item_type: 'string', value: [] },
+      })
+      expect(res.report.problems).toEqual([])
+      const log =
+        (res.writes.find((w) => w.property === 'log')?.value as {
+          value?: string[]
+        })?.value ?? []
+      expect(log).toContain('S1')
+    }
+  })
+
+  it('R3-review #5: preserves Call.as scope, does not re-evaluate mutated state, and keeps A1-END-A2 ordering with single execution', () => {
+    setPluginCatalog(JSON.stringify(R3_CATALOG))
+    {
+      let { g, t } = makeSchedGraph()
+      const c1 = addNode(g, 'condition', { catalog: R3_CATALOG })!
+      g = updateNode(c1.graph, c1.nodeId, (nd) =>
+        nd.kind === 'condition'
+          ? {
+              ...nd,
+              row: {
+                kind: 'compare',
+                id: 'r1',
+                left: { kind: 'ref', ref: pRef(P_FLAG) },
+                operator: 'is_true',
+                right: { kind: 'empty' },
+              },
+            }
+          : nd,
+      )
+      const callN = addNode(g, 'call', { catalog: R3_CATALOG })!
+      g = updateNode(callN.graph, callN.nodeId, (nd) =>
+        nd.kind === 'call'
+          ? {
+              ...nd,
+              pluginInstallationId: R3_PLUGIN,
+              functionName: 'do_cmd',
+              as: 'resp',
+              args: [{ kind: 'literal', valueType: 'integer', value: 5 }],
+            }
+          : nd,
+      )
+      const c3 = addNode(g, 'condition', { catalog: R3_CATALOG })!
+      g = updateNode(c3.graph, c3.nodeId, (nd) =>
+        nd.kind === 'condition'
+          ? {
+              ...nd,
+              row: {
+                kind: 'compare',
+                id: 'r3',
+                left: { kind: 'ref', ref: pRef(P_X) },
+                operator: 'gt',
+                right: { kind: 'literal', valueType: 'integer', value: 0 },
+              },
+            }
+          : nd,
+      )
+      const c2 = addNode(g, 'condition', { catalog: R3_CATALOG })!
+      g = updateNode(c2.graph, c2.nodeId, (nd) =>
+        nd.kind === 'condition'
+          ? {
+              ...nd,
+              row: {
+                kind: 'compare',
+                id: 'r2',
+                left: { kind: 'ref', ref: pRef(P_Y) },
+                operator: 'gt',
+                right: { kind: 'literal', valueType: 'integer', value: 0 },
+              },
+            }
+          : nd,
+      )
+      const andG = addNode(g, 'logic_gate', { gateOp: 'and' })!
+      g = andG.graph
+      const sOut = addNode(g, 'set', { catalog: R3_CATALOG })!
+      g = updateNode(sOut.graph, sOut.nodeId, (nd) =>
+        nd.kind === 'set'
+          ? {
+              ...nd,
+              target: { doc: R3_DOC, property: P_OUT },
+              value: { kind: 'ref', ref: { kind: 'call_result', alias: 'resp' } },
+            }
+          : nd,
+      )
+      g = connectPorts(g, t, 'out', c1.nodeId, 'gate', R3_VALUES, R3_CATALOG)
+      g = connectPorts(
+        g,
+        c1.nodeId,
+        'out',
+        callN.nodeId,
+        'gate',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      g = connectPorts(
+        g,
+        callN.nodeId,
+        'then',
+        c3.nodeId,
+        'gate',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      g = connectPorts(g, t, 'out', c2.nodeId, 'gate', R3_VALUES, R3_CATALOG)
+      g = connectPorts(
+        g,
+        c3.nodeId,
+        'out',
+        andG.nodeId,
+        'in:0',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      g = connectPorts(
+        g,
+        c2.nodeId,
+        'out',
+        andG.nodeId,
+        'in:1',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      g = connectPorts(
+        g,
+        andG.nodeId,
+        'out',
+        sOut.nodeId,
+        'gate',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      const compiled = compileFlowWithMap(g, R3_VALUES, R3_CATALOG)
+      const { report } = analyzeAndRun(compiled.draft, {}, 'schedule')
+      expect(report.problems).toEqual([])
+    }
+
+    {
+      let { g, t } = makeChangeGraph(P_X)
+      const c1 = addNode(g, 'condition')!
+      g = updateNode(c1.graph, c1.nodeId, (nd) =>
+        nd.kind === 'condition'
+          ? {
+              ...nd,
+              row: {
+                kind: 'compare',
+                id: 'r1',
+                left: { kind: 'ref', ref: pRef(P_X) },
+                operator: 'eq',
+                right: { kind: 'literal', valueType: 'integer', value: 1 },
+              },
+            }
+          : nd,
+      )
+      const sMut = addNode(g, 'set')!
+      g = updateNode(sMut.graph, sMut.nodeId, (nd) =>
+        nd.kind === 'set'
+          ? {
+              ...nd,
+              target: { doc: R3_DOC, property: P_X },
+              value: { kind: 'literal', valueType: 'integer', value: 2 },
+            }
+          : nd,
+      )
+      const c3 = addNode(g, 'condition')!
+      g = updateNode(c3.graph, c3.nodeId, (nd) =>
+        nd.kind === 'condition'
+          ? {
+              ...nd,
+              row: {
+                kind: 'compare',
+                id: 'r3',
+                left: { kind: 'ref', ref: pRef(P_FLAG) },
+                operator: 'is_true',
+                right: { kind: 'empty' },
+              },
+            }
+          : nd,
+      )
+      const c2 = addNode(g, 'condition')!
+      g = updateNode(c2.graph, c2.nodeId, (nd) =>
+        nd.kind === 'condition'
+          ? {
+              ...nd,
+              row: {
+                kind: 'compare',
+                id: 'r2',
+                left: { kind: 'ref', ref: pRef(P_Y) },
+                operator: 'gt',
+                right: { kind: 'literal', valueType: 'integer', value: 0 },
+              },
+            }
+          : nd,
+      )
+      const andG = addNode(g, 'logic_gate', { gateOp: 'and' })!
+      g = andG.graph
+      const sEnd = addNode(g, 'set')!
+      g = updateNode(sEnd.graph, sEnd.nodeId, (nd) =>
+        nd.kind === 'set'
+          ? {
+              ...nd,
+              target: { doc: R3_DOC, property: P_OUT },
+              value: { kind: 'literal', valueType: 'integer', value: 77 },
+            }
+          : nd,
+      )
+      g = connectPorts(g, t, 'out', c1.nodeId, 'gate', R3_VALUES)
+      g = connectPorts(g, c1.nodeId, 'out', sMut.nodeId, 'gate', R3_VALUES)
+      g = connectPorts(g, sMut.nodeId, 'then', c3.nodeId, 'gate', R3_VALUES)
+      g = connectPorts(g, t, 'out', c2.nodeId, 'gate', R3_VALUES)
+      g = connectPorts(g, c3.nodeId, 'out', andG.nodeId, 'in:0', R3_VALUES)
+      g = connectPorts(g, c2.nodeId, 'out', andG.nodeId, 'in:1', R3_VALUES)
+      g = connectPorts(g, andG.nodeId, 'out', sEnd.nodeId, 'gate', R3_VALUES)
+
+      const compiled = compileFlowWithMap(g, R3_VALUES)
+      const res = analyzeAndRun(compiled.draft, {
+        x: { type: 'integer', value: 1, changed: true, old: 0 },
+        y: { type: 'integer', value: 5 },
+        flag: { type: 'boolean', value: true },
+        out: { type: 'integer', value: 0 },
+      })
+      expect(res.report.problems).toEqual([])
+      expect(res.writes.find((w) => w.property === 'out')?.value).toEqual({
+        type: 'integer',
+        value: 77,
+      })
+    }
+
+    {
+      let { g, t } = makeChangeGraph(P_X)
+      const a1 = addNode(g, 'append')!
+      g = updateNode(a1.graph, a1.nodeId, (nd) =>
+        nd.kind === 'append'
+          ? {
+              ...nd,
+              target: { doc: R3_DOC, property: P_LOG },
+              value: { kind: 'literal', valueType: 'string', value: 'A1' },
+            }
+          : nd,
+      )
+      const a2 = addNode(g, 'append')!
+      g = updateNode(a2.graph, a2.nodeId, (nd) =>
+        nd.kind === 'append'
+          ? {
+              ...nd,
+              target: { doc: R3_DOC, property: P_LOG },
+              value: { kind: 'literal', valueType: 'string', value: 'A2' },
+            }
+          : nd,
+      )
+      const c1 = addNode(g, 'condition')!
+      g = updateNode(c1.graph, c1.nodeId, (nd) =>
+        nd.kind === 'condition'
+          ? {
+              ...nd,
+              row: {
+                kind: 'compare',
+                id: 'r1',
+                left: { kind: 'ref', ref: pRef(P_X) },
+                operator: 'gt',
+                right: { kind: 'literal', valueType: 'integer', value: 0 },
+              },
+            }
+          : nd,
+      )
+      const c2 = addNode(g, 'condition')!
+      g = updateNode(c2.graph, c2.nodeId, (nd) =>
+        nd.kind === 'condition'
+          ? {
+              ...nd,
+              row: {
+                kind: 'compare',
+                id: 'r2',
+                left: { kind: 'ref', ref: pRef(P_Y) },
+                operator: 'gt',
+                right: { kind: 'literal', valueType: 'integer', value: 0 },
+              },
+            }
+          : nd,
+      )
+      const c3 = addNode(g, 'condition')!
+      g = updateNode(c3.graph, c3.nodeId, (nd) =>
+        nd.kind === 'condition'
+          ? {
+              ...nd,
+              row: {
+                kind: 'compare',
+                id: 'r3',
+                left: { kind: 'ref', ref: pRef(P_FLAG) },
+                operator: 'is_true',
+                right: { kind: 'empty' },
+              },
+            }
+          : nd,
+      )
+      const or1 = addNode(g, 'logic_gate', { gateOp: 'or' })!
+      g = or1.graph
+      const or2 = addNode(g, 'logic_gate', { gateOp: 'or' })!
+      g = or2.graph
+      const endA = addNode(g, 'append')!
+      g = updateNode(endA.graph, endA.nodeId, (nd) =>
+        nd.kind === 'append'
+          ? {
+              ...nd,
+              target: { doc: R3_DOC, property: P_LOG },
+              value: { kind: 'literal', valueType: 'string', value: 'END' },
+            }
+          : nd,
+      )
+      g = connectPorts(g, t, 'out', a1.nodeId, 'gate', R3_VALUES)
+      g = connectPorts(g, t, 'out', a2.nodeId, 'gate', R3_VALUES)
+      g = connectPorts(g, a1.nodeId, 'then', c1.nodeId, 'gate', R3_VALUES)
+      g = connectPorts(g, c1.nodeId, 'out', c2.nodeId, 'gate', R3_VALUES)
+      g = connectPorts(g, a1.nodeId, 'then', c3.nodeId, 'gate', R3_VALUES)
+      g = connectPorts(g, c2.nodeId, 'out', or1.nodeId, 'in:0', R3_VALUES)
+      g = connectPorts(g, c3.nodeId, 'out', or1.nodeId, 'in:1', R3_VALUES)
+      g = connectPorts(g, or1.nodeId, 'out', or2.nodeId, 'in:0', R3_VALUES)
+      g = connectPorts(g, c1.nodeId, 'else', or2.nodeId, 'in:1', R3_VALUES)
+      g = connectPorts(g, or2.nodeId, 'out', endA.nodeId, 'gate', R3_VALUES)
+
+      const compiled = compileFlowWithMap(g, R3_VALUES)
+      const res = analyzeAndRun(compiled.draft, {
+        x: { type: 'integer', value: 5, changed: true, old: 0 },
+        y: { type: 'integer', value: 5 },
+        flag: { type: 'boolean', value: true },
+        log: { type: 'list', item_type: 'string', value: [] },
+      })
+      expect(res.report.problems).toEqual([])
+      expect(res.writes.find((w) => w.property === 'log')?.value).toEqual({
+        type: 'list',
+        item_type: 'string',
+        value: ['A1', 'END', 'A2'],
+      })
+    }
+  })
+
+  it('R3-review #6: caps deep boolean diamond PathGuardTree without exponential blowup', () => {
+    let { g, t } = makeChangeGraph(P_X)
+    const cInit = addNode(g, 'condition')!
+    g = updateNode(cInit.graph, cInit.nodeId, (nd) =>
+      nd.kind === 'condition'
+        ? {
+            ...nd,
+            row: {
+              kind: 'compare',
+              id: 'r0',
+              left: { kind: 'ref', ref: pRef(P_X) },
+              operator: 'gt',
+              right: { kind: 'literal', valueType: 'integer', value: 0 },
+            },
+          }
+        : nd,
+    )
+    g = connectPorts(g, t, 'out', cInit.nodeId, 'gate', R3_VALUES)
+    let prev = cInit.nodeId
+    for (let i = 0; i < 18; i += 1) {
+      const ca = addNode(g, 'condition')!
+      g = updateNode(ca.graph, ca.nodeId, (nd) =>
+        nd.kind === 'condition'
+          ? {
+              ...nd,
+              row: {
+                kind: 'compare',
+                id: `ra${i}`,
+                left: { kind: 'ref', ref: pRef(P_X) },
+                operator: 'gt',
+                right: { kind: 'literal', valueType: 'integer', value: i },
+              },
+            }
+          : nd,
+      )
+      const cb = addNode(g, 'condition')!
+      g = updateNode(cb.graph, cb.nodeId, (nd) =>
+        nd.kind === 'condition'
+          ? {
+              ...nd,
+              row: {
+                kind: 'compare',
+                id: `rb${i}`,
+                left: { kind: 'ref', ref: pRef(P_Y) },
+                operator: 'gt',
+                right: { kind: 'literal', valueType: 'integer', value: i },
+              },
+            }
+          : nd,
+      )
+      const join = addNode(g, 'logic_gate', { gateOp: 'or' })!
+      g = join.graph
+      g = connectPorts(g, prev, 'out', ca.nodeId, 'gate', R3_VALUES)
+      g = connectPorts(g, prev, 'out', cb.nodeId, 'gate', R3_VALUES)
+      g = connectPorts(g, ca.nodeId, 'out', join.nodeId, 'in:0', R3_VALUES)
+      g = connectPorts(g, cb.nodeId, 'out', join.nodeId, 'in:1', R3_VALUES)
+      prev = join.nodeId
+    }
+    const sEnd = addNode(g, 'set')!
+    g = updateNode(sEnd.graph, sEnd.nodeId, (nd) =>
+      nd.kind === 'set'
+        ? {
+            ...nd,
+            target: { doc: R3_DOC, property: P_OUT },
+            value: { kind: 'literal', valueType: 'integer', value: 1 },
+          }
+        : nd,
+    )
+    g = connectPorts(g, prev, 'out', sEnd.nodeId, 'gate', R3_VALUES)
+
+    const t0 = Date.now()
+    const compiled = compileFlowWithMap(g, R3_VALUES)
+    expect(Date.now() - t0).toBeLessThan(2000)
+    expect(compiled.draft.rules.length).toBeGreaterThan(0)
+  })
+
+  it('R3-review #7: preserves outer C0 guard in collectPluginQueryGateGuards for NOT(OR), OR, and action-fed OR', () => {
+    setPluginCatalog(JSON.stringify(R3_CATALOG))
+    const buildOuterPqGraph = (mode: 'not_or' | 'or' | 'action_or') => {
+      let { g, t } = makeSchedGraph()
+      const mkBoolCond = (propId: string) => {
+        const c = addNode(g, 'condition', { catalog: R3_CATALOG })!
+        g = updateNode(c.graph, c.nodeId, (nd) =>
+          nd.kind === 'condition'
+            ? {
+                ...nd,
+                row: {
+                  kind: 'compare',
+                  id: 'r',
+                  left: { kind: 'ref', ref: pRef(propId) },
+                  operator: propId === P_FLAG ? 'is_true' : 'gt',
+                  right:
+                    propId === P_FLAG
+                      ? { kind: 'empty' }
+                      : { kind: 'literal', valueType: 'integer', value: 0 },
+                },
+              }
+            : nd,
+        )
+        return c.nodeId
+      }
+      const c0 = mkBoolCond(P_FLAG)
+      const c1 = mkBoolCond(P_X)
+      const c2 = mkBoolCond(P_Y)
+      const orG = addNode(g, 'logic_gate', { gateOp: 'or' })!
+      g = orG.graph
+      const pq = addNode(g, 'plugin_query', { catalog: R3_CATALOG })!
+      g = updateNode(pq.graph, pq.nodeId, (nd) =>
+        nd.kind === 'transform' && nd.config.kind === 'plugin_query'
+          ? {
+              ...nd,
+              config: {
+                ...nd.config,
+                pluginInstallationId: R3_PLUGIN,
+                functionName: 'fetch_num',
+                args: [{ kind: 'literal', valueType: 'integer', value: 1 }],
+              },
+            }
+          : nd,
+      )
+      const s = addNode(g, 'set', { catalog: R3_CATALOG })!
+      g = updateNode(s.graph, s.nodeId, (nd) =>
+        nd.kind === 'set'
+          ? {
+              ...nd,
+              target: { doc: R3_DOC, property: P_OUT },
+              value: { kind: 'empty' },
+            }
+          : nd,
+      )
+      g = connectPorts(g, t, 'out', c0, 'gate', R3_VALUES, R3_CATALOG)
+      g = connectPorts(g, c0, 'out', c1, 'gate', R3_VALUES, R3_CATALOG)
+      g = connectPorts(g, c0, 'out', c2, 'gate', R3_VALUES, R3_CATALOG)
+      if (mode === 'action_or') {
+        const a1 = addNode(g, 'append', { catalog: R3_CATALOG })!
+        g = updateNode(a1.graph, a1.nodeId, (nd) =>
+          nd.kind === 'append'
+            ? {
+                ...nd,
+                target: { doc: R3_DOC, property: P_LOG },
+                value: { kind: 'literal', valueType: 'string', value: 'A1' },
+              }
+            : nd,
+        )
+        g = connectPorts(g, c1, 'out', a1.nodeId, 'gate', R3_VALUES, R3_CATALOG)
+        g = connectPorts(
+          g,
+          a1.nodeId,
+          'then',
+          orG.nodeId,
+          'in:0',
+          R3_VALUES,
+          R3_CATALOG,
+        )
+      } else {
+        g = connectPorts(g, c1, 'out', orG.nodeId, 'in:0', R3_VALUES, R3_CATALOG)
+      }
+      g = connectPorts(g, c2, 'out', orG.nodeId, 'in:1', R3_VALUES, R3_CATALOG)
+      if (mode === 'not_or') {
+        const notG = addNode(g, 'logic_gate', { gateOp: 'not' })!
+        g = notG.graph
+        g = connectPorts(
+          g,
+          orG.nodeId,
+          'out',
+          notG.nodeId,
+          'in:0',
+          R3_VALUES,
+          R3_CATALOG,
+        )
+        g = connectPorts(
+          g,
+          notG.nodeId,
+          'out',
+          pq.nodeId,
+          'gate',
+          R3_VALUES,
+          R3_CATALOG,
+        )
+      } else {
+        g = connectPorts(
+          g,
+          orG.nodeId,
+          'out',
+          pq.nodeId,
+          'gate',
+          R3_VALUES,
+          R3_CATALOG,
+        )
+      }
+      g = connectPorts(g, t, 'out', s.nodeId, 'gate', R3_VALUES, R3_CATALOG)
+      g = connectPorts(
+        g,
+        pq.nodeId,
+        'out',
+        s.nodeId,
+        'value',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      return { g, c0 }
+    }
+
+    for (const mode of ['not_or', 'or', 'action_or'] as const) {
+      const { g, c0 } = buildOuterPqGraph(mode)
+      const compiled = compileFlowWithMap(g, R3_VALUES, R3_CATALOG)
+      const { report } = analyzeAndRun(compiled.draft, {}, 'schedule')
+      expect(report.problems).toEqual([])
+      expect(JSON.stringify(compiled.draft.rules[0])).toContain(c0)
+      const resFalse = analyzeAndRun(
+        compiled.draft,
+        {
+          x: {
+            type: 'integer',
+            value: mode === 'not_or' ? -1 : 5,
+            changed: true,
+            old: 0,
+          },
+          y: { type: 'integer', value: mode === 'not_or' ? -1 : 5 },
+          flag: { type: 'boolean', value: false },
+          out: { type: 'integer', value: 0 },
+          log: { type: 'list', item_type: 'string', value: [] },
+        },
+        'schedule',
+      )
+      expect(resFalse.writes.find((w) => w.property === 'out')).toBeUndefined()
+    }
+  })
+
+  it('R3-review #8: blocks hoisting across transitive control/data chains and short-circuits OR, customCondition AND, and NOT(AND(C1, PQ -> C2))', () => {
+    setPluginCatalog(JSON.stringify(R3_CATALOG))
+    {
+      let { g, t } = makeChangeGraph(P_X)
+      const cEq0 = addNode(g, 'condition')!
+      g = updateNode(cEq0.graph, cEq0.nodeId, (nd) =>
+        nd.kind === 'condition'
+          ? {
+              ...nd,
+              row: {
+                kind: 'compare',
+                id: 'r1',
+                left: { kind: 'ref', ref: pRef(P_X) },
+                operator: 'eq',
+                right: { kind: 'literal', valueType: 'integer', value: 0 },
+              },
+            }
+          : nd,
+      )
+      const divN = addNode(g, 'math')!
+      g = updateNode(divN.graph, divN.nodeId, (nd) =>
+        nd.kind === 'transform'
+          ? {
+              ...nd,
+              config: {
+                kind: 'math',
+                op: 'div',
+                left: { kind: 'literal', valueType: 'integer', value: 100 },
+                right: { kind: 'ref', ref: pRef(P_X) },
+              },
+            }
+          : nd,
+      )
+      const cDiv = addNode(g, 'condition')!
+      g = updateNode(cDiv.graph, cDiv.nodeId, (nd) =>
+        nd.kind === 'condition'
+          ? {
+              ...nd,
+              row: {
+                kind: 'compare',
+                id: 'r2',
+                left: {
+                  kind: 'ref',
+                  ref: { kind: 'transform_output', nodeId: divN.nodeId },
+                },
+                operator: 'gt',
+                right: { kind: 'literal', valueType: 'integer', value: 0 },
+              },
+            }
+          : nd,
+      )
+      const orG = addNode(g, 'logic_gate', { gateOp: 'or' })!
+      g = orG.graph
+      const sOut = addNode(g, 'set')!
+      g = updateNode(sOut.graph, sOut.nodeId, (nd) =>
+        nd.kind === 'set'
+          ? {
+              ...nd,
+              target: { doc: R3_DOC, property: P_OUT },
+              value: { kind: 'literal', valueType: 'integer', value: 44 },
+            }
+          : nd,
+      )
+      g = connectPorts(g, t, 'out', cEq0.nodeId, 'gate', R3_VALUES)
+      g = connectPorts(g, t, 'out', divN.nodeId, 'gate', R3_VALUES)
+      g = connectPorts(g, divN.nodeId, 'then', cDiv.nodeId, 'gate', R3_VALUES)
+      g = connectPorts(g, cEq0.nodeId, 'out', orG.nodeId, 'in:0', R3_VALUES)
+      g = connectPorts(g, cDiv.nodeId, 'out', orG.nodeId, 'in:1', R3_VALUES)
+      g = connectPorts(g, orG.nodeId, 'out', sOut.nodeId, 'gate', R3_VALUES)
+
+      const compiled = compileFlowWithMap(g, R3_VALUES)
+      const resZero = analyzeAndRun(compiled.draft, {
+        x: { type: 'integer', value: 0, changed: true, old: 1 },
+        out: { type: 'integer', value: 0 },
+      })
+      expect(resZero.report.problems).toEqual([])
+      expect(resZero.writes).toEqual([
+        { property: 'out', value: { type: 'integer', value: 44 } },
+      ])
+    }
+
+    {
+      let { g, t } = makeSchedGraph()
+      const cNe0 = addNode(g, 'condition', { catalog: R3_CATALOG })!
+      g = updateNode(cNe0.graph, cNe0.nodeId, (nd) =>
+        nd.kind === 'condition'
+          ? {
+              ...nd,
+              row: {
+                kind: 'compare',
+                id: 'r1',
+                left: { kind: 'ref', ref: pRef(P_X) },
+                operator: 'neq',
+                right: { kind: 'literal', valueType: 'integer', value: 0 },
+              },
+            }
+          : nd,
+      )
+      const pq = addNode(g, 'plugin_query', { catalog: R3_CATALOG })!
+      g = updateNode(pq.graph, pq.nodeId, (nd) =>
+        nd.kind === 'transform' && nd.config.kind === 'plugin_query'
+          ? {
+              ...nd,
+              config: {
+                ...nd.config,
+                pluginInstallationId: R3_PLUGIN,
+                functionName: 'fetch_num',
+                args: [{ kind: 'ref', ref: pRef(P_X) }],
+              },
+            }
+          : nd,
+      )
+      const cPq = addNode(g, 'condition', { catalog: R3_CATALOG })!
+      g = updateNode(cPq.graph, cPq.nodeId, (nd) =>
+        nd.kind === 'condition'
+          ? {
+              ...nd,
+              row: {
+                kind: 'compare',
+                id: 'r2',
+                left: {
+                  kind: 'ref',
+                  ref: { kind: 'transform_output', nodeId: pq.nodeId },
+                },
+                operator: 'gt',
+                right: { kind: 'literal', valueType: 'integer', value: 0 },
+              },
+            }
+          : nd,
+      )
+      const andG = addNode(g, 'logic_gate', { gateOp: 'and' })!
+      g = andG.graph
+      const notG = addNode(g, 'logic_gate', { gateOp: 'not' })!
+      g = notG.graph
+      const sOut = addNode(g, 'set', { catalog: R3_CATALOG })!
+      g = updateNode(sOut.graph, sOut.nodeId, (nd) =>
+        nd.kind === 'set'
+          ? {
+              ...nd,
+              target: { doc: R3_DOC, property: P_OUT },
+              value: { kind: 'literal', valueType: 'integer', value: 55 },
+            }
+          : nd,
+      )
+      g = connectPorts(g, t, 'out', cNe0.nodeId, 'gate', R3_VALUES, R3_CATALOG)
+      g = connectPorts(g, t, 'out', pq.nodeId, 'gate', R3_VALUES, R3_CATALOG)
+      g = connectPorts(
+        g,
+        pq.nodeId,
+        'then',
+        cPq.nodeId,
+        'gate',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      g = connectPorts(
+        g,
+        cNe0.nodeId,
+        'out',
+        andG.nodeId,
+        'in:0',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      g = connectPorts(
+        g,
+        cPq.nodeId,
+        'out',
+        andG.nodeId,
+        'in:1',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      g = connectPorts(
+        g,
+        andG.nodeId,
+        'out',
+        notG.nodeId,
+        'in:0',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      g = connectPorts(
+        g,
+        notG.nodeId,
+        'out',
+        sOut.nodeId,
+        'gate',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      const compiled = compileFlowWithMap(g, R3_VALUES, R3_CATALOG)
+      expect(compiled.draft.rules[0]?.actions.some((a) => a.kind === 'let')).toBe(
+        false,
+      )
+      const { report } = analyzeAndRun(compiled.draft, {}, 'schedule')
+      expect(report.problems).toEqual([])
+    }
+
+    {
+      let { g, t } = makeChangeGraph(P_X)
+      const cNe0 = addNode(g, 'condition')!
+      g = updateNode(cNe0.graph, cNe0.nodeId, (nd) =>
+        nd.kind === 'condition'
+          ? {
+              ...nd,
+              row: {
+                kind: 'compare',
+                id: 'r1',
+                left: { kind: 'ref', ref: pRef(P_X) },
+                operator: 'neq',
+                right: { kind: 'literal', valueType: 'integer', value: 0 },
+              },
+            }
+          : nd,
+      )
+      const stepN = addNode(g, 'math')!
+      g = updateNode(stepN.graph, stepN.nodeId, (nd) =>
+        nd.kind === 'transform'
+          ? {
+              ...nd,
+              config: {
+                kind: 'math',
+                op: 'add',
+                left: { kind: 'ref', ref: pRef(P_X) },
+                right: { kind: 'literal', valueType: 'integer', value: 0 },
+              },
+            }
+          : nd,
+      )
+      const divN = addNode(g, 'math')!
+      g = updateNode(divN.graph, divN.nodeId, (nd) =>
+        nd.kind === 'transform'
+          ? {
+              ...nd,
+              config: {
+                kind: 'math',
+                op: 'div',
+                left: { kind: 'literal', valueType: 'integer', value: 100 },
+                right: {
+                  kind: 'ref',
+                  ref: { kind: 'transform_output', nodeId: stepN.nodeId },
+                },
+              },
+            }
+          : nd,
+      )
+      let prev = divN.nodeId
+      for (let i = 0; i < 6; i += 1) {
+        const d = addNode(g, 'math')!
+        g = updateNode(d.graph, d.nodeId, (nd) =>
+          nd.kind === 'transform'
+            ? {
+                ...nd,
+                config: {
+                  kind: 'math',
+                  op: 'add',
+                  left: {
+                    kind: 'ref',
+                    ref: { kind: 'transform_output', nodeId: prev },
+                  },
+                  right: {
+                    kind: 'ref',
+                    ref: { kind: 'transform_output', nodeId: prev },
+                  },
+                },
+              }
+            : nd,
+        )
+        prev = d.nodeId
+      }
+      const sOut = addNode(g, 'set')!
+      g = updateNode(sOut.graph, sOut.nodeId, (nd) =>
+        nd.kind === 'set'
+          ? {
+              ...nd,
+              target: { doc: R3_DOC, property: P_OUT },
+              value: {
+                kind: 'ref',
+                ref: { kind: 'transform_output', nodeId: prev },
+              },
+            }
+          : nd,
+      )
+      g = connectPorts(g, t, 'out', cNe0.nodeId, 'gate', R3_VALUES)
+      g = connectPorts(g, cNe0.nodeId, 'out', stepN.nodeId, 'gate', R3_VALUES)
+      g = connectPorts(g, stepN.nodeId, 'then', divN.nodeId, 'gate', R3_VALUES)
+      g = connectPorts(g, t, 'out', sOut.nodeId, 'gate', R3_VALUES)
+      const compiled = compileFlowWithMap(g, R3_VALUES)
+      expect(
+        compiled.draft.rules[0]?.actions.some(
+          (a) => a.kind === 'let' && a.value.includes('100 /'),
+        ),
+      ).toBe(false)
+    }
+  })
+
+  it('R3-review #9, #10, #11, #12, #13, #14, #16: covers lambda scoping/raw expr/trace plan, flatten parens, balanced maps & comments, hydrator ternary/::/in, synthetic vs 2D lists, sibling diagnostics, XML surrogates, backticks, and extraActiveIds', () => {
+    setPluginCatalog(JSON.stringify(R3_CATALOG))
+    {
+      let { g, t } = makeSchedGraph()
+      const callOther = addNode(g, 'call', { catalog: R3_CATALOG })!
+      g = updateNode(callOther.graph, callOther.nodeId, (nd) =>
+        nd.kind === 'call'
+          ? {
+              ...nd,
+              pluginInstallationId: R3_PLUGIN,
+              functionName: 'do_cmd',
+              as: 'item',
+              args: [{ kind: 'literal', valueType: 'integer', value: 1 }],
+            }
+          : nd,
+      )
+      const mapN = addNode(g, 'map_list', { catalog: R3_CATALOG })!
+      g = updateNode(mapN.graph, mapN.nodeId, (nd) =>
+        nd.kind === 'map_list'
+          ? {
+              ...nd,
+              itemName: 'item',
+              list: { kind: 'ref', ref: pRef(P_NUMS) },
+            }
+          : nd,
+      )
+      const mapEnd = findLoopEndNode(g, mapN.nodeId)!
+      g = updateNode(g, mapEnd.id, (nd) =>
+        nd.kind === 'loop_end'
+          ? {
+              ...nd,
+              result: {
+                kind: 'ref',
+                ref: { kind: 'item_field', item: 'item', loopId: mapN.nodeId },
+              },
+            }
+          : nd,
+      )
+      const sNums = addNode(g, 'set', { catalog: R3_CATALOG })!
+      g = updateNode(sNums.graph, sNums.nodeId, (nd) =>
+        nd.kind === 'set'
+          ? {
+              ...nd,
+              target: { doc: R3_DOC, property: P_NUMS },
+              value: { kind: 'empty' },
+            }
+          : nd,
+      )
+      g = connectPorts(
+        g,
+        t,
+        'out',
+        callOther.nodeId,
+        'gate',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      g = connectPorts(g, t, 'out', mapN.nodeId, 'gate', R3_VALUES, R3_CATALOG)
+      g = connectPorts(
+        g,
+        mapN.nodeId,
+        'then',
+        sNums.nodeId,
+        'gate',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      g = connectPorts(
+        g,
+        mapN.nodeId,
+        'out',
+        sNums.nodeId,
+        'value',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      const compiled = compileFlowWithMap(g, R3_VALUES, R3_CATALOG)
+      expect(JSON.stringify(compiled.draft.rules[0])).toContain('.map(|item|')
+
+      const gUpstream = connectPorts(
+        g,
+        callOther.nodeId,
+        'then',
+        mapN.nodeId,
+        'gate',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      const compiledUp = compileFlowWithMap(gUpstream, R3_VALUES, R3_CATALOG)
+      expect(JSON.stringify(compiledUp.draft.rules[0])).toContain(
+        '.map(|item_2|',
+      )
+      const storedMap = compiledUp.draft.flow?.nodes.find(
+        (n) => n.id === mapN.nodeId,
+      )
+      const tracePlan = storedMap?.data?.trace_plan as
+        | { item?: string }
+        | undefined
+      expect(tracePlan?.item).toBe('item_2')
+    }
+
+    {
+      let { g, t } = makeChangeGraph(P_X)
+      const outer = addNode(g, 'map_list')!
+      g = updateNode(outer.graph, outer.nodeId, (nd) =>
+        nd.kind === 'map_list'
+          ? {
+              ...nd,
+              itemName: 'row',
+              list: { kind: 'ref', ref: pRef(P_MAT) },
+            }
+          : nd,
+      )
+      const fr = addNode(g, 'filter_rows', { parentLoopId: outer.nodeId })!
+      g = updateNode(fr.graph, fr.nodeId, (nd) =>
+        nd.kind === 'transform'
+          ? {
+              ...nd,
+              config: {
+                kind: 'filter_rows',
+                source: { kind: 'item_field', item: 'row', loopId: outer.nodeId },
+                itemName: 'row',
+                predicate: {
+                  combinator: 'and',
+                  rows: [
+                    {
+                      kind: 'expr',
+                      id: 'e1',
+                      xml: '<expression v="1">row &gt; 5</expression>',
+                    },
+                  ],
+                },
+              },
+            }
+          : nd,
+      )
+      const outerEnd = findLoopEndNode(g, outer.nodeId)!
+      g = connectPorts(g, fr.nodeId, 'out', outerEnd.id, 'result', R3_VALUES)
+      const sMat = addNode(g, 'set')!
+      g = updateNode(sMat.graph, sMat.nodeId, (nd) =>
+        nd.kind === 'set'
+          ? {
+              ...nd,
+              target: { doc: R3_DOC, property: P_MAT },
+              value: { kind: 'empty' },
+            }
+          : nd,
+      )
+      g = connectPorts(g, t, 'out', outer.nodeId, 'gate', R3_VALUES)
+      g = connectPorts(g, outer.nodeId, 'then', sMat.nodeId, 'gate', R3_VALUES)
+      g = connectPorts(g, outer.nodeId, 'out', sMat.nodeId, 'value', R3_VALUES)
+      const compiled = compileFlowWithMap(g, R3_VALUES)
+      expect(
+        compiled.compileProblems.some((p) =>
+          p.message.includes('collides with an outer binding'),
+        ),
+      ).toBe(true)
+    }
+
+    expect(
+      flattenConditionExprToXml({
+        op: 'and',
+        node_id: 'n_and',
+        label: 'AND',
+        items: [
+          '<expression v="1">a == 1 || b == 2</expression>',
+          '<expression v="1">c == 3</expression>',
+        ],
+      }),
+    ).toBe('<expression v="1">(a == 1 || b == 2) &amp;&amp; c == 3</expression>')
+
+    {
+      const gEmpty = createEmptyFlowGraph('h6_wrap', 'rules')
+      const mathXml = compileSlotToXml(
+        {
+          kind: 'conditional',
+          condition: {
+            combinator: 'and',
+            rows: [
+              {
+                kind: 'compare',
+                id: 'r1',
+                left: {
+                  kind: 'expr',
+                  xml: '<expression v="1">#{ a: 1 }.len() + 1</expression>',
+                },
+                operator: 'eq',
+                right: {
+                  kind: 'expr',
+                  xml: '<expression v="1">#{ b: 2 }.len() + 1</expression>',
+                },
+              },
+              {
+                kind: 'expr',
+                id: 'r2',
+                xml: '<expression v="1">x == 1 // trailing note</expression>',
+              },
+            ],
+          },
+          whenTrue: { kind: 'literal', valueType: 'integer', value: 1 },
+          whenFalse: { kind: 'literal', valueType: 'integer', value: 0 },
+        },
+        gEmpty,
+        null,
+        R3_VALUES,
+      )
+      expect(mathXml).toContain('(#{ a: 1 }.len() + 1) == (#{ b: 2 }.len() + 1)')
+      expect(mathXml).toContain('(x == 1 // trailing note\n)')
+    }
+
+    {
+      const hydrated = hydrateFlowGraph(
+        {
+          id: 'r3_h8_review',
+          name: 'H8 review',
+          enabled: true,
+          rules: [
+            {
+              on: `<expression v="1"><value doc="${R3_DOC}" property="${P_X}"/>.changed</expression>`,
+              if: [],
+              actions: [
+                {
+                  kind: 'let',
+                  as: '_n1',
+                  value: '<expression v="1">1 + 2</expression>',
+                },
+                {
+                  kind: 'let',
+                  as: '_n2',
+                  value: '<expression v="1">"a" in ["a"]</expression>',
+                },
+                {
+                  kind: 'set',
+                  target: { doc: R3_DOC, property: P_OUT },
+                  value:
+                    '<expression v="1">true ? _n1 : foo::_n1 + (!_n2 ? 1 : 0)</expression>',
+                },
+              ],
+            },
+          ],
+        },
+        R3_VALUES,
+      )
+      const recompiled = compileFlowToRules(hydrated, R3_VALUES)
+      const setAct = recompiled.rules[0]?.actions.find((a) => a.kind === 'set')
+      expect(setAct?.kind).toBe('set')
+      if (setAct?.kind === 'set') {
+        expect(setAct.value).toContain('true ? (1 + 2) : foo::_n1')
+        expect(setAct.value).toContain('!(&quot;a&quot; in [&quot;a&quot;])')
+      }
+    }
+
+    {
+      let { g, t } = makeChangeGraph(P_X)
+      const vs1 = addNode(g, 'value_source')!
+      g = updateNode(vs1.graph, vs1.nodeId, (nd) =>
+        nd.kind === 'value_source'
+          ? {
+              ...nd,
+              value: {
+                kind: 'list',
+                items: [
+                  { kind: 'literal', valueType: 'integer', value: 1 },
+                  { kind: 'literal', valueType: 'integer', value: 2 },
+                ],
+              },
+            }
+          : nd,
+      )
+      const vs2 = addNode(g, 'value_source')!
+      g = updateNode(vs2.graph, vs2.nodeId, (nd) =>
+        nd.kind === 'value_source'
+          ? {
+              ...nd,
+              value: { kind: 'literal', valueType: 'integer', value: 3 },
+            }
+          : nd,
+      )
+      const sNums = addNode(g, 'set')!
+      g = updateNode(sNums.graph, sNums.nodeId, (nd) =>
+        nd.kind === 'set'
+          ? {
+              ...nd,
+              target: { doc: R3_DOC, property: P_NUMS },
+              value: { kind: 'empty' },
+            }
+          : nd,
+      )
+      g = connectPorts(g, t, 'out', sNums.nodeId, 'gate', R3_VALUES)
+      g = connectPorts(g, vs1.nodeId, 'out', sNums.nodeId, 'value', R3_VALUES)
+      g = connectPorts(g, vs2.nodeId, 'out', sNums.nodeId, 'value', R3_VALUES)
+      const compiled = compileFlowWithMap(g, R3_VALUES)
+      const res = analyzeAndRun(compiled.draft, {
+        x: { type: 'integer', value: 1, changed: true, old: 0 },
+        nums: { type: 'list', item_type: 'integer', value: [] },
+      })
+      expect(res.report.problems).toEqual([])
+      expect(res.writes).toEqual([
+        {
+          property: 'nums',
+          value: { type: 'list', item_type: 'integer', value: [1, 2, 3] },
+        },
+      ])
+
+      const heteroType = resolveSlotValueType(
+        {
+          kind: 'list',
+          items: [
+            {
+              kind: 'list',
+              items: [
+                { kind: 'literal', valueType: 'integer', value: 1 },
+                { kind: 'literal', valueType: 'integer', value: 2 },
+              ],
+            },
+            {
+              kind: 'list',
+              items: [{ kind: 'literal', valueType: 'string', value: 'a' }],
+            },
+          ],
+        },
+        g,
+        R3_VALUES,
+      )
+      expect(heteroType).toEqual({
+        type: 'list',
+        item: { type: 'list', item: { type: 'any' } },
+      })
+    }
+
+    {
+      let { g, t } = makeChangeGraph(P_X)
+      const cond = addNode(g, 'condition')!
+      g = updateNode(cond.graph, cond.nodeId, (nd) =>
+        nd.kind === 'condition'
+          ? {
+              ...nd,
+              row: {
+                kind: 'compare',
+                id: 'r1',
+                left: { kind: 'ref', ref: pRef(P_X) },
+                operator: 'gt',
+                right: { kind: 'literal', valueType: 'integer', value: 0 },
+              },
+            }
+          : nd,
+      )
+      const vsValid = addNode(g, 'value_source')!
+      g = updateNode(vsValid.graph, vsValid.nodeId, (nd) =>
+        nd.kind === 'value_source'
+          ? { ...nd, value: { kind: 'literal', valueType: 'integer', value: 9 } }
+          : nd,
+      )
+      const setValid = addNode(g, 'set')!
+      g = updateNode(setValid.graph, setValid.nodeId, (nd) =>
+        nd.kind === 'set'
+          ? {
+              ...nd,
+              target: { doc: R3_DOC, property: P_OUT },
+              value: { kind: 'empty' },
+            }
+          : nd,
+      )
+      const setBroken = addNode(g, 'set')!
+      g = updateNode(setBroken.graph, setBroken.nodeId, (nd) =>
+        nd.kind === 'set'
+          ? {
+              ...nd,
+              target: { doc: R3_DOC, property: P_OUT2 },
+              value: { kind: 'empty' },
+            }
+          : nd,
+      )
+      g = connectPorts(g, t, 'out', cond.nodeId, 'gate', R3_VALUES)
+      g = connectPorts(g, cond.nodeId, 'out', setValid.nodeId, 'gate', R3_VALUES)
+      g = connectPorts(
+        g,
+        vsValid.nodeId,
+        'out',
+        setValid.nodeId,
+        'value',
+        R3_VALUES,
+      )
+      g = connectPorts(
+        g,
+        cond.nodeId,
+        'out',
+        setBroken.nodeId,
+        'gate',
+        R3_VALUES,
+      )
+
+      const compiled = compileFlowWithMap(g, R3_VALUES)
+      const rawWasm = analyzeAndRun(compiled.draft, {}).report.problems
+      const norm = normalizeFlowRuleProblems(compiled.draft, rawWasm)
+      const mapped = mapProblemsToNodes(
+        g,
+        norm,
+        compiled.ruleNodeMap,
+        compiled.functionNodeMap,
+      )
+      expect(mapped.byNode[vsValid.nodeId] ?? []).toEqual([])
+      expect(mapped.byNode[setValid.nodeId] ?? []).toEqual([])
+      expect((mapped.byNode[setBroken.nodeId] ?? []).length).toBeGreaterThan(0)
+    }
+
+    {
+      const gEmpty = createEmptyFlowGraph('xml_surrogates', 'rules')
+      const makeImportCtx = () => ({
+        ruleIndex: 0,
+        allocId: () => 'n99',
+        legacyIdMap: new Map<string, string>(),
+        conditions: [],
+        logicGates: [],
+        transforms: [] as TransformNode[],
+        transformByKey: new Map<string, string>(),
+        callAliases: new Set<string>(),
+        itemName: 'item',
+      })
+      const decoded = decompileSlotXml(
+        '<expression v="1">"&#xD800;&#xDFFF;&#0;ok"</expression>',
+        makeImportCtx(),
+      )
+      expect(decoded).toEqual({
+        kind: 'literal',
+        valueType: 'string',
+        value: '&#xD800;&#xDFFF;&#0;ok',
+      })
+      const condSlot = decompileSlotXml(
+        '<expression v="1">if x == `a\\` { `b``c${1 + 2}` } else { `d` }</expression>',
+        makeImportCtx(),
+      )
+      expect(condSlot.kind).toBe('conditional')
+
+      let { g, t } = makeChangeGraph(P_X)
+      const a1 = addNode(g, 'append')!
+      g = updateNode(a1.graph, a1.nodeId, (nd) =>
+        nd.kind === 'append'
+          ? {
+              ...nd,
+              target: { doc: R3_DOC, property: P_LOG },
+              value: { kind: 'literal', valueType: 'string', value: 'A1' },
+            }
+          : nd,
+      )
+      const a2 = addNode(g, 'append')!
+      g = updateNode(a2.graph, a2.nodeId, (nd) =>
+        nd.kind === 'append'
+          ? {
+              ...nd,
+              target: { doc: R3_DOC, property: P_LOG },
+              value: { kind: 'literal', valueType: 'string', value: 'A2' },
+            }
+          : nd,
+      )
+      const orG = addNode(g, 'logic_gate', { gateOp: 'or' })!
+      g = orG.graph
+      const a3 = addNode(g, 'append')!
+      g = updateNode(a3.graph, a3.nodeId, (nd) =>
+        nd.kind === 'append'
+          ? {
+              ...nd,
+              target: { doc: R3_DOC, property: P_LOG },
+              value: { kind: 'literal', valueType: 'string', value: 'A3' },
+            }
+          : nd,
+      )
+      g = connectPorts(g, t, 'out', a1.nodeId, 'gate', R3_VALUES)
+      g = connectPorts(g, t, 'out', a2.nodeId, 'gate', R3_VALUES)
+      g = connectPorts(g, a1.nodeId, 'then', orG.nodeId, 'in:0', R3_VALUES)
+      g = connectPorts(g, a2.nodeId, 'then', orG.nodeId, 'in:1', R3_VALUES)
+      g = connectPorts(g, orG.nodeId, 'out', a3.nodeId, 'gate', R3_VALUES)
+      const compiledOr = compileFlowWithMap(g, R3_VALUES)
+      expect(compiledOr.ruleNodeMap[0]?.extraActiveIds).toContain(orG.nodeId)
+      expect(compileSlotInner({ kind: 'clear' }, { graph: gEmpty, visited: new Set() })).toBe('()')
+    }
+  })
+
+  it('R3-delta #1: split customCondition AND stages never share guardEntries (top-level and inlined single-use branch)', () => {
+    const buildSplitCustomAndGraph = (wrapInSingleUseBranch: boolean) => {
+      let { g, t } = makeChangeGraph(P_X)
+      const mkCmp = (
+        propId: string,
+        op: 'eq' | 'gt',
+        val: number | string,
+      ) => {
+        const c = addNode(g, 'condition')!
+        g = updateNode(c.graph, c.nodeId, (nd) =>
+          nd.kind === 'condition'
+            ? {
+                ...nd,
+                row: {
+                  kind: 'compare',
+                  id: 'r',
+                  left: { kind: 'ref', ref: pRef(propId) },
+                  operator: op,
+                  right: {
+                    kind: 'literal',
+                    valueType: typeof val === 'string' ? 'string' : 'integer',
+                    value: val,
+                  },
+                },
+              }
+            : nd,
+        )
+        return c.nodeId
+      }
+      const mkFlag = (propId: string) => {
+        const c = addNode(g, 'condition')!
+        g = updateNode(c.graph, c.nodeId, (nd) =>
+          nd.kind === 'condition'
+            ? {
+                ...nd,
+                row: {
+                  kind: 'compare',
+                  id: 'r',
+                  left: { kind: 'ref', ref: pRef(propId) },
+                  operator: 'is_true',
+                  right: { kind: 'empty' },
+                },
+              }
+            : nd,
+        )
+        return c.nodeId
+      }
+      const cA = mkCmp(P_X, 'eq', 1)
+      const c1 = mkFlag(P_FLAG)
+      const cB = mkCmp(P_X, 'eq', 2)
+      const or1 = addNode(g, 'logic_gate', { gateOp: 'or' })!
+      g = or1.graph
+
+      const cC = mkCmp(P_Y, 'eq', 10)
+      const c3 = mkFlag(P_FLAG2)
+      const cD = mkCmp(P_Y, 'eq', 20)
+      const or2 = addNode(g, 'logic_gate', { gateOp: 'or' })!
+      g = or2.graph
+
+      const divN = addNode(g, 'math')!
+      g = updateNode(divN.graph, divN.nodeId, (nd) =>
+        nd.kind === 'transform'
+          ? {
+              ...nd,
+              config: {
+                kind: 'math',
+                op: 'div',
+                left: { kind: 'literal', valueType: 'integer', value: 100 },
+                right: { kind: 'ref', ref: pRef(P_OUT) },
+              },
+            }
+          : nd,
+      )
+      const c5 = addNode(g, 'condition')!
+      g = updateNode(c5.graph, c5.nodeId, (nd) =>
+        nd.kind === 'condition'
+          ? {
+              ...nd,
+              row: {
+                kind: 'compare',
+                id: 'r5',
+                left: {
+                  kind: 'ref',
+                  ref: { kind: 'transform_output', nodeId: divN.nodeId },
+                },
+                operator: 'gt',
+                right: { kind: 'literal', valueType: 'integer', value: 5 },
+              },
+            }
+          : nd,
+      )
+      const andG = addNode(g, 'logic_gate', { gateOp: 'and' })!
+      g = andG.graph
+      const appEnd = addNode(g, 'append')!
+      g = updateNode(appEnd.graph, appEnd.nodeId, (nd) =>
+        nd.kind === 'append'
+          ? {
+              ...nd,
+              target: { doc: R3_DOC, property: P_LOG },
+              value: { kind: 'literal', valueType: 'string', value: 'HIT' },
+            }
+          : nd,
+      )
+
+      let entryFrom = t
+      let entryPort = 'out'
+      if (wrapInSingleUseBranch) {
+        const cOuter = mkCmp(P_X, 'gt', 0)
+        const aPre = addNode(g, 'append')!
+        g = updateNode(aPre.graph, aPre.nodeId, (nd) =>
+          nd.kind === 'append'
+            ? {
+                ...nd,
+                target: { doc: R3_DOC, property: P_LOG },
+                value: { kind: 'literal', valueType: 'string', value: 'PRE' },
+              }
+            : nd,
+        )
+        const cDead = mkCmp(P_Y, 'gt', 99999)
+        const orMerge = addNode(g, 'logic_gate', { gateOp: 'or' })!
+        g = orMerge.graph
+        g = connectPorts(g, t, 'out', cOuter, 'gate', R3_VALUES)
+        g = connectPorts(g, cOuter, 'out', aPre.nodeId, 'gate', R3_VALUES)
+        g = connectPorts(g, aPre.nodeId, 'then', orMerge.nodeId, 'in:0', R3_VALUES)
+        g = connectPorts(g, t, 'out', cDead, 'gate', R3_VALUES)
+        g = connectPorts(g, cDead, 'out', orMerge.nodeId, 'in:1', R3_VALUES)
+        entryFrom = orMerge.nodeId
+        entryPort = 'out'
+      }
+
+      g = connectPorts(g, entryFrom, entryPort, cA, 'gate', R3_VALUES)
+      g = connectPorts(g, entryFrom, entryPort, c1, 'gate', R3_VALUES)
+      g = connectPorts(g, c1, 'else', cB, 'gate', R3_VALUES)
+      g = connectPorts(g, cA, 'out', or1.nodeId, 'in:0', R3_VALUES)
+      g = connectPorts(g, cB, 'out', or1.nodeId, 'in:1', R3_VALUES)
+
+      g = connectPorts(g, entryFrom, entryPort, cC, 'gate', R3_VALUES)
+      g = connectPorts(g, entryFrom, entryPort, c3, 'gate', R3_VALUES)
+      g = connectPorts(g, c3, 'else', cD, 'gate', R3_VALUES)
+      g = connectPorts(g, cC, 'out', or2.nodeId, 'in:0', R3_VALUES)
+      g = connectPorts(g, cD, 'out', or2.nodeId, 'in:1', R3_VALUES)
+
+      g = connectPorts(g, entryFrom, entryPort, divN.nodeId, 'gate', R3_VALUES)
+      g = connectPorts(g, divN.nodeId, 'then', c5.nodeId, 'gate', R3_VALUES)
+
+      g = connectPorts(g, or1.nodeId, 'out', andG.nodeId, 'in:0', R3_VALUES)
+      g = connectPorts(g, or2.nodeId, 'out', andG.nodeId, 'in:1', R3_VALUES)
+      g = connectPorts(g, c5.nodeId, 'out', andG.nodeId, 'in:2', R3_VALUES)
+      g = connectPorts(g, andG.nodeId, 'out', appEnd.nodeId, 'gate', R3_VALUES)
+      return g
+    }
+
+    for (const wrapped of [false, true]) {
+      const g = buildSplitCustomAndGraph(wrapped)
+      const compiled = compileFlowWithMap(g, R3_VALUES)
+      const or2False = analyzeAndRun(compiled.draft, {
+        x: { type: 'integer', value: 1, changed: true, old: 0 },
+        y: { type: 'integer', value: 99 },
+        flag: { type: 'boolean', value: true },
+        flag2: { type: 'boolean', value: true },
+        out: { type: 'integer', value: 10 },
+        log: { type: 'list', item_type: 'string', value: [] },
+      })
+      expect(or2False.report.problems).toEqual([])
+      const logFalse =
+        (or2False.writes.find((w) => w.property === 'log')?.value as {
+          value?: string[]
+        })?.value ?? []
+      expect(logFalse).not.toContain('HIT')
+
+      const allTrue = analyzeAndRun(compiled.draft, {
+        x: { type: 'integer', value: 1, changed: true, old: 0 },
+        y: { type: 'integer', value: 10 },
+        flag: { type: 'boolean', value: true },
+        flag2: { type: 'boolean', value: true },
+        out: { type: 'integer', value: 10 },
+        log: { type: 'list', item_type: 'string', value: [] },
+      })
+      expect(allTrue.report.problems).toEqual([])
+      const logTrue =
+        (allTrue.writes.find((w) => w.property === 'log')?.value as {
+          value?: string[]
+        })?.value ?? []
+      expect(logTrue).toContain('HIT')
+
+      const shortCircuitZero = analyzeAndRun(compiled.draft, {
+        x: { type: 'integer', value: 99, changed: true, old: 0 },
+        y: { type: 'integer', value: 10 },
+        flag: { type: 'boolean', value: true },
+        flag2: { type: 'boolean', value: true },
+        out: { type: 'integer', value: 0 },
+        log: { type: 'list', item_type: 'string', value: [] },
+      })
+      expect(shortCircuitZero.report.problems).toEqual([])
+      const logZero =
+        (shortCircuitZero.writes.find((w) => w.property === 'log')?.value as {
+          value?: string[]
+        })?.value ?? []
+      expect(logZero).not.toContain('HIT')
+    }
+  })
+
+  it('R3-delta #2 & #3: avoids exponential blowup on alternating OR/AND diamond (depth 17) and OR-diamond PQ (depth 20)', () => {
+    setPluginCatalog(JSON.stringify(R3_CATALOG))
+    {
+      let { g, t } = makeChangeGraph(P_X)
+      let prev = t
+      let prevPort = 'out'
+      for (let i = 0; i < 17; i += 1) {
+        const ca = addNode(g, 'condition')!
+        g = updateNode(ca.graph, ca.nodeId, (nd) =>
+          nd.kind === 'condition'
+            ? {
+                ...nd,
+                row: {
+                  kind: 'compare',
+                  id: `a${i}`,
+                  left: { kind: 'ref', ref: pRef(P_X) },
+                  operator: 'gt',
+                  right: { kind: 'literal', valueType: 'integer', value: i },
+                },
+              }
+            : nd,
+        )
+        const cb = addNode(g, 'condition')!
+        g = updateNode(cb.graph, cb.nodeId, (nd) =>
+          nd.kind === 'condition'
+            ? {
+                ...nd,
+                row: {
+                  kind: 'compare',
+                  id: `b${i}`,
+                  left: { kind: 'ref', ref: pRef(P_Y) },
+                  operator: 'gt',
+                  right: { kind: 'literal', valueType: 'integer', value: i },
+                },
+              }
+            : nd,
+        )
+        const join = addNode(g, 'logic_gate', {
+          gateOp: i % 2 === 0 ? 'or' : 'and',
+        })!
+        g = join.graph
+        g = connectPorts(g, prev, prevPort, ca.nodeId, 'gate', R3_VALUES)
+        g = connectPorts(g, prev, prevPort, cb.nodeId, 'gate', R3_VALUES)
+        g = connectPorts(g, ca.nodeId, 'out', join.nodeId, 'in:0', R3_VALUES)
+        g = connectPorts(g, cb.nodeId, 'out', join.nodeId, 'in:1', R3_VALUES)
+        prev = join.nodeId
+        prevPort = 'out'
+      }
+      const sEnd = addNode(g, 'set')!
+      g = updateNode(sEnd.graph, sEnd.nodeId, (nd) =>
+        nd.kind === 'set'
+          ? {
+              ...nd,
+              target: { doc: R3_DOC, property: P_OUT },
+              value: { kind: 'literal', valueType: 'integer', value: 1 },
+            }
+          : nd,
+      )
+      g = connectPorts(g, prev, prevPort, sEnd.nodeId, 'gate', R3_VALUES)
+
+      const t0 = Date.now()
+      compileFlowWithMap(g, R3_VALUES)
+      expect(Date.now() - t0).toBeLessThan(1000)
+    }
+
+    {
+      let { g, t } = makeSchedGraph()
+      let prev = t
+      for (let i = 0; i < 20; i += 1) {
+        const ca = addNode(g, 'condition', { catalog: R3_CATALOG })!
+        g = updateNode(ca.graph, ca.nodeId, (nd) =>
+          nd.kind === 'condition'
+            ? {
+                ...nd,
+                row: {
+                  kind: 'compare',
+                  id: `oa${i}`,
+                  left: { kind: 'ref', ref: pRef(P_X) },
+                  operator: 'gt',
+                  right: { kind: 'literal', valueType: 'integer', value: i },
+                },
+              }
+            : nd,
+        )
+        const cb = addNode(g, 'condition', { catalog: R3_CATALOG })!
+        g = updateNode(cb.graph, cb.nodeId, (nd) =>
+          nd.kind === 'condition'
+            ? {
+                ...nd,
+                row: {
+                  kind: 'compare',
+                  id: `ob${i}`,
+                  left: { kind: 'ref', ref: pRef(P_Y) },
+                  operator: 'gt',
+                  right: { kind: 'literal', valueType: 'integer', value: i },
+                },
+              }
+            : nd,
+        )
+        const orG = addNode(g, 'logic_gate', { gateOp: 'or' })!
+        g = orG.graph
+        g = connectPorts(g, prev, 'out', ca.nodeId, 'gate', R3_VALUES, R3_CATALOG)
+        g = connectPorts(g, prev, 'out', cb.nodeId, 'gate', R3_VALUES, R3_CATALOG)
+        g = connectPorts(
+          g,
+          ca.nodeId,
+          'out',
+          orG.nodeId,
+          'in:0',
+          R3_VALUES,
+          R3_CATALOG,
+        )
+        g = connectPorts(
+          g,
+          cb.nodeId,
+          'out',
+          orG.nodeId,
+          'in:1',
+          R3_VALUES,
+          R3_CATALOG,
+        )
+        prev = orG.nodeId
+      }
+      const pq = addNode(g, 'plugin_query', { catalog: R3_CATALOG })!
+      g = updateNode(pq.graph, pq.nodeId, (nd) =>
+        nd.kind === 'transform' && nd.config.kind === 'plugin_query'
+          ? {
+              ...nd,
+              config: {
+                ...nd.config,
+                pluginInstallationId: R3_PLUGIN,
+                functionName: 'fetch_num',
+                args: [{ kind: 'literal', valueType: 'integer', value: 1 }],
+              },
+            }
+          : nd,
+      )
+      const sEnd = addNode(g, 'set', { catalog: R3_CATALOG })!
+      g = updateNode(sEnd.graph, sEnd.nodeId, (nd) =>
+        nd.kind === 'set'
+          ? {
+              ...nd,
+              target: { doc: R3_DOC, property: P_OUT },
+              value: { kind: 'empty' },
+            }
+          : nd,
+      )
+      g = connectPorts(g, prev, 'out', pq.nodeId, 'gate', R3_VALUES, R3_CATALOG)
+      g = connectPorts(
+        g,
+        pq.nodeId,
+        'then',
+        sEnd.nodeId,
+        'gate',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      g = connectPorts(
+        g,
+        pq.nodeId,
+        'out',
+        sEnd.nodeId,
+        'value',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+
+      const t0 = Date.now()
+      compileFlowWithMap(g, R3_VALUES, R3_CATALOG)
+      expect(Date.now() - t0).toBeLessThan(1000)
+    }
+  })
+
+  it('R3-delta #4, #5, #6, #7 & nits: propagates consumer Call.as into data-only lambdas, rejects side-exit domAnchor lifting, detects Call/PQ interference, prevents OR PQ double-eval, and wraps trailing line comments in flattenConditionExprToXml', () => {
+    setPluginCatalog(JSON.stringify(R3_CATALOG))
+    {
+      let { g, t } = makeSchedGraph()
+      const callN = addNode(g, 'call', { catalog: R3_CATALOG })!
+      g = updateNode(callN.graph, callN.nodeId, (nd) =>
+        nd.kind === 'call'
+          ? {
+              ...nd,
+              pluginInstallationId: R3_PLUGIN,
+              functionName: 'do_cmd',
+              as: 'row',
+              args: [{ kind: 'literal', valueType: 'integer', value: 5 }],
+            }
+          : nd,
+      )
+      const fr = addNode(g, 'filter_rows', { catalog: R3_CATALOG })!
+      g = updateNode(fr.graph, fr.nodeId, (nd) =>
+        nd.kind === 'transform'
+          ? {
+              ...nd,
+              config: {
+                kind: 'filter_rows',
+                source: pRef(P_NUMS),
+                itemName: 'row',
+                predicate: {
+                  combinator: 'and',
+                  rows: [
+                    {
+                      kind: 'compare',
+                      id: 'r1',
+                      left: {
+                        kind: 'ref',
+                        ref: { kind: 'item_field', item: 'row' },
+                      },
+                      operator: 'gt',
+                      right: {
+                        kind: 'ref',
+                        ref: { kind: 'call_result', alias: 'row' },
+                      },
+                    },
+                  ],
+                },
+              },
+            }
+          : nd,
+      )
+      const setA = addNode(g, 'set', { catalog: R3_CATALOG })!
+      g = updateNode(setA.graph, setA.nodeId, (nd) =>
+        nd.kind === 'set'
+          ? {
+              ...nd,
+              target: { doc: R3_DOC, property: P_NUMS },
+              value: { kind: 'empty' },
+            }
+          : nd,
+      )
+      g = connectPorts(g, t, 'out', callN.nodeId, 'gate', R3_VALUES, R3_CATALOG)
+      g = connectPorts(
+        g,
+        callN.nodeId,
+        'then',
+        setA.nodeId,
+        'gate',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      g = connectPorts(
+        g,
+        fr.nodeId,
+        'out',
+        setA.nodeId,
+        'value',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      g = {
+        ...g,
+        edges: g.edges.filter(
+          (e) =>
+            !(
+              e.kind === 'bool' &&
+              e.fromNodeId === fr.nodeId &&
+              e.toNodeId === setA.nodeId
+            ),
+        ),
+      }
+      const compiled = compileFlowWithMap(g, R3_VALUES, R3_CATALOG)
+      const setAct = compiled.draft.rules[0]?.actions.find(
+        (a) => a.kind === 'set',
+      )
+      expect(setAct?.kind).toBe('set')
+      if (setAct?.kind === 'set') {
+        expect(setAct.value).toContain('.filter(|row_2| row_2 &gt; row)')
+      }
+      const { report } = analyzeAndRun(compiled.draft, {}, 'schedule')
+      expect(report.problems).toEqual([])
+    }
+
+    {
+      let { g, t } = makeChangeGraph(P_X)
+      const c1 = addNode(g, 'condition')!
+      g = updateNode(c1.graph, c1.nodeId, (nd) =>
+        nd.kind === 'condition'
+          ? {
+              ...nd,
+              row: {
+                kind: 'compare',
+                id: 'r1',
+                left: { kind: 'ref', ref: pRef(P_X) },
+                operator: 'gt',
+                right: { kind: 'literal', valueType: 'integer', value: 0 },
+              },
+            }
+          : nd,
+      )
+      const mkApp = (tag: string) => {
+        const a = addNode(g, 'append')!
+        g = updateNode(a.graph, a.nodeId, (nd) =>
+          nd.kind === 'append'
+            ? {
+                ...nd,
+                target: { doc: R3_DOC, property: P_LOG },
+                value: { kind: 'literal', valueType: 'string', value: tag },
+              }
+            : nd,
+        )
+        return a.nodeId
+      }
+      const a1 = mkApp('A1')
+      const or1 = addNode(g, 'logic_gate', { gateOp: 'or' })!
+      g = or1.graph
+      const endA = mkApp('END')
+      const a2 = mkApp('A2')
+
+      g = connectPorts(g, t, 'out', c1.nodeId, 'gate', R3_VALUES)
+      g = connectPorts(g, c1.nodeId, 'out', a1, 'gate', R3_VALUES)
+      g = connectPorts(g, a1, 'then', or1.nodeId, 'in:0', R3_VALUES)
+      g = connectPorts(g, c1.nodeId, 'else', or1.nodeId, 'in:1', R3_VALUES)
+      g = connectPorts(g, or1.nodeId, 'out', endA, 'gate', R3_VALUES)
+      g = connectPorts(g, endA, 'then', a2, 'gate', R3_VALUES)
+      g = connectPorts(g, a1, 'then', a2, 'gate', R3_VALUES)
+
+      const compiled = compileFlowWithMap(g, R3_VALUES)
+      const resTrue = analyzeAndRun(compiled.draft, {
+        x: { type: 'integer', value: 5, changed: true, old: 0 },
+        log: { type: 'list', item_type: 'string', value: [] },
+      })
+      expect(resTrue.report.problems).toEqual([])
+      expect(resTrue.writes.find((w) => w.property === 'log')?.value).toEqual({
+        type: 'list',
+        item_type: 'string',
+        value: ['A1', 'END', 'A2'],
+      })
+
+      const resFalse = analyzeAndRun(compiled.draft, {
+        x: { type: 'integer', value: -5, changed: true, old: 0 },
+        log: { type: 'list', item_type: 'string', value: [] },
+      })
+      expect(resFalse.writes.find((w) => w.property === 'log')?.value).toEqual({
+        type: 'list',
+        item_type: 'string',
+        value: ['END', 'A2'],
+      })
+    }
+
+    {
+      let { g, t } = makeSchedGraph()
+      const pq = addNode(g, 'plugin_query', { catalog: R3_CATALOG })!
+      g = updateNode(pq.graph, pq.nodeId, (nd) =>
+        nd.kind === 'transform' && nd.config.kind === 'plugin_query'
+          ? {
+              ...nd,
+              config: {
+                ...nd.config,
+                pluginInstallationId: R3_PLUGIN,
+                functionName: 'fetch_num',
+                args: [{ kind: 'literal', valueType: 'integer', value: 1 }],
+              },
+            }
+          : nd,
+      )
+      const c1 = addNode(g, 'condition', { catalog: R3_CATALOG })!
+      g = updateNode(c1.graph, c1.nodeId, (nd) =>
+        nd.kind === 'condition'
+          ? {
+              ...nd,
+              row: {
+                kind: 'compare',
+                id: 'r1',
+                left: {
+                  kind: 'ref',
+                  ref: { kind: 'transform_output', nodeId: pq.nodeId },
+                },
+                operator: 'eq',
+                right: { kind: 'literal', valueType: 'integer', value: 1 },
+              },
+            }
+          : nd,
+      )
+      const callClose = addNode(g, 'call', { catalog: R3_CATALOG })!
+      g = updateNode(callClose.graph, callClose.nodeId, (nd) =>
+        nd.kind === 'call'
+          ? {
+              ...nd,
+              pluginInstallationId: R3_PLUGIN,
+              functionName: 'do_cmd',
+              as: '',
+              args: [{ kind: 'literal', valueType: 'integer', value: 2 }],
+            }
+          : nd,
+      )
+      const c2 = addNode(g, 'condition', { catalog: R3_CATALOG })!
+      g = updateNode(c2.graph, c2.nodeId, (nd) =>
+        nd.kind === 'condition'
+          ? {
+              ...nd,
+              row: {
+                kind: 'compare',
+                id: 'r2',
+                left: { kind: 'ref', ref: pRef(P_Y) },
+                operator: 'gt',
+                right: { kind: 'literal', valueType: 'integer', value: 0 },
+              },
+            }
+          : nd,
+      )
+      const or1 = addNode(g, 'logic_gate', { gateOp: 'or' })!
+      g = or1.graph
+      const endA = addNode(g, 'append', { catalog: R3_CATALOG })!
+      g = updateNode(endA.graph, endA.nodeId, (nd) =>
+        nd.kind === 'append'
+          ? {
+              ...nd,
+              target: { doc: R3_DOC, property: P_LOG },
+              value: { kind: 'literal', valueType: 'string', value: 'END' },
+            }
+          : nd,
+      )
+      g = connectPorts(g, t, 'out', pq.nodeId, 'gate', R3_VALUES, R3_CATALOG)
+      g = connectPorts(
+        g,
+        pq.nodeId,
+        'then',
+        c1.nodeId,
+        'gate',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      g = connectPorts(
+        g,
+        c1.nodeId,
+        'out',
+        callClose.nodeId,
+        'gate',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      g = connectPorts(
+        g,
+        callClose.nodeId,
+        'then',
+        or1.nodeId,
+        'in:0',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      g = connectPorts(g, t, 'out', c2.nodeId, 'gate', R3_VALUES, R3_CATALOG)
+      g = connectPorts(
+        g,
+        c2.nodeId,
+        'out',
+        or1.nodeId,
+        'in:1',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      g = connectPorts(
+        g,
+        or1.nodeId,
+        'out',
+        endA.nodeId,
+        'gate',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+
+      const compiled = compileFlowWithMap(g, R3_VALUES, R3_CATALOG)
+      const { report } = analyzeAndRun(compiled.draft, {}, 'schedule')
+      expect(report.problems).toEqual([])
+      const fullJson = JSON.stringify({
+        rules: compiled.draft.rules,
+        functions: compiled.draft.functions,
+      })
+      expect(fullJson.match(/fetch_num/g)?.length).toBe(1)
+      expect(compiled.draft.rules[0]?.actions.length).toBeGreaterThanOrEqual(2)
+      const c1Branch = compiled.draft.rules[0]?.actions.find(
+        (a) => a.kind === 'if' && a.trace?.node_id === c1.nodeId,
+      )
+      expect(c1Branch?.kind).toBe('if')
+      if (c1Branch?.kind === 'if') {
+        expect(c1Branch.actions.some((a) => a.kind === 'call')).toBe(true)
+        expect(
+          c1Branch.actions.some(
+            (a) => a.kind === 'invoke' || a.kind === 'append',
+          ),
+        ).toBe(true)
+      }
+    }
+
+    {
+      let { g, t } = makeSchedGraph()
+      const c1 = addNode(g, 'condition', { catalog: R3_CATALOG })!
+      g = updateNode(c1.graph, c1.nodeId, (nd) =>
+        nd.kind === 'condition'
+          ? {
+              ...nd,
+              row: {
+                kind: 'compare',
+                id: 'r1',
+                left: { kind: 'ref', ref: pRef(P_X) },
+                operator: 'eq',
+                right: { kind: 'literal', valueType: 'integer', value: 0 },
+              },
+            }
+          : nd,
+      )
+      const pq = addNode(g, 'plugin_query', { catalog: R3_CATALOG })!
+      g = updateNode(pq.graph, pq.nodeId, (nd) =>
+        nd.kind === 'transform' && nd.config.kind === 'plugin_query'
+          ? {
+              ...nd,
+              config: {
+                ...nd.config,
+                pluginInstallationId: R3_PLUGIN,
+                functionName: 'fetch_num',
+                args: [{ kind: 'literal', valueType: 'integer', value: 3 }],
+              },
+            }
+          : nd,
+      )
+      const c2 = addNode(g, 'condition', { catalog: R3_CATALOG })!
+      g = updateNode(c2.graph, c2.nodeId, (nd) =>
+        nd.kind === 'condition'
+          ? {
+              ...nd,
+              row: {
+                kind: 'compare',
+                id: 'r2',
+                left: {
+                  kind: 'ref',
+                  ref: { kind: 'transform_output', nodeId: pq.nodeId },
+                },
+                operator: 'gt',
+                right: { kind: 'literal', valueType: 'integer', value: 5 },
+              },
+            }
+          : nd,
+      )
+      const orG = addNode(g, 'logic_gate', { gateOp: 'or' })!
+      g = orG.graph
+      const sZ = addNode(g, 'set', { catalog: R3_CATALOG })!
+      g = updateNode(sZ.graph, sZ.nodeId, (nd) =>
+        nd.kind === 'set'
+          ? {
+              ...nd,
+              target: { doc: R3_DOC, property: P_OUT },
+              value: { kind: 'empty' },
+            }
+          : nd,
+      )
+      g = connectPorts(g, t, 'out', c1.nodeId, 'gate', R3_VALUES, R3_CATALOG)
+      g = connectPorts(g, t, 'out', pq.nodeId, 'gate', R3_VALUES, R3_CATALOG)
+      g = connectPorts(
+        g,
+        pq.nodeId,
+        'then',
+        c2.nodeId,
+        'gate',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      g = connectPorts(
+        g,
+        c1.nodeId,
+        'out',
+        orG.nodeId,
+        'in:0',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      g = connectPorts(
+        g,
+        c2.nodeId,
+        'out',
+        orG.nodeId,
+        'in:1',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      g = connectPorts(
+        g,
+        orG.nodeId,
+        'out',
+        sZ.nodeId,
+        'gate',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      g = connectPorts(
+        g,
+        pq.nodeId,
+        'out',
+        sZ.nodeId,
+        'value',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      g = {
+        ...g,
+        edges: g.edges.filter(
+          (e) =>
+            !(
+              e.kind === 'bool' &&
+              e.fromNodeId === pq.nodeId &&
+              e.toNodeId === sZ.nodeId
+            ),
+        ),
+      }
+      const compiled = compileFlowWithMap(g, R3_VALUES, R3_CATALOG)
+      const { report } = analyzeAndRun(compiled.draft, {}, 'schedule')
+      expect(report.problems).toEqual([])
+      const ruleJson = JSON.stringify(compiled.draft.rules[0])
+      expect(ruleJson.match(/fetch_num/g)?.length).toBe(1)
+    }
+
+    expect(
+      flattenConditionExprToXml({
+        op: 'not',
+        node_id: 'n_not',
+        label: 'NOT',
+        item: '<expression v="1">a == 1 // trailing</expression>',
+      }),
+    ).toBe('<expression v="1">!(a == 1 // trailing\n)</expression>')
+    expect(
+      flattenConditionExprToXml({
+        op: 'and',
+        node_id: 'n_and',
+        label: 'AND',
+        items: [
+          '<expression v="1">a == 1 // note</expression>',
+          '<expression v="1">b == 2</expression>',
+        ],
+      }),
+    ).toBe('<expression v="1">(a == 1 // note\n) &amp;&amp; b == 2</expression>')
+  })
+
+  it('R3-delta2 #1 & #2: preserves Pass-1 compileProblems for empty extracted entries on Pass-2 recompile and avoids Call.as shadowing in pure gate guards', () => {
+    setPluginCatalog(JSON.stringify(R3_CATALOG))
+    {
+      let { g, t } = makeChangeGraph(P_X)
+      const mkC = (prop: string, i: number) => {
+        const c = addNode(g, 'condition')!
+        g = updateNode(c.graph, c.nodeId, (nd) =>
+          nd.kind === 'condition'
+            ? {
+                ...nd,
+                row: {
+                  kind: 'compare',
+                  id: `dc${i}`,
+                  left: { kind: 'ref', ref: pRef(prop) },
+                  operator: 'gt',
+                  right: { kind: 'literal', valueType: 'integer', value: i },
+                },
+              }
+            : nd,
+        )
+        return c.nodeId
+      }
+      let prevA = mkC(P_X, 0)
+      let prevB = mkC(P_Y, 0)
+      g = connectPorts(g, t, 'out', prevA, 'gate', R3_VALUES)
+      g = connectPorts(g, t, 'out', prevB, 'gate', R3_VALUES)
+      for (let i = 1; i <= 10; i += 1) {
+        const g1 = addNode(g, 'logic_gate', {
+          gateOp: i % 2 === 0 ? 'or' : 'and',
+        })!
+        g = g1.graph
+        const g2 = addNode(g, 'logic_gate', {
+          gateOp: i % 2 === 0 ? 'and' : 'or',
+        })!
+        g = g2.graph
+        g = connectPorts(g, prevA, 'out', g1.nodeId, 'in:0', R3_VALUES)
+        g = connectPorts(g, prevB, 'out', g1.nodeId, 'in:1', R3_VALUES)
+        g = connectPorts(g, prevA, 'out', g2.nodeId, 'in:0', R3_VALUES)
+        g = connectPorts(g, prevB, 'out', g2.nodeId, 'in:1', R3_VALUES)
+        prevA = g1.nodeId
+        prevB = g2.nodeId
+      }
+      const endGate = addNode(g, 'logic_gate', { gateOp: 'and' })!
+      g = endGate.graph
+      g = connectPorts(g, prevA, 'out', endGate.nodeId, 'in:0', R3_VALUES)
+      g = connectPorts(g, prevB, 'out', endGate.nodeId, 'in:1', R3_VALUES)
+
+      const cSide = mkC(P_X, 99)
+      const mNode = addNode(g, 'append')!
+      g = updateNode(mNode.graph, mNode.nodeId, (nd) =>
+        nd.kind === 'append'
+          ? {
+              ...nd,
+              target: { doc: R3_DOC, property: P_LOG },
+              value: { kind: 'literal', valueType: 'string', value: 'M' },
+            }
+          : nd,
+      )
+      g = connectPorts(g, t, 'out', cSide, 'gate', R3_VALUES)
+      g = connectPorts(g, cSide, 'out', mNode.nodeId, 'gate', R3_VALUES)
+      g = connectPorts(
+        g,
+        endGate.nodeId,
+        'out',
+        mNode.nodeId,
+        'gate',
+        R3_VALUES,
+      )
+
+      const compiled = compileFlowWithMap(g, R3_VALUES)
+      expect(
+        compiled.compileProblems.some((p) =>
+          p.message.includes('Condition logic exceeds maximum complexity'),
+        ),
+      ).toBe(true)
+    }
+
+    {
+      let { g, t } = makeSchedGraph()
+      const callN = addNode(g, 'call', { catalog: R3_CATALOG })!
+      g = updateNode(callN.graph, callN.nodeId, (nd) =>
+        nd.kind === 'call'
+          ? {
+              ...nd,
+              pluginInstallationId: R3_PLUGIN,
+              functionName: 'do_cmd',
+              as: 'row',
+              args: [{ kind: 'literal', valueType: 'integer', value: 5 }],
+            }
+          : nd,
+      )
+      const fr = addNode(g, 'filter_rows', { catalog: R3_CATALOG })!
+      g = updateNode(fr.graph, fr.nodeId, (nd) =>
+        nd.kind === 'transform'
+          ? {
+              ...nd,
+              config: {
+                kind: 'filter_rows',
+                source: pRef(P_NUMS),
+                itemName: 'row',
+                predicate: {
+                  combinator: 'and',
+                  rows: [
+                    {
+                      kind: 'compare',
+                      id: 'r1',
+                      left: {
+                        kind: 'ref',
+                        ref: { kind: 'item_field', item: 'row' },
+                      },
+                      operator: 'gt',
+                      right: {
+                        kind: 'ref',
+                        ref: { kind: 'call_result', alias: 'row' },
+                      },
+                    },
+                  ],
+                },
+              },
+            }
+          : nd,
+      )
+      const pureCond = addNode(g, 'condition', { catalog: R3_CATALOG })!
+      g = updateNode(pureCond.graph, pureCond.nodeId, (nd) =>
+        nd.kind === 'condition'
+          ? {
+              ...nd,
+              row: {
+                kind: 'compare',
+                id: 'r2',
+                left: {
+                  kind: 'ref',
+                  ref: { kind: 'transform_output', nodeId: fr.nodeId },
+                },
+                operator: 'is_set',
+                right: { kind: 'empty' },
+              },
+            }
+          : nd,
+      )
+      const appPass = addNode(g, 'append', { catalog: R3_CATALOG })!
+      g = updateNode(appPass.graph, appPass.nodeId, (nd) =>
+        nd.kind === 'append'
+          ? {
+              ...nd,
+              target: { doc: R3_DOC, property: P_LOG },
+              value: { kind: 'literal', valueType: 'string', value: 'PASSED' },
+            }
+          : nd,
+      )
+      g = connectPorts(g, t, 'out', callN.nodeId, 'gate', R3_VALUES, R3_CATALOG)
+      g = connectPorts(
+        g,
+        callN.nodeId,
+        'then',
+        appPass.nodeId,
+        'gate',
+        R3_VALUES,
+        R3_CATALOG,
+      )
+      g = {
+        ...g,
+        edges: [
+          ...g.edges,
+          {
+            id: 'e_pure_gate',
+            kind: 'bool',
+            fromNodeId: pureCond.nodeId,
+            fromPortId: 'out',
+            toNodeId: appPass.nodeId,
+            toPortId: 'gate',
+          },
+        ],
+      }
+
+      const compiled = compileFlowWithMap(g, R3_VALUES, R3_CATALOG)
+      const ruleJson = JSON.stringify(compiled.draft.rules[0])
+      expect(ruleJson).toContain('.filter(|row_2| row_2 &gt; row)')
+      const { report } = analyzeAndRun(compiled.draft, {}, 'schedule')
+      expect(report.problems).toEqual([])
+    }
   })
 })

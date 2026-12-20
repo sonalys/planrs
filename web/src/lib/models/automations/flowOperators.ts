@@ -250,7 +250,9 @@ const AGGREGATE_SPECS: Record<AggregateOp, AggregateOpSpec> = {
         ? { type: 'integer' }
         : item.type === 'duration'
           ? { type: 'duration' }
-          : { type: 'float' },
+          : item.type === 'float'
+            ? { type: 'float' }
+            : { type: 'any' },
   },
   avg: {
     id: 'avg',

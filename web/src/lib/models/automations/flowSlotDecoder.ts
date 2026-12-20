@@ -815,9 +815,32 @@ function tryParseValueRef(
 
 function matchingBrace(s: string, openIndex: number): number {
   let depth = 0
-  let inStr: string | null = null
+  let inStr: '"' | "'" | '`' | null = null
+  const templateBraceDepths: number[] = []
   for (let i = openIndex; i < s.length; i += 1) {
     const ch = s[i]
+    if (inStr === '`') {
+      if (ch === '`') {
+        if (s[i + 1] === '`') {
+          i += 1
+          continue
+        }
+        inStr = null
+        continue
+      }
+      if (ch === '\\' && s[i + 1] === '$' && s[i + 2] === '{') {
+        i += 2
+        continue
+      }
+      if (ch === '$' && s[i + 1] === '{') {
+        templateBraceDepths.push(depth)
+        depth += 1
+        inStr = null
+        i += 1
+        continue
+      }
+      continue
+    }
     if (inStr) {
       if (ch === '\\') i += 1
       else if (ch === inStr) inStr = null
@@ -830,6 +853,14 @@ function matchingBrace(s: string, openIndex: number): number {
     if (ch === '{') depth += 1
     else if (ch === '}') {
       depth -= 1
+      if (
+        templateBraceDepths.length > 0 &&
+        depth === templateBraceDepths[templateBraceDepths.length - 1]
+      ) {
+        templateBraceDepths.pop()
+        inStr = '`'
+        continue
+      }
       if (depth === 0) return i
     }
   }
@@ -843,10 +874,34 @@ function parseConditionalValue(
 ): SlotValue | null {
   if (!s.startsWith('if ')) return null
   let paren = 0
-  let inStr: string | null = null
+  let brace = 0
+  let inStr: '"' | "'" | '`' | null = null
+  const templateBraceDepths: number[] = []
   let firstOpen = -1
   for (let i = 3; i < s.length; i += 1) {
     const ch = s[i]
+    if (inStr === '`') {
+      if (ch === '`') {
+        if (s[i + 1] === '`') {
+          i += 1
+          continue
+        }
+        inStr = null
+        continue
+      }
+      if (ch === '\\' && s[i + 1] === '$' && s[i + 2] === '{') {
+        i += 2
+        continue
+      }
+      if (ch === '$' && s[i + 1] === '{') {
+        templateBraceDepths.push(brace)
+        brace += 1
+        inStr = null
+        i += 1
+        continue
+      }
+      continue
+    }
     if (inStr) {
       if (ch === '\\') i += 1
       else if (ch === inStr) inStr = null
@@ -857,10 +912,22 @@ function parseConditionalValue(
       continue
     }
     if (ch === '(') paren += 1
-    else if (ch === ')') paren -= 1
-    else if (ch === '{' && paren === 0) {
-      firstOpen = i
-      break
+    else if (ch === ')' && paren > 0) paren -= 1
+    else if (ch === '{') {
+      if (paren === 0 && brace === 0) {
+        firstOpen = i
+        break
+      }
+      brace += 1
+    } else if (ch === '}') {
+      if (brace > 0) brace -= 1
+      if (
+        templateBraceDepths.length > 0 &&
+        brace === templateBraceDepths[templateBraceDepths.length - 1]
+      ) {
+        templateBraceDepths.pop()
+        inStr = '`'
+      }
     }
   }
   if (firstOpen < 0) return null
@@ -981,10 +1048,13 @@ function parseSlotMasked(
     return { kind: 'literal', valueType: 'boolean', value: s === 'true' }
   }
   if (/^-?\d+$/.test(s)) {
-    return {
-      kind: 'literal',
-      valueType: 'integer',
-      value: Number.parseInt(s, 10),
+    const num = Number(s)
+    if (Number.isSafeInteger(num)) {
+      return {
+        kind: 'literal',
+        valueType: 'integer',
+        value: num,
+      }
     }
   }
   if (/^-?\d+\.\d+$/.test(s)) {
@@ -1340,11 +1410,25 @@ function parseBoolTreeMasked(
   return addConditionNode(row, ctx)
 }
 
+function isStructuredConditionExpr(
+  value: unknown,
+): value is
+  | { op: 'leaf'; expr: string }
+  | { op: 'not'; item: ConditionExpr }
+  | { op: 'and' | 'or'; items: ConditionExpr[] } {
+  if (!value || typeof value !== 'object') return false
+  const rec = value as Record<string, unknown>
+  if (rec.op === 'leaf') return typeof rec.expr === 'string'
+  if (rec.op === 'not') return rec.item !== undefined
+  if (rec.op === 'and' || rec.op === 'or') return Array.isArray(rec.items)
+  return false
+}
+
 function importSingleCondition(
   cond: ConditionExpr,
   ctx: ImportRuleCtx,
 ): string {
-  if (isConditionExprNode(cond)) {
+  if (isConditionExprNode(cond) || isStructuredConditionExpr(cond)) {
     if (cond.op === 'leaf') {
       return importSingleCondition(cond.expr, ctx)
     }
@@ -1358,6 +1442,9 @@ function importSingleCondition(
     }
     if (itemIds.length === 1) return itemIds[0]
     return addLogicGateNode(cond.op, itemIds, ctx)
+  }
+  if (typeof cond !== 'string') {
+    return addConditionNode(createEmptyConditionRow(0), ctx)
   }
   const parsed = parseExpressionXml(cond)
   if (parsed.kind === 'empty') {

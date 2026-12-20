@@ -30,6 +30,7 @@ import {
   incomingBoolEdges,
   incomingDataEdge,
   incomingDataEdges,
+  isControlFlowEdge,
   isLoopContainerNode,
   logicGateInputEntries,
   mapListDefaultLabel,
@@ -351,7 +352,7 @@ export function wrapCodeXml(inner: string): string {
 function decodeXmlEntities(raw: string): string {
   return raw.replace(
     /&(amp|lt|gt|quot|apos|#x[0-9a-fA-F]+|#[0-9]+);/g,
-    (_, entity: string) => {
+    (match, entity: string) => {
       switch (entity) {
         case 'amp':
           return '&'
@@ -363,11 +364,17 @@ function decodeXmlEntities(raw: string): string {
           return '"'
         case 'apos':
           return "'"
-        default:
-          if (entity.startsWith('#x')) {
-            return String.fromCodePoint(Number.parseInt(entity.slice(2), 16))
-          }
-          return String.fromCodePoint(Number.parseInt(entity.slice(1), 10))
+        default: {
+          const cp = entity.startsWith('#x')
+            ? Number.parseInt(entity.slice(2), 16)
+            : Number.parseInt(entity.slice(1), 10)
+          return Number.isInteger(cp) &&
+            cp > 0 &&
+            cp <= 0x10ffff &&
+            (cp < 0xd800 || cp > 0xdfff)
+            ? String.fromCodePoint(cp)
+            : match
+        }
       }
     },
   )
@@ -910,6 +917,222 @@ export interface CompileCtx {
   compileProblems?: FlowProblem[]
 }
 
+export function callAliasesInControlScope(
+  graph: FlowGraph,
+  ownerNodeId: string,
+): Set<string> {
+  const aliases = new Set<string>()
+  let rootId = ownerNodeId
+  const seenUp = new Set<string>()
+  while (!seenUp.has(rootId)) {
+    seenUp.add(rootId)
+    const n = graph.nodes[rootId]
+    if (!n?.parentLoopId) break
+    rootId = n.parentLoopId
+  }
+  const visited = new Set<string>([rootId])
+  const queue = [rootId]
+  while (queue.length > 0) {
+    const cur = queue.shift()
+    if (cur === undefined) break
+    for (const edge of graph.edges) {
+      if (edge.toNodeId !== cur) continue
+      if (edge.kind !== 'data' && !isControlFlowEdge(graph, edge)) continue
+      const fromId = edge.fromNodeId
+      if (visited.has(fromId)) continue
+      visited.add(fromId)
+      const fromNode = graph.nodes[fromId]
+      if (!fromNode) continue
+      if (fromNode.kind === 'call' && fromId !== rootId) {
+        const alias = fromNode.as.trim()
+        if (alias) aliases.add(alias)
+      }
+      queue.push(fromId)
+    }
+  }
+  return aliases
+}
+
+function usedNamesForLambda(ctx: CompileCtx, ownerNodeId?: string): Set<string> {
+  const used = new Set<string>(ctx.usedLambdaNames)
+  if (ctx.lambdaItem) used.add(ctx.lambdaItem)
+  if (ctx.boundNodeIds) {
+    for (const name of ctx.boundNodeIds.values()) used.add(name)
+  }
+  if (ownerNodeId) {
+    for (const alias of callAliasesInControlScope(ctx.graph, ownerNodeId)) {
+      used.add(alias)
+    }
+  }
+  return used
+}
+
+function collectRawExprsInSlot(
+  slot: SlotValue | undefined,
+  out: string[],
+  graph?: FlowGraph,
+  seenNodes: Set<string> = new Set(),
+): void {
+  if (!slot) return
+  if (slot.kind === 'expr') {
+    out.push(unwrapExpressionInner(slot.xml))
+    return
+  }
+  if (slot.kind === 'template') {
+    for (const seg of slot.segments) {
+      if (seg.kind === 'expr') out.push(unwrapExpressionInner(seg.xml))
+      else if (seg.kind === 'input') {
+        collectRawExprsInSlot(
+          slot.resolvedInputs?.[seg.inputId],
+          out,
+          graph,
+          seenNodes,
+        )
+      }
+    }
+    return
+  }
+  if (slot.kind === 'record') {
+    for (const val of Object.values(slot.fields)) {
+      collectRawExprsInSlot(val, out, graph, seenNodes)
+    }
+    return
+  }
+  if (slot.kind === 'list') {
+    for (const item of slot.items) {
+      collectRawExprsInSlot(item, out, graph, seenNodes)
+    }
+    return
+  }
+  if (slot.kind === 'conditional') {
+    collectRawExprsInGroup(slot.condition, out, graph, seenNodes)
+    collectRawExprsInSlot(slot.whenTrue, out, graph, seenNodes)
+    collectRawExprsInSlot(slot.whenFalse, out, graph, seenNodes)
+    return
+  }
+  if (
+    graph &&
+    slot.kind === 'ref' &&
+    slot.ref.kind === 'transform_output' &&
+    !seenNodes.has(slot.ref.nodeId)
+  ) {
+    seenNodes.add(slot.ref.nodeId)
+    const tx = graph.nodes[slot.ref.nodeId]
+    if (tx?.kind === 'transform' && tx.config.kind === 'expr') {
+      out.push(unwrapExpressionInner(tx.config.xml))
+    }
+  }
+}
+
+function collectRawExprsInGroup(
+  group: ConditionGroup | undefined,
+  out: string[],
+  graph?: FlowGraph,
+  seenNodes: Set<string> = new Set(),
+): void {
+  if (!group) return
+  for (const row of group.rows) {
+    if (row.kind === 'expr') {
+      out.push(unwrapExpressionInner(row.xml))
+    } else {
+      collectRawExprsInSlot(row.left, out, graph, seenNodes)
+      collectRawExprsInSlot(row.right, out, graph, seenNodes)
+      if (row.itemPredicate) {
+        collectRawExprsInGroup(row.itemPredicate, out, graph, seenNodes)
+      }
+    }
+  }
+}
+
+function collectRawExprsInLoop(graph: FlowGraph, loopId: string): string[] {
+  const out: string[] = []
+  const seenNodes = new Set<string>()
+  const collectInside = (parentId: string): void => {
+    for (const n of Object.values(graph.nodes)) {
+      if (n.parentLoopId !== parentId) continue
+      if (n.kind === 'condition') {
+        if (n.row.kind === 'expr') out.push(unwrapExpressionInner(n.row.xml))
+        else {
+          collectRawExprsInSlot(n.row.left, out, graph, seenNodes)
+          collectRawExprsInSlot(n.row.right, out, graph, seenNodes)
+          if (n.row.itemPredicate) {
+            collectRawExprsInGroup(n.row.itemPredicate, out, graph, seenNodes)
+          }
+        }
+      } else if (n.kind === 'transform') {
+        if (n.config.kind === 'expr') {
+          out.push(unwrapExpressionInner(n.config.xml))
+        } else if (n.config.kind === 'filter_rows') {
+          collectRawExprsInGroup(n.config.predicate, out, graph, seenNodes)
+        } else if (n.config.kind === 'object_transform') {
+          for (const f of n.config.fields) {
+            collectRawExprsInSlot(f.value, out, graph, seenNodes)
+          }
+        } else if (n.config.kind === 'math') {
+          collectRawExprsInSlot(n.config.left, out, graph, seenNodes)
+          collectRawExprsInSlot(n.config.right, out, graph, seenNodes)
+          collectRawExprsInSlot(n.config.min, out, graph, seenNodes)
+          collectRawExprsInSlot(n.config.max, out, graph, seenNodes)
+        } else if (n.config.kind === 'date_calc') {
+          collectRawExprsInSlot(n.config.base, out, graph, seenNodes)
+          collectRawExprsInSlot(n.config.amount, out, graph, seenNodes)
+        } else if (n.config.kind === 'string_op') {
+          collectRawExprsInSlot(n.config.input, out, graph, seenNodes)
+        } else if (n.config.kind === 'conditional') {
+          collectRawExprsInGroup(n.config.condition, out, graph, seenNodes)
+          collectRawExprsInSlot(n.config.whenTrue, out, graph, seenNodes)
+          collectRawExprsInSlot(n.config.whenFalse, out, graph, seenNodes)
+        } else if (n.config.kind === 'list_item') {
+          collectRawExprsInSlot(n.config.index, out, graph, seenNodes)
+        } else if (n.config.kind === 'plugin_query') {
+          for (const a of n.config.args) {
+            collectRawExprsInSlot(a, out, graph, seenNodes)
+          }
+        }
+      } else if (n.kind === 'value_source') {
+        collectRawExprsInSlot(n.value, out, graph, seenNodes)
+      } else if (n.kind === 'loop_end') {
+        collectRawExprsInSlot(n.result, out, graph, seenNodes)
+      } else if (isLoopContainerNode(n)) {
+        collectRawExprsInSlot(n.list, out, graph, seenNodes)
+        collectInside(n.id)
+      }
+    }
+  }
+  collectInside(loopId)
+  return out
+}
+
+function rawExprsMentionIdent(
+  rawExprs: readonly string[],
+  ident: string,
+): boolean {
+  if (rawExprs.length === 0) return false
+  const escaped = ident.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const re = new RegExp(`(?<![A-Za-z0-9_$.])${escaped}(?![A-Za-z0-9_])`)
+  return rawExprs.some((s) => re.test(s))
+}
+
+function resolveLambdaParamName(
+  desired: string,
+  usedNames: ReadonlySet<string>,
+  rawExprs: readonly string[],
+  ctx: CompileCtx,
+  ownerNodeId?: string,
+  part?: 'condition' | 'definition' | 'header',
+): string | null {
+  if (usedNames.has(desired) && rawExprsMentionIdent(rawExprs, desired)) {
+    failCompile(
+      ctx,
+      `Item name "${desired}" collides with an outer binding in a raw expression; rename one of them`,
+      ownerNodeId,
+      part,
+    )
+    return null
+  }
+  return pickUniqueLambdaName(desired, usedNames)
+}
+
 function pickUniqueLambdaName(
   desired: string,
   used?: ReadonlySet<string>,
@@ -919,6 +1142,268 @@ function pickUniqueLambdaName(
   let suffix = 2
   while (used.has(`${base}_${suffix}`)) suffix += 1
   return `${base}_${suffix}`
+}
+
+function hasTrailingLineComment(expr: string): boolean {
+  let inStr: '"' | "'" | '`' | null = null
+  let brace = 0
+  const templateBraceDepths: number[] = []
+  for (let i = 0; i < expr.length; i += 1) {
+    const ch = expr[i]
+    if (inStr === '`') {
+      if (ch === '`') {
+        if (expr[i + 1] === '`') {
+          i += 1
+          continue
+        }
+        inStr = null
+        continue
+      }
+      if (ch === '\\' && expr[i + 1] === '$' && expr[i + 2] === '{') {
+        i += 2
+        continue
+      }
+      if (ch === '$' && expr[i + 1] === '{') {
+        templateBraceDepths.push(brace)
+        brace += 1
+        inStr = null
+        i += 1
+        continue
+      }
+      continue
+    }
+    if (inStr) {
+      if (ch === '\\') {
+        i += 1
+        continue
+      }
+      if (ch === inStr) inStr = null
+      continue
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      inStr = ch
+      continue
+    }
+    if (ch === '<') {
+      XML_TAG_RE.lastIndex = i
+      const tagMatch = XML_TAG_RE.exec(expr)
+      if (tagMatch) {
+        i += tagMatch[0].length - 1
+        continue
+      }
+    }
+    if (ch === '/' && expr[i + 1] === '/') {
+      const nl = expr.indexOf('\n', i + 2)
+      if (nl === -1) return true
+      i = nl
+      continue
+    }
+    if (ch === '/' && expr[i + 1] === '*') {
+      const end = expr.indexOf('*/', i + 2)
+      if (end === -1) return false
+      i = end + 1
+      continue
+    }
+    if (ch === '{') brace += 1
+    else if (ch === '}') {
+      if (brace > 0) brace -= 1
+      if (
+        templateBraceDepths.length > 0 &&
+        brace === templateBraceDepths[templateBraceDepths.length - 1]
+      ) {
+        templateBraceDepths.pop()
+        inStr = '`'
+      }
+    }
+  }
+  return false
+}
+
+function wrapInParens(expr: string): string {
+  return hasTrailingLineComment(expr) ? `(${expr}\n)` : `(${expr})`
+}
+
+function isSingleBalancedMapLiteral(trimmed: string): boolean {
+  if (!trimmed.startsWith('#{') || !trimmed.endsWith('}')) return false
+  let brace = 0
+  let inStr: '"' | "'" | '`' | null = null
+  const templateBraceDepths: number[] = []
+  for (let i = 1; i < trimmed.length; i += 1) {
+    const ch = trimmed[i]
+    if (inStr === '`') {
+      if (ch === '`') {
+        if (trimmed[i + 1] === '`') {
+          i += 1
+          continue
+        }
+        inStr = null
+        continue
+      }
+      if (ch === '\\' && trimmed[i + 1] === '$' && trimmed[i + 2] === '{') {
+        i += 2
+        continue
+      }
+      if (ch === '$' && trimmed[i + 1] === '{') {
+        templateBraceDepths.push(brace)
+        brace += 1
+        inStr = null
+        i += 1
+        continue
+      }
+      continue
+    }
+    if (inStr) {
+      if (ch === '\\') {
+        i += 1
+        continue
+      }
+      if (ch === inStr) inStr = null
+      continue
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      inStr = ch
+      continue
+    }
+    if (ch === '<') {
+      XML_TAG_RE.lastIndex = i
+      const tagMatch = XML_TAG_RE.exec(trimmed)
+      if (tagMatch) {
+        i += tagMatch[0].length - 1
+        continue
+      }
+    }
+    if (ch === '/' && trimmed[i + 1] === '/') {
+      const nl = trimmed.indexOf('\n', i + 2)
+      if (nl === -1) return false
+      i = nl
+      continue
+    }
+    if (ch === '/' && trimmed[i + 1] === '*') {
+      const end = trimmed.indexOf('*/', i + 2)
+      if (end === -1) return false
+      i = end + 1
+      continue
+    }
+    if (ch === '{') brace += 1
+    else if (ch === '}') {
+      brace -= 1
+      if (
+        templateBraceDepths.length > 0 &&
+        brace === templateBraceDepths[templateBraceDepths.length - 1]
+      ) {
+        templateBraceDepths.pop()
+        inStr = '`'
+        continue
+      }
+      if (brace === 0) return i === trimmed.length - 1
+    }
+  }
+  return false
+}
+
+function wrapOperandIfNeeded(expr: string): string {
+  const trimmed = expr.trim()
+  if (
+    !hasTrailingLineComment(expr) &&
+    (/^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(trimmed) ||
+      isSingleBalancedMapLiteral(trimmed))
+  ) {
+    return expr
+  }
+  return wrapReceiverIfNeeded(expr)
+}
+
+function wrapLogicOperandIfNeeded(expr: string): string {
+  const trimmed = expr.trimStart()
+  if (/^(?:if|switch)\b/.test(trimmed)) return wrapInParens(expr)
+  let paren = 0
+  let bracket = 0
+  let brace = 0
+  let inStr: '"' | "'" | '`' | null = null
+  const templateBraceDepths: number[] = []
+  for (let i = 0; i < expr.length; i += 1) {
+    const ch = expr[i]
+    if (inStr === '`') {
+      if (ch === '`') {
+        if (expr[i + 1] === '`') {
+          i += 1
+          continue
+        }
+        inStr = null
+        continue
+      }
+      if (ch === '\\' && expr[i + 1] === '$' && expr[i + 2] === '{') {
+        i += 2
+        continue
+      }
+      if (ch === '$' && expr[i + 1] === '{') {
+        templateBraceDepths.push(brace)
+        brace += 1
+        inStr = null
+        i += 1
+        continue
+      }
+      continue
+    }
+    if (inStr) {
+      if (ch === '\\') {
+        i += 1
+        continue
+      }
+      if (ch === inStr) inStr = null
+      continue
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      inStr = ch
+      continue
+    }
+    if (ch === '<') {
+      XML_TAG_RE.lastIndex = i
+      const tagMatch = XML_TAG_RE.exec(expr)
+      if (tagMatch) {
+        i += tagMatch[0].length - 1
+        continue
+      }
+    }
+    if (ch === '/' && expr[i + 1] === '/') {
+      const nl = expr.indexOf('\n', i + 2)
+      if (nl === -1) return `(${expr}\n)`
+      i = nl
+      continue
+    }
+    if (ch === '/' && expr[i + 1] === '*') {
+      const end = expr.indexOf('*/', i + 2)
+      if (end === -1) return wrapInParens(expr)
+      i = end + 1
+      continue
+    }
+    if (ch === '(') paren += 1
+    else if (ch === ')' && paren > 0) paren -= 1
+    else if (ch === '[') bracket += 1
+    else if (ch === ']' && bracket > 0) bracket -= 1
+    else if (ch === '{') brace += 1
+    else if (ch === '}') {
+      if (brace > 0) brace -= 1
+      if (
+        templateBraceDepths.length > 0 &&
+        brace === templateBraceDepths[templateBraceDepths.length - 1]
+      ) {
+        templateBraceDepths.pop()
+        inStr = '`'
+      }
+    } else if (paren === 0 && bracket === 0 && brace === 0) {
+      if (
+        (ch === '|' && expr[i + 1] === '|') ||
+        (ch === '&' &&
+          (expr.startsWith('&amp;&amp;', i) || expr[i + 1] === '&')) ||
+        ch === '?' ||
+        ch === ';'
+      ) {
+        return wrapInParens(expr)
+      }
+    }
+  }
+  return expr
 }
 
 const XML_TAG_RE =
@@ -932,7 +1417,7 @@ function wrapReceiverIfNeeded(expr: string): string {
     trimmed.startsWith('!') ||
     /^(?:if|switch)\b/.test(trimmed)
   ) {
-    return `(${expr})`
+    return wrapInParens(expr)
   }
   let paren = 0
   let bracket = 0
@@ -983,19 +1468,31 @@ function wrapReceiverIfNeeded(expr: string): string {
         continue
       }
     }
+    if (ch === '/' && expr[i + 1] === '/') {
+      const nl = expr.indexOf('\n', i + 2)
+      if (nl === -1) return `(${expr}\n)`
+      i = nl
+      continue
+    }
+    if (ch === '/' && expr[i + 1] === '*') {
+      const end = expr.indexOf('*/', i + 2)
+      if (end === -1) return wrapInParens(expr)
+      i = end + 1
+      continue
+    }
     if (paren === 0 && bracket === 0 && brace === 0 && ch === '&') {
       const semi = expr.indexOf(';', i + 1)
       if (semi !== -1 && semi - i <= 10) {
         const ent = expr.slice(i, semi + 1)
         if (ent === '&amp;' || ent === '&lt;' || ent === '&gt;') {
-          return `(${expr})`
+          return wrapInParens(expr)
         }
         if (/^&(?:#[0-9]+|#x[0-9A-Fa-f]+|[A-Za-z]+);$/.test(ent)) {
           i = semi
           continue
         }
       }
-      return `(${expr})`
+      return wrapInParens(expr)
     }
     if (ch === '(') paren += 1
     else if (ch === ')' && paren > 0) paren -= 1
@@ -1025,6 +1522,7 @@ function wrapReceiverIfNeeded(expr: string): string {
         ch === '^' ||
         ch === '<' ||
         ch === '>' ||
+        ch === ';' ||
         (ch === '.' && expr[i + 1] === '.') ||
         (ch === 'i' &&
           expr[i + 1] === 'n' &&
@@ -1033,7 +1531,7 @@ function wrapReceiverIfNeeded(expr: string): string {
           i + 2 < expr.length &&
           !/[A-Za-z0-9_]/.test(expr[i + 2]))
       ) {
-        return `(${expr})`
+        return wrapInParens(expr)
       }
     }
   }
@@ -1247,15 +1745,20 @@ function compileValueRefInner(ref: ValueRef, ctx: CompileCtx): string {
         }
         const field = escapeXmlText(validField)
         if (tx?.kind === 'map_list' || tx?.kind === 'filter_list') {
-          return `${base}.map(|entry| entry.${field})`
+          const p = escapeXmlText(
+            pickUniqueLambdaName('entry', usedNamesForLambda(ctx)),
+          )
+          return `${base}.map(|${p}| ${p}.${field})`
         }
         const baseIsList = inferRefIsList(
           { kind: 'transform_output', nodeId: ref.nodeId },
           ctx.graph,
         )
-        return baseIsList
-          ? `${base}.map(|entry| entry.${field})`
-          : `${base}.${field}`
+        if (!baseIsList) return `${base}.${field}`
+        const p = escapeXmlText(
+          pickUniqueLambdaName('entry', usedNamesForLambda(ctx)),
+        )
+        return `${base}.map(|${p}| ${p}.${field})`
       }
       if (tx?.kind === 'map_list' || tx?.kind === 'filter_list') {
         const nextVisited = new Set(ctx.visited)
@@ -1283,7 +1786,10 @@ function compileValueRefInner(ref: ValueRef, ctx: CompileCtx): string {
           return failCompile(ctx, `Invalid field name "${ref.field ?? ''}"`, ref.nodeId)
         }
         const field = escapeXmlText(validField)
-        return `${base}.map(|entry| entry.${field})`
+        const p = escapeXmlText(
+          pickUniqueLambdaName('entry', usedNamesForLambda(ctx)),
+        )
+        return `${base}.map(|${p}| ${p}.${field})`
       }
       if (tx?.kind !== 'transform') return ''
       const nextVisited = new Set(ctx.visited)
@@ -1320,9 +1826,11 @@ function compileValueRefInner(ref: ValueRef, ctx: CompileCtx): string {
           return failCompile(ctx, `Invalid field name "${ref.field ?? ''}"`, ref.nodeId)
         }
         const field = escapeXmlText(validField)
-        return isList
-          ? `${wrappedSrc}.map(|entry| entry.${field})`
-          : `${wrappedSrc}.${field}`
+        if (!isList) return `${wrappedSrc}.${field}`
+        const p = escapeXmlText(
+          pickUniqueLambdaName('entry', usedNamesForLambda(ctx)),
+        )
+        return `${wrappedSrc}.map(|${p}| ${p}.${field})`
       }
       const base = compileTransformNodeInner(tx, innerCtx)
       if (!base) return ''
@@ -1338,9 +1846,11 @@ function compileValueRefInner(ref: ValueRef, ctx: CompileCtx): string {
         { kind: 'transform_output', nodeId: ref.nodeId },
         ctx.graph,
       )
-      return baseIsList
-        ? `${wrappedBase}.map(|entry| entry.${field})`
-        : `${wrappedBase}.${field}`
+      if (!baseIsList) return `${wrappedBase}.${field}`
+      const p = escapeXmlText(
+        pickUniqueLambdaName('entry', usedNamesForLambda(ctx)),
+      )
+      return `${wrappedBase}.map(|${p}| ${p}.${field})`
     }
   }
 }
@@ -1375,12 +1885,20 @@ function compileMapListNodeInner(
       mapNode.id,
     )
   }
-  const rawItem = pickUniqueLambdaName(desiredItem, ctx.usedLambdaNames)
+  const usedNames = usedNamesForLambda(ctx, mapNode.id)
+  const rawItem = resolveLambdaParamName(
+    desiredItem,
+    usedNames,
+    collectRawExprsInLoop(ctx.graph, mapNode.id),
+    ctx,
+    mapNode.id,
+  )
+  if (!rawItem) return ''
   const nextMapNames = new Map(ctx.mapItemNameById)
   nextMapNames.set(mapNode.id, rawItem)
   const nextParentCtxs = new Map(ctx.parentCtxByMapId)
   nextParentCtxs.set(mapNode.id, ctx)
-  const nextUsedNames = new Set(ctx.usedLambdaNames)
+  const nextUsedNames = new Set(usedNames)
   nextUsedNames.add(rawItem)
 
   const bodyCtx: CompileCtx = {
@@ -1439,7 +1957,15 @@ function compileFilterListNodeInner(
       filterNode.id,
     )
   }
-  const rawItem = pickUniqueLambdaName(desiredItem, ctx.usedLambdaNames)
+  const usedNames = usedNamesForLambda(ctx, filterNode.id)
+  const rawItem = resolveLambdaParamName(
+    desiredItem,
+    usedNames,
+    collectRawExprsInLoop(ctx.graph, filterNode.id),
+    ctx,
+    filterNode.id,
+  )
+  if (!rawItem) return ''
   if (fromNode?.kind === 'loop_start' && predEdge.fromPortId === 'always') {
     const wrapped = wrapReceiverIfNeeded(listXml)
     return `${wrapped}.filter(|${rawItem}| ${isDiscard ? 'false' : 'true'})`
@@ -1448,7 +1974,7 @@ function compileFilterListNodeInner(
   nextMapNames.set(filterNode.id, rawItem)
   const nextParentCtxs = new Map(ctx.parentCtxByMapId)
   nextParentCtxs.set(filterNode.id, ctx)
-  const nextUsedNames = new Set(ctx.usedLambdaNames)
+  const nextUsedNames = new Set(usedNames)
   nextUsedNames.add(rawItem)
 
   const predBudget: ConditionBudget = {
@@ -1501,17 +2027,31 @@ function compileTransformNodeInner(
       if (!srcRef) return ''
       const src = compileValueRefInner(srcRef, ctx)
       if (!src) return ''
-      const itemName = resolveItemName(config.itemName, 'row')
-      if (!itemName) {
+      const desiredItem = resolveItemName(config.itemName, 'row')
+      if (!desiredItem) {
         return failCompile(
           ctx,
           `Filter Rows: item name "${config.itemName}" is not a valid identifier`,
           node.id,
         )
       }
+      const usedNames = usedNamesForLambda(ctx, node.id)
+      const predRawExprs: string[] = []
+      collectRawExprsInGroup(config.predicate, predRawExprs, ctx.graph)
+      const itemName = resolveLambdaParamName(
+        desiredItem,
+        usedNames,
+        predRawExprs,
+        ctx,
+        node.id,
+      )
+      if (!itemName) return ''
+      const nextUsed = new Set(usedNames)
+      nextUsed.add(itemName)
       const pred = compileConditionGroupStrict(config.predicate, {
         ...ctx,
         lambdaItem: itemName,
+        usedLambdaNames: nextUsed,
       })
       if (!pred) return ''
       return `${wrapReceiverIfNeeded(src)}.filter(|${escapeXmlText(itemName)}| ${pred})`
@@ -1529,9 +2069,11 @@ function compileTransformNodeInner(
       const src = compileValueRefInner(srcRef, ctx)
       if (!src) return ''
       const safeSrc = wrapReceiverIfNeeded(src)
+      const usedNames = usedNamesForLambda(ctx, node.id)
       if (config.op === 'all' || config.op === 'any') {
         if (config.column) {
-          return `${safeSrc}.${config.op}(|row| row.${columnTag(config.column)})`
+          const p = escapeXmlText(pickUniqueLambdaName('row', usedNames))
+          return `${safeSrc}.${config.op}(|${p}| ${p}.${columnTag(config.column)})`
         }
         if (config.field) {
           const field = validIdent(config.field)
@@ -1542,9 +2084,11 @@ function compileTransformNodeInner(
               node.id,
             )
           }
-          return `${safeSrc}.${config.op}(|entry| entry.${escapeXmlText(field)})`
+          const p = escapeXmlText(pickUniqueLambdaName('entry', usedNames))
+          return `${safeSrc}.${config.op}(|${p}| ${p}.${escapeXmlText(field)})`
         }
-        return `${safeSrc}.${config.op}(|item| item)`
+        const p = escapeXmlText(pickUniqueLambdaName('item', usedNames))
+        return `${safeSrc}.${config.op}(|${p}| ${p})`
       }
       let base = safeSrc
       if (config.column) base += `.${columnTag(config.column)}`
@@ -1557,7 +2101,8 @@ function compileTransformNodeInner(
             node.id,
           )
         }
-        base += `.map(|entry| entry.${escapeXmlText(field)})`
+        const p = escapeXmlText(pickUniqueLambdaName('entry', usedNames))
+        base += `.map(|${p}| ${p}.${escapeXmlText(field)})`
       }
       if (config.op === 'percentile') {
         const raw = config.param
@@ -1627,18 +2172,46 @@ function compileTransformNodeInner(
           : Boolean(config.sourceIsList) ||
             (srcSlot.kind === 'ref' && inferRefIsList(srcSlot.ref, ctx.graph))
         : false
-      const rawItem = resolveItemName(config.itemName, 'entry')
-      if (!rawItem) {
+      const desiredItem = resolveItemName(config.itemName, 'entry')
+      if (!desiredItem) {
         return failCompile(
           ctx,
           `Object transform: item name "${config.itemName}" is not a valid identifier`,
           node.id,
         )
       }
+      const usedNames = usedNamesForLambda(ctx, node.id)
+      let rawItem = desiredItem
+      if (isList) {
+        const objRawExprs: string[] = []
+        for (const f of config.fields) {
+          collectRawExprsInSlot(f.value, objRawExprs, ctx.graph)
+          const wired = effectivePortSlot(
+            ctx.graph,
+            node.id,
+            `field:${f.id}`,
+            undefined,
+          )
+          collectRawExprsInSlot(wired, objRawExprs, ctx.graph)
+        }
+        const resolved = resolveLambdaParamName(
+          desiredItem,
+          usedNames,
+          objRawExprs,
+          ctx,
+          node.id,
+        )
+        if (!resolved) return ''
+        rawItem = resolved
+      }
+      const nextUsed = new Set(usedNames)
+      if (isList) nextUsed.add(rawItem)
       const itemName = escapeXmlText(rawItem)
       const safeSrc = hasSource ? wrapReceiverIfNeeded(src) : ''
       const targetExpr = isList ? itemName : safeSrc
-      const bodyCtx: CompileCtx = isList ? { ...ctx, lambdaItem: rawItem } : ctx
+      const bodyCtx: CompileCtx = isList
+        ? { ...ctx, lambdaItem: rawItem, usedLambdaNames: nextUsed }
+        : ctx
 
       if (config.mode === 'extract') {
         if (!hasSource) return ''
@@ -1804,7 +2377,7 @@ function compileTransformNodeInner(
             : config.op === 'mul'
               ? '*'
               : '/'
-      const out = `(${left} ${op} ${right})`
+      const out = `(${wrapOperandIfNeeded(left)} ${op} ${wrapOperandIfNeeded(right)})`
       return checkCompiledExprSize(out, ctx, node.id) ? out : ''
     }
     case 'date_calc': {
@@ -1816,9 +2389,11 @@ function compileTransformNodeInner(
       }
       const amt = compileSlotInner(portSlot('amount', config.amount), ctx)
       if (!amt) return ''
-      if (config.op === 'add_days') return `(${base} + ${amt} * time.day)`
-      if (config.op === 'sub_days') return `(${base} - ${amt} * time.day)`
-      return `(${base} + ${amt} * time.hour)`
+      const safeBase = wrapOperandIfNeeded(base)
+      const safeAmt = wrapOperandIfNeeded(amt)
+      if (config.op === 'add_days') return `(${safeBase} + ${safeAmt} * time.day)`
+      if (config.op === 'sub_days') return `(${safeBase} - ${safeAmt} * time.day)`
+      return `(${safeBase} + ${safeAmt} * time.hour)`
     }
     case 'string_op': {
       if (!VALID_STRING_OPS.has(config.op)) {
@@ -1947,8 +2522,8 @@ function compileConditionRowInner(
     }
     case 'list_any':
     case 'list_all': {
-      const itemName = resolveItemName(row.itemName, 'entry')
-      if (!itemName) {
+      const desiredItem = resolveItemName(row.itemName, 'entry')
+      if (!desiredItem) {
         return failCompile(
           ctx,
           `Condition: item name "${row.itemName ?? ''}" is not a valid identifier`,
@@ -1956,10 +2531,25 @@ function compileConditionRowInner(
           'condition',
         )
       }
+      const usedNames = usedNamesForLambda(ctx, nodeId)
+      const predRawExprs: string[] = []
+      collectRawExprsInGroup(row.itemPredicate, predRawExprs, ctx.graph)
+      const itemName = resolveLambdaParamName(
+        desiredItem,
+        usedNames,
+        predRawExprs,
+        ctx,
+        nodeId,
+        'condition',
+      )
+      if (!itemName) return ''
+      const nextUsed = new Set(usedNames)
+      nextUsed.add(itemName)
       const pred = row.itemPredicate
         ? compileConditionGroupStrict(row.itemPredicate, {
             ...ctx,
             lambdaItem: itemName,
+            usedLambdaNames: nextUsed,
           })
         : ''
       if (!pred) return ''
@@ -1977,9 +2567,7 @@ function compileConditionRowInner(
     default: {
       const right = compileSlotInner(rightSlot, ctx)
       if (!right) return ''
-      const safeRight = /^(?:if|switch)\b/.test(right.trimStart())
-        ? `(${right})`
-        : right
+      const safeRight = wrapOperandIfNeeded(right)
       const sym =
         row.operator === 'eq'
           ? '=='
@@ -2010,7 +2598,7 @@ function compileConditionGroupStrict(
   }
   if (parts.length === 1) return parts[0]
   const joiner = group.combinator === 'or' ? ' || ' : ' &amp;&amp; '
-  return parts.join(joiner)
+  return parts.map(wrapLogicOperandIfNeeded).join(joiner)
 }
 
 function compileBoolNodeInner(
@@ -2048,14 +2636,13 @@ function compileBoolNodeInner(
   if (node.kind === 'condition') {
     const compiled = compileConditionRowInner(node.row, rowCtx, node.id)
     if (!compiled || budget.failed || budget.exceeded) return ''
-    if (negated) return `!(${compiled})`
+    if (negated) return `!${wrapInParens(compiled)}`
     if (
       node.row.kind === 'expr' &&
       parentOp !== null &&
-      parentOp !== 'not' &&
-      (compiled.includes('&amp;&amp;') || compiled.includes('||'))
+      parentOp !== 'not'
     ) {
-      return `(${compiled})`
+      return wrapLogicOperandIfNeeded(compiled)
     }
     return compiled
   }
@@ -2305,12 +2892,14 @@ export function compileSlotInner(slot: SlotValue, ctx: CompileCtx): string {
         if (item.kind === 'empty') return ''
         const compiled = compileSlotInner(item, ctx)
         if (!compiled) return ''
-        const isList = ctx.values
-          ? resolveSlotValueType(item, ctx.graph, ctx.values, ctx.catalog)
-              .type === 'list'
-          : item.kind === 'list' ||
-            (item.kind === 'literal' && item.valueType === 'group') ||
-            (item.kind === 'ref' && inferRefIsList(item.ref, ctx.graph))
+        const isList =
+          (slot.syntheticMerge === true || item.kind !== 'list') &&
+          (ctx.values
+            ? resolveSlotValueType(item, ctx.graph, ctx.values, ctx.catalog)
+                .type === 'list'
+            : item.kind === 'list' ||
+              (item.kind === 'literal' && item.valueType === 'group') ||
+              (item.kind === 'ref' && inferRefIsList(item.ref, ctx.graph)))
         parts.push({ inner: compiled, isList })
       }
       if (parts.length === 0) return '[]'
@@ -2376,7 +2965,17 @@ function buildLoopTracePlan(
 
   const desiredItem = resolveItemName(loopNode.itemName, 'item')
   if (!desiredItem) return null
-  const rawItem = pickUniqueLambdaName(desiredItem, ctx.usedLambdaNames)
+  const usedNames = usedNamesForLambda(ctx, loopNode.id)
+  if (
+    usedNames.has(desiredItem) &&
+    rawExprsMentionIdent(
+      collectRawExprsInLoop(graph, loopNode.id),
+      desiredItem,
+    )
+  ) {
+    return null
+  }
+  const rawItem = pickUniqueLambdaName(desiredItem, usedNames)
 
   const startLabel = truncateUtf8(
     startNode.label?.trim() || 'Each item',
@@ -2419,7 +3018,7 @@ function buildLoopTracePlan(
   nextMapNames.set(loopNode.id, rawItem)
   const nextParentCtxs = new Map(ctx.parentCtxByMapId)
   nextParentCtxs.set(loopNode.id, ctx)
-  const nextUsedNames = new Set(ctx.usedLambdaNames)
+  const nextUsedNames = new Set(usedNames)
   nextUsedNames.add(rawItem)
 
   const baseBodyCtx: CompileCtx = {
@@ -3300,7 +3899,17 @@ export function compileCausalNodeToXml(
     remaining: MAX_EXPR_EXPANSIONS,
     exceeded: false,
   }
-  const innerCtx: CompileCtx = { ...ctx, visited: nextVisited, exprBudget }
+  const scopeAliases = callAliasesInControlScope(ctx.graph, node.id)
+  const mergedUsed =
+    scopeAliases.size > 0
+      ? new Set<string>([...(ctx.usedLambdaNames ?? []), ...scopeAliases])
+      : ctx.usedLambdaNames
+  const innerCtx: CompileCtx = {
+    ...ctx,
+    visited: nextVisited,
+    exprBudget,
+    ...(mergedUsed ? { usedLambdaNames: mergedUsed } : {}),
+  }
   if (node.kind === 'map_list') {
     const inner = compileMapListNodeInner(node, innerCtx)
     const xml =
@@ -3315,6 +3924,7 @@ export function compileCausalNodeToXml(
         ...ctx,
         visited: nextVisited,
         exprBudget: { remaining: MAX_EXPR_EXPANSIONS, exceeded: false },
+        ...(mergedUsed ? { usedLambdaNames: mergedUsed } : {}),
       })
       if (plan) ctx.loopTracePlans.set(node.id, plan)
     }
@@ -3334,6 +3944,7 @@ export function compileCausalNodeToXml(
         ...ctx,
         visited: nextVisited,
         exprBudget: { remaining: MAX_EXPR_EXPANSIONS, exceeded: false },
+        ...(mergedUsed ? { usedLambdaNames: mergedUsed } : {}),
       })
       if (plan) ctx.loopTracePlans.set(node.id, plan)
     }
@@ -3381,12 +3992,23 @@ export function compileBoolNodeToConditionExpr(
   const node = ctx.graph.nodes[nodeId]
   if (!node) return null
 
+  const scopeAliases =
+    depth === 0 ? callAliasesInControlScope(ctx.graph, nodeId) : null
+  const mergedUsed =
+    scopeAliases && scopeAliases.size > 0
+      ? new Set<string>([...(ctx.usedLambdaNames ?? []), ...scopeAliases])
+      : ctx.usedLambdaNames
   const exprCtx: CompileCtx = ctx.exprBudget
-    ? { ...ctx, conditionBudget: budget }
+    ? {
+        ...ctx,
+        conditionBudget: budget,
+        ...(mergedUsed ? { usedLambdaNames: mergedUsed } : {}),
+      }
     : {
         ...ctx,
         conditionBudget: budget,
         exprBudget: { remaining: MAX_EXPR_EXPANSIONS, exceeded: false },
+        ...(mergedUsed ? { usedLambdaNames: mergedUsed } : {}),
       }
 
   if (depth >= MAX_CONDITION_EXPR_DEPTH - 1) {
@@ -3538,6 +4160,7 @@ export function compileSlotToXml(
   values?: ExpressionValues,
   boundNodeIds?: ReadonlyMap<string, string>,
   compileProblems?: FlowProblem[],
+  usedLambdaNames?: ReadonlySet<string>,
 ): string {
   const exprBudget: ExprBudget = {
     remaining: MAX_EXPR_EXPANSIONS,
@@ -3551,6 +4174,7 @@ export function compileSlotToXml(
     exprBudget,
     ...(boundNodeIds ? { boundNodeIds } : {}),
     ...(compileProblems ? { compileProblems } : {}),
+    ...(usedLambdaNames ? { usedLambdaNames } : {}),
   }
   if (slot.kind === 'expr') return slot.xml
   if (slot.kind === 'template') {

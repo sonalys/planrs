@@ -49,6 +49,7 @@ import {
 } from './flowSlotDecoder'
 
 function unwrapExprInner(xml: string): string {
+  if (typeof xml !== 'string') return ''
   const trimmed = xml.trim()
   if (trimmed === '' || trimmed === '<expression v="1"/>') return ''
   const match = /^<expression\s+v="1">([\s\S]*)<\/expression>$/.exec(trimmed)
@@ -57,15 +58,112 @@ function unwrapExprInner(xml: string): string {
 
 function needsParensForSubstitution(inner: string): boolean {
   const s = inner.trim()
-  return (
-    s.startsWith('if ') ||
-    s.includes(' + ') ||
-    s.includes(' - ') ||
-    s.includes(' * ') ||
-    s.includes(' / ') ||
-    s.includes(' &amp;&amp; ') ||
-    s.includes(' || ')
-  )
+  if (s === '') return false
+  if (
+    /^(?:if|switch)\b/.test(s) ||
+    s.startsWith('!') ||
+    s.startsWith('-') ||
+    s.startsWith('#{')
+  ) {
+    return true
+  }
+  let paren = 0
+  let bracket = 0
+  let brace = 0
+  let inTag = false
+  let inQuote: '"' | "'" | '`' | null = null
+  const templateBraceDepths: number[] = []
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i]
+    if (inTag) {
+      if (ch === '>') inTag = false
+      continue
+    }
+    if (inQuote === '`') {
+      if (ch === '`') {
+        if (s[i + 1] === '`') {
+          i += 1
+          continue
+        }
+        inQuote = null
+        continue
+      }
+      if (ch === '\\' && s[i + 1] === '$' && s[i + 2] === '{') {
+        i += 2
+        continue
+      }
+      if (ch === '$' && s[i + 1] === '{') {
+        templateBraceDepths.push(brace)
+        brace += 1
+        inQuote = null
+        i += 1
+        continue
+      }
+      continue
+    }
+    if (inQuote) {
+      if (ch === '\\') {
+        i += 1
+        continue
+      }
+      if (ch === inQuote) inQuote = null
+      continue
+    }
+    if (ch === '<') {
+      inTag = true
+      continue
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      inQuote = ch
+      continue
+    }
+    if (ch === '(') paren += 1
+    else if (ch === ')' && paren > 0) paren -= 1
+    else if (ch === '[') bracket += 1
+    else if (ch === ']' && bracket > 0) bracket -= 1
+    else if (ch === '{') brace += 1
+    else if (ch === '}') {
+      if (brace > 0) brace -= 1
+      if (
+        templateBraceDepths.length > 0 &&
+        brace === templateBraceDepths[templateBraceDepths.length - 1]
+      ) {
+        templateBraceDepths.pop()
+        inQuote = '`'
+      }
+    } else if (paren === 0 && bracket === 0 && brace === 0) {
+      if (ch === '&') {
+        if (
+          s.startsWith('&amp;', i) ||
+          s.startsWith('&lt;', i) ||
+          s.startsWith('&gt;', i)
+        ) {
+          return true
+        }
+      } else if (
+        ch === '+' ||
+        ch === '-' ||
+        ch === '*' ||
+        ch === '/' ||
+        ch === '%' ||
+        ch === '=' ||
+        ch === '!' ||
+        ch === '|' ||
+        ch === '?' ||
+        ch === '^' ||
+        (ch === '.' && s[i + 1] === '.') ||
+        (ch === 'i' &&
+          s[i + 1] === 'n' &&
+          i > 0 &&
+          !/[A-Za-z0-9_.]/.test(s[i - 1]) &&
+          i + 2 < s.length &&
+          !/[A-Za-z0-9_]/.test(s[i + 2]))
+      ) {
+        return true
+      }
+    }
+  }
+  return false
 }
 
 function expandLetInText(
@@ -76,7 +174,9 @@ function expandLetInText(
   let out = ''
   let i = 0
   let inTag = false
-  let inQuote: string | null = null
+  let inQuote: '"' | "'" | '`' | null = null
+  const delimStack: Array<'map' | 'block' | 'template' | 'paren' | 'bracket'> =
+    []
   while (i < text.length) {
     const ch = text[i]
     if (inTag) {
@@ -85,8 +185,30 @@ function expandLetInText(
       i += 1
       continue
     }
-    if (ch === '<') {
-      inTag = true
+    if (inQuote === '`') {
+      if (ch === '`') {
+        if (text[i + 1] === '`') {
+          out += '``'
+          i += 2
+          continue
+        }
+        out += ch
+        inQuote = null
+        i += 1
+        continue
+      }
+      if (ch === '\\' && text[i + 1] === '$' && text[i + 2] === '{') {
+        out += '\\${'
+        i += 3
+        continue
+      }
+      if (ch === '$' && text[i + 1] === '{') {
+        delimStack.push('template')
+        inQuote = null
+        out += '${'
+        i += 2
+        continue
+      }
       out += ch
       i += 1
       continue
@@ -102,8 +224,57 @@ function expandLetInText(
       i += 1
       continue
     }
-    if (ch === '"' || ch === "'") {
+    if (ch === '<') {
+      inTag = true
+      out += ch
+      i += 1
+      continue
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
       inQuote = ch
+      out += ch
+      i += 1
+      continue
+    }
+    if (ch === '#' && text[i + 1] === '{') {
+      delimStack.push('map')
+      out += '#{'
+      i += 2
+      continue
+    }
+    if (ch === '{') {
+      delimStack.push('block')
+      out += ch
+      i += 1
+      continue
+    }
+    if (ch === '(') {
+      delimStack.push('paren')
+      out += ch
+      i += 1
+      continue
+    }
+    if (ch === '[') {
+      delimStack.push('bracket')
+      out += ch
+      i += 1
+      continue
+    }
+    if (ch === ')') {
+      if (delimStack[delimStack.length - 1] === 'paren') delimStack.pop()
+      out += ch
+      i += 1
+      continue
+    }
+    if (ch === ']') {
+      if (delimStack[delimStack.length - 1] === 'bracket') delimStack.pop()
+      out += ch
+      i += 1
+      continue
+    }
+    if (ch === '}') {
+      const top = delimStack.pop()
+      if (top === 'template') inQuote = '`'
       out += ch
       i += 1
       continue
@@ -111,15 +282,41 @@ function expandLetInText(
     if (/[A-Za-z_]/.test(ch)) {
       const start = i
       const prev = start > 0 ? text[start - 1] : ''
+      const prev2 = start > 1 ? text[start - 2] : ''
+      const isPathSegment = prev === ':' && prev2 === ':'
       i += 1
       while (i < text.length && /[A-Za-z0-9_]/.test(text[i])) i += 1
       const ident = text.slice(start, i)
+      let look = i
+      while (look < text.length && (text[look] === ' ' || text[look] === '\t')) {
+        look += 1
+      }
+      let prevNonSpaceIdx = start - 1
+      while (
+        prevNonSpaceIdx >= 0 &&
+        (text[prevNonSpaceIdx] === ' ' ||
+          text[prevNonSpaceIdx] === '\t' ||
+          text[prevNonSpaceIdx] === '\n' ||
+          text[prevNonSpaceIdx] === '\r')
+      ) {
+        prevNonSpaceIdx -= 1
+      }
+      const prevNonSpace = prevNonSpaceIdx >= 0 ? text[prevNonSpaceIdx] : ''
+      const inMapFrame = delimStack[delimStack.length - 1] === 'map'
+      const isMapKey =
+        inMapFrame &&
+        (prevNonSpace === '{' || prevNonSpace === ',') &&
+        text[look] === ':' &&
+        text[look + 1] !== ':'
       const replacement =
-        prev !== '.' && prev !== '#' ? letBindings.get(ident) : undefined
+        prev !== '.' && prev !== '#' && !isPathSegment && !isMapKey
+          ? letBindings.get(ident)
+          : undefined
       if (replacement !== undefined) {
-        const nextCh = text[i] ?? ''
+        const isStandalone =
+          text.slice(0, start).trim() === '' && text.slice(i).trim() === ''
         out +=
-          nextCh === '.' && needsParensForSubstitution(replacement)
+          !isStandalone && needsParensForSubstitution(replacement)
             ? `(${replacement})`
             : replacement
       } else {
@@ -137,7 +334,9 @@ function expandLetInXml(
   xml: string,
   letBindings: ReadonlyMap<string, string>,
 ): string {
-  if (letBindings.size === 0 || xml === '') return xml
+  if (typeof xml !== 'string' || letBindings.size === 0 || xml === '') {
+    return xml
+  }
   const trimmed = xml.trim()
   const tplMatch =
     /^<expression\s+v="1"><template>([\s\S]*)<\/template><\/expression>$/.exec(
@@ -164,22 +363,30 @@ function expandLetInConditionExpr(
 ): ConditionExpr {
   if (letBindings.size === 0) return expr
   if (typeof expr === 'string') return expandLetInXml(expr, letBindings)
-  if (!isConditionExprNode(expr)) return expr
-  if (expr.op === 'leaf') {
-    return { ...expr, expr: expandLetInXml(expr.expr, letBindings) }
-  }
-  if (expr.op === 'not') {
+  if (!expr || typeof expr !== 'object') return expr
+  const rec = expr as Record<string, unknown>
+  if (rec.op === 'leaf' && typeof rec.expr === 'string') {
     return {
-      ...expr,
-      item: expandLetInConditionExpr(expr.item, letBindings),
-    }
+      ...rec,
+      expr: expandLetInXml(rec.expr, letBindings),
+    } as ConditionExpr
   }
-  return {
-    ...expr,
-    items: expr.items.map((item) =>
-      expandLetInConditionExpr(item, letBindings),
-    ),
+  if (rec.op === 'not' && rec.item !== undefined) {
+    return {
+      ...rec,
+      item: expandLetInConditionExpr(rec.item as ConditionExpr, letBindings),
+    } as ConditionExpr
   }
+  if ((rec.op === 'and' || rec.op === 'or') && Array.isArray(rec.items)) {
+    return {
+      ...rec,
+      items: (rec.items as ConditionExpr[]).map((item) =>
+        expandLetInConditionExpr(item, letBindings),
+      ),
+    } as ConditionExpr
+  }
+  if (!isConditionExprNode(expr)) return expr
+  return expr
 }
 
 function legacyValueSourceId(

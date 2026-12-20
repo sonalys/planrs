@@ -1,6 +1,7 @@
 import type { ExpressionValues } from './expressionValues'
 import {
   type AutomationProblem,
+  type ConditionExpr,
   type DslType,
   isValidRhaiBindingName,
   isValidRhaiIdentifier,
@@ -16,6 +17,7 @@ import {
   type ConditionGroup,
   type ConditionRow,
   dateOpSpec,
+  deserializeFlowGraph,
   edgeSourceValueRef,
   effectiveActionTarget,
   effectiveObjectSourceSlot,
@@ -76,6 +78,7 @@ import {
   valueRefToRuleTarget,
   valueSourceDisplayLabel,
 } from './flowCatalog'
+import type { RuleActionDraft, RulesDraft } from './rulesDraft'
 import { compileFlowWithMap } from './flowCompile'
 import {
   countExpandedConditionNodes,
@@ -3233,6 +3236,528 @@ export function visibleFlowProblems(
   return [...problems]
 }
 
+const NEEDS_ACTION_RE = /^needs an action$/i
+const WRITE_VALUE_EMPTY_RE = /^Connect a value to write$/i
+const WRITE_OR_EXPR_EMPTY_RE = /^(?:Connect a value to write|Write an expression)$/i
+const NOTIFY_TITLE_EMPTY_RE = /^Enter or connect a notification title$/i
+const NOTIFY_PROBLEM_RE = /notification|notify|recipient/i
+const WRITE_ACTION_PROBLEM_RE = /recurring task|adding a task|is read-only/i
+
+function firstFlowRootNodeId(graph: FlowGraph): string | undefined {
+  const roots = Object.values(graph.nodes)
+    .filter((n) => !n.parentLoopId && (n.kind === 'trigger' || n.kind === 'formula_source'))
+    .sort((a, b) => compareNodeIds(a.id, b.id))
+  return roots[0]?.id
+}
+
+function findBrokenUpstreamValueTarget(
+  graph: FlowGraph,
+  nodeId: string,
+  portIds: readonly string[],
+  graphProbsByNode?: ReadonlyMap<string, FlowProblem[]>,
+): { nodeId: string; message?: string } | null {
+  const direct = graph.edges.filter(
+    (e) =>
+      e.kind === 'data' &&
+      e.toNodeId === nodeId &&
+      portIds.includes(e.toPortId),
+  )
+  if (direct.length === 0) return null
+  const seen = new Set<string>([nodeId])
+  const queue: string[] = []
+  const upstream: string[] = []
+  for (const edge of direct) {
+    if (!seen.has(edge.fromNodeId) && graph.nodes[edge.fromNodeId]) {
+      seen.add(edge.fromNodeId)
+      queue.push(edge.fromNodeId)
+      upstream.push(edge.fromNodeId)
+    }
+  }
+  while (queue.length > 0) {
+    const cur = queue.shift() as string
+    for (const edge of graph.edges) {
+      if (edge.kind !== 'data' || edge.toNodeId !== cur) continue
+      if (!seen.has(edge.fromNodeId) && graph.nodes[edge.fromNodeId]) {
+        seen.add(edge.fromNodeId)
+        queue.push(edge.fromNodeId)
+        upstream.push(edge.fromNodeId)
+      }
+    }
+  }
+  if (upstream.length === 0) return null
+  if (graphProbsByNode) {
+    for (let i = upstream.length - 1; i >= 0; i -= 1) {
+      const uid = upstream[i]
+      const probs = graphProbsByNode.get(uid)
+      if (probs && probs.length > 0) {
+        return { nodeId: uid, message: probs[0].message }
+      }
+    }
+  }
+  for (let i = upstream.length - 1; i >= 0; i -= 1) {
+    const uid = upstream[i]
+    const n = graph.nodes[uid]
+    if (n?.kind === 'transform' && n.config.kind === 'conditional') {
+      return { nodeId: uid }
+    }
+  }
+  for (const uid of upstream) {
+    const n = graph.nodes[uid]
+    if (
+      n?.kind === 'transform' ||
+      n?.kind === 'map_list' ||
+      n?.kind === 'filter_list' ||
+      (n?.kind === 'value_source' && n.value?.kind === 'template')
+    ) {
+      return { nodeId: uid }
+    }
+  }
+  if (graphProbsByNode) return null
+  return { nodeId: upstream[0] }
+}
+
+function isEmptyXmlExprString(raw: string): boolean {
+  const t = raw.trim()
+  return (
+    t === '' ||
+    /^<expression(?:\s+[^>]*)?\/>$/.test(t) ||
+    /^<expression(?:\s+[^>]*)?>\s*<\/expression>$/.test(t)
+  )
+}
+
+function isEmptyConditionExprValue(cond: ConditionExpr): boolean {
+  if (typeof cond === 'string') return isEmptyXmlExprString(cond)
+  if (cond.op === 'leaf') return isEmptyXmlExprString(cond.expr)
+  if (cond.op === 'not') return isEmptyConditionExprValue(cond.item)
+  return cond.items.length === 0 || cond.items.every(isEmptyConditionExprValue)
+}
+
+function collectNestedLeafActions(
+  action: RuleActionDraft,
+  out: RuleActionDraft[] = [],
+): RuleActionDraft[] {
+  if (action.kind === 'if') {
+    for (const child of action.actions) collectNestedLeafActions(child, out)
+    for (const child of action.elseActions ?? []) {
+      collectNestedLeafActions(child, out)
+    }
+    return out
+  }
+  if (action.kind === 'for_each') {
+    for (const child of action.actions) collectNestedLeafActions(child, out)
+    return out
+  }
+  out.push(action)
+  return out
+}
+
+function resolveNestedIfActionNodeId(
+  graph: FlowGraph,
+  action: Extract<RuleActionDraft, { kind: 'if' }>,
+  message: string,
+  graphProbsByNode?: ReadonlyMap<string, FlowProblem[]>,
+): string | undefined {
+  const leaves = collectNestedLeafActions(action).filter(
+    (a) => a.trace?.node_id && graph.nodes[a.trace.node_id],
+  )
+  if (leaves.length === 0) return undefined
+  const trimmed = message.trim()
+  const lower = trimmed.toLowerCase()
+  const outerId = action.trace?.node_id
+  const outerHasExactProb = Boolean(
+    outerId &&
+      graphProbsByNode
+        ?.get(outerId)
+        ?.some((p) => p.message.trim().toLowerCase() === lower),
+  )
+  if (graphProbsByNode && !outerHasExactProb) {
+    const exactLeaf = leaves.find((a) =>
+      graphProbsByNode
+        .get(a.trace?.node_id ?? '')
+        ?.some((p) => p.message.trim().toLowerCase() === lower),
+    )
+    if (exactLeaf?.trace?.node_id) return exactLeaf.trace.node_id
+  }
+  if (NOTIFY_PROBLEM_RE.test(trimmed)) {
+    const notifies = leaves.filter(
+      (a): a is Extract<RuleActionDraft, { kind: 'notify' }> =>
+        a.kind === 'notify',
+    )
+    if (notifies.length > 0) {
+      if (graphProbsByNode) {
+        const probNotify = notifies.find(
+          (a) =>
+            (graphProbsByNode.get(a.trace?.node_id ?? '')?.length ?? 0) > 0,
+        )
+        if (probNotify?.trace?.node_id) return probNotify.trace.node_id
+      }
+      if (/title/i.test(trimmed)) {
+        const blank = notifies.find((a) => isEmptyXmlExprString(a.title))
+        if (blank?.trace?.node_id) return blank.trace.node_id
+      }
+      if (/recipient/i.test(trimmed)) {
+        const wantsMissing =
+          /missing|required|connect|needs|empty|at least one/i.test(trimmed)
+        const matched = wantsMissing
+          ? notifies.find((a) => isEmptyXmlExprString(a.recipient ?? ''))
+          : notifies.find((a) => !isEmptyXmlExprString(a.recipient ?? ''))
+        if (matched?.trace?.node_id) return matched.trace.node_id
+      }
+      return notifies[0].trace?.node_id
+    }
+  }
+  if (WRITE_VALUE_EMPTY_RE.test(trimmed)) {
+    const writes = leaves.filter(
+      (a): a is Extract<RuleActionDraft, { kind: 'set' | 'append' }> =>
+        a.kind === 'set' || a.kind === 'append',
+    )
+    if (graphProbsByNode) {
+      const probWrite = writes.find((a) => {
+        const nid = a.trace?.node_id
+        if (!nid) return false
+        return (
+          (graphProbsByNode.get(nid)?.length ?? 0) > 0 ||
+          findBrokenUpstreamValueTarget(
+            graph,
+            nid,
+            ['value', 'set', 'append'],
+            graphProbsByNode,
+          ) !== null
+        )
+      })
+      if (probWrite?.trace?.node_id) return probWrite.trace.node_id
+    }
+    const emptyWrite =
+      writes.find((a) => isEmptyXmlExprString(a.value)) ?? writes[0]
+    if (emptyWrite?.trace?.node_id) return emptyWrite.trace.node_id
+  }
+  if (/^Write an expression$/i.test(trimmed)) {
+    const condEmpty = isEmptyConditionExprValue(action.condition)
+    if (!condEmpty) {
+      if (graphProbsByNode) {
+        const probLeaf = leaves.find((a) => {
+          const nid = a.trace?.node_id
+          if (!nid) return false
+          return (
+            (graphProbsByNode.get(nid)?.length ?? 0) > 0 ||
+            findBrokenUpstreamValueTarget(
+              graph,
+              nid,
+              ['value', 'set', 'append', 'title'],
+              graphProbsByNode,
+            ) !== null
+          )
+        })
+        if (probLeaf?.trace?.node_id) return probLeaf.trace.node_id
+      }
+      const emptyLeaf = leaves.find(
+        (a) =>
+          ((a.kind === 'set' ||
+            a.kind === 'append' ||
+            a.kind === 'call' ||
+            a.kind === 'let') &&
+            isEmptyXmlExprString(a.value)) ||
+          (a.kind === 'notify' && isEmptyXmlExprString(a.title)),
+      )
+      if (emptyLeaf?.trace?.node_id) return emptyLeaf.trace.node_id
+    }
+  }
+  if (WRITE_ACTION_PROBLEM_RE.test(trimmed)) {
+    const writes = leaves.filter(
+      (a): a is Extract<RuleActionDraft, { kind: 'set' | 'append' }> =>
+        a.kind === 'set' || a.kind === 'append',
+    )
+    if (graphProbsByNode) {
+      const probWrite = writes.find(
+        (a) =>
+          (graphProbsByNode.get(a.trace?.node_id ?? '')?.length ?? 0) > 0,
+      )
+      if (probWrite?.trace?.node_id) return probWrite.trace.node_id
+    }
+    const writeLeaf = writes[0]
+    if (writeLeaf?.trace?.node_id) return writeLeaf.trace.node_id
+  }
+  return undefined
+}
+
+function resolveDownstreamActionFromGate(
+  graph: FlowGraph,
+  gateNodeId: string,
+  message: string,
+  graphProbsByNode?: ReadonlyMap<string, FlowProblem[]>,
+): string | undefined {
+  const seen = new Set<string>([gateNodeId])
+  const queue: string[] = [gateNodeId]
+  const reachableNodes: FlowNode[] = []
+  while (queue.length > 0) {
+    const cur = queue.shift() as string
+    for (const edge of graph.edges) {
+      if (!isControlFlowEdge(graph, edge) || edge.fromNodeId !== cur) continue
+      if (seen.has(edge.toNodeId)) continue
+      const target = graph.nodes[edge.toNodeId]
+      if (!target || target.parentLoopId) continue
+      seen.add(edge.toNodeId)
+      queue.push(edge.toNodeId)
+      reachableNodes.push(target)
+    }
+  }
+  const trimmed = message.trim()
+  const lower = trimmed.toLowerCase()
+  if (graphProbsByNode) {
+    const exactMatch = reachableNodes.find((n) =>
+      graphProbsByNode
+        .get(n.id)
+        ?.some((p) => p.message.trim().toLowerCase() === lower),
+    )
+    if (exactMatch) return exactMatch.id
+  }
+  if (NOTIFY_PROBLEM_RE.test(trimmed)) {
+    const notifies = reachableNodes.filter((n) => n.kind === 'notify')
+    if (notifies.length > 0) {
+      if (graphProbsByNode) {
+        const probNotify = notifies.find(
+          (n) => (graphProbsByNode.get(n.id)?.length ?? 0) > 0,
+        )
+        if (probNotify) return probNotify.id
+      }
+      if (/title/i.test(trimmed)) {
+        const blank = notifies.find(
+          (n) =>
+            n.kind === 'notify' &&
+            effectivePortSlot(graph, n.id, 'title', n.title).kind === 'empty',
+        )
+        if (blank) return blank.id
+      }
+      if (/recipient/i.test(trimmed)) {
+        const wantsMissing =
+          /missing|required|connect|needs|empty|at least one/i.test(trimmed)
+        const matched = notifies.find((n) => {
+          if (n.kind !== 'notify') return false
+          const isEmpty =
+            effectivePortSlot(graph, n.id, 'recipient', n.recipient).kind ===
+            'empty'
+          return wantsMissing ? isEmpty : !isEmpty
+        })
+        if (matched) return matched.id
+      }
+      return notifies[0].id
+    }
+  }
+  if (WRITE_VALUE_EMPTY_RE.test(trimmed)) {
+    const writers = reachableNodes.filter(
+      (n) =>
+        n.kind === 'set' ||
+        n.kind === 'append' ||
+        (n.kind === 'value_source' &&
+          graph.edges.some(
+            (e) =>
+              e.kind === 'data' &&
+              e.toNodeId === n.id &&
+              (e.toPortId === 'set' || e.toPortId === 'append'),
+          )),
+    )
+    if (graphProbsByNode) {
+      const probWriter = writers.find(
+        (n) =>
+          (graphProbsByNode.get(n.id)?.length ?? 0) > 0 ||
+          findBrokenUpstreamValueTarget(
+            graph,
+            n.id,
+            ['value', 'set', 'append'],
+            graphProbsByNode,
+          ) !== null,
+      )
+      if (probWriter) return probWriter.id
+    }
+    const emptyWriter = writers.find((n) => {
+      if (n.kind === 'set' || n.kind === 'append') {
+        return effectivePortSlot(graph, n.id, 'value', n.value).kind === 'empty'
+      }
+      return false
+    })
+    if (emptyWriter) return emptyWriter.id
+    const brokenUpstreamWriter = writers.find(
+      (n) =>
+        findBrokenUpstreamValueTarget(
+          graph,
+          n.id,
+          ['value', 'set', 'append'],
+          graphProbsByNode,
+        ) !== null,
+    )
+    return brokenUpstreamWriter?.id ?? writers[0]?.id
+  }
+  return undefined
+}
+
+function refineProblemTargetNodeId(
+  graph: FlowGraph,
+  targetId: string,
+  problem: FlowProblem,
+  graphProbsByNode?: ReadonlyMap<string, FlowProblem[]>,
+): string {
+  const node = graph.nodes[targetId]
+  if (!node) return targetId
+  let resolvedId = targetId
+  if (
+    problem.part === 'action' &&
+    !problem.nodeId &&
+    (node.kind === 'condition' || node.kind === 'logic_gate')
+  ) {
+    const downstream = resolveDownstreamActionFromGate(
+      graph,
+      targetId,
+      problem.message,
+      graphProbsByNode,
+    )
+    if (downstream) resolvedId = downstream
+  }
+  const resolvedNode = graph.nodes[resolvedId]
+  if (!resolvedNode) return resolvedId
+  const trimmed = problem.message.trim()
+  if (
+    WRITE_VALUE_EMPTY_RE.test(trimmed) &&
+    (resolvedNode.kind === 'set' ||
+      resolvedNode.kind === 'append' ||
+      resolvedNode.kind === 'value_source')
+  ) {
+    const upstream = findBrokenUpstreamValueTarget(
+      graph,
+      resolvedId,
+      ['value', 'set', 'append'],
+      graphProbsByNode,
+    )
+    if (upstream) return upstream.nodeId
+  }
+  if (NOTIFY_TITLE_EMPTY_RE.test(trimmed) && resolvedNode.kind === 'notify') {
+    const upstream = findBrokenUpstreamValueTarget(
+      graph,
+      resolvedId,
+      ['title'],
+      graphProbsByNode,
+    )
+    if (upstream) return upstream.nodeId
+  }
+  return resolvedId
+}
+
+export function normalizeFlowRuleProblems(
+  draft: RulesDraft,
+  problems: readonly AutomationProblem[],
+  catalog?: PluginCatalog | null,
+): AutomationProblem[] {
+  if (!draft.flow || problems.length === 0) return [...problems]
+  const needsWork = problems.some(
+    (p) =>
+      p.part === 'action' ||
+      (p.part === 'definition' && NEEDS_ACTION_RE.test(p.message.trim())),
+  )
+  if (!needsWork) return [...problems]
+  const graph = deserializeFlowGraph(
+    draft.flow,
+    draft.id,
+    draft.name,
+    draft.enabled,
+  )
+  if (!graph) return [...problems]
+  const fallbackRootId = firstFlowRootNodeId(graph)
+  let cachedProbsByNode: Map<string, FlowProblem[]> | null = null
+  const getGraphProbsByNode = (): Map<string, FlowProblem[]> => {
+    if (cachedProbsByNode) return cachedProbsByNode
+    const map = new Map<string, FlowProblem[]>()
+    for (const gp of graphProblems(graph, undefined, catalog)) {
+      if (!gp.nodeId) continue
+      const list = map.get(gp.nodeId)
+      if (list) list.push(gp)
+      else map.set(gp.nodeId, [gp])
+    }
+    cachedProbsByNode = map
+    return map
+  }
+
+  return problems.map((problem) => {
+    const trimmed = problem.message.trim()
+    if (problem.part === 'definition' && NEEDS_ACTION_RE.test(trimmed)) {
+      const ruleRoot =
+        problem.rule !== undefined
+          ? draft.rules[problem.rule]?.triggerNodes?.[0]?.node_id
+          : undefined
+      const rootId =
+        (ruleRoot && graph.nodes[ruleRoot] ? ruleRoot : undefined) ??
+        fallbackRootId
+      return {
+        ...problem,
+        ...(rootId ? { nodeId: rootId } : {}),
+        incomplete: true,
+        message:
+          graph.mode === 'formula'
+            ? 'Connect at least one Set Value action'
+            : 'Connect a trigger to at least one action',
+      }
+    }
+    if (problem.part !== 'action') return problem
+    const action = problem.function
+      ? draft.functions?.find((f) => f.name === problem.function)?.actions?.[
+          problem.index
+        ]
+      : problem.rule !== undefined
+        ? draft.rules[problem.rule]?.actions?.[problem.index]
+        : undefined
+    let targetId = problem.nodeId ?? action?.trace?.node_id
+    if (action?.kind === 'if') {
+      const nestedId = resolveNestedIfActionNodeId(
+        graph,
+        action,
+        problem.message,
+        getGraphProbsByNode(),
+      )
+      if (nestedId) targetId = nestedId
+    }
+    if (targetId && graph.nodes[targetId]) {
+      const targetNode = graph.nodes[targetId]
+      if (
+        WRITE_OR_EXPR_EMPTY_RE.test(trimmed) &&
+        (targetNode.kind === 'set' ||
+          targetNode.kind === 'append' ||
+          targetNode.kind === 'value_source')
+      ) {
+        const upstream = findBrokenUpstreamValueTarget(
+          graph,
+          targetId,
+          ['value', 'set', 'append'],
+          getGraphProbsByNode(),
+        )
+        if (upstream) {
+          return {
+            ...problem,
+            nodeId: upstream.nodeId,
+            ...(upstream.message ? { message: upstream.message } : {}),
+          }
+        }
+      }
+      if (NOTIFY_TITLE_EMPTY_RE.test(trimmed) && targetNode.kind === 'notify') {
+        const upstream = findBrokenUpstreamValueTarget(
+          graph,
+          targetId,
+          ['title'],
+          getGraphProbsByNode(),
+        )
+        if (upstream) {
+          return {
+            ...problem,
+            nodeId: upstream.nodeId,
+            ...(upstream.message ? { message: upstream.message } : {}),
+          }
+        }
+      }
+      if (targetId !== problem.nodeId) {
+        return { ...problem, nodeId: targetId }
+      }
+    }
+    return problem
+  })
+}
+
 export function mapProblemsToNodes(
   graph: FlowGraph,
   problems: readonly FlowProblem[],
@@ -3257,10 +3782,32 @@ export function mapProblemsToNodes(
     resolvedRuleMap = resolvedRuleMap ?? compiled.ruleNodeMap
     resolvedFnMap = resolvedFnMap ?? compiled.functionNodeMap
   }
+  const graphRoot = firstFlowRootNodeId(graph)
+  let cachedProbsByNode: Map<string, FlowProblem[]> | null = null
+  const getGraphProbsByNode = (): Map<string, FlowProblem[]> => {
+    if (cachedProbsByNode) return cachedProbsByNode
+    const map = new Map<string, FlowProblem[]>()
+    for (const gp of graphProblems(graph)) {
+      if (!gp.nodeId) continue
+      const list = map.get(gp.nodeId)
+      if (list) list.push(gp)
+      else map.set(gp.nodeId, [gp])
+    }
+    cachedProbsByNode = map
+    return map
+  }
 
   for (const problem of problems) {
     if (problem.nodeId && graph.nodes[problem.nodeId]) {
-      push(problem.nodeId, problem)
+      push(
+        refineProblemTargetNodeId(
+          graph,
+          problem.nodeId,
+          problem,
+          getGraphProbsByNode(),
+        ),
+        problem,
+      )
       continue
     }
     if (problem.function) {
@@ -3271,7 +3818,15 @@ export function mapProblemsToNodes(
             ? (fnEntry.actionIds[problem.index] ?? fnEntry.entryNodeId)
             : fnEntry.entryNodeId
         if (targetId && graph.nodes[targetId]) {
-          push(targetId, problem)
+          push(
+            refineProblemTargetNodeId(
+              graph,
+              targetId,
+              problem,
+              getGraphProbsByNode(),
+            ),
+            problem,
+          )
           continue
         }
       }
@@ -3279,10 +3834,21 @@ export function mapProblemsToNodes(
     const entry =
       problem.rule !== undefined ? resolvedRuleMap[problem.rule] : undefined
     if (!entry) {
-      global.push(problem)
+      if (
+        problem.part === 'definition' &&
+        graphRoot &&
+        (NEEDS_ACTION_RE.test(problem.message.trim()) ||
+          /connect a trigger|connect at least one set value/i.test(
+            problem.message,
+          ))
+      ) {
+        push(graphRoot, problem)
+      } else {
+        global.push(problem)
+      }
       continue
     }
-    const fallbackRoot = entry.triggerIds[0]
+    const fallbackRoot = entry.triggerIds[0] ?? graphRoot
     if (problem.part === 'header' || problem.part === 'definition') {
       if (fallbackRoot) push(fallbackRoot, problem)
       else global.push(problem)
@@ -3299,8 +3865,19 @@ export function mapProblemsToNodes(
     }
     if (problem.part === 'action') {
       const targetId = entry.actionIds[problem.index] ?? fallbackRoot
-      if (targetId) push(targetId, problem)
-      else global.push(problem)
+      if (targetId) {
+        push(
+          refineProblemTargetNodeId(
+            graph,
+            targetId,
+            problem,
+            getGraphProbsByNode(),
+          ),
+          problem,
+        )
+      } else {
+        global.push(problem)
+      }
       continue
     }
     global.push(problem)
@@ -3480,17 +4057,39 @@ export function errorScopeForProblem(
   const edgeIds = new Set<string>()
 
   const entry = problem.rule !== undefined ? ruleMap[problem.rule] : undefined
+  const graphRoot = firstFlowRootNodeId(graph)
+  let cachedProbsByNode: Map<string, FlowProblem[]> | null = null
+  const getGraphProbsByNode = (): Map<string, FlowProblem[]> => {
+    if (cachedProbsByNode) return cachedProbsByNode
+    const map = new Map<string, FlowProblem[]>()
+    for (const gp of graphProblems(graph, values, catalog)) {
+      if (!gp.nodeId) continue
+      const list = map.get(gp.nodeId)
+      if (list) list.push(gp)
+      else map.set(gp.nodeId, [gp])
+    }
+    cachedProbsByNode = map
+    return map
+  }
   let primaryId: string | undefined
   if (problem.nodeId && graph.nodes[problem.nodeId]) {
-    primaryId = problem.nodeId
+    primaryId = refineProblemTargetNodeId(
+      graph,
+      problem.nodeId,
+      problem,
+      getGraphProbsByNode(),
+    )
   } else if (problem.function && functionMap?.[problem.function]) {
     const fnEntry = functionMap[problem.function]
-    primaryId =
+    const rawId =
       problem.part === 'action'
         ? (fnEntry.actionIds[problem.index] ?? fnEntry.entryNodeId)
         : fnEntry.entryNodeId
+    primaryId = rawId
+      ? refineProblemTargetNodeId(graph, rawId, problem, getGraphProbsByNode())
+      : undefined
   } else if (entry) {
-    const fallbackRoot = entry.triggerIds[0]
+    const fallbackRoot = entry.triggerIds[0] ?? graphRoot
     if (problem.part === 'header' || problem.part === 'definition') {
       primaryId = fallbackRoot
     } else if (problem.part === 'condition') {
@@ -3499,8 +4098,23 @@ export function errorScopeForProblem(
         entry.conditionIds[0] ??
         fallbackRoot
     } else if (problem.part === 'action') {
-      primaryId = entry.actionIds[problem.index] ?? fallbackRoot
+      const rawId = entry.actionIds[problem.index] ?? fallbackRoot
+      primaryId = rawId
+        ? refineProblemTargetNodeId(
+            graph,
+            rawId,
+            problem,
+            getGraphProbsByNode(),
+          )
+        : undefined
     }
+  } else if (
+    problem.part === 'definition' &&
+    graphRoot &&
+    (NEEDS_ACTION_RE.test(problem.message.trim()) ||
+      /connect a trigger|connect at least one set value/i.test(problem.message))
+  ) {
+    primaryId = graphRoot
   }
 
   if (primaryId && graph.nodes[primaryId]) {
