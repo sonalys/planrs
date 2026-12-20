@@ -658,7 +658,7 @@ describe('automations default visual flow routing (FR-AUTO-249)', () => {
     expect(scheduleProblem(dstOnce)).toBeNull()
     const dstPreview = previewSchedule(scheduleTrigger(dstOnce))
     expect('next' in dstPreview ? dstPreview.next : []).toEqual([
-      '2027-03-14T07:30:00.000Z',
+      '2027-03-14T07:00:00.000Z',
     ])
     expect(
       scheduleDstShiftNotice(
@@ -666,7 +666,7 @@ describe('automations default visual flow routing (FR-AUTO-249)', () => {
         'next' in dstPreview ? dstPreview.next[0] : null,
       ),
     ).toBe(
-      '02:30 does not exist on 2027-03-14 in America/New_York due to daylight saving time; runs at 03:30',
+      '02:30 does not exist on 2027-03-14 in America/New_York due to daylight saving time; runs at 03:00',
     )
     expect(
       scheduleDstShiftNotice(

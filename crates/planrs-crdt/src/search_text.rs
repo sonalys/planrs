@@ -100,7 +100,7 @@ const DIRTY_BLOCK_ORDER: u8 = 1 << 2;
 const DIRTY_BODY_ORDER: u8 = 1 << 3;
 const DIRTY_LABELS_ORDER: u8 = 1 << 4;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct SearchTextDirty {
     flags: u8,
     pub(crate) blocks: BTreeSet<String>,

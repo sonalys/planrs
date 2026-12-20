@@ -73,7 +73,7 @@ pub(super) fn register(engine: &mut Engine) {
             .checked_abs()
             .map_or(Dynamic::UNIT, Dynamic::from_int)
     });
-    engine.register_fn("abs", |number: FLOAT| number.abs());
+    engine.register_fn("abs", |number: FLOAT| finite(number.abs()));
     engine.register_fn(
         "clamp",
         |number: Dynamic, low: Dynamic, high: Dynamic| -> Outcome<Dynamic> {
@@ -109,7 +109,7 @@ fn arg(name: &str, value: &Dynamic) -> Outcome<Num> {
     Num::of(value)
         .ok_or_else(|| format!("‘{name}’ takes a number, not {}", super::times::kind(value)).into())
 }
-fn whole(number: FLOAT) -> Dynamic {
+pub(super) fn whole(number: FLOAT) -> Dynamic {
     if (-WHOLE_LIMIT..WHOLE_LIMIT).contains(&number) {
         #[allow(clippy::cast_possible_truncation)]
         Dynamic::from_int(number as INT)
@@ -219,6 +219,9 @@ mod tests {
             ("abs(-2.5)", json!(2.5)),
             ("abs(-9223372036854775807 - 1)", Value::Null),
             ("abs(-9223372036854775807)", json!(i64::MAX)),
+            ("abs(0.0 / 0.0)", Value::Null),
+            ("abs(1.0 / 0.0)", Value::Null),
+            ("abs(-1.0 / 0.0)", Value::Null),
             ("abs(())", Value::Null),
             ("abs(-time.hour).hours()", json!(1.0)),
             ("clamp(5, 0, 3)", json!(3)),

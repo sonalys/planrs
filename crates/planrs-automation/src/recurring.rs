@@ -306,28 +306,38 @@ fn deterministic_hash(input: &str) -> u32 {
 
 fn parse_schedule(raw: &Value) -> Option<Schedule> {
     let object = raw.as_object()?;
-    if let Some(minutes) = object.get("every_minutes").and_then(Value::as_u64) {
-        let minutes = u32::try_from(minutes).ok()?;
+    let every_minutes = object.get("every_minutes").filter(|v| !v.is_null());
+    let cron = object.get("cron").filter(|v| !v.is_null());
+    let time_zone = object.get("time_zone").filter(|v| !v.is_null());
+    if let Some(raw_minutes) = every_minutes {
+        if cron.is_some() || time_zone.is_some() {
+            return None;
+        }
+        let minutes = raw_minutes.as_u64().and_then(|n| u32::try_from(n).ok())?;
         if (1..=MAX_SCHEDULE_MINUTES).contains(&minutes) {
             return Some(Schedule::every(minutes));
         }
         return None;
     }
-    let cron = object.get("cron").and_then(Value::as_str)?.trim();
+    let cron = cron.and_then(Value::as_str)?.trim();
     if cron.is_empty() {
         return None;
     }
-    let zone = object
-        .get("time_zone")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or("UTC");
-    Some(Schedule {
+    let zone = match time_zone {
+        None => "UTC",
+        Some(Value::String(z)) => {
+            let trimmed = z.trim();
+            if trimmed.is_empty() { "UTC" } else { trimmed }
+        }
+        Some(_) => return None,
+    };
+    let schedule = Schedule {
         cron: Some(cron.to_owned()),
         time_zone: Some(zone.to_owned()),
         ..Schedule::default()
-    })
+    };
+    schedule.rule().ok()?;
+    Some(schedule)
 }
 
 #[must_use]
@@ -390,13 +400,13 @@ pub fn resolve_completions(blocks: &[Value]) -> Vec<RecurringCompletionRecord> {
         match winners.get_mut(&candidate.count) {
             Some(incumbent) => {
                 if fww_earlier(&candidate, incumbent) {
-                    let conflict_count = incumbent.conflict_count + 1;
+                    let conflict_count = incumbent.conflict_count.saturating_add(1);
                     *incumbent = RecurringCompletionRecord {
                         conflict_count,
                         ..candidate
                     };
                 } else {
-                    incumbent.conflict_count += 1;
+                    incumbent.conflict_count = incumbent.conflict_count.saturating_add(1);
                 }
             }
             None => {
@@ -429,14 +439,7 @@ pub fn parse_recurring_task_block(
         .map(str::trim)
         .filter(|value| !value.is_empty())?
         .to_owned();
-    let schedule = object
-        .get("schedule")
-        .and_then(parse_schedule)
-        .unwrap_or_else(|| Schedule {
-            cron: Some("0 9 * * 1,4".to_owned()),
-            time_zone: Some("UTC".to_owned()),
-            ..Schedule::default()
-        });
+    let schedule = object.get("schedule").and_then(parse_schedule)?;
     let schedule_mode = match object.get("scheduleMode").and_then(Value::as_str) {
         Some("after_completion") => "after_completion".to_owned(),
         _ => "fixed".to_owned(),
@@ -476,8 +479,7 @@ pub fn parse_recurring_task_block(
     let (created_at, created_at_ms) = object
         .get("createdAt")
         .and_then(Value::as_str)
-        .and_then(parse_rfc3339_ms)
-        .unwrap_or_else(|| ("1970-01-01T00:00:00.000Z".to_owned(), 0));
+        .and_then(parse_rfc3339_ms)?;
     let completions = resolve_completions(completion_blocks);
     Some(RecurringTaskRecord {
         id,
@@ -567,7 +569,7 @@ fn resolve_assignees_from_parts<'a>(
                     let actor = queue.remove(pos);
                     queue.push(actor);
                 } else {
-                    streak += 1;
+                    streak = streak.saturating_add(1);
                     if streak >= rotate_after {
                         let head = queue.remove(0);
                         queue.push(head);
@@ -576,7 +578,7 @@ fn resolve_assignees_from_parts<'a>(
                 }
             }
             let current = queue.first().cloned();
-            let next = if streak + 1 < rotate_after {
+            let next = if streak.saturating_add(1) < rotate_after {
                 current.clone()
             } else {
                 queue.get(1).or_else(|| queue.first()).cloned()
@@ -585,7 +587,7 @@ fn resolve_assignees_from_parts<'a>(
         }
         let len = pool.len() as u64;
         let slot = completed_count / rotate_after;
-        let next_slot = (completed_count + 1) / rotate_after;
+        let next_slot = completed_count.saturating_add(1) / rotate_after;
         let start = usize::try_from(slot % len).unwrap_or(0);
         let current = pool.get(start).cloned();
         let next = usize::try_from(next_slot % len)
@@ -599,7 +601,7 @@ fn resolve_assignees_from_parts<'a>(
     }
     let len = pool.len() as u64;
     let slot = completed_count / rotate_after;
-    let next_slot = (completed_count + 1) / rotate_after;
+    let next_slot = completed_count.saturating_add(1) / rotate_after;
     let pick = |target_slot: u64| -> Option<String> {
         let key = format!("{task_id}:{rotation_seed}:{target_slot}");
         let hash = u64::from(deterministic_hash(&key));
@@ -641,7 +643,7 @@ pub fn evaluate_indexed_recurring_task(
     writable_user_ids: Option<&[String]>,
 ) -> RecurringTaskEvaluation {
     const MINUTE_MS: i64 = 60_000;
-    let next_count = meta.completed_count + 1;
+    let next_count = meta.completed_count.saturating_add(1);
     let (assignee, next_assignee, eligible_assignees) = resolve_assignees_from_parts(
         task_id,
         &meta.rotation_mode,
@@ -671,7 +673,7 @@ pub fn evaluate_indexed_recurring_task(
                 } else {
                     "done"
                 }
-            } else if now_ms - ms >= MINUTE_MS {
+            } else if now_ms.saturating_sub(ms) >= MINUTE_MS {
                 "overdue"
             } else {
                 "due"
@@ -714,7 +716,7 @@ pub fn evaluate_recurring_task(
     const MINUTE_MS: i64 = 60_000;
     let last_completion = task.completions.last();
     let completed_count = last_completion.map_or(0, |entry| entry.count);
-    let next_count = completed_count + 1;
+    let next_count = completed_count.saturating_add(1);
     let (assignee, next_assignee, eligible_assignees) =
         resolve_assignees(task, completed_count, writable_user_ids);
     let last_completed_by = last_completion.map(|entry| entry.completed_by.clone());
@@ -729,7 +731,7 @@ pub fn evaluate_recurring_task(
                     None => ("done", None, None),
                     Some(ms) if now_ms < ms => ("done", Some(ms), Some(ms)),
                     Some(ms) => {
-                        let status = if now_ms - ms >= MINUTE_MS {
+                        let status = if now_ms.saturating_sub(ms) >= MINUTE_MS {
                             "overdue"
                         } else {
                             "due"
@@ -748,7 +750,7 @@ pub fn evaluate_recurring_task(
                     None => ("due", None, None),
                     Some(ms) if now_ms < ms => ("upcoming", Some(ms), Some(ms)),
                     Some(ms) => {
-                        let status = if now_ms - ms >= MINUTE_MS {
+                        let status = if now_ms.saturating_sub(ms) >= MINUTE_MS {
                             "overdue"
                         } else {
                             "due"
@@ -766,7 +768,7 @@ pub fn evaluate_recurring_task(
                     None => ("done", None, None),
                     Some(ms) if now_ms < ms => ("done", Some(ms), Some(ms)),
                     Some(ms) => {
-                        let status = if now_ms - ms >= MINUTE_MS {
+                        let status = if now_ms.saturating_sub(ms) >= MINUTE_MS {
                             "overdue"
                         } else {
                             "due"
@@ -1259,5 +1261,138 @@ mod tests {
         assert_eq!(eval.status, "upcoming");
         assert_eq!(eval.assignee.as_deref(), Some("alice"));
         assert_eq!(eval.next_assignee.as_deref(), Some("alice"));
+    }
+
+    #[test]
+    fn extreme_counts_and_timestamps_do_not_panic_or_overflow() {
+        let meta = RecurringTaskIndexMetadata {
+            title: "T".to_owned(),
+            schedule_summary: "Every hour".to_owned(),
+            schedule_mode: "fixed".to_owned(),
+            rotation_mode: "rotate".to_owned(),
+            pool_mode: "include".to_owned(),
+            assignees: vec!["u1".to_owned()],
+            rotate_after: 1,
+            rotation_seed: 0,
+            completed_count: u64::MAX,
+            due_at_ms: Some(1_000_000),
+            actor_ids: vec![],
+            actor_order: vec![],
+            last_completion_id: None,
+            last_completed_by: None,
+        };
+        let eval1 = evaluate_indexed_recurring_task("t1", "b1", 1_000_000, &meta, 2_000_000, None);
+        assert_eq!(eval1.next_count, u64::MAX);
+        assert_eq!(eval1.status, "overdue");
+
+        let meta2 = RecurringTaskIndexMetadata {
+            completed_count: 0,
+            due_at_ms: Some(i64::MIN),
+            ..meta
+        };
+        let eval2 = evaluate_indexed_recurring_task("t1", "b1", i64::MIN, &meta2, 1_000, None);
+        assert_eq!(eval2.status, "overdue");
+
+        let rec = RecurringTaskRecord {
+            id: "r1".to_owned(),
+            block_id: "b1".to_owned(),
+            title: "T".to_owned(),
+            schedule: Schedule::every(60),
+            schedule_mode: "fixed".to_owned(),
+            rotation_mode: "none".to_owned(),
+            pool_mode: "include".to_owned(),
+            assignees: vec!["u1".to_owned()],
+            rotate_after: 1,
+            rotation_seed: 0,
+            created_at: "2026-01-01T00:00:00Z".to_owned(),
+            created_at_ms: i64::MIN,
+            completions: vec![],
+        };
+        let eval3 = evaluate_recurring_task(&rec, i64::MAX, None);
+        assert_eq!(eval3.status, "overdue");
+    }
+
+    #[test]
+    fn malformed_created_at_and_invalid_schedules_are_rejected() {
+        for bad in [
+            json!({
+                "id": "t-bad-date",
+                "type": "recurring_task",
+                "title": "Bad date",
+                "schedule": { "every_minutes": 60 },
+                "createdAt": "not-rfc3339"
+            }),
+            json!({
+                "id": "t-no-date",
+                "type": "recurring_task",
+                "title": "No date",
+                "schedule": { "every_minutes": 60 }
+            }),
+            json!({
+                "id": "t-zero",
+                "type": "recurring_task",
+                "title": "Zero interval",
+                "schedule": { "every_minutes": 0 },
+                "createdAt": "2026-12-01T09:00:00Z"
+            }),
+            json!({
+                "id": "t-neg",
+                "type": "recurring_task",
+                "title": "Negative interval",
+                "schedule": { "every_minutes": -5 },
+                "createdAt": "2026-12-01T09:00:00Z"
+            }),
+            json!({
+                "id": "t-bad-cron",
+                "type": "recurring_task",
+                "title": "Bad cron",
+                "schedule": { "cron": "0 0 31 2 *", "time_zone": "UTC" },
+                "createdAt": "2026-12-01T09:00:00Z"
+            }),
+            json!({
+                "id": "t-bad-tz",
+                "type": "recurring_task",
+                "title": "Bad tz",
+                "schedule": { "cron": "0 9 * * *", "time_zone": "Mars/Olympus" },
+                "createdAt": "2026-12-01T09:00:00Z"
+            }),
+            json!({
+                "id": "t-mixed",
+                "type": "recurring_task",
+                "title": "Mixed",
+                "schedule": { "every_minutes": 60, "cron": "0 9 * * *" },
+                "createdAt": "2026-12-01T09:00:00Z"
+            }),
+        ] {
+            assert!(
+                parse_recurring_task_block(&bad, "r-1", &[]).is_none(),
+                "{bad}"
+            );
+        }
+
+        let null_cron_every = json!({
+            "id": "t-every-nulls",
+            "type": "recurring_task",
+            "title": "Every with nulls",
+            "schedule": { "every_minutes": 60, "cron": null, "time_zone": null },
+            "createdAt": "2026-12-01T09:00:00Z"
+        });
+        assert_eq!(
+            parse_recurring_task_block(&null_cron_every, "r-1", &[])
+                .expect("explicit null optional keys must be ignored")
+                .schedule,
+            Schedule::every(60)
+        );
+        let null_every_cron = json!({
+            "id": "t-cron-nulls",
+            "type": "recurring_task",
+            "title": "Cron with nulls",
+            "schedule": { "every_minutes": null, "cron": "0 9 * * 1", "time_zone": null },
+            "createdAt": "2026-12-01T09:00:00Z"
+        });
+        let parsed = parse_recurring_task_block(&null_every_cron, "r-1", &[])
+            .expect("explicit null every_minutes must fall through to cron");
+        assert_eq!(parsed.schedule.cron.as_deref(), Some("0 9 * * 1"));
+        assert_eq!(parsed.schedule.time_zone.as_deref(), Some("UTC"));
     }
 }

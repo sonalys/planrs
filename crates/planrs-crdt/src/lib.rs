@@ -149,6 +149,9 @@ impl StructureDirty {
     pub(crate) const FIELDS_FULL: u16 = 1 << 7;
     pub(crate) const AUTOMATIONS_FULL: u16 = 1 << 8;
     pub(crate) const AUTOMATION_TRACES_FULL: u16 = 1 << 9;
+    pub(crate) const REFERENCES: u16 = 1 << 10;
+    pub(crate) const MENTIONS: u16 = 1 << 11;
+    pub(crate) const COMMENTERS: u16 = 1 << 12;
 
     pub(crate) fn mark(&mut self, bit: u16) {
         self.roots |= bit;
@@ -690,6 +693,29 @@ impl CrdtDocument {
                 observed_structure.store(true, Ordering::Relaxed);
                 if tracking.load(Ordering::Relaxed) {
                     lock(&dirty).mark(StructureDirty::PAGE_BLOCK_ORDER);
+                }
+            });
+        }
+        for (root, key, bit) in [
+            (
+                &references,
+                "references_structure",
+                StructureDirty::REFERENCES,
+            ),
+            (&mentions, "mentions_structure", StructureDirty::MENTIONS),
+            (
+                &commenters,
+                "commenters_structure",
+                StructureDirty::COMMENTERS,
+            ),
+        ] {
+            let observed_structure = structure_changed.clone();
+            let tracking = track_structure_dirty.clone();
+            let dirty = structure_dirty.clone();
+            root.observe_deep(key, move |_txn, _events| {
+                if tracking.load(Ordering::Relaxed) {
+                    observed_structure.store(true, Ordering::Relaxed);
+                    lock(&dirty).mark(bit);
                 }
             });
         }
@@ -1565,6 +1591,14 @@ pub(crate) fn check_bounded_any(
                 if check_integers && encodes_as_bigint(*n) {
                     return Err(CrdtError::InvalidSnapshot(format!(
                         "{what} holds an integer no JavaScript number holds exactly"
+                    )));
+                }
+                8
+            }
+            Any::Number(Number::Float(number)) => {
+                if !number.is_finite() {
+                    return Err(CrdtError::InvalidSnapshot(format!(
+                        "{what} holds a non-finite number"
                     )));
                 }
                 8

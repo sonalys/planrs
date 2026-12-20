@@ -4143,3 +4143,166 @@ fn has_block_dependent_plugin_trigger_detects_and_caches_with_invalidation() {
     );
     assert!(!peer.has_block_dependent_plugin_trigger());
 }
+
+#[test]
+fn prepare_for_clone_rewrites_flow_templates_and_poll_deadlines() {
+    const OLD_DOC: &str = "0190a000-0000-7000-8000-000000000001";
+    const OTHER_DOC: &str = "0190a000-0000-7000-8000-000000000002";
+    const NEW_DOC: &str = "0190a000-0000-7000-8000-00000000ffff";
+    const POLL_A: &str = "0190a000-0000-7000-8000-000000000051";
+    const POLL_B: &str = "0190a000-0000-7000-8000-000000000052";
+    const POLL_C: &str = "0190a000-0000-7000-8000-000000000053";
+
+    let mut doc = CrdtDocument::with_client_id(1);
+    doc.set_page_id(OLD_DOC);
+    let px = doc
+        .create_property(
+            OLD_DOC,
+            "x",
+            &json!({ "type": "integer", "value": 1 }),
+            1000,
+        )
+        .unwrap();
+    let auto_def = json!({
+        "name": "CloneTemplate",
+        "enabled": true,
+        "rules": [{
+            "on": format!("<expression v=\"1\"><value doc=\"{OLD_DOC}\" property=\"{px}\"/>.changed</expression>"),
+            "if": [],
+            "then": [{
+                "kind": "notify",
+                "title": "<expression v=\"1\">\"hi\"</expression>",
+                "body": format!("<expression v=\"1\"><template>hi <value doc=\"{OLD_DOC}\" property=\"{px}\"/></template></expression>")
+            }]
+        }],
+        "functions": [],
+        "flow": {
+            "v": 1,
+            "mode": "rules",
+            "nodes": [{
+                "id": "n1",
+                "kind": "notify",
+                "pos": { "x": 0, "y": 0 },
+                "data": {
+                    "body": {
+                        "kind": "expr",
+                        "xml": format!("<template v=\"1\">hi <value doc=\"{OLD_DOC}\" property=\"{px}\"/> / <value doc=\"{OTHER_DOC}\" property=\"{px}\"/></template>")
+                    }
+                }
+            }],
+            "edges": []
+        }
+    });
+    doc.set_automation("a_clone", &auto_def).unwrap();
+    doc.insert_page_block(
+        0,
+        &json!({
+            "id": POLL_A,
+            "type": "poll",
+            "poll": {
+                "question": "Q1?",
+                "deadline": { "kind": "ref", "documentId": OLD_DOC, "property": px }
+            }
+        }),
+    )
+    .unwrap();
+    doc.insert_page_block(
+        1,
+        &json!({
+            "id": POLL_B,
+            "type": "poll",
+            "poll": {
+                "question": "Q2?",
+                "deadlineRef": { "$ref": OLD_DOC, "property": "cutoff" }
+            }
+        }),
+    )
+    .unwrap();
+    doc.insert_page_block(
+        2,
+        &json!({
+            "id": POLL_C,
+            "type": "poll",
+            "poll": {
+                "question": "Q3?",
+                "deadlineRef": { "$ref": OTHER_DOC, "property": "cutoff" }
+            }
+        }),
+    )
+    .unwrap();
+
+    assert!(doc.prepare_for_clone(OLD_DOC, NEW_DOC).unwrap());
+    assert!(!doc.prepare_for_clone(OLD_DOC, NEW_DOC).unwrap());
+
+    let cloned_auto = &doc.automations()[0].1;
+    let flow_body = cloned_auto["flow"]["nodes"][0]["data"]["body"]["xml"]
+        .as_str()
+        .unwrap();
+    assert!(!flow_body.contains(OLD_DOC));
+    assert!(flow_body.contains(NEW_DOC));
+    assert!(flow_body.contains(OTHER_DOC));
+
+    let poll_a = doc.block(POLL_A).unwrap().unwrap();
+    assert_eq!(poll_a["poll"]["deadline"]["documentId"], json!(NEW_DOC));
+    let poll_b = doc.block(POLL_B).unwrap().unwrap();
+    assert_eq!(poll_b["poll"]["deadlineRef"]["$ref"], json!(NEW_DOC));
+    let poll_c = doc.block(POLL_C).unwrap().unwrap();
+    assert_eq!(poll_c["poll"]["deadlineRef"]["$ref"], json!(OTHER_DOC));
+}
+
+#[test]
+fn run_scheduled_automation_enforces_same_sorted_max_automations_cap() {
+    const PAGE: &str = "0190a000-0000-7000-8000-000000000001";
+    let mut left = CrdtDocument::with_client_id(1);
+    left.set_page_id(PAGE);
+    let pout = left
+        .create_property(PAGE, "out", &json!({ "type": "integer", "value": 0 }), 1000)
+        .unwrap();
+    let base = left.encode_state();
+    let mut right = CrdtDocument::with_client_id(2);
+    right.set_page_id(PAGE);
+    right.apply_update(&base).unwrap();
+
+    let sched_auto = |name: &str, val: usize| {
+        json!({
+            "name": name,
+            "enabled": true,
+            "rules": [{
+                "on": "<expression v=\"1\">every(time.hour)</expression>",
+                "if": [],
+                "then": [{
+                    "kind": "set",
+                    "target": { "value": { "doc": PAGE, "property": pout } },
+                    "value": format!("<expression v=\"1\">{val}</expression>")
+                }]
+            }],
+            "functions": []
+        })
+    };
+    for i in 0..40 {
+        left.set_automation(&format!("auto_a_{i:02}"), &sched_auto(&format!("A{i}"), i))
+            .unwrap();
+        right
+            .set_automation(
+                &format!("auto_b_{i:02}"),
+                &sched_auto(&format!("B{i}"), 100 + i),
+            )
+            .unwrap();
+    }
+    left.apply_update(&right.encode_state()).unwrap();
+    assert_eq!(left.automations().len(), 80);
+
+    let answers = PluginAnswers::default();
+    assert!(
+        left.run_scheduled_automation("auto_a_00", 1_766_232_000_000, &answers)
+            .is_ok()
+    );
+    assert!(
+        left.run_scheduled_automation("auto_b_23", 1_766_232_000_000, &answers)
+            .is_ok()
+    );
+    assert!(matches!(
+        left.run_scheduled_automation("auto_b_24", 1_766_232_000_000, &answers),
+        Err(CrdtError::InvalidAutomation(msg)) if msg.contains("no automation")
+    ));
+}

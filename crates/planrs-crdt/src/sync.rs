@@ -1,5 +1,5 @@
 #[cfg(feature = "server")]
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -303,7 +303,6 @@ impl CrdtDocument {
         }
         Ok(())
     }
-    #[cfg(feature = "server")]
     pub(crate) fn root_count(&self) -> usize {
         self.doc.transact().root_refs().count()
     }
@@ -411,6 +410,8 @@ impl CrdtDocument {
         let needs_backup =
             !update_skim::can_apply_without_backup(&self.doc, &self.fields, update_bytes, &decoded);
         let backup = needs_backup.then(|| self.encode_state());
+        let dirty_snapshot = needs_backup.then(|| self.snapshot_dirty());
+        let roots_before = needs_backup.then(|| self.root_count());
         let recorded_count = self.update_recorder.as_ref().map(UpdateRecorder::len);
         #[cfg(feature = "server")]
         let edit_recorded_count = self.edit_recorder.as_ref().map(UpdateRecorder::len);
@@ -427,6 +428,14 @@ impl CrdtDocument {
                 .apply_update(decoded)
                 .map_err(|error| CrdtError::InvalidUpdate(error.to_string()))?;
             drop(track_dirty);
+            if let Some(before) = roots_before {
+                let after = self.root_count();
+                if after > before && after > MAX_ROOTS {
+                    return Err(CrdtError::InvalidUpdate(format!(
+                        "a document holds at most {MAX_ROOTS} roots"
+                    )));
+                }
+            }
             let structure_changed = self.structure_changed.swap(false, Ordering::Relaxed);
             let storage_changed = self
                 .automation_storage_changed
@@ -441,12 +450,85 @@ impl CrdtDocument {
         self.take_section_changes();
         if let Err(error) = result {
             if let Some(backup) = backup {
-                self.rebuild_keeping(&backup, recorded_count, edit_recorded_count, false);
+                self.rebuild_keeping(
+                    &backup,
+                    recorded_count,
+                    edit_recorded_count,
+                    false,
+                    dirty_snapshot,
+                );
             }
             return Err(error);
         }
         self.forget_tracked();
         Ok(())
+    }
+    fn snapshot_dirty(&self) -> DirtySnapshot {
+        let mut flags = 0u16;
+        #[cfg(feature = "server")]
+        if self.references_changed.load(Ordering::Relaxed) {
+            flags |= DirtySnapshot::REFERENCES;
+        }
+        if self.mentions_changed.load(Ordering::Relaxed) {
+            flags |= DirtySnapshot::MENTIONS;
+        }
+        if self.commenters_changed.load(Ordering::Relaxed) {
+            flags |= DirtySnapshot::COMMENTERS;
+        }
+        #[cfg(feature = "server")]
+        if self.automations_changed.load(Ordering::Relaxed) {
+            flags |= DirtySnapshot::AUTOMATIONS;
+        }
+        #[cfg(feature = "server")]
+        if self.page_blocks_changed.load(Ordering::Relaxed) {
+            flags |= DirtySnapshot::PAGE_BLOCKS;
+        }
+        if self.traces_changed.load(Ordering::Relaxed) {
+            flags |= DirtySnapshot::TRACES;
+        }
+        if self.properties_changed.load(Ordering::Relaxed) {
+            flags |= DirtySnapshot::PROPERTIES;
+        }
+        if self.structure_changed.load(Ordering::Relaxed) {
+            flags |= DirtySnapshot::STRUCTURE;
+        }
+        DirtySnapshot {
+            flags,
+            #[cfg(feature = "server")]
+            notifications_dirty: lock(&self.notifications_dirty).clone(),
+            search_dirty: lock(&self.search_dirty).clone(),
+            triggers_dirty: lock(&self.triggers_dirty).clone(),
+            #[cfg(feature = "server")]
+            section_changes: lock(&self.section_changes).clone(),
+        }
+    }
+    fn restore_dirty(&self, snapshot: DirtySnapshot) {
+        #[cfg(feature = "server")]
+        self.references_changed
+            .store(snapshot.has(DirtySnapshot::REFERENCES), Ordering::Relaxed);
+        self.mentions_changed
+            .store(snapshot.has(DirtySnapshot::MENTIONS), Ordering::Relaxed);
+        self.commenters_changed
+            .store(snapshot.has(DirtySnapshot::COMMENTERS), Ordering::Relaxed);
+        #[cfg(feature = "server")]
+        self.automations_changed
+            .store(snapshot.has(DirtySnapshot::AUTOMATIONS), Ordering::Relaxed);
+        #[cfg(feature = "server")]
+        self.page_blocks_changed
+            .store(snapshot.has(DirtySnapshot::PAGE_BLOCKS), Ordering::Relaxed);
+        self.traces_changed
+            .store(snapshot.has(DirtySnapshot::TRACES), Ordering::Relaxed);
+        self.properties_changed
+            .store(snapshot.has(DirtySnapshot::PROPERTIES), Ordering::Relaxed);
+        self.structure_changed
+            .store(snapshot.has(DirtySnapshot::STRUCTURE), Ordering::Relaxed);
+        #[cfg(feature = "server")]
+        {
+            *lock(&self.notifications_dirty) = snapshot.notifications_dirty;
+            *lock(&self.section_changes) = snapshot.section_changes;
+        }
+        *lock(&self.search_dirty) = snapshot.search_dirty;
+        *lock(&self.triggers_dirty) = snapshot.triggers_dirty;
     }
     fn rebuild_keeping(
         &mut self,
@@ -454,6 +536,7 @@ impl CrdtDocument {
         recorded_count: Option<usize>,
         edit_recorded_count: Option<usize>,
         leak: bool,
+        dirty: Option<DirtySnapshot>,
     ) {
         let client_id = self.doc.client_id().get();
         let recorder = self.update_recorder.take();
@@ -487,6 +570,9 @@ impl CrdtDocument {
         self.property_view = property_view;
         self.label_view = label_view;
         self.property_schema_context = property_schema_context;
+        if let Some(dirty) = dirty {
+            self.restore_dirty(dirty);
+        }
         if let Some(recorder) = recorder {
             if let Some(recorded_count) = recorded_count {
                 recorder.truncate(recorded_count);
@@ -505,22 +591,28 @@ impl CrdtDocument {
         #[cfg(not(feature = "server"))]
         let _ = edit_recorded_count;
     }
-    pub(crate) fn write_backup(&self) -> (Vec<u8>, Option<usize>, Option<usize>) {
+    pub(crate) fn write_backup(&self) -> WriteBackup {
         #[cfg(feature = "server")]
-        let edit_count = self.edit_recorder.as_ref().map(UpdateRecorder::len);
+        let edit_recorded_count = self.edit_recorder.as_ref().map(UpdateRecorder::len);
         #[cfg(not(feature = "server"))]
-        let edit_count = None;
-        (
-            self.encode_state(),
-            self.update_recorder.as_ref().map(UpdateRecorder::len),
-            edit_count,
-        )
+        let edit_recorded_count = None;
+        WriteBackup {
+            state: self.encode_state(),
+            recorded_count: self.update_recorder.as_ref().map(UpdateRecorder::len),
+            edit_recorded_count,
+            dirty: self.snapshot_dirty(),
+        }
     }
-    pub(crate) fn discard_failed_write(&mut self, backup: (Vec<u8>, Option<usize>, Option<usize>)) {
+    pub(crate) fn discard_failed_write(&mut self, backup: WriteBackup) {
         #[cfg(feature = "server")]
         tracing::error!("an entry's label could not be written; the write is discarded");
-        let (state, recorded_count, edit_recorded_count) = backup;
-        self.rebuild_keeping(&state, recorded_count, edit_recorded_count, true);
+        self.rebuild_keeping(
+            &backup.state,
+            backup.recorded_count,
+            backup.edit_recorded_count,
+            true,
+            Some(backup.dirty),
+        );
     }
     pub(crate) fn transact_guarded<R>(
         &mut self,
@@ -585,6 +677,41 @@ impl CrdtDocument {
             .map_err(|error| CrdtError::InvalidUpdate(error.to_string()))
     }
 }
+struct DirtySnapshot {
+    flags: u16,
+    #[cfg(feature = "server")]
+    notifications_dirty: crate::NotificationDirty,
+    search_dirty: crate::search_text::SearchTextDirty,
+    triggers_dirty: crate::triggers::TriggerDirty,
+    #[cfg(feature = "server")]
+    section_changes: BTreeSet<String>,
+}
+
+impl DirtySnapshot {
+    #[cfg(feature = "server")]
+    const REFERENCES: u16 = 1 << 0;
+    const MENTIONS: u16 = 1 << 1;
+    const COMMENTERS: u16 = 1 << 2;
+    #[cfg(feature = "server")]
+    const AUTOMATIONS: u16 = 1 << 3;
+    #[cfg(feature = "server")]
+    const PAGE_BLOCKS: u16 = 1 << 4;
+    const TRACES: u16 = 1 << 5;
+    const PROPERTIES: u16 = 1 << 6;
+    const STRUCTURE: u16 = 1 << 7;
+
+    const fn has(&self, mask: u16) -> bool {
+        self.flags & mask != 0
+    }
+}
+
+pub(crate) struct WriteBackup {
+    state: Vec<u8>,
+    recorded_count: Option<usize>,
+    edit_recorded_count: Option<usize>,
+    dirty: DirtySnapshot,
+}
+
 pub fn update_id(update: &[u8]) -> Result<String, CrdtError> {
     let ranges =
         update_skim::ranges(update).map_err(|error| CrdtError::InvalidUpdate(error.to_string()))?;

@@ -197,11 +197,21 @@ mod times {
                     0,
                 )
                 .map_err(|error| error.to_string())?;
-                let instant = zone(name)?
-                    .to_ambiguous_timestamp(civil)
-                    .compatible()
-                    .map_err(|error| error.to_string())?
-                    .as_millisecond();
+                let tz = zone(name)?;
+                let ambiguous = tz.to_ambiguous_timestamp(civil);
+                let timestamp = match ambiguous.offset() {
+                    jiff::tz::AmbiguousOffset::Gap { after, .. } => {
+                        let before_gap = after
+                            .to_timestamp(civil)
+                            .map_err(|error| error.to_string())?;
+                        match tz.following(before_gap).next() {
+                            Some(transition) => transition.timestamp(),
+                            None => ambiguous.compatible().map_err(|error| error.to_string())?,
+                        }
+                    }
+                    _ => ambiguous.compatible().map_err(|error| error.to_string())?,
+                };
+                let instant = timestamp.as_millisecond();
                 Ok((instant > after).then_some(instant))
             }
         }
@@ -472,7 +482,7 @@ mod tests {
                     "2027-03-27T00:00:00Z",
                     1
                 ),
-                ["2027-03-28T01:30:00Z"]
+                ["2027-03-28T01:00:00Z"]
             );
             assert_eq!(
                 runs(
@@ -573,6 +583,96 @@ mod tests {
             assert_eq!(
                 runs(&cron("0 0 29 2 *", "UTC"), "2026-12-20T00:00:00Z", 1),
                 ["2028-02-29T00:00:00Z"]
+            );
+        }
+        #[test]
+        fn at_and_cron_align_across_dst_transitions() {
+            for (local, pattern, zone, from, expected) in [
+                (
+                    "2026-03-08T02:30",
+                    "30 2 8 3 *",
+                    "America/New_York",
+                    "2026-03-08T05:00:00Z",
+                    "2026-03-08T07:00:00Z",
+                ),
+                (
+                    "2026-11-01T01:30",
+                    "30 1 1 11 *",
+                    "America/New_York",
+                    "2026-11-01T04:00:00Z",
+                    "2026-11-01T05:30:00Z",
+                ),
+                (
+                    "2026-03-29T02:30",
+                    "30 2 29 3 *",
+                    "Europe/Berlin",
+                    "2026-03-28T23:00:00Z",
+                    "2026-03-29T01:00:00Z",
+                ),
+                (
+                    "2026-10-25T02:30",
+                    "30 2 25 10 *",
+                    "Europe/Berlin",
+                    "2026-10-24T22:00:00Z",
+                    "2026-10-25T00:30:00Z",
+                ),
+                (
+                    "2026-09-27T02:30",
+                    "30 2 27 9 *",
+                    "Pacific/Auckland",
+                    "2026-09-26T12:00:00Z",
+                    "2026-09-26T14:00:00Z",
+                ),
+                (
+                    "2026-04-05T02:30",
+                    "30 2 5 4 *",
+                    "Pacific/Auckland",
+                    "2026-04-04T11:00:00Z",
+                    "2026-04-04T13:30:00Z",
+                ),
+                (
+                    "2026-10-04T02:15",
+                    "15 2 4 10 *",
+                    "Australia/Lord_Howe",
+                    "2026-10-03T13:30:00Z",
+                    "2026-10-03T15:30:00Z",
+                ),
+            ] {
+                let at_runs = runs(&at(local, zone), from, 1);
+                let cron_runs = runs(&cron(pattern, zone), from, 1);
+                assert_eq!(at_runs, [expected], "at {local} {zone}");
+                assert_eq!(cron_runs, [expected], "cron {pattern} {zone}");
+            }
+        }
+        #[test]
+        fn monthly_nth_weekday_and_last_day_crons_compute_expected_occurrences() {
+            assert_eq!(
+                runs(&cron("0 9 1 * *", "UTC"), "2026-12-20T00:00:00Z", 3),
+                [
+                    "2027-01-01T09:00:00Z",
+                    "2027-02-01T09:00:00Z",
+                    "2027-03-01T09:00:00Z",
+                ]
+            );
+            assert_eq!(
+                runs(&cron("0 9 * * 1#2", "UTC"), "2026-12-20T00:00:00Z", 3),
+                [
+                    "2027-01-11T09:00:00Z",
+                    "2027-02-08T09:00:00Z",
+                    "2027-03-08T09:00:00Z",
+                ]
+            );
+            assert_eq!(
+                runs(&cron("0 14 L * *", "UTC"), "2026-12-20T00:00:00Z", 3),
+                [
+                    "2026-12-31T14:00:00Z",
+                    "2027-01-31T14:00:00Z",
+                    "2027-02-28T14:00:00Z",
+                ]
+            );
+            assert_eq!(
+                runs(&cron("0 14 L * *", "UTC"), "2028-02-01T00:00:00Z", 2),
+                ["2028-02-29T14:00:00Z", "2028-03-31T14:00:00Z"]
             );
         }
     }

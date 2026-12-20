@@ -1833,12 +1833,7 @@ impl CrdtDocument {
                 )));
             };
             if let yrs::Out::Any(value) = value {
-                check_js_integers(&value, "a block's field")?;
-                if value_size(&value) > MAX_FIELD_BYTES {
-                    return Err(CrdtError::InvalidSnapshot(format!(
-                        "a block's field holds at most {MAX_FIELD_BYTES} bytes"
-                    )));
-                }
+                crate::check_bounded_any(&value, "a block's field", MAX_FIELD_BYTES, true)?;
             }
             let count = counts.entry(id).or_default();
             *count += 1;
@@ -1870,12 +1865,7 @@ impl CrdtDocument {
                     "a field's key names a block and a field, as '<block>{FIELD_KEY_SEPARATOR}<name>'"
                 )));
             }
-            check_js_integers(&value, "a block's field")?;
-            if value_size(&value) > MAX_FIELD_BYTES {
-                return Err(CrdtError::InvalidSnapshot(format!(
-                    "a block's field holds at most {MAX_FIELD_BYTES} bytes"
-                )));
-            }
+            crate::check_bounded_any(&value, "a block's field", MAX_FIELD_BYTES, true)?;
         }
         if !inserted.is_empty() && (self.fields.len(txn) as usize) > MAX_BLOCK_FIELDS {
             let mut touched_blocks: std::collections::HashMap<&str, usize> =
