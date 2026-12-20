@@ -396,10 +396,19 @@
   outline-offset: -2px;
 }
 
-@media (hover: none), (pointer: coarse) {
+@media (max-width: 640px), (hover: none), (pointer: coarse) {
+  .table-column-cell {
+    gap: 0;
+    padding-inline-end: 2px;
+  }
+
   .table-column-sort {
+    width: 22px;
+    height: 22px;
+    min-width: 22px;
+    min-height: 22px;
+    margin: 0;
     opacity: 0.85;
-    margin-inline: 2px;
   }
 }
 
