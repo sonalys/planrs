@@ -890,10 +890,6 @@
     display: none;
   }
 
-  .folder-sort-header {
-    min-block-size: 36px;
-  }
-
   .folder-search-input {
     font-size: max(1rem, 1em);
     min-block-size: 40px;

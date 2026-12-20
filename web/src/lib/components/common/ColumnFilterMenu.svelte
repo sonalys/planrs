@@ -412,10 +412,10 @@
 
   @media (pointer: coarse) {
     .column-filter-trigger {
-      inline-size: 28px;
-      block-size: 28px;
-      min-inline-size: 28px;
-      min-block-size: 28px;
+      inline-size: 22px;
+      block-size: 22px;
+      min-inline-size: 22px;
+      min-block-size: 22px;
     }
   }
 

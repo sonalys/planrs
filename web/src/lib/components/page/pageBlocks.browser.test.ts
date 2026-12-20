@@ -177,6 +177,18 @@ describe('Page block rails', () => {
     )
     expect(getComputedStyle(name).color).not.toBe(getComputedStyle(meta).color)
 
+    const cell = document.createElement('div')
+    cell.className = 'table-column-cell'
+    const sortBtn = document.createElement('button')
+    sortBtn.className = 'table-column-sort'
+    cell.append(sortBtn)
+    th.append(cell)
+    expect(getComputedStyle(cell).gap).toBe('0px')
+    expect(getComputedStyle(cell).paddingInlineEnd).toBe('2px')
+    expect(getComputedStyle(sortBtn).width).toBe('22px')
+    expect(getComputedStyle(sortBtn).height).toBe('22px')
+    expect(getComputedStyle(sortBtn).margin).toBe('0px')
+
     table.remove()
   })
 
