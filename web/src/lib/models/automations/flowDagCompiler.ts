@@ -1,6 +1,8 @@
 import type { ExpressionValues } from './expressionValues'
 import {
   type ConditionExpr,
+  isValidRhaiIdentifier,
+  MAX_CONDITION_EXPR_NODES,
   normalizeConcurrencyPolicy,
   type PluginCatalog,
   type TraceMeta,
@@ -19,6 +21,7 @@ import {
   findLoopEndNode,
   type FlowGraph,
   type FlowNode,
+  type FlowProblem,
   type GuardInputRef,
   isCausalOperationNode,
   isControlFlowEdge,
@@ -41,14 +44,18 @@ import {
   type RulesDraft,
 } from './rulesDraft'
 import {
+  checkCompiledExprSize,
   compileBoolNodeToConditionExpr,
   compileCausalNodeToXml,
   type CompileCtx,
   compileSlotInner,
   compileSlotToXml,
   compileTriggersToHeaderWithMeta,
+  type ConditionBudget,
   escapeXmlText,
+  type ExprBudget,
   type LoopTracePlan,
+  MAX_EXPR_EXPANSIONS,
   pluginTag,
   traceMetaForNode,
   wrapCodeXml,
@@ -80,6 +87,7 @@ function compileActionNode(
   catalog?: PluginCatalog | null,
   visited: ReadonlySet<string> = new Set(),
   boundNodeIds?: ReadonlyMap<string, string>,
+  compileProblems?: FlowProblem[],
 ): RuleActionDraft | null {
   if (visited.has(node.id)) return null
   const trace = traceMetaForNode(node, graph, values, catalog)
@@ -100,6 +108,7 @@ function compileActionNode(
           catalog,
           values,
           boundNodeIds,
+          compileProblems,
         ),
         trace,
       }
@@ -117,6 +126,7 @@ function compileActionNode(
           catalog,
           values,
           boundNodeIds,
+          compileProblems,
         ),
         trace,
       }
@@ -127,11 +137,23 @@ function compileActionNode(
         return { kind: 'call', value: call.rawXml, as: call.as, trace }
       }
       const id = call.pluginInstallationId.trim()
-      if (!id || !call.functionName) {
+      const fnName = call.functionName.trim()
+      if (!id || !fnName) {
+        return { kind: 'call', value: '', as: call.as, trace }
+      }
+      if (!isValidRhaiIdentifier(fnName)) {
+        compileProblems?.push({
+          part: 'action',
+          index: 0,
+          nodeId: call.id,
+          live: true,
+          incomplete: false,
+          message: `Plugin call function "${fnName}" is not a valid identifier`,
+        })
         return { kind: 'call', value: '', as: call.as, trace }
       }
       const plugin = catalog?.plugins.find((p) => p.id === id)
-      const fn = plugin?.functions.find((f) => f.name === call.functionName)
+      const fn = plugin?.functions.find((f) => f.name === fnName)
       let maxWiredArg = -1
       for (const e of graph.edges) {
         if (e.kind !== 'data' || e.toNodeId !== call.id) continue
@@ -141,25 +163,33 @@ function compileActionNode(
       const argCount = fn
         ? fn.params.length
         : Math.max(call.args.length, maxWiredArg + 1)
+      const exprBudget: ExprBudget = {
+        remaining: MAX_EXPR_EXPANSIONS,
+        exceeded: false,
+      }
       const ctx: CompileCtx = {
         graph,
         visited: new Set(),
         values,
         catalog,
+        exprBudget,
         ...(boundNodeIds ? { boundNodeIds } : {}),
+        ...(compileProblems ? { compileProblems } : {}),
       }
       const renderedArgs: string[] = []
       for (let i = 0; i < argCount; i += 1) {
         const slot = effectivePortSlot(graph, call.id, `arg:${i}`, call.args[i])
         const compiled = compileSlotInner(slot, ctx)
-        if (!compiled) {
+        if (!compiled || exprBudget.exceeded || exprBudget.failed) {
           return { kind: 'call', value: '', as: call.as, trace }
         }
         renderedArgs.push(compiled)
       }
-      const xml = wrapCodeXml(
-        `${pluginTag(id)}.${escapeXmlText(call.functionName)}(${renderedArgs.join(', ')})`,
-      )
+      const inner = `${pluginTag(id)}.${escapeXmlText(fnName)}(${renderedArgs.join(', ')})`
+      if (!checkCompiledExprSize(inner, ctx, call.id)) {
+        return { kind: 'call', value: '', as: call.as, trace }
+      }
+      const xml = wrapCodeXml(inner)
       return { kind: 'call', value: xml, as: call.as, trace }
     }
     case 'notify': {
@@ -184,11 +214,19 @@ function compileActionNode(
         catalog,
         values,
         boundNodeIds,
+        compileProblems,
       )
       const body =
         bodySlot.kind === 'empty'
           ? ''
-          : compileSlotToXml(bodySlot, graph, catalog, values, boundNodeIds)
+          : compileSlotToXml(
+              bodySlot,
+              graph,
+              catalog,
+              values,
+              boundNodeIds,
+              compileProblems,
+            )
       const recipient =
         recipientSlot.kind === 'empty'
           ? ''
@@ -198,6 +236,7 @@ function compileActionNode(
               catalog,
               values,
               boundNodeIds,
+              compileProblems,
             )
       const actionLabel =
         actionLabelSlot.kind === 'empty'
@@ -208,11 +247,19 @@ function compileActionNode(
               catalog,
               values,
               boundNodeIds,
+              compileProblems,
             )
       const linkExpr =
         linkSlot.kind === 'empty'
           ? ''
-          : compileSlotToXml(linkSlot, graph, catalog, values, boundNodeIds)
+          : compileSlotToXml(
+              linkSlot,
+              graph,
+              catalog,
+              values,
+              boundNodeIds,
+              compileProblems,
+            )
       const linkTarget =
         linkExpr === '' && node.linkTarget?.$ref ? node.linkTarget : null
       return {
@@ -1070,6 +1117,367 @@ function lowerIrActions(
   }
 }
 
+function dataCycleNodeIds(graph: FlowGraph): Set<string> {
+  const state = new Map<string, 0 | 1 | 2>()
+  const inCycle = new Set<string>()
+  const stack: string[] = []
+  const dfs = (id: string): void => {
+    state.set(id, 1)
+    stack.push(id)
+    for (const edge of graph.edges) {
+      if (edge.fromNodeId !== id) continue
+      const nxt = edge.toNodeId
+      if (!graph.nodes[nxt]) continue
+      const st = state.get(nxt) ?? 0
+      if (st === 1) {
+        const idx = stack.indexOf(nxt)
+        for (let i = idx; i < stack.length; i += 1) inCycle.add(stack[i])
+      } else if (st === 0) {
+        dfs(nxt)
+      }
+    }
+    stack.pop()
+    state.set(id, 2)
+  }
+  for (const id of Object.keys(graph.nodes)) {
+    if ((state.get(id) ?? 0) === 0) dfs(id)
+  }
+  return inCycle
+}
+
+function collectSlotTransformIdList(
+  slot: SlotValue | undefined,
+  out: string[],
+): void {
+  if (!slot) return
+  if (slot.kind === 'ref') {
+    if (slot.ref.kind === 'transform_output') out.push(slot.ref.nodeId)
+  } else if (slot.kind === 'template') {
+    for (const seg of slot.segments) {
+      if (seg.kind === 'ref' && seg.ref.kind === 'transform_output') {
+        out.push(seg.ref.nodeId)
+      } else if (seg.kind === 'input') {
+        collectSlotTransformIdList(slot.resolvedInputs?.[seg.inputId], out)
+      }
+    }
+  } else if (slot.kind === 'record') {
+    for (const val of Object.values(slot.fields)) {
+      collectSlotTransformIdList(val, out)
+    }
+  } else if (slot.kind === 'list') {
+    for (const item of slot.items) {
+      collectSlotTransformIdList(item, out)
+    }
+  } else if (slot.kind === 'conditional') {
+    for (const row of slot.condition.rows) {
+      if (row.kind === 'compare') {
+        collectSlotTransformIdList(row.left, out)
+        collectSlotTransformIdList(row.right, out)
+      }
+    }
+  }
+}
+
+function collectDirectDataRefList(
+  graph: FlowGraph,
+  node: FlowNode,
+  values?: ExpressionValues,
+): string[] {
+  const out: string[] = []
+  const wiredPorts = new Set<string>()
+  for (const edge of graph.edges) {
+    if (edge.kind !== 'data' || edge.toNodeId !== node.id) continue
+    if (
+      (node.kind === 'set' || node.kind === 'append') &&
+      edge.toPortId === 'target'
+    ) {
+      continue
+    }
+    if (
+      node.kind === 'transform' &&
+      node.config.kind === 'conditional' &&
+      (edge.toPortId === 'then' || edge.toPortId === 'else')
+    ) {
+      continue
+    }
+    wiredPorts.add(edge.toPortId)
+    out.push(edge.fromNodeId)
+  }
+  const addRef = (ref: ValueRef | null | undefined): void => {
+    if (ref?.kind === 'transform_output') out.push(ref.nodeId)
+  }
+  switch (node.kind) {
+    case 'value_source':
+      if (isReferenceWriteGate(graph, node, values)) {
+        const writePort =
+          referenceWriteActionKind(graph, node) ?? node.writeOp ?? 'set'
+        if (!wiredPorts.has(writePort)) {
+          collectSlotTransformIdList(node.writeValue, out)
+        }
+      } else if (node.value) {
+        if (node.value.kind === 'template') {
+          for (const seg of node.value.segments) {
+            if (seg.kind === 'ref' && seg.ref.kind === 'transform_output') {
+              out.push(seg.ref.nodeId)
+            } else if (
+              seg.kind === 'input' &&
+              !wiredPorts.has(`input:${seg.inputId}`)
+            ) {
+              collectSlotTransformIdList(
+                node.value.resolvedInputs?.[seg.inputId],
+                out,
+              )
+            }
+          }
+        } else if (node.value.kind === 'record') {
+          for (const [k, v] of Object.entries(node.value.fields)) {
+            if (!wiredPorts.has(`field:${k}`)) {
+              collectSlotTransformIdList(v, out)
+            }
+          }
+        } else {
+          collectSlotTransformIdList(node.value, out)
+        }
+      } else {
+        addRef(node.ref)
+      }
+      break
+    case 'condition':
+      if (node.row.kind === 'compare') {
+        if (!wiredPorts.has('left')) {
+          collectSlotTransformIdList(node.row.left, out)
+        }
+        if (!wiredPorts.has('right')) {
+          collectSlotTransformIdList(node.row.right, out)
+        }
+      }
+      break
+    case 'transform': {
+      const cfg = node.config
+      if (cfg.kind === 'filter_rows') {
+        if (!wiredPorts.has('source')) addRef(cfg.source)
+      } else if (cfg.kind === 'column_aggregate') {
+        if (!wiredPorts.has('source')) addRef(cfg.source)
+      } else if (cfg.kind === 'list_item') {
+        if (!wiredPorts.has('source')) addRef(cfg.source)
+        if (!wiredPorts.has('index')) collectSlotTransformIdList(cfg.index, out)
+      } else if (cfg.kind === 'object_transform') {
+        if (!wiredPorts.has('source')) addRef(cfg.source)
+        for (const f of cfg.fields) {
+          if (!wiredPorts.has(`field:${f.id}`)) {
+            collectSlotTransformIdList(f.value, out)
+          }
+        }
+      } else if (cfg.kind === 'math') {
+        if (!wiredPorts.has('left')) collectSlotTransformIdList(cfg.left, out)
+        if (!wiredPorts.has('right')) collectSlotTransformIdList(cfg.right, out)
+        if (!wiredPorts.has('min')) collectSlotTransformIdList(cfg.min, out)
+        if (!wiredPorts.has('max')) collectSlotTransformIdList(cfg.max, out)
+      } else if (cfg.kind === 'date_calc') {
+        if (!wiredPorts.has('base')) collectSlotTransformIdList(cfg.base, out)
+        if (!wiredPorts.has('amount')) {
+          collectSlotTransformIdList(cfg.amount, out)
+        }
+      } else if (cfg.kind === 'string_op') {
+        if (!wiredPorts.has('input')) collectSlotTransformIdList(cfg.input, out)
+      } else if (cfg.kind === 'conditional') {
+        if (cfg.condition) {
+          for (const row of cfg.condition.rows) {
+            if (row.kind === 'compare') {
+              collectSlotTransformIdList(row.left, out)
+              collectSlotTransformIdList(row.right, out)
+            }
+          }
+        }
+      } else if (cfg.kind === 'plugin_query') {
+        cfg.args.forEach((arg, idx) => {
+          if (!wiredPorts.has(`arg:${idx}`)) {
+            collectSlotTransformIdList(arg, out)
+          }
+        })
+      }
+      break
+    }
+    case 'map_list':
+    case 'filter_list':
+      if (!wiredPorts.has('list')) collectSlotTransformIdList(node.list, out)
+      break
+    case 'set':
+    case 'append':
+      if (!wiredPorts.has('value')) collectSlotTransformIdList(node.value, out)
+      break
+    case 'call':
+      node.args.forEach((arg, idx) => {
+        if (!wiredPorts.has(`arg:${idx}`)) {
+          collectSlotTransformIdList(arg, out)
+        }
+      })
+      break
+    case 'notify':
+      if (!wiredPorts.has('title')) collectSlotTransformIdList(node.title, out)
+      if (!wiredPorts.has('body')) collectSlotTransformIdList(node.body, out)
+      if (!wiredPorts.has('recipient')) {
+        collectSlotTransformIdList(node.recipient, out)
+      }
+      if (!wiredPorts.has('action_label')) {
+        collectSlotTransformIdList(node.actionLabel, out)
+      }
+      if (!wiredPorts.has('link')) collectSlotTransformIdList(node.link, out)
+      break
+    default:
+      break
+  }
+  return out
+}
+
+function collectUnconditionallyConsumedPqs(
+  graph: FlowGraph,
+  rootNodeId: string,
+  values?: ExpressionValues,
+): string[] {
+  const visited = new Set<string>([rootNodeId])
+  const queue = [rootNodeId]
+  const out: string[] = []
+  while (queue.length > 0) {
+    const cur = queue.shift()
+    if (cur === undefined) break
+    const node = graph.nodes[cur]
+    if (!node || node.parentLoopId) continue
+    if (cur !== rootNodeId && isTopLevelPluginQuery(node)) {
+      out.push(node.id)
+    }
+    for (const refId of collectDirectDataRefList(graph, node, values)) {
+      if (!visited.has(refId) && graph.nodes[refId]) {
+        visited.add(refId)
+        queue.push(refId)
+      }
+    }
+  }
+  return out
+}
+
+const PURE_HOIST_EXPANSION_THRESHOLD = 24
+
+function hoistSharedTransforms(
+  graph: FlowGraph,
+  rootNodeId: string,
+  boundNodeIds: ReadonlyMap<string, string>,
+  ctx: CompileCtx,
+  cycleNodes: ReadonlySet<string>,
+  allowPluginQuery: boolean,
+  forceHoistPqIds?: ReadonlySet<string>,
+): { preLets: IrAction[]; bound: Map<string, string> } {
+  const nextBound = new Map(boundNodeIds)
+  if (cycleNodes.has(rootNodeId)) return { preLets: [], bound: nextBound }
+  const directRefsByNode = new Map<string, string[]>()
+  const visited = new Set<string>()
+  const postOrder: string[] = []
+
+  const walk = (nid: string): void => {
+    if (visited.has(nid) || cycleNodes.has(nid)) return
+    const n = graph.nodes[nid]
+    if (!n || n.parentLoopId) return
+    visited.add(nid)
+    if (nid !== rootNodeId && nextBound.has(nid)) {
+      directRefsByNode.set(nid, [])
+      postOrder.push(nid)
+      return
+    }
+    const refs = collectDirectDataRefList(graph, n, ctx.values).filter(
+      (refId) => {
+        const refNode = graph.nodes[refId]
+        return Boolean(
+          refNode && !refNode.parentLoopId && !cycleNodes.has(refId),
+        )
+      },
+    )
+    directRefsByNode.set(nid, refs)
+    for (const refId of refs) {
+      walk(refId)
+    }
+    postOrder.push(nid)
+  }
+  walk(rootNodeId)
+
+  const expandedCost = new Map<string, number>()
+  for (const nid of postOrder) {
+    let cost = 1
+    for (const refId of directRefsByNode.get(nid) ?? []) {
+      cost = Math.min(1024, cost + (expandedCost.get(refId) ?? 1))
+    }
+    expandedCost.set(nid, cost)
+  }
+  const allowPureHoist =
+    (expandedCost.get(rootNodeId) ?? 0) > PURE_HOIST_EXPANSION_THRESHOLD
+
+  const isHoistable = (nid: string): boolean => {
+    if (nid === rootNodeId || nextBound.has(nid) || cycleNodes.has(nid)) {
+      return false
+    }
+    const n = graph.nodes[nid]
+    if (!n || n.parentLoopId) return false
+    if (n.kind === 'transform' && n.config.kind === 'plugin_query') {
+      return allowPluginQuery && directPureGuardEntries(graph, nid).length === 0
+    }
+    if (!allowPureHoist) return false
+    if (n.kind === 'transform') {
+      if (
+        n.config.kind === 'object_transform' &&
+        n.config.mode === 'extract' &&
+        !n.config.extractField &&
+        !n.config.extractColumn
+      ) {
+        return false
+      }
+      return directPureGuardEntries(graph, nid).length === 0
+    }
+    if (isLoopContainerNode(n)) {
+      return directPureGuardEntries(graph, nid).length === 0
+    }
+    return false
+  }
+
+  const uses = new Map<string, number>([[rootNodeId, 1]])
+  const toHoist: string[] = []
+  for (let i = postOrder.length - 1; i >= 0; i -= 1) {
+    const nid = postOrder[i]
+    const count = uses.get(nid) ?? 0
+    if (count === 0) continue
+    const forcedPq = Boolean(forceHoistPqIds?.has(nid))
+    const hoist = isHoistable(nid) && (count >= 2 || forcedPq)
+    if (hoist) toHoist.push(nid)
+    const weight = hoist ? 1 : Math.min(2, count)
+    for (const refId of directRefsByNode.get(nid) ?? []) {
+      const prev = uses.get(refId) ?? 0
+      uses.set(refId, Math.min(2, prev + weight))
+    }
+  }
+  if (toHoist.length === 0) return { preLets: [], bound: nextBound }
+
+  const ordered = topoSortNodeIds(toHoist.sort(compareNodeIds), graph)
+  const preLets: IrAction[] = []
+  for (const tid of ordered) {
+    const node = graph.nodes[tid]
+    if (!node || nextBound.has(tid)) continue
+    const valueXml = compileCausalNodeToXml(node, {
+      ...ctx,
+      boundNodeIds: nextBound,
+    })
+    if (valueXml === '') continue
+    const as = letBindingNameForNode(tid, nextBound)
+    nextBound.set(tid, as)
+    preLets.push({
+      kind: 'let',
+      as,
+      valueXml,
+      nodeId: tid,
+      trace: traceMetaForNode(node, graph, ctx.values, ctx.catalog),
+      extraActiveIds: [tid],
+    })
+  }
+  return { preLets, bound: nextBound }
+}
+
 function compileRulesModeDag(
   graph: FlowGraph,
   ctx: CompileCtx,
@@ -1079,6 +1487,7 @@ function compileRulesModeDag(
   ruleNodeMap: CompiledRuleNodeMap[]
   functionNodeMap: Record<string, CompiledFunctionNodeMap>
 } {
+  const cycleNodes = dataCycleNodeIds(graph)
   const triggers = Object.values(graph.nodes)
     .filter((n): n is TriggerNode => n.kind === 'trigger' && !n.parentLoopId)
     .sort((a, b) => compareNodeIds(a.id, b.id))
@@ -1541,7 +1950,7 @@ function compileRulesModeDag(
   for (const id of candidateEntries) visitTopo(id)
 
   const extractedFnByNodeId = new Map<string, string>()
-  const extractedEntries = calleeFirstEntries.slice(0, MAX_FUNCTIONS)
+  const extractedEntries = [...calleeFirstEntries]
   extractedEntries.forEach((entryId, idx) => {
     extractedFnByNodeId.set(entryId, `branch_${idx + 1}`)
   })
@@ -1563,12 +1972,19 @@ function compileRulesModeDag(
     const allGuardIds: string[] = []
     for (const guard of pureGuards) {
       allGuardIds.push(guard.nodeId)
+      const budget: ConditionBudget = {
+        remaining: MAX_CONDITION_EXPR_NODES,
+        exceeded: false,
+      }
       const cond = compileBoolNodeToConditionExpr(
         guard.nodeId,
         guardCtx,
         new Set(),
         guard.negated,
+        0,
+        budget,
       )
+      if (budget.exceeded || budget.failed) return []
       if (cond !== null && !isEmptyCondition(cond)) {
         const gNode = graph.nodes[guard.nodeId]
         compiledGuards.push({
@@ -1630,6 +2046,37 @@ function compileRulesModeDag(
     for (const g of expandGuardRootsToEntries(graph, guards)) {
       target.add(guardRefKey(g))
     }
+  }
+
+  const collectSharedDownstreamPqs = (
+    candidatePqs: readonly string[],
+    startIds: readonly string[],
+    pathStack: ReadonlySet<string>,
+    boundNodeIds: ReadonlyMap<string, string>,
+  ): Set<string> => {
+    const out = new Set<string>()
+    const candidates = new Set(
+      candidatePqs.filter((id) => !boundNodeIds.has(id)),
+    )
+    if (candidates.size === 0 || startIds.length === 0) return out
+    const seen = new Set<string>()
+    const q = [...startIds]
+    while (q.length > 0 && out.size < candidates.size) {
+      const cur = q.shift()
+      if (cur === undefined || seen.has(cur) || pathStack.has(cur)) continue
+      if (extractedFnByNodeId.has(cur)) continue
+      seen.add(cur)
+      const cn = graph.nodes[cur]
+      if (!cn || cn.parentLoopId) continue
+      if (candidates.has(cur)) out.add(cur)
+      for (const pqId of collectConsumedPluginQueryGuards(graph, cur).pqIds) {
+        if (candidates.has(pqId)) out.add(pqId)
+      }
+      for (const child of flowChildrenOf(cur)) {
+        if (!seen.has(child.toNodeId)) q.push(child.toNodeId)
+      }
+    }
+    return out
   }
 
   const compileTargets = (
@@ -1699,15 +2146,29 @@ function compileRulesModeDag(
             const nextActive = new Set(activeGuards)
             addActiveGuards(nextActive, ownPure)
             const alreadyBound = waveBound.has(nid)
+            const hoisted = alreadyBound
+              ? { preLets: [] as IrAction[], bound: waveBound }
+              : hoistSharedTransforms(
+                  graph,
+                  nid,
+                  waveBound,
+                  ctx,
+                  cycleNodes,
+                  true,
+                )
+            const stepBound = hoisted.bound
             const valueXml = alreadyBound
               ? ''
               : compileCausalNodeToXml(node, {
                   ...ctx,
-                  boundNodeIds: waveBound,
+                  boundNodeIds: stepBound,
                 })
             if (!alreadyBound && valueXml !== '') {
-              const letName = letBindingNameForNode(nid, waveBound)
-              waveBound.set(nid, letName)
+              const letName = letBindingNameForNode(nid, stepBound)
+              stepBound.set(nid, letName)
+              if (ownPure.length === 0) {
+                for (const [k, v] of stepBound.entries()) waveBound.set(k, v)
+              }
               const letItem: IrAction = {
                 kind: 'let',
                 as: letName,
@@ -1719,7 +2180,7 @@ function compileRulesModeDag(
               out.push(
                 ...wrapPureGuards(
                   ownPure,
-                  [letItem],
+                  [...hoisted.preLets, letItem],
                   nid,
                   [nid, ...pqInfo.pqIds],
                   waveBound,
@@ -1742,15 +2203,40 @@ function compileRulesModeDag(
             const ownPure = mergeDistinctGuards([], pqInfo.guards, activeGuards)
             const nextActive = new Set(activeGuards)
             addActiveGuards(nextActive, ownPure)
+            const outsideNext = (effectiveCtrlOut.get(nid) ?? [])
+              .map((e) => e.toNodeId)
+              .filter((toId) => !waveSet.has(toId))
+            const waveRest = orderedWave.slice(orderedWave.indexOf(nid) + 1)
+            const sharedPqs = collectSharedDownstreamPqs(
+              collectUnconditionallyConsumedPqs(graph, nid, ctx.values),
+              [...waveRest, ...outsideNext],
+              wavePath,
+              waveBound,
+            )
+            const hoisted = hoistSharedTransforms(
+              graph,
+              nid,
+              waveBound,
+              ctx,
+              cycleNodes,
+              true,
+              sharedPqs,
+            )
             const compiled = compileActionNode(
               node,
               graph,
               ctx.values,
               ctx.catalog,
               new Set(),
-              waveBound,
+              hoisted.bound,
+              ctx.compileProblems,
             )
             if (compiled) {
+              if (ownPure.length === 0) {
+                for (const [k, v] of hoisted.bound.entries()) {
+                  waveBound.set(k, v)
+                }
+              }
               const { writeNodeIds, callNodeIds } =
                 collectActionWriteAndCallIds(graph, node, ctx.values)
               const actionItem: IrAction = {
@@ -1764,16 +2250,13 @@ function compileRulesModeDag(
               out.push(
                 ...wrapPureGuards(
                   ownPure,
-                  [actionItem],
+                  [...hoisted.preLets, actionItem],
                   nid,
                   [nid, ...pqInfo.pqIds],
                   waveBound,
                 ),
               )
             }
-            const outsideNext = (effectiveCtrlOut.get(nid) ?? [])
-              .map((e) => e.toNodeId)
-              .filter((toId) => !waveSet.has(toId))
             for (const toId of outsideNext) {
               out.push(
                 ...compileFlowNode(toId, true, wavePath, nextActive, waveBound),
@@ -1801,11 +2284,112 @@ function compileRulesModeDag(
       [...new Set(targetIds)].sort(compareNodeIds),
       graph,
     )
+    const siblingBound = new Map(boundNodeIds)
     const out: IrAction[] = []
+    if (ordered.length >= 2) {
+      const pqReachableTargets = new Map<string, Set<string>>()
+      const unconditionalPqs = new Set<string>()
+      const markPq = (pqId: string, rootTid: string): void => {
+        let set = pqReachableTargets.get(pqId)
+        if (!set) {
+          set = new Set<string>()
+          pqReachableTargets.set(pqId, set)
+        }
+        set.add(rootTid)
+      }
+      for (const tid of ordered) {
+        const rootNode = graph.nodes[tid]
+        if (
+          rootNode &&
+          isUnconditionalStep(rootNode) &&
+          mergeDistinctGuards(
+            [],
+            collectConsumedPluginQueryGuards(graph, tid).guards,
+            activeGuards,
+          ).length === 0
+        ) {
+          if (isTopLevelPluginQuery(rootNode)) {
+            unconditionalPqs.add(rootNode.id)
+          }
+          for (const pqId of collectUnconditionallyConsumedPqs(
+            graph,
+            tid,
+            ctx.values,
+          )) {
+            unconditionalPqs.add(pqId)
+          }
+        }
+        const seen = new Set<string>()
+        const q = [tid]
+        while (q.length > 0) {
+          const cur = q.shift()
+          if (cur === undefined || seen.has(cur) || pathStack.has(cur)) continue
+          seen.add(cur)
+          if (cur !== tid && extractedFnByNodeId.has(cur)) continue
+          const cn = graph.nodes[cur]
+          if (!cn || cn.parentLoopId) continue
+          if (isTopLevelPluginQuery(cn)) markPq(cn.id, tid)
+          for (const pqId of collectConsumedPluginQueryGuards(graph, cur)
+            .pqIds) {
+            markPq(pqId, tid)
+          }
+          for (const child of flowChildrenOf(cur)) {
+            if (!seen.has(child.toNodeId)) q.push(child.toNodeId)
+          }
+        }
+      }
+      const hoistPqIds: string[] = []
+      for (const pqId of unconditionalPqs) {
+        if (siblingBound.has(pqId) || cycleNodes.has(pqId)) continue
+        const consumers = pqReachableTargets.get(pqId)
+        if (!consumers || consumers.size < 2) continue
+        const pqNode = graph.nodes[pqId]
+        if (!pqNode || !isTopLevelPluginQuery(pqNode)) continue
+        const pqGuards = mergeDistinctGuards(
+          directPureGuardEntries(graph, pqId),
+          collectPluginQueryGateGuards(graph, pqId),
+          activeGuards,
+        )
+        if (pqGuards.length > 0) continue
+        hoistPqIds.push(pqId)
+      }
+      for (const pqId of topoSortNodeIds(
+        hoistPqIds.sort(compareNodeIds),
+        graph,
+      )) {
+        const pqNode = graph.nodes[pqId]
+        if (!pqNode || siblingBound.has(pqId)) continue
+        const valueXml = compileCausalNodeToXml(pqNode, {
+          ...ctx,
+          boundNodeIds: siblingBound,
+        })
+        if (valueXml === '') continue
+        const as = letBindingNameForNode(pqId, siblingBound)
+        siblingBound.set(pqId, as)
+        out.push({
+          kind: 'let',
+          as,
+          valueXml,
+          nodeId: pqId,
+          trace: traceMetaForNode(pqNode, graph, ctx.values, ctx.catalog),
+          extraActiveIds: [pqId],
+        })
+      }
+    }
     for (const tid of ordered) {
-      out.push(
-        ...compileFlowNode(tid, true, pathStack, activeGuards, boundNodeIds),
+      const compiled = compileFlowNode(
+        tid,
+        true,
+        pathStack,
+        activeGuards,
+        siblingBound,
       )
+      out.push(...compiled)
+      for (const item of compiled) {
+        if (item.kind === 'let' && !siblingBound.has(item.nodeId)) {
+          siblingBound.set(item.nodeId, item.as)
+        }
+      }
     }
     return dedupeSiblingIr(out)
   }
@@ -1850,12 +2434,22 @@ function compileRulesModeDag(
       addActiveGuards(nextActive, ownPure)
 
       const alreadyBound = boundNodeIds.has(node.id)
+      const hoisted = alreadyBound
+        ? { preLets: [] as IrAction[], bound: new Map(boundNodeIds) }
+        : hoistSharedTransforms(
+            graph,
+            node.id,
+            boundNodeIds,
+            ctx,
+            cycleNodes,
+            true,
+          )
       const valueXml = alreadyBound
         ? ''
-        : compileCausalNodeToXml(node, { ...ctx, boundNodeIds })
+        : compileCausalNodeToXml(node, { ...ctx, boundNodeIds: hoisted.bound })
       if (!alreadyBound && valueXml !== '') {
-        const letName = letBindingNameForNode(node.id, boundNodeIds)
-        const nextBound = new Map(boundNodeIds)
+        const letName = letBindingNameForNode(node.id, hoisted.bound)
+        const nextBound = new Map(hoisted.bound)
         nextBound.set(node.id, letName)
         const childScope =
           directPureGuardEntries(graph, node.id).length > 0
@@ -1874,8 +2468,9 @@ function compileRulesModeDag(
           !irMentionsIdent(body, letName) &&
           irContainsInvoke(body)
         const seq: IrAction[] = skipDuplicatePluginQuery
-          ? body
+          ? [...hoisted.preLets, ...body]
           : [
+              ...hoisted.preLets,
               {
                 kind: 'let',
                 as: letName,
@@ -1931,29 +2526,52 @@ function compileRulesModeDag(
       thenActive.add(guardRefKey({ nodeId: node.id, negated: false }))
       const elseActive = new Set(baseActive)
       elseActive.add(guardRefKey({ nodeId: node.id, negated: true }))
+      const sharedPqs = collectSharedDownstreamPqs(
+        collectUnconditionallyConsumedPqs(graph, node.id, ctx.values),
+        [...matchTargets, ...elseTargets],
+        nextPath,
+        boundNodeIds,
+      )
+      const hoisted = hoistSharedTransforms(
+        graph,
+        node.id,
+        boundNodeIds,
+        ctx,
+        cycleNodes,
+        true,
+        sharedPqs,
+      )
+      const condBound = hoisted.bound
       const thenIr = compileTargets(
         matchTargets,
         nextPath,
         thenActive,
-        boundNodeIds,
+        condBound,
         `cond:${node.id}:out`,
       )
       const elseIr = compileTargets(
         elseTargets,
         nextPath,
         elseActive,
-        boundNodeIds,
+        condBound,
         `cond:${node.id}:else`,
       )
       if (thenIr.length === 0 && elseIr.length === 0) return []
 
-      const condCtx: CompileCtx = { ...ctx, boundNodeIds }
+      const condCtx: CompileCtx = { ...ctx, boundNodeIds: condBound }
+      const condBudget: ConditionBudget = {
+        remaining: MAX_CONDITION_EXPR_NODES,
+        exceeded: false,
+      }
       const condExpr = compileBoolNodeToConditionExpr(
         node.id,
         condCtx,
         new Set(),
         false,
+        0,
+        condBudget,
       )
+      if (condBudget.exceeded || condBudget.failed) return []
       const condTrace = traceMetaForNode(node, graph, ctx.values, ctx.catalog)
       const extraBase = [node.id, ...bypassedNotIds, ...pqInfo.pqIds]
 
@@ -1996,9 +2614,20 @@ function compileRulesModeDag(
             },
           ]
         } else {
+          const negBudget: ConditionBudget = {
+            remaining: MAX_CONDITION_EXPR_NODES,
+            exceeded: false,
+          }
           const negExpr =
-            compileBoolNodeToConditionExpr(node.id, condCtx, new Set(), true) ??
-            ''
+            compileBoolNodeToConditionExpr(
+              node.id,
+              condCtx,
+              new Set(),
+              true,
+              0,
+              negBudget,
+            ) ?? ''
+          if (negBudget.exceeded || negBudget.failed) return []
           branchIr = [
             {
               kind: 'if',
@@ -2026,7 +2655,13 @@ function compileRulesModeDag(
           },
         ]
       }
-      return wrapPureGuards(ownPure, branchIr, node.id, extraBase, boundNodeIds)
+      return wrapPureGuards(
+        ownPure,
+        [...hoisted.preLets, ...branchIr],
+        node.id,
+        extraBase,
+        boundNodeIds,
+      )
     }
 
     if (node.kind === 'logic_gate') {
@@ -2120,6 +2755,7 @@ function compileRulesModeDag(
           extra,
           barrierBound,
         )
+        if (barrierGuarded.length === 0) return []
         if (prereqGuards.length === 0) return [...preLets, ...barrierGuarded]
         return wrapPureGuards(
           prereqGuards,
@@ -2175,16 +2811,33 @@ function compileRulesModeDag(
       )
       const nextActive = new Set(activeGuards)
       addActiveGuards(nextActive, ownPure)
+      const nextIds = (effectiveCtrlOut.get(node.id) ?? []).map(
+        (e) => e.toNodeId,
+      )
+      const sharedPqs = collectSharedDownstreamPqs(
+        collectUnconditionallyConsumedPqs(graph, node.id, ctx.values),
+        nextIds,
+        nextPath,
+        boundNodeIds,
+      )
+      const hoisted = hoistSharedTransforms(
+        graph,
+        node.id,
+        boundNodeIds,
+        ctx,
+        cycleNodes,
+        true,
+        sharedPqs,
+      )
+      const actionBound = hoisted.bound
       const compiled = compileActionNode(
         node,
         graph,
         ctx.values,
         ctx.catalog,
         new Set(),
-        boundNodeIds,
-      )
-      const nextIds = (effectiveCtrlOut.get(node.id) ?? []).map(
-        (e) => e.toNodeId,
+        actionBound,
+        ctx.compileProblems,
       )
       const tailScope =
         directPureGuardEntries(graph, node.id).length > 0
@@ -2194,10 +2847,11 @@ function compileRulesModeDag(
         nextIds,
         nextPath,
         nextActive,
-        boundNodeIds,
+        actionBound,
         tailScope,
       )
-      const seq: IrAction[] = []
+      if (!compiled && tail.length === 0) return []
+      const seq: IrAction[] = [...hoisted.preLets]
       if (compiled) {
         const { writeNodeIds, callNodeIds } = collectActionWriteAndCallIds(
           graph,
@@ -2225,6 +2879,7 @@ function compileRulesModeDag(
 
     return []
   }
+  const initialCompileProblems = ctx.compileProblems?.length ?? 0
   const fnIrByName = new Map<string, { entryId: string; bodyIr: IrAction[] }>()
   for (const entryId of extractedEntries) {
     const fnName = extractedFnByNodeId.get(entryId)
@@ -2237,7 +2892,7 @@ function compileRulesModeDag(
     fnIrByName.set(fnName, { entryId, bodyIr })
   }
 
-  const groupIrs = entryGroups.map((group, gIdx) => ({
+  let groupIrs = entryGroups.map((group, gIdx) => ({
     group,
     bodyIr: compileTargets(
       group.rootTargets,
@@ -2248,34 +2903,81 @@ function compileRulesModeDag(
     ),
   }))
 
-  let inlinedAny = true
-  while (inlinedAny) {
-    inlinedAny = false
-    const counts = new Map<string, number>()
-    for (const g of groupIrs) countInvokesInIr(g.bodyIr, counts)
-    for (const fn of fnIrByName.values()) countInvokesInIr(fn.bodyIr, counts)
-    for (const [fnName, fn] of [...fnIrByName.entries()]) {
-      const count = counts.get(fnName) ?? 0
-      if (count === 0) {
-        fnIrByName.delete(fnName)
-        inlinedAny = true
-      } else if (count === 1) {
-        const repl = appendExtraActive(fn.bodyIr, [fn.entryId])
-        for (const g of groupIrs) {
-          g.bodyIr = inlineFnInIr(g.bodyIr, fnName, repl)
+  const pruneAndInlineFns = (): boolean => {
+    let inlinedAny = true
+    let dropped = false
+    while (inlinedAny) {
+      inlinedAny = false
+      const counts = new Map<string, number>()
+      for (const g of groupIrs) countInvokesInIr(g.bodyIr, counts)
+      for (const fn of fnIrByName.values()) countInvokesInIr(fn.bodyIr, counts)
+      for (const [fnName, fn] of [...fnIrByName.entries()]) {
+        const count = counts.get(fnName) ?? 0
+        if (count === 0) {
+          fnIrByName.delete(fnName)
+          extractedFnByNodeId.delete(fn.entryId)
+          inlinedAny = true
+          dropped = true
+        } else if (count === 1) {
+          const repl = appendExtraActive(fn.bodyIr, [fn.entryId])
+          for (const g of groupIrs) {
+            g.bodyIr = inlineFnInIr(g.bodyIr, fnName, repl)
+          }
+          for (const [otherName, otherFn] of fnIrByName.entries()) {
+            if (otherName === fnName) continue
+            otherFn.bodyIr = inlineFnInIr(otherFn.bodyIr, fnName, repl)
+          }
+          fnIrByName.delete(fnName)
+          extractedFnByNodeId.delete(fn.entryId)
+          inlinedAny = true
+          dropped = true
         }
-        for (const [otherName, otherFn] of fnIrByName.entries()) {
-          if (otherName === fnName) continue
-          otherFn.bodyIr = inlineFnInIr(otherFn.bodyIr, fnName, repl)
-        }
-        fnIrByName.delete(fnName)
-        inlinedAny = true
       }
     }
+    return dropped
+  }
+  const droppedAnyFn = pruneAndInlineFns()
+  if (droppedAnyFn) {
+    if (ctx.compileProblems) {
+      ctx.compileProblems.length = initialCompileProblems
+    }
+    for (const entryId of extractedEntries) {
+      const fnName = extractedFnByNodeId.get(entryId)
+      if (!fnName || !fnIrByName.has(fnName)) continue
+      const recomp = compileFlowNode(entryId, false, new Set())
+      if (recomp.length === 0) {
+        fnIrByName.delete(fnName)
+        extractedFnByNodeId.delete(entryId)
+      } else {
+        fnIrByName.set(fnName, { entryId, bodyIr: recomp })
+      }
+    }
+    groupIrs = entryGroups.map((group, gIdx) => ({
+      group,
+      bodyIr: compileTargets(
+        group.rootTargets,
+        new Set(group.triggerIds),
+        new Set(),
+        new Map(),
+        `group:${gIdx}`,
+      ),
+    }))
+    pruneAndInlineFns()
   }
   const remainingFnOldNames = extractedEntries
     .map((entryId) => extractedFnByNodeId.get(entryId))
     .filter((name): name is string => Boolean(name && fnIrByName.has(name)))
+  if (remainingFnOldNames.length > MAX_FUNCTIONS) {
+    const overflowOld = remainingFnOldNames[MAX_FUNCTIONS]
+    const overflowEntryId = fnIrByName.get(overflowOld)?.entryId
+    ctx.compileProblems?.push({
+      part: 'definition',
+      ...(overflowEntryId ? { nodeId: overflowEntryId } : {}),
+      live: true,
+      incomplete: false,
+      message: `This flow needs ${remainingFnOldNames.length} shared branches (at most ${MAX_FUNCTIONS} are supported)`,
+    })
+  }
   const renameMap = new Map<string, string>()
   remainingFnOldNames.forEach((oldName, idx) => {
     renameMap.set(oldName, `branch_${idx + 1}`)
@@ -2390,18 +3092,21 @@ export function compileFlowWithMap(
   draft: RulesDraft
   ruleNodeMap: CompiledRuleNodeMap[]
   functionNodeMap: Record<string, CompiledFunctionNodeMap>
+  compileProblems: FlowProblem[]
 } {
   let rules: RuleDraft[] = []
   let functions: RuleFunctionDraft[] = []
   let ruleNodeMap: CompiledRuleNodeMap[] = []
   let functionNodeMap: Record<string, CompiledFunctionNodeMap> = {}
   const loopTracePlans = new Map<string, LoopTracePlan>()
+  const compileProblems: FlowProblem[] = []
   const ctx: CompileCtx = {
     graph,
     visited: new Set(),
     values,
     catalog,
     loopTracePlans,
+    compileProblems,
   }
 
   if (graph.mode === 'formula') {
@@ -2472,10 +3177,32 @@ export function compileFlowWithMap(
     const actionIds: string[] = []
     const writeSites: CompiledWriteSite[] = []
     const boundNodeIds = new Map<string, string>()
+    const formulaCycles = dataCycleNodeIds(graph)
     for (const aid of orderedIds) {
       const node = graph.nodes[aid]
       if (!node) continue
+      const hoisted = hoistSharedTransforms(
+        graph,
+        aid,
+        boundNodeIds,
+        ctx,
+        formulaCycles,
+        false,
+      )
+      for (const pre of hoisted.preLets) {
+        if (pre.kind !== 'let') continue
+        boundNodeIds.set(pre.nodeId, pre.as)
+        actions.push({
+          kind: 'let',
+          as: pre.as,
+          value: pre.valueXml,
+          trace: pre.trace,
+        })
+        actionIds.push(pre.nodeId)
+        extraActive.push(pre.nodeId)
+      }
       if (isCausalOperationNode(node)) {
+        if (boundNodeIds.has(node.id)) continue
         const valueXml = compileCausalNodeToXml(node, { ...ctx, boundNodeIds })
         if (valueXml === '') continue
         const as = letBindingNameForNode(node.id, boundNodeIds)
@@ -2496,6 +3223,7 @@ export function compileFlowWithMap(
         catalog,
         new Set(),
         boundNodeIds,
+        compileProblems,
       )
       if (compiled) {
         const idx = actions.length
@@ -2573,6 +3301,7 @@ export function compileFlowWithMap(
     },
     ruleNodeMap,
     functionNodeMap,
+    compileProblems,
   }
 }
 

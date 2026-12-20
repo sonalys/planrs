@@ -603,12 +603,19 @@ export function resolvedForRun(
 export function tellAutomationValues(
   automations: readonly Automation[],
   page: string,
+  resolvedValues?: ReadonlyArray<{ labels: Record<string, string> }>,
 ): void {
   const crdt = pageDocumentState.crdt
   if (!crdt || !page || !automations.some(hasRules)) return
   const labels: Record<string, string> = {}
-  for (const automation of automations) {
-    Object.assign(labels, automationValuesFor(automation, page).labels)
+  if (resolvedValues) {
+    for (const resolved of resolvedValues) {
+      Object.assign(labels, resolved.labels)
+    }
+  } else {
+    for (const automation of automations) {
+      Object.assign(labels, automationValuesFor(automation, page).labels)
+    }
   }
   crdt.setPageId(page)
   crdt.setActorId?.(

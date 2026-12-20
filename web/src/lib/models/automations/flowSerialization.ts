@@ -81,11 +81,12 @@ function normalizePos(pos: NodePosition): NodePosition {
 }
 
 function serializeNodeData(node: FlowNode): Record<string, unknown> {
+  const labelField = node.label ? { label: node.label } : {}
   switch (node.kind) {
     case 'trigger':
-      return { events: node.events }
+      return { events: node.events, ...labelField }
     case 'formula_source':
-      return { watches: node.watches }
+      return { watches: node.watches, ...labelField }
     case 'value_source': {
       let cleanValue = node.value
       if (cleanValue?.kind === 'template' && 'resolvedInputs' in cleanValue) {
@@ -102,16 +103,17 @@ function serializeNodeData(node: FlowNode): Record<string, unknown> {
         ...(node.writeValue !== undefined && node.writeValue.kind !== 'empty'
           ? { writeValue: node.writeValue }
           : {}),
+        ...labelField,
       }
     }
     case 'condition':
-      return { row: node.row }
+      return { row: node.row, ...labelField }
     case 'logic_gate':
-      return { op: node.op, inputCount: node.inputCount }
+      return { op: node.op, inputCount: node.inputCount, ...labelField }
     case 'transform':
       return {
         config: node.config,
-        ...(node.label ? { label: node.label } : {}),
+        ...labelField,
         ...(node.outputType ? { outputType: node.outputType } : {}),
       }
     case 'map_list':
@@ -123,22 +125,24 @@ function serializeNodeData(node: FlowNode): Record<string, unknown> {
         ...(node.passInputs && node.passInputs.length > 0
           ? { passInputs: node.passInputs }
           : {}),
-        ...(node.label ? { label: node.label } : {}),
+        ...labelField,
         ...(node.outputType ? { outputType: node.outputType } : {}),
       }
     case 'loop_start':
-      return {}
+      return { ...labelField }
     case 'map_input':
-      return { inputId: node.inputId }
+      return { inputId: node.inputId, ...labelField }
     case 'loop_end':
       return {
         ...(node.result !== undefined ? { result: node.result } : {}),
+        ...labelField,
       }
     case 'set':
     case 'append':
       return {
         target: node.target,
         value: node.value,
+        ...labelField,
       }
     case 'call':
       return {
@@ -147,6 +151,7 @@ function serializeNodeData(node: FlowNode): Record<string, unknown> {
         args: node.args,
         as: node.as,
         ...(node.rawXml !== undefined ? { rawXml: node.rawXml } : {}),
+        ...labelField,
       }
     case 'notify':
       return {
@@ -156,6 +161,7 @@ function serializeNodeData(node: FlowNode): Record<string, unknown> {
         actionLabel: node.actionLabel,
         link: node.link,
         ...(node.linkTarget ? { linkTarget: node.linkTarget } : {}),
+        ...labelField,
       }
   }
 }
@@ -199,6 +205,9 @@ function deserializeNode(entry: StoredFlowNode): FlowNode | null {
     id: entry.id,
     pos: normalizePos(entry.pos),
     ...(entry.parentLoopId ? { parentLoopId: entry.parentLoopId } : {}),
+    ...(typeof d.label === 'string' && d.label.trim() !== ''
+      ? { label: d.label }
+      : {}),
   }
   switch (entry.kind) {
     case 'trigger':
@@ -269,9 +278,6 @@ function deserializeNode(entry: StoredFlowNode): FlowNode | null {
         ...base,
         category: config.kind === 'plugin_query' ? 'plugin' : 'transform',
         kind: 'transform',
-        ...(typeof d.label === 'string' && d.label.trim() !== ''
-          ? { label: d.label }
-          : {}),
         config,
         ...(isPlainRecord(d.outputType)
           ? { outputType: d.outputType as DslType }
@@ -295,9 +301,6 @@ function deserializeNode(entry: StoredFlowNode): FlowNode | null {
         ...base,
         category: 'transform',
         kind: entry.kind,
-        ...(typeof d.label === 'string' && d.label.trim() !== ''
-          ? { label: d.label }
-          : {}),
         list: isPlainRecord(d.list) ? (d.list as SlotValue) : { kind: 'empty' },
         itemName:
           typeof d.itemName === 'string' && d.itemName.trim() !== ''
@@ -782,6 +785,7 @@ export function deserializeFlowGraph(
         category: 'value_source',
         kind: 'value_source',
         pos: action.pos,
+        ...(action.label ? { label: action.label } : {}),
         ref: targetRef,
         writeOp: targetPort,
         ...(!hasValueWire && action.value.kind !== 'empty'

@@ -568,66 +568,95 @@ export interface DslFunction {
   returns: string
 }
 
-export const RESERVED = new Set([
-  'now',
-  'today',
-  'trigger',
-  'old',
-  'time',
+const RHAI_KEYWORDS = new Set([
   'true',
   'false',
-  'if',
-  'else',
-  'in',
-  'fn',
   'let',
   'const',
-  'for',
-  'while',
-  'loop',
-  'do',
-  'until',
+  'if',
+  'else',
   'switch',
+  'do',
+  'while',
+  'until',
+  'loop',
+  'for',
+  'in',
   'return',
   'throw',
   'try',
   'catch',
   'break',
   'continue',
-  'default',
-  'match',
-  'case',
-  'null',
-  'is',
-  'new',
-  'module',
-  'package',
-  'public',
+  'fn',
   'private',
-  'static',
-  'use',
-  'with',
-  'this',
-  'global',
   'import',
   'export',
   'as',
-  'go',
+  'this',
+  'Fn',
+  'call',
+  'curry',
+  'type_of',
+  'print',
+  'debug',
+  'eval',
+  'is_def_var',
+  'is_def_fn',
+  'is_shared',
   'var',
-  'void',
-  'nil',
+  'static',
   'shared',
+  'with',
+  'is',
+  'goto',
+  'exit',
+  'match',
+  'case',
+  'public',
+  'protected',
+  'new',
+  'use',
+  'module',
+  'package',
+  'super',
+  'spawn',
+  'thread',
+  'go',
   'sync',
   'async',
   'await',
   'yield',
-  'goto',
-  'exit',
-  'spawn',
-  'thread',
-  'super',
-  'protected',
+  'default',
+  'void',
+  'null',
+  'nil',
 ])
+
+const BINDING_GLOBALS = new Set([
+  'now',
+  'today',
+  'trigger',
+  'old',
+  'time',
+  'global',
+])
+
+export const RESERVED = new Set([...RHAI_KEYWORDS, ...BINDING_GLOBALS])
+
+const RHAI_IDENTIFIER_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
+
+export function isValidRhaiIdentifier(raw: string): boolean {
+  return (
+    RHAI_IDENTIFIER_RE.test(raw) &&
+    !raw.startsWith('__') &&
+    !RHAI_KEYWORDS.has(raw)
+  )
+}
+
+export function isValidRhaiBindingName(raw: string): boolean {
+  return isValidRhaiIdentifier(raw) && !BINDING_GLOBALS.has(raw)
+}
 
 export function identifierFor(
   label: string,

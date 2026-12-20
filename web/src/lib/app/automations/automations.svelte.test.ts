@@ -58,9 +58,16 @@ vi.mock('@/lib/app/page/pageDocument.svelte', () => ({
 
 vi.mock('./automationRunner', () => ({}))
 
+const automationValuesForMock = vi.hoisted(() =>
+  vi.fn(() => ({ handles: {}, labels: {}, checked: [], unloaded: [] })),
+)
+const tellAutomationValuesMock = vi.hoisted(() =>
+  vi.fn((..._args: unknown[]) => ({})),
+)
+
 vi.mock('./automationHandles', () => ({
-  automationValuesFor: () => ({ values: {}, labels: {} }),
-  tellAutomationValues: () => ({}),
+  automationValuesFor: automationValuesForMock,
+  tellAutomationValues: tellAutomationValuesMock,
 }))
 
 import {
@@ -276,5 +283,59 @@ describe('automations default visual flow routing (FR-AUTO-249)', () => {
       every_minutes: 30,
       next_run_at: '2026-12-13T18:00:00Z',
     })
+  })
+
+  it('computes automationValuesFor once per automation in pageAutomations and reuses it across report and labels', () => {
+    const crdt = pageDoc.crdt
+    expect(crdt).not.toBeNull()
+    if (!crdt) return
+    for (let i = 1; i <= 4; i += 1) {
+      writePageProperty(crdt, PAGE_ID, `Note${i}`, {
+        type: 'string',
+        value: 'initial',
+      })
+    }
+    const props = propertiesById(crdt)
+    for (let i = 1; i <= 4; i += 1) {
+      const noteId = props.find((p) => p.name === `Note${i}`)?.id
+      expect(noteId).toBeDefined()
+      if (!noteId) return
+      crdt.setAutomation(
+        `auto-perf-${i}`,
+        JSON.stringify({
+          name: `Auto ${i}`,
+          enabled: true,
+          rules: [
+            {
+              on: '<expression v="1">every(time.day)</expression>',
+              if: [],
+              then: [
+                {
+                  kind: 'set',
+                  target: { value: { doc: PAGE_ID, property: noteId } },
+                  value: `<expression v="1">&quot;v${i}&quot;</expression>`,
+                },
+              ],
+            },
+          ],
+        }),
+      )
+    }
+
+    automationValuesForMock.mockClear()
+    tellAutomationValuesMock.mockClear()
+    const list = pageAutomations()
+    expect(list).toHaveLength(4)
+    expect(automationValuesForMock).toHaveBeenCalledTimes(4)
+    expect(tellAutomationValuesMock).toHaveBeenCalledTimes(1)
+    const passedResolved = tellAutomationValuesMock.mock.calls[0]?.[2] as
+      | unknown[]
+      | undefined
+    expect(passedResolved).toHaveLength(4)
+    for (let i = 0; i < 4; i += 1) {
+      expect(passedResolved?.[i]).toBe(
+        automationValuesForMock.mock.results[i]?.value,
+      )
+    }
   })
 })

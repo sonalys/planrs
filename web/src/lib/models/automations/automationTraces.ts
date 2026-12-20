@@ -92,6 +92,7 @@ const MAX_TRACE_KIND_BYTES = 64
 export const MAX_TRACE_LABEL_BYTES = 256
 export const MAX_CONDITION_EXPR_DEPTH = 16
 export const MAX_CONDITION_EXPR_ITEMS = 32
+export const MAX_CONDITION_EXPR_NODES = 128
 const MAX_JS_TIMESTAMP_MS = 8_640_000_000_000_000
 
 const VALID_ORIGINS = new Set<TraceOrigin>(['client', 'server'])

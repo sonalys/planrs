@@ -2,8 +2,11 @@ import type { ExpressionValues } from './expressionValues'
 import {
   type ConditionExpr,
   type ConditionExprNode,
+  isValidRhaiBindingName,
+  isValidRhaiIdentifier,
   MAX_CONDITION_EXPR_DEPTH,
   MAX_CONDITION_EXPR_ITEMS,
+  MAX_CONDITION_EXPR_NODES,
   MAX_TRACE_LABEL_BYTES,
   type PluginCatalog,
   type ScheduleBlock,
@@ -23,12 +26,12 @@ import {
   findLoopStartNode,
   type FlowGraph,
   type FlowNode,
+  type FlowProblem,
   incomingBoolEdges,
   incomingDataEdge,
   incomingDataEdges,
   isLoopContainerNode,
   logicGateInputEntries,
-  loopContainerItemName,
   mapListDefaultLabel,
   type MapListNode,
   MAX_FLOW_NESTING_DEPTH,
@@ -41,6 +44,224 @@ import {
   type TriggerEvent,
   type ValueRef,
 } from './flowCatalog'
+
+export const MAX_COMPILED_EXPR_BYTES = 32 * 1024
+export const MAX_EXPR_EXPANSIONS = 512
+const xmlByteEncoder = new TextEncoder()
+
+export interface ConditionBudget {
+  remaining: number
+  exceeded: boolean
+  failed?: boolean
+  nodeId?: string
+}
+
+export interface ExprBudget {
+  remaining: number
+  exceeded: boolean
+  failed?: boolean
+  nodeId?: string
+}
+
+const VALID_AGGREGATE_OPS = new Set([
+  'sum',
+  'avg',
+  'min',
+  'max',
+  'median',
+  'percentile',
+  'count',
+  'unique',
+  'join',
+  'first',
+  'last',
+  'sort',
+  'reverse',
+  'take',
+  'all',
+  'any',
+])
+
+const VALID_STRING_OPS = new Set(['trim', 'lower', 'upper', 'length'])
+
+const XML_ATTR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_-]*$/
+const LEAF_TAG_ATTRS: Readonly<Record<string, ReadonlySet<string>>> = {
+  value: new Set(['doc', 'property', 'block', 'row', 'column', 'field', 'of']),
+  column: new Set(['id']),
+  user: new Set(['id']),
+  plugin: new Set(['id']),
+  item: new Set(['column', 'field', 'of']),
+}
+
+const STRICT_INT_RE = /^[+-]?\d+$/
+const STRICT_FLOAT_RE = /^[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/
+
+function validIdent(raw: string | undefined): string | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  return isValidRhaiIdentifier(trimmed) ? trimmed : null
+}
+
+function validBinding(raw: string | undefined): string | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  return isValidRhaiBindingName(trimmed) ? trimmed : null
+}
+
+function resolveItemName(
+  raw: string | undefined,
+  fallback: string,
+): string | null {
+  const trimmed = (raw ?? '').trim()
+  if (trimmed === '') return fallback
+  return isValidRhaiBindingName(trimmed) ? trimmed : null
+}
+
+function recordCompileProblem(
+  ctx: CompileCtx,
+  problem: FlowProblem,
+): void {
+  if (!ctx.compileProblems) return
+  const exists = ctx.compileProblems.some(
+    (p) => p.nodeId === problem.nodeId && p.message === problem.message,
+  )
+  if (!exists) ctx.compileProblems.push(problem)
+}
+
+function failCompile(
+  ctx: CompileCtx | undefined,
+  message: string,
+  nodeId?: string,
+  part: 'definition' | 'header' | 'condition' = 'definition',
+): '' {
+  if (ctx?.conditionBudget) {
+    ctx.conditionBudget.failed = true
+    if (nodeId && !ctx.conditionBudget.nodeId) {
+      ctx.conditionBudget.nodeId = nodeId
+    }
+  }
+  if (ctx?.exprBudget) {
+    ctx.exprBudget.failed = true
+    if (nodeId && !ctx.exprBudget.nodeId) {
+      ctx.exprBudget.nodeId = nodeId
+    }
+  }
+  if (ctx) {
+    const base = {
+      ...(nodeId ? { nodeId } : {}),
+      live: true,
+      incomplete: false,
+      message,
+    }
+    if (part === 'condition') {
+      recordCompileProblem(ctx, { part: 'condition', index: 0, ...base })
+    } else if (part === 'header') {
+      recordCompileProblem(ctx, { part: 'header', rule: 0, ...base })
+    } else {
+      recordCompileProblem(ctx, { part: 'definition', ...base })
+    }
+  }
+  return ''
+}
+
+function consumeExprStep(ctx: CompileCtx, nodeId?: string): boolean {
+  const budget = ctx.exprBudget
+  if (!budget) return true
+  if (budget.exceeded || budget.failed) return false
+  if (budget.remaining <= 0) {
+    budget.exceeded = true
+    if (nodeId && !budget.nodeId) budget.nodeId = nodeId
+    if (ctx.conditionBudget) {
+      ctx.conditionBudget.failed = true
+      if (nodeId && !ctx.conditionBudget.nodeId) {
+        ctx.conditionBudget.nodeId = nodeId
+      }
+    }
+    recordCompileProblem(ctx, {
+      part: 'definition',
+      ...(budget.nodeId ? { nodeId: budget.nodeId } : {}),
+      live: true,
+      incomplete: false,
+      message:
+        'Expression is too complex or deeply shared; connect intermediate steps or simplify the flow',
+    })
+    return false
+  }
+  budget.remaining -= 1
+  return true
+}
+
+export function checkCompiledExprSize(
+  text: string,
+  ctx: CompileCtx,
+  nodeId?: string,
+): boolean {
+  if (text === '') return true
+  const budget = ctx.exprBudget
+  if (budget?.exceeded || budget?.failed) return false
+  const bytes = xmlByteEncoder.encode(text).length
+  if (bytes > MAX_COMPILED_EXPR_BYTES - 36) {
+    if (budget) {
+      budget.exceeded = true
+      if (nodeId && !budget.nodeId) budget.nodeId = nodeId
+    }
+    if (ctx.conditionBudget) {
+      ctx.conditionBudget.failed = true
+      if (nodeId && !ctx.conditionBudget.nodeId) {
+        ctx.conditionBudget.nodeId = nodeId
+      }
+    }
+    recordCompileProblem(ctx, {
+      part: 'definition',
+      ...(nodeId || budget?.nodeId ? { nodeId: nodeId ?? budget?.nodeId } : {}),
+      live: true,
+      incomplete: false,
+      message:
+        'Compiled expression exceeds maximum size (32 KB); connect intermediate steps or simplify the flow',
+    })
+    return false
+  }
+  return true
+}
+
+export function countExpandedConditionNodes(
+  graph: FlowGraph,
+  rootNodeId: string,
+  cap = MAX_CONDITION_EXPR_NODES + 1,
+): number {
+  const memo = new Map<string, number>()
+  const visiting = new Set<string>()
+  const walk = (nodeId: string): number => {
+    if (visiting.has(nodeId)) return 0
+    const cached = memo.get(nodeId)
+    if (cached !== undefined) return cached
+    const node = graph.nodes[nodeId]
+    if (!node) return 0
+    if (node.kind === 'condition') {
+      memo.set(nodeId, 1)
+      return 1
+    }
+    if (node.kind !== 'logic_gate') return 0
+    visiting.add(nodeId)
+    const inputs = logicGateInputEntries(graph, node.id)
+    let total = 1
+    if (node.op === 'not') {
+      const child = inputs[0]
+      if (child) {
+        total = Math.min(cap, total + walk(child.nodeId))
+      }
+    } else {
+      for (const child of inputs) {
+        total = Math.min(cap, total + walk(child.nodeId))
+        if (total >= cap) break
+      }
+    }
+    visiting.delete(nodeId)
+    memo.set(nodeId, total)
+    return total
+  }
+  return walk(rootNodeId)
+}
 
 function stripForbiddenXml(text: string): string {
   let out = ''
@@ -75,12 +296,17 @@ function leafTag(
   name: string,
   attrs: Readonly<Record<string, string | undefined>>,
 ): string {
-  const entries = Object.entries(attrs)
-    .filter(
-      (entry): entry is [string, string] =>
-        typeof entry[1] === 'string' && entry[1] !== '',
-    )
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+  const allowed = LEAF_TAG_ATTRS[name]
+  if (!allowed) return ''
+  const entries: Array<[string, string]> = []
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v === undefined || v === '') continue
+    if (typeof v !== 'string' || !XML_ATTR_NAME_RE.test(k) || !allowed.has(k)) {
+      return ''
+    }
+    entries.push([k, v])
+  }
+  entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
   const rendered = entries
     .map(([k, v]) => ` ${k}="${escapeXmlAttr(v)}"`)
     .join('')
@@ -348,8 +574,17 @@ function compileTriggerEvent(
   if (event.kind === 'schedule') return compileScheduleEvent(event.schedule)
   if (event.kind === 'plugin_trigger') {
     const id = event.pluginInstallationId.trim()
-    const name = event.triggerName.trim()
-    if (!id || !name) return ''
+    const rawName = event.triggerName.trim()
+    if (!id || !rawName) return ''
+    const name = validIdent(rawName)
+    if (!name) {
+      return failCompile(
+        ctx,
+        `Plugin trigger name "${rawName}" is not a valid identifier`,
+        triggerNodeId,
+        'header',
+      )
+    }
     const plugin = ctx?.catalog?.plugins.find((p) => p.id === id)
     const trigger = plugin?.triggers.find((t) => t.name === name)
     let maxWiredArg = -1
@@ -367,8 +602,12 @@ function compileTriggerEvent(
     if (argCount === 0) {
       return target
     }
+    const exprBudget: ExprBudget = ctx?.exprBudget ?? {
+      remaining: MAX_EXPR_EXPANSIONS,
+      exceeded: false,
+    }
     const slotCtx: CompileCtx = ctx
-      ? { ...ctx, visited: new Set() }
+      ? { ...ctx, visited: new Set(), exprBudget }
       : {
           graph: {
             id: '',
@@ -380,6 +619,7 @@ function compileTriggerEvent(
             edges: [],
           },
           visited: new Set(),
+          exprBudget,
         }
     const renderedArgs: string[] = []
     for (let i = 0; i < argCount; i += 1) {
@@ -393,20 +633,56 @@ function compileTriggerEvent(
             )
           : (event.args?.[i] ?? { kind: 'empty' as const })
       const compiled = compileSlotInner(slot, slotCtx)
-      if (!compiled) {
+      if (!compiled || exprBudget.exceeded || exprBudget.failed) {
         return ''
       }
       renderedArgs.push(compiled)
     }
-    return `${target}(${renderedArgs.join(', ')})`
+    const out = `${target}(${renderedArgs.join(', ')})`
+    return checkCompiledExprSize(out, slotCtx, triggerNodeId) ? out : ''
+  }
+  const evName = validIdent(event.event)
+  if (!evName) {
+    return failCompile(
+      ctx,
+      `Trigger event "${event.event}" is not a valid identifier`,
+      triggerNodeId,
+      'header',
+    )
   }
   let out = valueTag(event.attrs)
-  if (event.column) out += `.${columnTag(event.column)}`
-  else if (event.field) out += `.${escapeXmlText(event.field)}`
-  else if (event.keys && event.keys.length > 0) {
-    out += `.${event.keys.map((k) => escapeXmlText(k)).join('.')}`
+  if (!out) {
+    return failCompile(ctx, 'Trigger target has invalid attributes', triggerNodeId, 'header')
   }
-  out += `.${event.event}`
+  if (event.column) out += `.${columnTag(event.column)}`
+  else if (event.field) {
+    const field = validIdent(event.field)
+    if (!field) {
+      return failCompile(
+        ctx,
+        `Trigger field "${event.field}" is not a valid identifier`,
+        triggerNodeId,
+        'header',
+      )
+    }
+    out += `.${escapeXmlText(field)}`
+  } else if (event.keys && event.keys.length > 0) {
+    const validKeys: string[] = []
+    for (const k of event.keys) {
+      const valid = validIdent(k)
+      if (!valid) {
+        return failCompile(
+          ctx,
+          `Trigger key "${k}" is not a valid identifier`,
+          triggerNodeId,
+          'header',
+        )
+      }
+      validKeys.push(escapeXmlText(valid))
+    }
+    out += `.${validKeys.join('.')}`
+  }
+  out += `.${evName}`
   return out
 }
 
@@ -614,13 +890,16 @@ export interface CompileCtx {
   loopTracePlans?: Map<string, LoopTracePlan>
   values?: ExpressionValues
   catalog?: PluginCatalog | null
+  exprBudget?: ExprBudget
+  conditionBudget?: ConditionBudget
+  compileProblems?: FlowProblem[]
 }
 
 function pickUniqueLambdaName(
   desired: string,
   used?: ReadonlySet<string>,
 ): string {
-  const base = desired.trim() || 'item'
+  const base = validBinding(desired) ?? 'item'
   if (!used?.has(base)) return base
   let suffix = 2
   while (used.has(`${base}_${suffix}`)) suffix += 1
@@ -786,16 +1065,39 @@ function inferRefIsList(
 }
 
 function compileValueRefInner(ref: ValueRef, ctx: CompileCtx): string {
+  if (!consumeExprStep(ctx, ref.kind === 'transform_output' ? ref.nodeId : undefined)) {
+    return ''
+  }
   switch (ref.kind) {
     case 'clock':
+      if (ref.which !== 'now' && ref.which !== 'today') {
+        return failCompile(ctx, `Invalid clock reference "${String(ref.which)}"`)
+      }
       return ref.which
     case 'page_value': {
       let out = valueTag(ref.attrs, ref.of)
+      if (!out) {
+        return failCompile(ctx, 'Value reference has invalid attributes')
+      }
       if (ref.path && ref.path.length > 0) {
-        out += `.${ref.path.map((k) => escapeXmlText(k)).join('.')}`
+        const validPath: string[] = []
+        for (const k of ref.path) {
+          const valid = validIdent(k)
+          if (!valid) {
+            return failCompile(ctx, `Invalid path field "${k}"`)
+          }
+          validPath.push(escapeXmlText(valid))
+        }
+        out += `.${validPath.join('.')}`
       }
       if (ref.column) out += `.${columnTag(ref.column)}`
-      else if (ref.field) out += `.${escapeXmlText(ref.field)}`
+      else if (ref.field) {
+        const field = validIdent(ref.field)
+        if (!field) {
+          return failCompile(ctx, `Invalid field name "${ref.field}"`)
+        }
+        out += `.${escapeXmlText(field)}`
+      }
       return out
     }
     case 'item_field': {
@@ -803,15 +1105,38 @@ function compileValueRefInner(ref: ValueRef, ctx: CompileCtx): string {
         (ref.loopId ? ctx.mapItemNameById?.get(ref.loopId) : undefined) ??
         ctx.lambdaItem
       if (!ref.column && !ref.field) {
-        const name = escapeXmlText(resolvedLambda ?? (ref.item || 'item'))
+        const rawName = resolvedLambda ?? (ref.item || 'item')
+        const validName = validBinding(rawName)
+        if (!validName) {
+          return failCompile(ctx, `Invalid item name "${rawName}"`)
+        }
+        const name = escapeXmlText(validName)
         return ref.old ? `old(${name})` : name
       }
       if (resolvedLambda) {
-        const member = ref.column
-          ? columnTag(ref.column)
-          : escapeXmlText(ref.field ?? '')
-        const access = `${escapeXmlText(resolvedLambda)}.${member}`
+        const validLambda = validBinding(resolvedLambda)
+        if (!validLambda) {
+          return failCompile(ctx, `Invalid item name "${resolvedLambda}"`)
+        }
+        let member: string
+        if (ref.column) {
+          member = columnTag(ref.column)
+        } else {
+          const field = validIdent(ref.field)
+          if (!field) {
+            return failCompile(ctx, `Invalid field name "${ref.field ?? ''}"`)
+          }
+          member = escapeXmlText(field)
+        }
+        const access = `${escapeXmlText(validLambda)}.${member}`
         return ref.old ? `old(${access})` : access
+      }
+      if (!ref.column && ref.field) {
+        const field = validIdent(ref.field)
+        if (!field) {
+          return failCompile(ctx, `Invalid field name "${ref.field}"`)
+        }
+        return itemTag({ field, old: ref.old })
       }
       return itemTag({
         column: ref.column,
@@ -826,7 +1151,11 @@ function compileValueRefInner(ref: ValueRef, ctx: CompileCtx): string {
         const base = escapeXmlText(boundInput)
         if (!ref.column && !ref.field) return base
         if (ref.column) return `${base}.${columnTag(ref.column)}`
-        return `${base}.${escapeXmlText(ref.field ?? '')}`
+        const field = validIdent(ref.field)
+        if (!field) {
+          return failCompile(ctx, `Invalid field name "${ref.field ?? ''}"`, ref.mapNodeId)
+        }
+        return `${base}.${escapeXmlText(field)}`
       }
       const passVisitKey = `pass:${ref.mapNodeId}:${ref.inputId}`
       if (ctx.visited.has(passVisitKey)) return ''
@@ -848,19 +1177,41 @@ function compileValueRefInner(ref: ValueRef, ctx: CompileCtx): string {
       const base = compileSlotInner(passSlot, {
         ...parentCtx,
         visited: nextVisited,
+        exprBudget: ctx.exprBudget,
+        conditionBudget: ctx.conditionBudget,
+        compileProblems: ctx.compileProblems,
       })
       if (!base) return ''
       if (!ref.column && !ref.field) return base
       const wrappedBase = wrapReceiverIfNeeded(base)
       if (ref.column) return `${wrappedBase}.${columnTag(ref.column)}`
-      return `${wrappedBase}.${escapeXmlText(ref.field ?? '')}`
+      const field = validIdent(ref.field)
+      if (!field) {
+        return failCompile(ctx, `Invalid field name "${ref.field ?? ''}"`, ref.mapNodeId)
+      }
+      return `${wrappedBase}.${escapeXmlText(field)}`
     }
     case 'call_result': {
-      const alias = escapeXmlText(ref.alias.trim())
-      return ref.field ? `${alias}.${escapeXmlText(ref.field)}` : alias
+      const alias = validBinding(ref.alias)
+      if (!alias) {
+        return failCompile(ctx, `Invalid result alias "${ref.alias}"`)
+      }
+      const safeAlias = escapeXmlText(alias)
+      if (!ref.field) return safeAlias
+      const field = validIdent(ref.field)
+      if (!field) {
+        return failCompile(ctx, `Invalid field name "${ref.field}"`)
+      }
+      return `${safeAlias}.${escapeXmlText(field)}`
     }
-    case 'trigger_payload':
-      return ref.field ? `trigger.${escapeXmlText(ref.field)}` : 'trigger'
+    case 'trigger_payload': {
+      if (!ref.field) return 'trigger'
+      const field = validIdent(ref.field)
+      if (!field) {
+        return failCompile(ctx, `Invalid field name "${ref.field}"`)
+      }
+      return `trigger.${escapeXmlText(field)}`
+    }
     case 'transform_output': {
       if (ctx.visited.has(ref.nodeId)) return ''
       const tx = ctx.graph.nodes[ref.nodeId]
@@ -875,7 +1226,11 @@ function compileValueRefInner(ref: ValueRef, ctx: CompileCtx): string {
         const base = escapeXmlText(boundName)
         if (!ref.column && !ref.field) return base
         if (ref.column) return `${base}.${columnTag(ref.column)}`
-        const field = escapeXmlText(ref.field ?? '')
+        const validField = validIdent(ref.field)
+        if (!validField) {
+          return failCompile(ctx, `Invalid field name "${ref.field ?? ''}"`, ref.nodeId)
+        }
+        const field = escapeXmlText(validField)
         if (tx?.kind === 'map_list' || tx?.kind === 'filter_list') {
           return `${base}.map(|entry| entry.${field})`
         }
@@ -908,7 +1263,11 @@ function compileValueRefInner(ref: ValueRef, ctx: CompileCtx): string {
         if (!base) return ''
         if (!ref.column && !ref.field) return base
         if (ref.column) return `${base}.${columnTag(ref.column)}`
-        const field = escapeXmlText(ref.field ?? '')
+        const validField = validIdent(ref.field)
+        if (!validField) {
+          return failCompile(ctx, `Invalid field name "${ref.field ?? ''}"`, ref.nodeId)
+        }
+        const field = escapeXmlText(validField)
         return `${base}.map(|entry| entry.${field})`
       }
       if (tx?.kind !== 'transform') return ''
@@ -941,7 +1300,11 @@ function compileValueRefInner(ref: ValueRef, ctx: CompileCtx): string {
             (srcSlot.kind === 'ref' && inferRefIsList(srcSlot.ref, ctx.graph))
         const wrappedSrc = wrapReceiverIfNeeded(src)
         if (ref.column) return `${wrappedSrc}.${columnTag(ref.column)}`
-        const field = escapeXmlText(ref.field ?? '')
+        const validField = validIdent(ref.field)
+        if (!validField) {
+          return failCompile(ctx, `Invalid field name "${ref.field ?? ''}"`, ref.nodeId)
+        }
+        const field = escapeXmlText(validField)
         return isList
           ? `${wrappedSrc}.map(|entry| entry.${field})`
           : `${wrappedSrc}.${field}`
@@ -951,7 +1314,11 @@ function compileValueRefInner(ref: ValueRef, ctx: CompileCtx): string {
       if (!ref.column && !ref.field) return base
       const wrappedBase = wrapReceiverIfNeeded(base)
       if (ref.column) return `${wrappedBase}.${columnTag(ref.column)}`
-      const field = escapeXmlText(ref.field ?? '')
+      const validField = validIdent(ref.field)
+      if (!validField) {
+        return failCompile(ctx, `Invalid field name "${ref.field ?? ''}"`, ref.nodeId)
+      }
+      const field = escapeXmlText(validField)
       const baseIsList = inferRefIsList(
         { kind: 'transform_output', nodeId: ref.nodeId },
         ctx.graph,
@@ -985,10 +1352,15 @@ function compileMapListNodeInner(
     endNode.result,
   )
   if (resultSlot.kind === 'empty') return ''
-  const rawItem = pickUniqueLambdaName(
-    loopContainerItemName(mapNode),
-    ctx.usedLambdaNames,
-  )
+  const desiredItem = resolveItemName(mapNode.itemName, 'item')
+  if (!desiredItem) {
+    return failCompile(
+      ctx,
+      `Map List: item name "${mapNode.itemName}" is not a valid identifier`,
+      mapNode.id,
+    )
+  }
+  const rawItem = pickUniqueLambdaName(desiredItem, ctx.usedLambdaNames)
   const nextMapNames = new Map(ctx.mapItemNameById)
   nextMapNames.set(mapNode.id, rawItem)
   const nextParentCtxs = new Map(ctx.parentCtxByMapId)
@@ -1007,7 +1379,8 @@ function compileMapListNodeInner(
   const bodyXml = compileSlotInner(resultSlot, bodyCtx)
   if (!bodyXml) return ''
   const wrappedList = wrapReceiverIfNeeded(listXml)
-  return `${wrappedList}.map(|${escapeXmlText(rawItem)}| ${bodyXml})`
+  const out = `${wrappedList}.map(|${escapeXmlText(rawItem)}| ${bodyXml})`
+  return checkCompiledExprSize(out, ctx, mapNode.id) ? out : ''
 }
 
 function compileFilterListNodeInner(
@@ -1043,10 +1416,15 @@ function compileFilterListNodeInner(
   const fromNegated =
     fromNode?.kind === 'condition' && predEdge.fromPortId === 'else'
 
-  const rawItem = pickUniqueLambdaName(
-    loopContainerItemName(filterNode),
-    ctx.usedLambdaNames,
-  )
+  const desiredItem = resolveItemName(filterNode.itemName, 'item')
+  if (!desiredItem) {
+    return failCompile(
+      ctx,
+      `Filter List: item name "${filterNode.itemName}" is not a valid identifier`,
+      filterNode.id,
+    )
+  }
+  const rawItem = pickUniqueLambdaName(desiredItem, ctx.usedLambdaNames)
   if (fromNode?.kind === 'loop_start' && predEdge.fromPortId === 'always') {
     const wrapped = wrapReceiverIfNeeded(listXml)
     return `${wrapped}.filter(|${rawItem}| ${isDiscard ? 'false' : 'true'})`
@@ -1058,6 +1436,10 @@ function compileFilterListNodeInner(
   const nextUsedNames = new Set(ctx.usedLambdaNames)
   nextUsedNames.add(rawItem)
 
+  const predBudget: ConditionBudget = {
+    remaining: MAX_CONDITION_EXPR_NODES,
+    exceeded: false,
+  }
   const bodyCtx: CompileCtx = {
     ...ctx,
     lambdaItem: rawItem,
@@ -1065,6 +1447,7 @@ function compileFilterListNodeInner(
     mapItemNameById: nextMapNames,
     parentCtxByMapId: nextParentCtxs,
     usedLambdaNames: nextUsedNames,
+    conditionBudget: predBudget,
   }
   const predXml = compileBoolNodeInner(
     predEdge.fromNodeId,
@@ -1072,17 +1455,25 @@ function compileFilterListNodeInner(
     isDiscard ? 'not' : null,
     new Set(),
     fromNegated,
+    predBudget,
   )
+  if (predBudget.exceeded || predBudget.failed) {
+    if (ctx.conditionBudget) ctx.conditionBudget.failed = true
+    if (ctx.exprBudget) ctx.exprBudget.failed = true
+    return ''
+  }
   if (!predXml) return ''
   const finalPred = isDiscard ? `!(${predXml})` : predXml
   const wrappedList = wrapReceiverIfNeeded(listXml)
-  return `${wrappedList}.filter(|${escapeXmlText(rawItem)}| ${finalPred})`
+  const out = `${wrappedList}.filter(|${escapeXmlText(rawItem)}| ${finalPred})`
+  return checkCompiledExprSize(out, ctx, filterNode.id) ? out : ''
 }
 
 function compileTransformNodeInner(
   node: TransformNode,
   ctx: CompileCtx,
 ): string {
+  if (!consumeExprStep(ctx, node.id)) return ''
   const config = node.config
   const portSlot = (portId: string, fallback: SlotValue | undefined) =>
     effectivePortSlot(ctx.graph, node.id, portId, fallback)
@@ -1095,7 +1486,14 @@ function compileTransformNodeInner(
       if (!srcRef) return ''
       const src = compileValueRefInner(srcRef, ctx)
       if (!src) return ''
-      const itemName = config.itemName.trim() || 'row'
+      const itemName = resolveItemName(config.itemName, 'row')
+      if (!itemName) {
+        return failCompile(
+          ctx,
+          `Filter Rows: item name "${config.itemName}" is not a valid identifier`,
+          node.id,
+        )
+      }
       const pred = compileConditionGroupStrict(config.predicate, {
         ...ctx,
         lambdaItem: itemName,
@@ -1104,6 +1502,13 @@ function compileTransformNodeInner(
       return `${wrapReceiverIfNeeded(src)}.filter(|${escapeXmlText(itemName)}| ${pred})`
     }
     case 'column_aggregate': {
+      if (!VALID_AGGREGATE_OPS.has(config.op)) {
+        return failCompile(
+          ctx,
+          `Aggregate: unknown operation "${String(config.op)}"`,
+          node.id,
+        )
+      }
       const srcRef = effectiveTransformSource(ctx.graph, node)
       if (!srcRef) return ''
       const src = compileValueRefInner(srcRef, ctx)
@@ -1114,32 +1519,72 @@ function compileTransformNodeInner(
           return `${safeSrc}.${config.op}(|row| row.${columnTag(config.column)})`
         }
         if (config.field) {
-          return `${safeSrc}.${config.op}(|entry| entry.${escapeXmlText(config.field)})`
+          const field = validIdent(config.field)
+          if (!field) {
+            return failCompile(
+              ctx,
+              `Aggregate: field name "${config.field}" is not a valid identifier`,
+              node.id,
+            )
+          }
+          return `${safeSrc}.${config.op}(|entry| entry.${escapeXmlText(field)})`
         }
         return `${safeSrc}.${config.op}(|item| item)`
       }
       let base = safeSrc
       if (config.column) base += `.${columnTag(config.column)}`
       else if (config.field) {
-        base += `.map(|entry| entry.${escapeXmlText(config.field)})`
+        const field = validIdent(config.field)
+        if (!field) {
+          return failCompile(
+            ctx,
+            `Aggregate: field name "${config.field}" is not a valid identifier`,
+            node.id,
+          )
+        }
+        base += `.map(|entry| entry.${escapeXmlText(field)})`
       }
       if (config.op === 'percentile') {
-        const p =
-          typeof config.param === 'number' && Number.isFinite(config.param)
-            ? config.param
-            : Number.parseFloat(String(config.param ?? 90)) || 90
-        return `${base}.percentile(${p})`
+        const raw = config.param
+        const parsed =
+          raw === undefined
+            ? 90
+            : typeof raw === 'number'
+              ? raw
+              : String(raw).trim() === ''
+                ? Number.NaN
+                : Number(String(raw).trim())
+        if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100) {
+          return failCompile(
+            ctx,
+            'Aggregate: percentile must be a number between 0 and 100',
+            node.id,
+          )
+        }
+        return `${base}.percentile(${parsed})`
       }
       if (config.op === 'join') {
         const sep = String(config.param ?? ', ')
         return `${base}.join(${rhaiStringText(sep)})`
       }
       if (config.op === 'take') {
-        const n =
-          typeof config.param === 'number' && Number.isFinite(config.param)
-            ? Math.max(0, Math.round(config.param))
-            : Math.max(0, Number.parseInt(String(config.param ?? 5), 10) || 5)
-        return `${base}.take(${n})`
+        const raw = config.param
+        const parsed =
+          raw === undefined
+            ? 5
+            : typeof raw === 'number'
+              ? raw
+              : String(raw).trim() === ''
+                ? Number.NaN
+                : Number(String(raw).trim())
+        if (!Number.isSafeInteger(parsed) || parsed < 0) {
+          return failCompile(
+            ctx,
+            'Aggregate: take count must be a non-negative whole number',
+            node.id,
+          )
+        }
+        return `${base}.take(${parsed})`
       }
       return `${base}.${config.op}()`
     }
@@ -1167,21 +1612,40 @@ function compileTransformNodeInner(
           : Boolean(config.sourceIsList) ||
             (srcSlot.kind === 'ref' && inferRefIsList(srcSlot.ref, ctx.graph))
         : false
-      const rawItem = config.itemName.trim() || 'entry'
+      const rawItem = resolveItemName(config.itemName, 'entry')
+      if (!rawItem) {
+        return failCompile(
+          ctx,
+          `Object transform: item name "${config.itemName}" is not a valid identifier`,
+          node.id,
+        )
+      }
       const itemName = escapeXmlText(rawItem)
-      const targetExpr = isList ? itemName : src
+      const safeSrc = hasSource ? wrapReceiverIfNeeded(src) : ''
+      const targetExpr = isList ? itemName : safeSrc
       const bodyCtx: CompileCtx = isList ? { ...ctx, lambdaItem: rawItem } : ctx
 
       if (config.mode === 'extract') {
         if (!hasSource) return ''
-        if (!config.extractColumn && !config.extractField) {
+        if (!config.extractColumn && config.extractField === undefined) {
           return src
         }
-        const member = config.extractColumn
-          ? columnTag(config.extractColumn)
-          : escapeXmlText(config.extractField ?? '')
+        let member: string
+        if (config.extractColumn) {
+          member = columnTag(config.extractColumn)
+        } else {
+          const field = validIdent(config.extractField)
+          if (!field) {
+            return failCompile(
+              ctx,
+              `Unpack Fields: "${config.extractField ?? ''}" is not a valid field name`,
+              node.id,
+            )
+          }
+          member = escapeXmlText(field)
+        }
         const extracted = `${targetExpr}.${member}`
-        return isList ? `${src}.map(|${itemName}| ${extracted})` : extracted
+        return isList ? `${safeSrc}.map(|${itemName}| ${extracted})` : extracted
       }
 
       if (config.mode === 'list') {
@@ -1199,9 +1663,17 @@ function compileTransformNodeInner(
           } else if (row.fromColumn && hasSource) {
             rendered = `${targetExpr}.${columnTag(row.fromColumn)}`
           } else if (row.fromField === '$self' && hasSource) {
-            rendered = targetExpr
+            rendered = isList ? itemName : src
           } else if (row.fromField && hasSource) {
-            rendered = `${targetExpr}.${escapeXmlText(row.fromField)}`
+            const fromField = validIdent(row.fromField)
+            if (!fromField) {
+              return failCompile(
+                ctx,
+                `Compose List: "${row.fromField}" is not a valid field name`,
+                node.id,
+              )
+            }
+            rendered = `${targetExpr}.${escapeXmlText(fromField)}`
           } else {
             rendered = compileSlotInner(row.value, bodyCtx)
           }
@@ -1209,18 +1681,41 @@ function compileTransformNodeInner(
           items.push(rendered)
         }
         const listLiteral = `[${items.join(', ')}]`
-        return isList ? `${src}.map(|${itemName}| ${listLiteral})` : listLiteral
+        return isList
+          ? `${safeSrc}.map(|${itemName}| ${listLiteral})`
+          : listLiteral
       }
 
       const entries: string[] = []
+      const seenKeys = new Set<string>()
       for (const row of config.fields) {
-        const key = row.key.trim()
-        const keyXml = row.keyColumn
-          ? columnTag(row.keyColumn)
-          : /^[A-Za-z_][A-Za-z0-9_]*$/.test(key)
-            ? escapeXmlText(key)
-            : ''
-        if (!keyXml) continue
+        let keyXml = ''
+        if (row.keyColumn) {
+          const colKey = `col:${row.keyColumn}`
+          if (seenKeys.has(colKey)) {
+            return failCompile(ctx, 'Duplicate field column in object transform', node.id)
+          }
+          seenKeys.add(colKey)
+          keyXml = columnTag(row.keyColumn)
+        } else {
+          const validKey = validIdent(row.key)
+          if (!validKey) {
+            return failCompile(
+              ctx,
+              `Object transform: "${row.key}" is not a valid field name`,
+              node.id,
+            )
+          }
+          if (seenKeys.has(validKey)) {
+            return failCompile(
+              ctx,
+              `Object transform: duplicate field name "${validKey}"`,
+              node.id,
+            )
+          }
+          seenKeys.add(validKey)
+          keyXml = escapeXmlText(validKey)
+        }
         const wiredEdges = incomingDataEdges(
           ctx.graph,
           node.id,
@@ -1241,9 +1736,17 @@ function compileTransformNodeInner(
         } else if (row.fromColumn && hasSource) {
           rendered = `${targetExpr}.${columnTag(row.fromColumn)}`
         } else if (row.fromField === '$self' && hasSource) {
-          rendered = targetExpr
+          rendered = isList ? itemName : src
         } else if (row.fromField && hasSource) {
-          rendered = `${targetExpr}.${escapeXmlText(row.fromField)}`
+          const fromField = validIdent(row.fromField)
+          if (!fromField) {
+            return failCompile(
+              ctx,
+              `Object transform: "${row.fromField}" is not a valid source field name`,
+              node.id,
+            )
+          }
+          rendered = `${targetExpr}.${escapeXmlText(fromField)}`
         } else {
           rendered = compileSlotInner(row.value, bodyCtx)
         }
@@ -1255,9 +1758,9 @@ function compileTransformNodeInner(
       if (config.mode === 'merge') {
         if (!hasSource) return ''
         const merged = `(${targetExpr} + ${mapLiteral})`
-        return isList ? `${src}.map(|${itemName}| ${merged})` : merged
+        return isList ? `${safeSrc}.map(|${itemName}| ${merged})` : merged
       }
-      return isList ? `${src}.map(|${itemName}| ${mapLiteral})` : mapLiteral
+      return isList ? `${safeSrc}.map(|${itemName}| ${mapLiteral})` : mapLiteral
     }
     case 'math': {
       const left = compileSlotInner(portSlot('left', config.left), ctx)
@@ -1286,7 +1789,8 @@ function compileTransformNodeInner(
             : config.op === 'mul'
               ? '*'
               : '/'
-      return `(${left} ${op} ${right})`
+      const out = `(${left} ${op} ${right})`
+      return checkCompiledExprSize(out, ctx, node.id) ? out : ''
     }
     case 'date_calc': {
       const base = compileSlotInner(portSlot('base', config.base), ctx)
@@ -1302,6 +1806,13 @@ function compileTransformNodeInner(
       return `(${base} + ${amt} * time.hour)`
     }
     case 'string_op': {
+      if (!VALID_STRING_OPS.has(config.op)) {
+        return failCompile(
+          ctx,
+          `Text transform: unknown operation "${String(config.op)}"`,
+          node.id,
+        )
+      }
       const input = compileSlotInner(portSlot('input', config.input), ctx)
       if (!input) return ''
       return `${wrapReceiverIfNeeded(input)}.${config.op}()`
@@ -1310,29 +1821,52 @@ function compileTransformNodeInner(
       const whenEdge = incomingBoolEdges(ctx.graph, node.id).find(
         (e) => e.toPortId === 'when',
       )
+      const condBudget: ConditionBudget = {
+        remaining: MAX_CONDITION_EXPR_NODES,
+        exceeded: false,
+      }
       const condXml = whenEdge
         ? compileBoolNodeInner(
             whenEdge.fromNodeId,
-            ctx,
+            { ...ctx, conditionBudget: condBudget },
             null,
             new Set(),
             whenEdge.fromPortId === 'else',
+            condBudget,
           )
         : config.condition && config.condition.rows.length > 0
-          ? compileConditionGroupStrict(config.condition, ctx)
+          ? compileConditionGroupStrict(config.condition, {
+              ...ctx,
+              conditionBudget: condBudget,
+            })
           : ''
+      if (condBudget.exceeded || condBudget.failed) {
+        if (ctx.conditionBudget) ctx.conditionBudget.failed = true
+        if (ctx.exprBudget) ctx.exprBudget.failed = true
+        return ''
+      }
       if (!condXml) return ''
       const thenXml = compileSlotInner(portSlot('then', config.whenTrue), ctx)
       const elseXml = compileSlotInner(portSlot('else', config.whenFalse), ctx)
       if (!thenXml || !elseXml) return ''
-      return `if ${condXml} { ${thenXml} } else { ${elseXml} }`
+      const out = `if ${condXml} { ${thenXml} } else { ${elseXml} }`
+      return checkCompiledExprSize(out, ctx, node.id) ? out : ''
     }
     case 'plugin_query': {
       const id = config.pluginInstallationId.trim()
-      if (!id || !config.functionName) return ''
+      const rawFn = config.functionName.trim()
+      if (!id || !rawFn) return ''
+      const fnName = validIdent(rawFn)
+      if (!fnName) {
+        return failCompile(
+          ctx,
+          `Plugin query function "${rawFn}" is not a valid identifier`,
+          node.id,
+        )
+      }
       const plugin = ctx.catalog?.plugins.find((p) => p.id === id)
       const fn = plugin?.functions.find(
-        (f) => f.name === config.functionName && f.kind === 'query',
+        (f) => f.name === fnName && f.kind === 'query',
       )
       let maxWiredArg = -1
       for (const e of ctx.graph.edges) {
@@ -1350,8 +1884,19 @@ function compileTransformNodeInner(
         if (!compiled) return ''
         renderedArgs.push(compiled)
       }
-      const call = `${pluginTag(id)}.${escapeXmlText(config.functionName)}(${renderedArgs.join(', ')})`
-      return config.field ? `${call}.${escapeXmlText(config.field)}` : call
+      const call = `${pluginTag(id)}.${escapeXmlText(fnName)}(${renderedArgs.join(', ')})`
+      if (config.field !== undefined && config.field !== '') {
+        const field = validIdent(config.field)
+        if (!field) {
+          return failCompile(
+            ctx,
+            `Plugin query field "${config.field}" is not a valid identifier`,
+            node.id,
+          )
+        }
+        return `${call}.${escapeXmlText(field)}`
+      }
+      return call
     }
   }
 }
@@ -1370,23 +1915,32 @@ function compileConditionRowInner(
     : row.right
   const left = compileSlotInner(leftSlot, ctx)
   if (!left) return ''
+  const safeLeft = wrapReceiverIfNeeded(left)
   switch (row.operator) {
     case 'is_empty':
-      return `${left}.is_empty()`
+      return `${safeLeft}.is_empty()`
     case 'is_set':
-      return `${left}.is_set()`
+      return `${safeLeft}.is_set()`
     case 'is_true':
-      return `${left} == true`
+      return `${safeLeft} == true`
     case 'is_false':
-      return `${left} == false`
+      return `${safeLeft} == false`
     case 'contains':
     case 'list_contains': {
       const right = compileSlotInner(rightSlot, ctx)
-      return right ? `${left}.contains(${right})` : ''
+      return right ? `${safeLeft}.contains(${right})` : ''
     }
     case 'list_any':
     case 'list_all': {
-      const itemName = row.itemName?.trim() || 'entry'
+      const itemName = resolveItemName(row.itemName, 'entry')
+      if (!itemName) {
+        return failCompile(
+          ctx,
+          `Condition: item name "${row.itemName ?? ''}" is not a valid identifier`,
+          nodeId,
+          'condition',
+        )
+      }
       const pred = row.itemPredicate
         ? compileConditionGroupStrict(row.itemPredicate, {
             ...ctx,
@@ -1395,19 +1949,22 @@ function compileConditionRowInner(
         : ''
       if (!pred) return ''
       const method = row.operator === 'list_any' ? 'any' : 'all'
-      return `${left}.${method}(|${escapeXmlText(itemName)}| ${pred})`
+      return `${safeLeft}.${method}(|${escapeXmlText(itemName)}| ${pred})`
     }
     case 'starts_with': {
       const right = compileSlotInner(rightSlot, ctx)
-      return right ? `${left}.starts_with(${right})` : ''
+      return right ? `${safeLeft}.starts_with(${right})` : ''
     }
     case 'ends_with': {
       const right = compileSlotInner(rightSlot, ctx)
-      return right ? `${left}.ends_with(${right})` : ''
+      return right ? `${safeLeft}.ends_with(${right})` : ''
     }
     default: {
       const right = compileSlotInner(rightSlot, ctx)
       if (!right) return ''
+      const safeRight = /^(?:if|switch)\b/.test(right.trimStart())
+        ? `(${right})`
+        : right
       const sym =
         row.operator === 'eq'
           ? '=='
@@ -1420,7 +1977,7 @@ function compileConditionRowInner(
                 : row.operator === 'lt'
                   ? '&lt;'
                   : '&lt;='
-      return `${left} ${sym} ${right}`
+      return `${safeLeft} ${sym} ${safeRight}`
     }
   }
 }
@@ -1447,14 +2004,35 @@ function compileBoolNodeInner(
   parentOp: 'and' | 'or' | 'not' | null,
   visited: Set<string>,
   negated = false,
+  budget: ConditionBudget = ctx.conditionBudget ?? {
+    remaining: MAX_CONDITION_EXPR_NODES,
+    exceeded: false,
+  },
 ): string {
+  if (budget.failed) return ''
+  if (budget.exceeded || budget.remaining <= 0) {
+    budget.exceeded = true
+    budget.nodeId ??= nodeId
+    recordCompileProblem(ctx, {
+      part: 'condition',
+      index: 0,
+      nodeId: budget.nodeId,
+      live: true,
+      incomplete: false,
+      message: `Condition logic exceeds maximum complexity of ${MAX_CONDITION_EXPR_NODES} expanded checks`,
+    })
+    return ''
+  }
+  budget.remaining -= 1
   if (visited.has(nodeId)) return ''
   const node = ctx.graph.nodes[nodeId]
   if (!node) return ''
+  const rowCtx: CompileCtx =
+    ctx.conditionBudget === budget ? ctx : { ...ctx, conditionBudget: budget }
 
   if (node.kind === 'condition') {
-    const compiled = compileConditionRowInner(node.row, ctx, node.id)
-    if (!compiled) return ''
+    const compiled = compileConditionRowInner(node.row, rowCtx, node.id)
+    if (!compiled || budget.failed || budget.exceeded) return ''
     if (negated) return `!(${compiled})`
     if (
       node.row.kind === 'expr' &&
@@ -1477,47 +2055,59 @@ function compileBoolNodeInner(
       if (child.negated) {
         const inner = compileBoolNodeInner(
           child.nodeId,
-          ctx,
+          rowCtx,
           negated ? 'not' : parentOp,
           nextVisited,
           false,
+          budget,
         )
-        if (!inner) return ''
+        if (!inner || budget.exceeded || budget.failed) return ''
         return negated ? `!(${inner})` : inner
       }
       const inner = compileBoolNodeInner(
         child.nodeId,
-        ctx,
+        rowCtx,
         'not',
         nextVisited,
         false,
+        budget,
       )
-      if (!inner) return ''
+      if (!inner || budget.exceeded || budget.failed) return ''
       return negated ? inner : `!(${inner})`
     }
-    const parts = inputs
-      .map((child) =>
-        compileBoolNodeInner(
-          child.nodeId,
-          ctx,
-          node.op,
-          nextVisited,
-          child.negated,
-        ),
+    const parts: string[] = []
+    for (const child of inputs) {
+      const p = compileBoolNodeInner(
+        child.nodeId,
+        rowCtx,
+        node.op,
+        nextVisited,
+        child.negated,
+        budget,
       )
-      .filter((p) => p !== '')
+      if (budget.exceeded || budget.failed) return ''
+      if (p !== '') parts.push(p)
+    }
     if (parts.length === 0) return ''
     if (parts.length === 1) {
       return negated ? `!(${parts[0]})` : parts[0]
     }
     if (node.op === 'and') {
       const joined = parts.join(' &amp;&amp; ')
-      if (negated) return `!(${joined})`
-      return parentOp === 'or' ? `(${joined})` : joined
+      const out = negated
+        ? `!(${joined})`
+        : parentOp === 'or'
+          ? `(${joined})`
+          : joined
+      return checkCompiledExprSize(out, rowCtx, node.id) ? out : ''
     }
     const joined = parts.join(' || ')
-    if (negated) return `!(${joined})`
-    return parentOp === 'and' ? `(${joined})` : joined
+    const out = negated
+      ? `!(${joined})`
+      : parentOp === 'and'
+        ? `(${joined})`
+        : joined
+    return checkCompiledExprSize(out, rowCtx, node.id) ? out : ''
   }
 
   return ''
@@ -1530,13 +2120,24 @@ function compileTemplateRef(ref: ValueRef, ctx: CompileCtx): string {
     !ref.column &&
     !ref.field
   ) {
-    return valueTag(ref.attrs, ref.of)
+    const tag = valueTag(ref.attrs, ref.of)
+    if (!tag) {
+      return failCompile(ctx, 'Value reference has invalid attributes')
+    }
+    return tag
   }
   if (
     ref.kind === 'item_field' &&
     !ctx.lambdaItem &&
     (ref.column || ref.field)
   ) {
+    if (!ref.column && ref.field) {
+      const field = validIdent(ref.field)
+      if (!field) {
+        return failCompile(ctx, `Invalid field name "${ref.field}"`)
+      }
+      return itemTag({ field, old: ref.old })
+    }
     return itemTag({ column: ref.column, field: ref.field, old: ref.old })
   }
   const inner = compileValueRefInner(ref, ctx)
@@ -1568,6 +2169,7 @@ function compileTemplateSegment(
 }
 
 export function compileSlotInner(slot: SlotValue, ctx: CompileCtx): string {
+  if (!consumeExprStep(ctx)) return ''
   switch (slot.kind) {
     case 'empty':
       return ''
@@ -1578,9 +2180,37 @@ export function compileSlotInner(slot: SlotValue, ctx: CompileCtx): string {
         case 'string':
         case 'url':
           return rhaiStringText(String(slot.value))
-        case 'integer':
-        case 'float':
-          return escapeXmlText(String(slot.value))
+        case 'integer': {
+          const n =
+            typeof slot.value === 'number'
+              ? slot.value
+              : typeof slot.value === 'string' &&
+                  STRICT_INT_RE.test(slot.value.trim())
+                ? Number(slot.value.trim())
+                : Number.NaN
+          if (!Number.isSafeInteger(n)) {
+            return failCompile(ctx, `Invalid integer literal "${String(slot.value)}"`)
+          }
+          return String(n)
+        }
+        case 'float': {
+          if (typeof slot.value === 'number') {
+            if (!Number.isFinite(slot.value)) {
+              return failCompile(ctx, `Invalid number literal "${String(slot.value)}"`)
+            }
+            return String(slot.value)
+          }
+          if (typeof slot.value === 'string') {
+            const trimmed = slot.value.trim()
+            if (STRICT_FLOAT_RE.test(trimmed)) {
+              const n = Number(trimmed)
+              if (Number.isFinite(n)) {
+                return trimmed.startsWith('+') ? trimmed.slice(1) : trimmed
+              }
+            }
+          }
+          return failCompile(ctx, `Invalid number literal "${String(slot.value)}"`)
+        }
         case 'boolean':
           return slot.value ? 'true' : 'false'
         case 'date':
@@ -1616,6 +2246,14 @@ export function compileSlotInner(slot: SlotValue, ctx: CompileCtx): string {
                 ? compileSlotInner(slot.resolvedInputs[seg.inputId], ctx)
                 : ''
               : compileValueRefInner(seg.ref, ctx)
+        if (
+          ctx.exprBudget?.failed ||
+          ctx.exprBudget?.exceeded ||
+          ctx.conditionBudget?.failed ||
+          ctx.conditionBudget?.exceeded
+        ) {
+          return ''
+        }
         if (inner) merged.push({ kind: 'code', inner })
       }
       const pieces = merged
@@ -1635,7 +2273,9 @@ export function compileSlotInner(slot: SlotValue, ctx: CompileCtx): string {
     case 'record': {
       const entries: string[] = []
       for (const key of Object.keys(slot.fields).sort()) {
-        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) return ''
+        if (!isValidRhaiIdentifier(key)) {
+          return failCompile(ctx, `Object value: "${key}" is not a valid field name`)
+        }
         const v = slot.fields[key]
         if (!v || v.kind === 'empty') continue
         const compiled = compileSlotInner(v, ctx)
@@ -1719,10 +2359,9 @@ function buildLoopTracePlan(
   if (!listInner) return null
   const listXml = wrapCodeXml(listInner)
 
-  const rawItem = pickUniqueLambdaName(
-    loopContainerItemName(loopNode),
-    ctx.usedLambdaNames,
-  )
+  const desiredItem = resolveItemName(loopNode.itemName, 'item')
+  if (!desiredItem) return null
+  const rawItem = pickUniqueLambdaName(desiredItem, ctx.usedLambdaNames)
 
   const startLabel = truncateUtf8(
     startNode.label?.trim() || 'Each item',
@@ -1829,6 +2468,20 @@ function buildLoopTracePlan(
     return created
   }
 
+  const isDescendantOfLoop = (
+    candidateId: string,
+    ancestorId: string,
+  ): boolean => {
+    const visitedParents = new Set<string>()
+    let cur = graph.nodes[candidateId]?.parentLoopId
+    while (cur && !visitedParents.has(cur)) {
+      if (cur === ancestorId) return true
+      visitedParents.add(cur)
+      cur = graph.nodes[cur]?.parentLoopId
+    }
+    return false
+  }
+
   const collectRefDeps = (
     ref: ValueRef,
     outNodes: string[],
@@ -1836,14 +2489,36 @@ function buildLoopTracePlan(
     seen: Set<string>,
   ): void => {
     if (ref.kind === 'map_input') {
-      if (ref.mapNodeId === loopNode.id && !outInputs.includes(ref.inputId)) {
-        outInputs.push(ref.inputId)
+      if (ref.mapNodeId === loopNode.id) {
+        if (!outInputs.includes(ref.inputId)) {
+          outInputs.push(ref.inputId)
+        }
+        return
+      }
+      if (isDescendantOfLoop(ref.mapNodeId, loopNode.id)) {
+        const passKey = `pass:${ref.mapNodeId}:${ref.inputId}`
+        if (seen.has(passKey)) return
+        seen.add(passKey)
+        collectSlotDeps(
+          effectivePortSlot(graph, ref.mapNodeId, `pass:${ref.inputId}`, {
+            kind: 'empty',
+          }),
+          outNodes,
+          outInputs,
+          seen,
+        )
       }
       return
     }
     if (ref.kind !== 'transform_output') return
     const tx = graph.nodes[ref.nodeId]
-    if (!tx || tx.parentLoopId !== loopNode.id) return
+    if (!tx) return
+    if (tx.parentLoopId !== loopNode.id) {
+      if (isDescendantOfLoop(tx.id, loopNode.id)) {
+        collectNodeDataDeps(tx, outNodes, outInputs, seen)
+      }
+      return
+    }
     const isExtractOverride = Boolean(
       (ref.column || ref.field) &&
         tx.kind === 'transform' &&
@@ -1927,6 +2602,27 @@ function buildLoopTracePlan(
     }
   }
 
+  const collectBoolNodeDataDeps = (
+    boolNodeId: string,
+    outNodes: string[],
+    outInputs: string[],
+    seen: Set<string>,
+  ): void => {
+    if (seen.has(`bool:${boolNodeId}`)) return
+    seen.add(`bool:${boolNodeId}`)
+    const bn = graph.nodes[boolNodeId]
+    if (!bn) return
+    if (bn.kind === 'condition') {
+      collectNodeDataDeps(bn, outNodes, outInputs, seen)
+      return
+    }
+    if (bn.kind === 'logic_gate') {
+      for (const inp of logicGateInputEntries(graph, bn.id)) {
+        collectBoolNodeDataDeps(inp.nodeId, outNodes, outInputs, seen)
+      }
+    }
+  }
+
   const collectNodeDataDeps = (
     node: FlowNode,
     outNodes: string[],
@@ -1946,11 +2642,17 @@ function buildLoopTracePlan(
       const src = graph.nodes[edge.fromNodeId]
       if (
         src?.kind === 'value_source' &&
-        src.parentLoopId === loopNode.id &&
-        src.value?.kind === 'record'
+        (src.parentLoopId === loopNode.id ||
+          isDescendantOfLoop(src.id, loopNode.id)) &&
+        (src.value?.kind === 'record' || src.value?.kind === 'template')
       ) {
         collectNodeDataDeps(src, outNodes, outInputs, seen)
       }
+    }
+    if (node.kind === 'value_source') {
+      if (node.value) collectSlotDeps(node.value, outNodes, outInputs, seen)
+      else collectRefDeps(node.ref, outNodes, outInputs, seen)
+      return
     }
     if (node.kind === 'transform') {
       const cfg = node.config
@@ -2033,8 +2735,35 @@ function buildLoopTracePlan(
             seen,
           )
         }
-      } else if (cfg.kind === 'conditional' && cfg.condition) {
-        collectCondGroupDeps(cfg.condition, outNodes, outInputs, seen)
+      } else if (cfg.kind === 'conditional') {
+        if (cfg.condition) {
+          collectCondGroupDeps(cfg.condition, outNodes, outInputs, seen)
+        }
+        if (node.parentLoopId !== loopNode.id) {
+          const whenEdge = incomingBoolEdges(graph, node.id).find(
+            (e) => e.toPortId === 'when',
+          )
+          if (whenEdge) {
+            collectBoolNodeDataDeps(
+              whenEdge.fromNodeId,
+              outNodes,
+              outInputs,
+              seen,
+            )
+          }
+          collectSlotDeps(
+            effectivePortSlot(graph, node.id, 'then', cfg.whenTrue),
+            outNodes,
+            outInputs,
+            seen,
+          )
+          collectSlotDeps(
+            effectivePortSlot(graph, node.id, 'else', cfg.whenFalse),
+            outNodes,
+            outInputs,
+            seen,
+          )
+        }
       }
     } else if (node.kind === 'condition' && node.row.kind === 'compare') {
       collectSlotDeps(
@@ -2059,6 +2788,29 @@ function buildLoopTracePlan(
         outInputs,
         seen,
       )
+      if (node.id !== loopNode.id) {
+        const nestedEnd = findLoopEndNode(graph, node.id)
+        if (nestedEnd) {
+          if (node.kind === 'map_list') {
+            collectSlotDeps(
+              effectivePortSlot(graph, nestedEnd.id, 'result', nestedEnd.result),
+              outNodes,
+              outInputs,
+              seen,
+            )
+          } else {
+            for (const e of graph.edges) {
+              if (
+                e.kind === 'bool' &&
+                e.toNodeId === nestedEnd.id &&
+                (e.toPortId === 'keep' || e.toPortId === 'discard')
+              ) {
+                collectBoolNodeDataDeps(e.fromNodeId, outNodes, outInputs, seen)
+              }
+            }
+          }
+        }
+      }
     }
   }
 
@@ -2091,7 +2843,17 @@ function buildLoopTracePlan(
     boundNodes: ReadonlyMap<string, string>,
     visitedCond: Set<string>,
     activeStack: Set<string>,
+    condBudget: ConditionBudget = {
+      remaining: MAX_CONDITION_EXPR_NODES,
+      exceeded: false,
+    },
   ): LoopConditionPlan | null => {
+    if (condBudget.exceeded || condBudget.remaining <= 0) {
+      condBudget.exceeded = true
+      aborted = true
+      return null
+    }
+    condBudget.remaining -= 1
     if (visitedCond.has(nodeId)) return null
     const node = graph.nodes[nodeId]
     if (!node || node.parentLoopId !== loopNode.id) return null
@@ -2142,6 +2904,7 @@ function buildLoopTracePlan(
           boundNodes,
           nextVisited,
           activeStack,
+          condBudget,
         )
         if (!inner) return null
         return {
@@ -2161,7 +2924,9 @@ function buildLoopTracePlan(
           boundNodes,
           nextVisited,
           activeStack,
+          condBudget,
         )
+        if (condBudget.exceeded) return null
         if (built) items.push(built)
       }
       if (items.length === 0) return null
@@ -2516,25 +3281,57 @@ export function compileCausalNodeToXml(
 ): string {
   const nextVisited = new Set(ctx.visited)
   nextVisited.add(node.id)
-  const innerCtx: CompileCtx = { ...ctx, visited: nextVisited }
+  const exprBudget: ExprBudget = {
+    remaining: MAX_EXPR_EXPANSIONS,
+    exceeded: false,
+  }
+  const innerCtx: CompileCtx = { ...ctx, visited: nextVisited, exprBudget }
   if (node.kind === 'map_list') {
-    const xml = wrapCodeXml(compileMapListNodeInner(node, innerCtx))
+    const inner = compileMapListNodeInner(node, innerCtx)
+    const xml =
+      inner &&
+      !exprBudget.exceeded &&
+      !exprBudget.failed &&
+      checkCompiledExprSize(inner, innerCtx, node.id)
+        ? wrapCodeXml(inner)
+        : ''
     if (xml && ctx.loopTracePlans) {
-      const plan = buildLoopTracePlan(node, innerCtx)
+      const plan = buildLoopTracePlan(node, {
+        ...ctx,
+        visited: nextVisited,
+        exprBudget: { remaining: MAX_EXPR_EXPANSIONS, exceeded: false },
+      })
       if (plan) ctx.loopTracePlans.set(node.id, plan)
     }
     return xml
   }
   if (node.kind === 'filter_list') {
-    const xml = wrapCodeXml(compileFilterListNodeInner(node, innerCtx))
+    const inner = compileFilterListNodeInner(node, innerCtx)
+    const xml =
+      inner &&
+      !exprBudget.exceeded &&
+      !exprBudget.failed &&
+      checkCompiledExprSize(inner, innerCtx, node.id)
+        ? wrapCodeXml(inner)
+        : ''
     if (xml && ctx.loopTracePlans) {
-      const plan = buildLoopTracePlan(node, innerCtx)
+      const plan = buildLoopTracePlan(node, {
+        ...ctx,
+        visited: nextVisited,
+        exprBudget: { remaining: MAX_EXPR_EXPANSIONS, exceeded: false },
+      })
       if (plan) ctx.loopTracePlans.set(node.id, plan)
     }
     return xml
   }
   if (node.kind === 'transform') {
-    return wrapCodeXml(compileTransformNodeInner(node, innerCtx))
+    const inner = compileTransformNodeInner(node, innerCtx)
+    return inner &&
+      !exprBudget.exceeded &&
+      !exprBudget.failed &&
+      checkCompiledExprSize(inner, innerCtx, node.id)
+      ? wrapCodeXml(inner)
+      : ''
   }
   return ''
 }
@@ -2545,26 +3342,72 @@ export function compileBoolNodeToConditionExpr(
   visited: Set<string> = new Set(),
   negated = false,
   depth = 0,
+  budget: ConditionBudget = ctx.conditionBudget ?? {
+    remaining: MAX_CONDITION_EXPR_NODES,
+    exceeded: false,
+  },
 ): ConditionExpr | null {
+  if (budget.failed) return null
+  if (budget.exceeded || budget.remaining <= 0) {
+    budget.exceeded = true
+    budget.nodeId ??= nodeId
+    recordCompileProblem(ctx, {
+      part: 'condition',
+      index: 0,
+      nodeId: budget.nodeId,
+      live: true,
+      incomplete: false,
+      message: `Condition logic exceeds maximum complexity of ${MAX_CONDITION_EXPR_NODES} expanded checks`,
+    })
+    return null
+  }
+  budget.remaining -= 1
   if (visited.has(nodeId)) return null
   const node = ctx.graph.nodes[nodeId]
   if (!node) return null
 
+  const exprCtx: CompileCtx = ctx.exprBudget
+    ? { ...ctx, conditionBudget: budget }
+    : {
+        ...ctx,
+        conditionBudget: budget,
+        exprBudget: { remaining: MAX_EXPR_EXPANSIONS, exceeded: false },
+      }
+
   if (depth >= MAX_CONDITION_EXPR_DEPTH - 1) {
-    const flat = wrapCodeXml(
-      compileBoolNodeInner(nodeId, ctx, null, visited, negated),
+    const flatInner = compileBoolNodeInner(
+      nodeId,
+      exprCtx,
+      null,
+      visited,
+      negated,
+      budget,
     )
+    if (budget.exceeded || budget.failed || !flatInner) return null
+    const flat = wrapCodeXml(flatInner)
     return flat || null
   }
 
   if (node.kind === 'condition') {
-    const xml =
-      !negated && node.row.kind === 'expr'
-        ? node.row.xml
-        : wrapCodeXml(
-            compileBoolNodeInner(node.id, ctx, null, visited, negated),
-          )
-    if (xml === '') return null
+    if (!negated && node.row.kind === 'expr') {
+      const xml = node.row.xml
+      if (xml === '') return null
+      const customLabel = node.label?.trim()
+      const label = customLabel
+        ? truncateUtf8(customLabel, MAX_TRACE_LABEL_BYTES)
+        : undefined
+      return {
+        op: 'leaf',
+        node_id: node.id,
+        expr: xml,
+        ...(label ? { label } : {}),
+      }
+    }
+    budget.remaining += 1
+    const xml = wrapCodeXml(
+      compileBoolNodeInner(node.id, exprCtx, null, visited, negated, budget),
+    )
+    if (xml === '' || budget.exceeded || budget.failed) return null
     const customLabel = node.label?.trim()
     const label = customLabel
       ? truncateUtf8(customLabel, MAX_TRACE_LABEL_BYTES)
@@ -2587,33 +3430,42 @@ export function compileBoolNodeToConditionExpr(
       if (child.negated) {
         const inner = compileBoolNodeToConditionExpr(
           child.nodeId,
-          ctx,
+          exprCtx,
           nextVisited,
           false,
           depth + 1,
+          budget,
         )
-        if (!inner) return null
+        if (!inner || budget.exceeded || budget.failed) return null
         return negated
           ? { op: 'not', node_id: node.id, label: 'NOT', item: inner }
           : inner
       }
       const inner = compileBoolNodeToConditionExpr(
         child.nodeId,
-        ctx,
+        exprCtx,
         nextVisited,
         false,
         depth + 1,
+        budget,
       )
-      if (!inner) return null
+      if (!inner || budget.exceeded || budget.failed) return null
       return negated
         ? inner
         : { op: 'not', node_id: node.id, label: 'NOT', item: inner }
     }
 
     if (inputs.length > MAX_CONDITION_EXPR_ITEMS) {
-      const flat = wrapCodeXml(
-        compileBoolNodeInner(nodeId, ctx, null, visited, negated),
+      const flatInner = compileBoolNodeInner(
+        nodeId,
+        exprCtx,
+        null,
+        visited,
+        negated,
+        budget,
       )
+      if (budget.exceeded || budget.failed || !flatInner) return null
+      const flat = wrapCodeXml(flatInner)
       return flat || null
     }
 
@@ -2621,11 +3473,13 @@ export function compileBoolNodeToConditionExpr(
     for (const child of inputs) {
       const compiled = compileBoolNodeToConditionExpr(
         child.nodeId,
-        ctx,
+        exprCtx,
         nextVisited,
         child.negated,
         depth + 1,
+        budget,
       )
+      if (budget.exceeded || budget.failed) return null
       if (compiled !== null) items.push(compiled)
     }
     if (items.length === 0) return null
@@ -2637,9 +3491,16 @@ export function compileBoolNodeToConditionExpr(
     }
     if (negated) {
       if (depth + 1 >= MAX_CONDITION_EXPR_DEPTH - 1) {
-        const flat = wrapCodeXml(
-          compileBoolNodeInner(nodeId, ctx, null, visited, true),
+        const flatInner = compileBoolNodeInner(
+          nodeId,
+          exprCtx,
+          null,
+          visited,
+          true,
+          budget,
         )
+        if (budget.exceeded || budget.failed || !flatInner) return null
+        const flat = wrapCodeXml(flatInner)
         return flat || null
       }
       return {
@@ -2661,22 +3522,39 @@ export function compileSlotToXml(
   catalog?: PluginCatalog | null,
   values?: ExpressionValues,
   boundNodeIds?: ReadonlyMap<string, string>,
+  compileProblems?: FlowProblem[],
 ): string {
+  const exprBudget: ExprBudget = {
+    remaining: MAX_EXPR_EXPANSIONS,
+    exceeded: false,
+  }
   const ctx: CompileCtx = {
     graph,
     visited: new Set(),
     values,
     catalog,
+    exprBudget,
     ...(boundNodeIds ? { boundNodeIds } : {}),
+    ...(compileProblems ? { compileProblems } : {}),
   }
   if (slot.kind === 'expr') return slot.xml
   if (slot.kind === 'template') {
     const inner = slot.segments
       .map((seg) => compileTemplateSegment(seg, ctx, slot.resolvedInputs))
       .join('')
+    if (exprBudget.exceeded || exprBudget.failed) return ''
+    if (!checkCompiledExprSize(inner, ctx)) return ''
     return inner === ''
       ? '<expression v="1"><template/></expression>'
       : `<expression v="1"><template>${inner}</template></expression>`
   }
-  return wrapCodeXml(compileSlotInner(slot, ctx))
+  const inner = compileSlotInner(slot, ctx)
+  if (
+    exprBudget.exceeded ||
+    exprBudget.failed ||
+    !checkCompiledExprSize(inner, ctx)
+  ) {
+    return ''
+  }
+  return wrapCodeXml(inner)
 }

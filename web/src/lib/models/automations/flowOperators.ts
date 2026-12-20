@@ -435,17 +435,32 @@ export function aggregateOpsForType(
         AGGREGATE_SPECS.take,
       ]
       break
-    default:
+    case 'any':
       ops = [
         AGGREGATE_SPECS.count,
         AGGREGATE_SPECS.sum,
         AGGREGATE_SPECS.avg,
         AGGREGATE_SPECS.min,
         AGGREGATE_SPECS.max,
+        AGGREGATE_SPECS.median,
+        AGGREGATE_SPECS.percentile,
         AGGREGATE_SPECS.unique,
         AGGREGATE_SPECS.join,
+        AGGREGATE_SPECS.sort,
+        AGGREGATE_SPECS.reverse,
+        AGGREGATE_SPECS.take,
         AGGREGATE_SPECS.first,
         AGGREGATE_SPECS.last,
+      ]
+      break
+    default:
+      ops = [
+        AGGREGATE_SPECS.count,
+        AGGREGATE_SPECS.unique,
+        AGGREGATE_SPECS.first,
+        AGGREGATE_SPECS.last,
+        AGGREGATE_SPECS.reverse,
+        AGGREGATE_SPECS.take,
       ]
       break
   }

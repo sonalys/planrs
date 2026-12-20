@@ -378,6 +378,162 @@ export function formatRunTime(
   }
 }
 
+const CRON_MONTH_MAP: Readonly<Record<string, number>> = {
+  JAN: 1,
+  FEB: 2,
+  MAR: 3,
+  APR: 4,
+  MAY: 5,
+  JUN: 6,
+  JUL: 7,
+  AUG: 8,
+  SEP: 9,
+  OCT: 10,
+  NOV: 11,
+  DEC: 12,
+}
+
+const CRON_WEEKDAY_MAP: Readonly<Record<string, number>> = {
+  SUN: 0,
+  MON: 1,
+  TUE: 2,
+  WED: 3,
+  THU: 4,
+  FRI: 5,
+  SAT: 6,
+}
+
+const MAX_CRON_BYTES = 120
+
+function parseCronAtom(
+  token: string,
+  min: number,
+  max: number,
+  names?: Readonly<Record<string, number>>,
+): number | null {
+  if (/^\d+$/.test(token)) {
+    const n = Number.parseInt(token, 10)
+    return n >= min && n <= max ? n : null
+  }
+  if (names) {
+    const mapped = names[token.toUpperCase()]
+    if (mapped !== undefined && mapped >= min && mapped <= max) return mapped
+  }
+  return null
+}
+
+function validCronRange(
+  rangePart: string,
+  min: number,
+  max: number,
+  kind: 'minute' | 'hour' | 'day' | 'month' | 'weekday',
+  names?: Readonly<Record<string, number>>,
+): boolean {
+  const dashParts = rangePart.split('-')
+  if (dashParts.length !== 2) return false
+  const start = parseCronAtom(dashParts[0], min, max, names)
+  let end = parseCronAtom(dashParts[1], min, max, names)
+  if (start === null || end === null) return false
+  if (kind === 'weekday' && dashParts[1].toUpperCase() === 'SUN') {
+    end = 7
+  }
+  return start <= end
+}
+
+function validCronField(
+  rawField: string,
+  kind: 'minute' | 'hour' | 'day' | 'month' | 'weekday',
+): boolean {
+  const parts = rawField.split(',')
+  if (parts.length === 0) return false
+  const min = kind === 'day' || kind === 'month' ? 1 : 0
+  const max =
+    kind === 'minute'
+      ? 59
+      : kind === 'hour'
+        ? 23
+        : kind === 'day'
+          ? 31
+          : kind === 'month'
+            ? 12
+            : 7
+  const names =
+    kind === 'month'
+      ? CRON_MONTH_MAP
+      : kind === 'weekday'
+        ? CRON_WEEKDAY_MAP
+        : undefined
+
+  for (const part of parts) {
+    if (part === '') return false
+    const upper = part.toUpperCase()
+    if (kind === 'day') {
+      if (upper === 'L' || upper === 'LW' || upper === '?') continue
+      const wMatch = /^(\d+)W$/.exec(upper)
+      if (wMatch) {
+        const d = Number.parseInt(wMatch[1], 10)
+        if (d >= 1 && d <= 31) continue
+        return false
+      }
+    }
+    if (kind === 'weekday') {
+      if (upper === '?') continue
+      const lastDay = /^([A-Z0-7]+)L$/.exec(upper)
+      if (lastDay) {
+        if (parseCronAtom(lastDay[1], 0, 7, names) !== null) continue
+        return false
+      }
+      const nthMatch = /^(.+)#([1-5]|L)$/.exec(upper)
+      if (nthMatch) {
+        const target = nthMatch[1]
+        if (target.includes('-')) {
+          if (validCronRange(target, 0, 7, 'weekday', names)) continue
+          return false
+        }
+        if (parseCronAtom(target, 0, 7, names) !== null) continue
+        return false
+      }
+    }
+    const slashParts = part.split('/')
+    if (slashParts.length > 2) return false
+    const rangePart = slashParts[0]
+    if (slashParts.length === 2) {
+      if (!/^\d+$/.test(slashParts[1])) return false
+      const step = Number.parseInt(slashParts[1], 10)
+      if (step <= 0) return false
+      if (rangePart === '*') continue
+      if (validCronRange(rangePart, min, max, kind, names)) continue
+      return false
+    }
+    if (rangePart === '*') continue
+    if (rangePart.includes('-')) {
+      if (validCronRange(rangePart, min, max, kind, names)) continue
+      return false
+    }
+    if (parseCronAtom(rangePart, min, max, names) === null) return false
+  }
+  return true
+}
+
+function cronPatternProblem(raw: string): string | null {
+  const trimmed = raw.trim()
+  if (trimmed === '') return 'needs a cron pattern'
+  if (new TextEncoder().encode(trimmed).length > MAX_CRON_BYTES) {
+    return 'cron pattern is too long'
+  }
+  const fields = trimmed.split(/\s+/)
+  if (fields.length !== 5) {
+    return 'needs 5 cron fields: minute, hour, day, month, weekday'
+  }
+  const kinds = ['minute', 'hour', 'day', 'month', 'weekday'] as const
+  for (let i = 0; i < 5; i += 1) {
+    if (!validCronField(fields[i], kinds[i])) {
+      return `invalid cron ${kinds[i]} field "${fields[i]}"`
+    }
+  }
+  return null
+}
+
 export function scheduleProblem(block: ScheduleBlock): string | null {
   switch (block.mode) {
     case 'interval':
@@ -385,7 +541,7 @@ export function scheduleProblem(block: ScheduleBlock): string | null {
         ? 'needs how often, in whole units'
         : null
     case 'cron':
-      return null
+      return cronPatternProblem(block.cron)
     default:
       if (!timeParts(block.time)) return 'needs a time'
       if (block.mode === 'weekly' && block.days.length === 0)

@@ -236,10 +236,14 @@ export function anyPageAutomationErrored(): boolean {
   return false
 }
 
-export function reportFor(automation: Automation): AutomationReport {
+export function reportFor(
+  automation: Automation,
+  resolved?: ReturnType<typeof automationValuesFor>,
+): AutomationReport {
   try {
     const page = routingState.selectedId ?? ''
-    const { handles, labels, checked } = automationValuesFor(automation, page)
+    const { handles, labels, checked } =
+      resolved ?? automationValuesFor(automation, page)
     return JSON.parse(
       analyzeAutomation(
         JSON.stringify(automation),
@@ -266,20 +270,23 @@ export function pageAutomations(): PageAutomation[] {
   if (!crdt) return []
   const held = parseAutomations(crdt.automations())
   const tracesById = readAutomationTraces(crdt)
+  const page = routingState.selectedId ?? ''
+  const resolvedList = held.map(([, automation]) =>
+    automationValuesFor(automation, page),
+  )
   tellAutomationValues(
     held.map(([, automation]) => automation),
-    routingState.selectedId ?? '',
+    page,
+    resolvedList,
   )
-  const page = routingState.selectedId ?? ''
-  return held.map(([id, automation]) => {
+  return held.map(([id, automation], index) => {
+    const resolved = resolvedList[index]
     const summary = tracesById[id] ?? emptyTraceSummary(id)
     return {
       id,
       automation,
-      report: reportFor(automation),
-      ...(hasRules(automation)
-        ? { values: automationValuesFor(automation, page).handles }
-        : {}),
+      report: reportFor(automation, resolved),
+      ...(hasRules(automation) ? { values: resolved.handles } : {}),
       traces: summary.traces,
       lastRunAt: summary.last_run_at,
       lastRunErrored: summary.last_run_errored,
