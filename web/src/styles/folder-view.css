@@ -337,12 +337,35 @@
 }
 
 .folder-table thead th {
+  padding: 0;
   color: var(--muted);
   font-size: var(--text-xs);
   font-weight: 600;
   letter-spacing: 0.03em;
   text-transform: uppercase;
-  white-space: nowrap;
+  vertical-align: top;
+}
+
+.folder-table thead th:has(.table-column-button:focus-visible) {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: -2px;
+}
+
+.folder-table .table-column-cell {
+  padding-inline-end: 10px;
+}
+
+.folder-table .table-column-button {
+  padding-block: 8px 4px;
+  padding-inline-start: 12px;
+}
+
+.folder-table.headers-wrapped .table-column-button {
+  padding-block: 6px 2px;
+}
+
+.folder-table.headers-wrapped .table-column-actions {
+  margin-inline-start: 9px;
 }
 
 @media (hover: hover) {
@@ -488,86 +511,6 @@
 .trash-restore-btn:disabled {
   opacity: 0.5;
   cursor: default;
-}
-
-.folder-th-inner {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  max-inline-size: 100%;
-}
-
-.folder-sort-header {
-  min-block-size: 24px;
-  padding: 3px 4px;
-  margin: -3px -4px;
-  border-radius: var(--radius-sm);
-}
-
-@media (hover: hover) {
-  .folder-sort-header:hover {
-    color: var(--text);
-    filter: none;
-  }
-}
-
-.folder-sort-header:focus-visible {
-  outline: var(--focus-ring-width) solid var(--focus-ring-color);
-  outline-offset: 1px;
-}
-
-@container (max-width: 34rem) {
-  .folder-table thead {
-    display: none;
-  }
-
-  .folder-table tbody,
-  .folder-table tr,
-  .folder-table tbody th,
-  .folder-table tbody td {
-    display: block;
-    width: 100%;
-  }
-
-  .folder-table tbody tr {
-    padding: 8px 10px;
-    border-bottom: 1px solid var(--border);
-  }
-
-  .folder-table tbody tr:last-child {
-    border-bottom: 0;
-  }
-
-  .folder-table tbody th,
-  .folder-table tbody td {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    padding: 4px 2px;
-    border-bottom: 0;
-    white-space: normal;
-  }
-
-  .folder-table tbody th::before,
-  .folder-table tbody td::before {
-    content: attr(data-label);
-    color: var(--muted);
-    font-size: var(--text-xs);
-    font-weight: 600;
-    flex: none;
-  }
-
-  .folder-table tbody th[scope="row"]::before {
-    display: none;
-  }
-
-  .folder-col-action,
-  .trash-col-action {
-    width: auto;
-    padding-inline: 2px;
-    text-align: start;
-  }
 }
 
 .folder-doc-grid {

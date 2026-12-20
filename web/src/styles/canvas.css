@@ -2134,7 +2134,7 @@
 
 .canvas-link-form {
   max-height: calc(100dvh - 24px);
-  overflow-y: auto;
+  overflow: visible;
   box-sizing: border-box;
   color: var(--text);
   user-select: text;

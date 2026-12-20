@@ -43,16 +43,20 @@ const {
   setChecklistEntryFields,
   setChecklistList,
 } = await import('./blockChecklists.svelte')
-const { checklistEntriesState, handleChecklistDraftEnter } = await import(
-  './checklistEntries.svelte'
-)
-const { removeChecklistItem, toggleChecklist } = await import(
-  './checklistItems.svelte'
-)
+const {
+  backspaceEmptyChecklistEntry,
+  checklistEntriesState,
+  commitChecklistDraft,
+  handleChecklistDraftEnter,
+  navigateChecklistDraft,
+} = await import('./checklistEntries.svelte')
+const { cutChecklistSelection, removeChecklistItem, toggleChecklist } =
+  await import('./checklistItems.svelte')
 const { handleChecklistReorderKeydown, indentChecklistItem } = await import(
   './checklistReorder.svelte'
 )
-const { stepPageHistory } = await import('./pageHistory')
+const { pageSectionsState } = await import('./pageSections.svelte')
+const { clearPageHistory, stepPageHistory } = await import('./pageHistory')
 const { workspace } = await import('@/lib/app/core/connection.svelte')
 const { newChecklistBlock, pasteChecklistEntries } = await import(
   './checklistPaste'
@@ -772,5 +776,98 @@ describe('entries the app does not wholly read', () => {
       note: 'kept',
     })
     expect(row('v1').foreign).toEqual({ type: 'view' })
+  })
+})
+
+describe('destroying empty checklist blocks', () => {
+  function emptyChecklistPage(): Copy {
+    const copy = checklistPage([])
+    return copy
+  }
+
+  function openEmptyDraft(): void {
+    checklistEntriesState.checklistDraft = {
+      key: 'draft:empty',
+      label: '',
+      creating: false,
+      afterTargetId: null,
+      indent: 0,
+      sectionId: checklist,
+    }
+  }
+
+  it('destroys the block when removing the last item and restores block + item on single undo', async () => {
+    clearPageHistory()
+    const copy = checklistPage(['<p>Only item</p>'])
+    await removeChecklistItem(row('e1'), checklist)
+    expect(readBlock(copy.document, checklist)).toBeNull()
+
+    await stepPageHistory('undo')
+    expect(readBlock(copy.document, checklist)).not.toBeNull()
+    expect(labels(copy)).toEqual(['<p>Only item</p>'])
+
+    await stepPageHistory('redo')
+    expect(readBlock(copy.document, checklist)).toBeNull()
+  })
+
+  it('destroys the block when cutting all items and restores block + all items on single undo', async () => {
+    clearPageHistory()
+    const copy = checklistPage(['<p>First</p>', '<p>Second</p>'])
+    cutChecklistSelection([row('e1'), row('e2')], checklist)
+    await vi.waitFor(() => expect(readBlock(copy.document, checklist)).toBeNull())
+
+    await stepPageHistory('undo')
+    expect(readBlock(copy.document, checklist)).not.toBeNull()
+    expect(labels(copy)).toEqual(['<p>First</p>', '<p>Second</p>'])
+  })
+
+  it('destroys an empty checklist on Enter, blur, Backspace, and arrow navigation of an empty draft', async () => {
+    for (const leave of [
+      () => handleChecklistDraftEnter(checklist, '<p></p>'),
+      async () => {
+        await commitChecklistDraft('<p></p>', 'draft:empty')
+        await Promise.resolve()
+      },
+      () => backspaceEmptyChecklistEntry(checklist, null),
+      () => navigateChecklistDraft(1, checklist),
+    ]) {
+      clearPageHistory()
+      const copy = emptyChecklistPage()
+      openEmptyDraft()
+      await leave()
+      await vi.waitFor(() =>
+        expect(readBlock(copy.document, checklist)).toBeNull(),
+      )
+      expect(checklistEntriesState.checklistDraft).toBeNull()
+    }
+  })
+
+  it('destroys an empty checklist on undo of adding its first item and restores both on redo', async () => {
+    clearPageHistory()
+    const copy = emptyChecklistPage()
+    openEmptyDraft()
+    handleChecklistDraftEnter(checklist, '<p>First item</p>')
+    await vi.waitFor(() => expect(entries(copy)).toHaveLength(1))
+    checklistEntriesState.checklistDraft = null
+
+    await stepPageHistory('undo')
+    expect(readBlock(copy.document, checklist)).toBeNull()
+
+    await stepPageHistory('redo')
+    expect(readBlock(copy.document, checklist)).not.toBeNull()
+    expect(labels(copy)).toEqual(['First item'])
+  })
+
+  it('keeps the page non-empty by replacing a sole empty checklist with a text block', async () => {
+    clearPageHistory()
+    const copy = emptyChecklistPage()
+    openEmptyDraft()
+    await backspaceEmptyChecklistEntry(checklist, null)
+    await vi.waitFor(() =>
+      expect(readBlock(copy.document, checklist)).toBeNull(),
+    )
+    const remaining = pageSectionsState.pageSections
+    expect(remaining.length).toBeGreaterThanOrEqual(1)
+    expect(remaining[0]?.type).toBe('text')
   })
 })

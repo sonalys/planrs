@@ -3,7 +3,8 @@
   import { tick } from 'svelte'
   import ColumnFilterMenu from '@/lib/components/common/ColumnFilterMenu.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
-  import SortableHeaderButton from '@/lib/components/common/SortableHeaderButton.svelte'
+  import SortIndicator from '@/lib/components/common/SortIndicator.svelte'
+  import { syncTableHeaderWrap } from '@/lib/table/tableHeaderWrap'
   import ViewLayout from '@/lib/components/common/ViewLayout.svelte'
   import SegmentedControl, {
     type SegmentedOption,
@@ -828,6 +829,62 @@
 
 <svelte:window onkeydown={handleWindowKeydown} onkeyup={handleWindowKeyup} />
 
+{#snippet trashHeaderCell(
+  regionLabelledBy: string,
+  propertyKey: string,
+  sortKey: TrashSortBy,
+  label: string,
+  kind: Parameters<typeof operatorsForPropertyKind>[0],
+  colspan?: number,
+)}
+  {@const headerLabelId = `${regionLabelledBy}-col-${propertyKey}`}
+  {@const sortButtonAttrs: Record<string, string> = {
+    'aria-description': 'Sortable',
+  }}
+  <th
+    scope="col"
+    {colspan}
+    aria-labelledby={headerLabelId}
+    aria-sort={ariaSortFor(sortKey)}
+  >
+    <div class="table-column-cell">
+      <div class="table-column-content" id={headerLabelId}>
+        <button
+          type="button"
+          class="table-column-button"
+          {...sortButtonAttrs}
+          onclick={() => toggleColumnSort(sortKey)}
+        >
+          <span class="table-column-name">{label}</span>
+        </button>
+      </div>
+      <span class="table-column-actions">
+        <button
+          type="button"
+          class="table-column-sort"
+          aria-label={`Sort by ${label}`}
+          {...sortButtonAttrs}
+          onclick={() => toggleColumnSort(sortKey)}
+        >
+          <SortIndicator />
+        </button>
+        <ColumnFilterMenu
+          {propertyKey}
+          {label}
+          {kind}
+          rules={filterRules}
+          folderOptions={mergedFolderOptions}
+          {userOptions}
+          documentOptions={resolvedDocumentOptions}
+          onUpdateRules={(next) => {
+            filterRules = next
+          }}
+        />
+      </span>
+    </div>
+  </th>
+{/snippet}
+
 {#snippet renderDocumentsCollection(
   items: readonly DocumentSummary[],
   regionLabelledBy: string,
@@ -840,96 +897,38 @@
       aria-labelledby={regionLabelledBy}
       class="folder-table-region"
     >
-      <table class="folder-table">
+      <table class="folder-table" {@attach syncTableHeaderWrap}>
         <thead>
           <tr>
-            <th scope="col" aria-sort={ariaSortFor('name')}>
-              <span class="folder-th-inner">
-                <SortableHeaderButton
-                  label="Name"
-                  class="folder-sort-header"
-                  onclick={() => toggleColumnSort('name')}
-                />
-                <ColumnFilterMenu
-                  propertyKey="title"
-                  label="Name"
-                  kind="title"
-                  rules={filterRules}
-                  folderOptions={mergedFolderOptions}
-                  {userOptions}
-                  documentOptions={resolvedDocumentOptions}
-                  onUpdateRules={(next) => {
-                    filterRules = next
-                  }}
-                />
-              </span>
-            </th>
-            <th scope="col" aria-sort={ariaSortFor('folder')}>
-              <span class="folder-th-inner">
-                <SortableHeaderButton
-                  label="Folder"
-                  class="folder-sort-header"
-                  onclick={() => toggleColumnSort('folder')}
-                />
-                <ColumnFilterMenu
-                  propertyKey="folder"
-                  label="Folder"
-                  kind="folder"
-                  rules={filterRules}
-                  folderOptions={mergedFolderOptions}
-                  {userOptions}
-                  documentOptions={resolvedDocumentOptions}
-                  onUpdateRules={(next) => {
-                    filterRules = next
-                  }}
-                />
-              </span>
-            </th>
-            <th scope="col" aria-sort={ariaSortFor('deleted_at')}>
-              <span class="folder-th-inner">
-                <SortableHeaderButton
-                  label="Deleted"
-                  class="folder-sort-header"
-                  onclick={() => toggleColumnSort('deleted_at')}
-                />
-                <ColumnFilterMenu
-                  propertyKey="deleted_at"
-                  label="Deleted"
-                  kind="timestamp"
-                  rules={filterRules}
-                  folderOptions={mergedFolderOptions}
-                  {userOptions}
-                  documentOptions={resolvedDocumentOptions}
-                  onUpdateRules={(next) => {
-                    filterRules = next
-                  }}
-                />
-              </span>
-            </th>
-            <th scope="col" aria-sort={ariaSortFor('updated_at')}>
-              <span class="folder-th-inner">
-                <SortableHeaderButton
-                  label="Updated"
-                  class="folder-sort-header"
-                  onclick={() => toggleColumnSort('updated_at')}
-                />
-                <ColumnFilterMenu
-                  propertyKey="updated_at"
-                  label="Updated"
-                  kind="timestamp"
-                  rules={filterRules}
-                  folderOptions={mergedFolderOptions}
-                  {userOptions}
-                  documentOptions={resolvedDocumentOptions}
-                  onUpdateRules={(next) => {
-                    filterRules = next
-                  }}
-                />
-              </span>
-            </th>
-            <th scope="col" class="folder-col-action trash-col-action">
-              <span class="visually-hidden">Actions</span>
-            </th>
+            {@render trashHeaderCell(
+              regionLabelledBy,
+              'title',
+              'name',
+              'Name',
+              'title',
+            )}
+            {@render trashHeaderCell(
+              regionLabelledBy,
+              'folder',
+              'folder',
+              'Folder',
+              'folder',
+            )}
+            {@render trashHeaderCell(
+              regionLabelledBy,
+              'deleted_at',
+              'deleted_at',
+              'Deleted',
+              'timestamp',
+            )}
+            {@render trashHeaderCell(
+              regionLabelledBy,
+              'updated_at',
+              'updated_at',
+              'Updated',
+              'timestamp',
+              2,
+            )}
           </tr>
         </thead>
         <tbody>

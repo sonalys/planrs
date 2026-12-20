@@ -370,7 +370,7 @@ export function createChecklistSelectionClipboard(
     }
     if (
       pressed?.closest(
-        '[data-checklist-handle], .check-row-actions, .checklist-add-item',
+        '[data-checklist-handle], .check-row-actions',
       )
     ) {
       bridgeAnchor = null

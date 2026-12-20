@@ -25,6 +25,7 @@ import {
   focusBlockEnd,
   focusChecklistDraftLabel,
   focusSectionTarget,
+  focusTextSection,
 } from '@/lib/navigation/focusNavigation'
 import {
   type ArrowAxis,
@@ -46,15 +47,21 @@ import {
 import { isCanvasSection } from '@/lib/app/canvas/canvasSections.svelte'
 import { removeChecklistItem } from './checklistItems.svelte'
 import { noticesState, showWarning } from '@/lib/app/core/notices.svelte'
+import { routingState } from '@/lib/app/core/routing.svelte'
+import { pageDocumentState } from './pageDocument.svelte'
 import { pushPageHistory } from './pageHistory'
 import {
   addSectionAfter,
+  captureBlockTreeChildren,
   findPageSection,
   focusAdjacentPageSection,
+  insertPageSection,
   isReadOnlyView,
+  pageSectionIndex,
   type PageSectionKey,
   pageSectionsState,
   removeBlockAtEnd,
+  removeSection,
 } from './pageSections.svelte'
 
 class ChecklistEntriesState {
@@ -86,7 +93,8 @@ export function navigateChecklistDraft(
 ): void {
   const draft = checklistEntriesState.checklistDraft
   if (!draft || draft.creating) return
-  if (isRichTextEmpty(draft.label)) checklistEntriesState.checklistDraft = null
+  const empty = isRichTextEmpty(draft.label)
+  if (empty) checklistEntriesState.checklistDraft = null
   const items = blockChecklistItems(sectionId)
   const anchor = draft.afterTargetId
     ? items.findIndex((item) => item.targetId === draft.afterTargetId)
@@ -102,7 +110,15 @@ export function navigateChecklistDraft(
       return
     }
   }
-  if (focusAdjacentPageSection(sectionId, direction)) return
+  const moved = focusAdjacentPageSection(sectionId, direction)
+  if (empty && items.length === 0) {
+    void removeEmptyChecklistBlock(sectionId, {
+      focusNeighbor: !moved,
+      recordHistory: false,
+    })
+    return
+  }
+  if (moved) return
   if (direction > 0) focusBlockEnd(sectionId, 1)
 }
 
@@ -116,15 +132,33 @@ export function focusChecklistLabelEnd(
   return true
 }
 
-async function removeEmptyChecklistBlock(sectionId: string): Promise<void> {
+export async function removeEmptyChecklistBlock(
+  sectionId: string,
+  options: { focusNeighbor?: boolean; recordHistory?: boolean } = {},
+): Promise<boolean> {
+  const { focusNeighbor = true, recordHistory = false } = options
   const section = findPageSection(sectionId)
-  if (section?.type !== 'checklist') return
-  if (isCanvasSection(sectionId)) return
-  if (!requirePageWrite()) return
-  if (!focusAdjacentPageSection(sectionId, -1, true)) {
-    focusAdjacentPageSection(sectionId, 1, true)
+  if (section?.type !== 'checklist') return false
+  if (isCanvasSection(sectionId)) return false
+  if (!requirePageWrite()) return false
+  let moved = false
+  if (focusNeighbor) {
+    moved =
+      focusAdjacentPageSection(sectionId, -1, true) ||
+      focusAdjacentPageSection(sectionId, 1, true)
   }
-  await removeBlockAtEnd(sectionId)
+  if (recordHistory) {
+    await removeBlockAtEnd(sectionId)
+  } else {
+    await removeSection(section)
+  }
+  if (focusNeighbor && !moved) {
+    const only = pageSectionsState.pageSections[0]
+    if (pageSectionsState.pageSections.length === 1 && only?.type === 'text') {
+      void focusTextSection(only.id)
+    }
+  }
+  return true
 }
 
 export async function backspaceEmptyChecklistEntry(
@@ -140,7 +174,10 @@ export async function backspaceEmptyChecklistEntry(
     const items = blockChecklistItems(sectionId)
     checklistEntriesState.checklistDraft = null
     if (items.length === 0) {
-      await removeEmptyChecklistBlock(sectionId)
+      await removeEmptyChecklistBlock(sectionId, {
+        focusNeighbor: true,
+        recordHistory: false,
+      })
       return
     }
     const anchor = anchorId
@@ -156,12 +193,10 @@ export async function backspaceEmptyChecklistEntry(
   if (index < 0) return
   const neighbor = items[index - 1] ?? items[index + 1]
   await removeChecklistItem(item, sectionId)
+  if (!findPageSection(sectionId)) return
   const remaining = blockChecklistItems(sectionId)
   if (remaining.some((entry) => entry.targetId === item.targetId)) return
-  if (!neighbor) {
-    await removeEmptyChecklistBlock(sectionId)
-    return
-  }
+  if (!neighbor) return
   await tick()
   focusChecklistLabelEnd(sectionId, neighbor.targetId)
 }
@@ -208,6 +243,13 @@ export function handleChecklistDraftEnter(
     anchor < 0 ||
     checklistSubtreeEnd(list, anchor) >= list.length
   checklistEntriesState.checklistDraft = null
+  if (list.length === 0) {
+    void removeEmptyChecklistBlock(sectionId, {
+      focusNeighbor: true,
+      recordHistory: false,
+    })
+    return undefined
+  }
   if (isLast) void addSectionAfter(sectionId)
   return undefined
 }
@@ -320,20 +362,50 @@ async function createChecklistEntry(
   })
   if (created) draft.afterTargetId = created
   const sectionId = draft.sectionId
+  let removedBlock: {
+    section: NonNullable<ReturnType<typeof findPageSection>>
+    index: number
+    inside: ReturnType<typeof captureBlockTreeChildren>
+  } | null = null
   pushPageHistory({
     undo: async () => {
       step.undone = true
       if (step.refused) return
-      await setChecklistList(
-        sectionId,
-        checklistListFor(sectionId).filter(
-          (annotation) => annotation.$ref !== entry.$ref,
-        ),
+      const remaining = checklistListFor(sectionId).filter(
+        (annotation) => annotation.$ref !== entry.$ref,
       )
+      const section = findPageSection(sectionId)
+      if (
+        remaining.length === 0 &&
+        section?.type === 'checklist' &&
+        !isCanvasSection(sectionId)
+      ) {
+        removedBlock = {
+          section,
+          index: pageSectionIndex(sectionId),
+          inside: captureBlockTreeChildren(pageDocumentState.crdt, sectionId),
+        }
+        await removeEmptyChecklistBlock(sectionId, {
+          focusNeighbor: true,
+          recordHistory: false,
+        })
+        return
+      }
+      await setChecklistList(sectionId, remaining)
     },
     redo: async () => {
       step.undone = false
       if (step.refused) return
+      if (!findPageSection(sectionId) && removedBlock) {
+        const snapshot = removedBlock
+        removedBlock = null
+        await insertPageSection(
+          snapshot.index,
+          snapshot.section,
+          snapshot.inside,
+        )
+        return
+      }
       const list = checklistListFor(sectionId)
       if (list.some((annotation) => annotation.$ref === entry.$ref)) return
       await setChecklistList(sectionId, placed(list))
@@ -366,9 +438,20 @@ export async function commitChecklistDraft(
   const label = isRichTextEmpty(html) ? '' : html
   const plain = richTextToPlainText(label)
   if (plain.trim() === '') {
+    const pageId = routingState.selectedId
     queueMicrotask(() => {
-      if (checklistEntriesState.checklistDraft === draft)
+      if (
+        routingState.selectedId === pageId &&
+        checklistEntriesState.checklistDraft === draft
+      ) {
         checklistEntriesState.checklistDraft = null
+        if (blockChecklistItems(draft.sectionId).length === 0) {
+          void removeEmptyChecklistBlock(draft.sectionId, {
+            focusNeighbor: false,
+            recordHistory: false,
+          })
+        }
+      }
     })
     return
   }

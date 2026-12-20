@@ -15,6 +15,7 @@
     tool: Tool;
     arrowStyle: CanvasArrowStyle;
     nextPanelOpen: boolean;
+    addPageOpen?: boolean;
     hasInsert: boolean;
     onChooseTool: (tool: Tool) => void;
     onAddFromPage: () => void;
@@ -29,6 +30,7 @@
     tool,
     arrowStyle,
     nextPanelOpen,
+    addPageOpen = false,
     hasInsert,
     onChooseTool,
     onAddFromPage,
@@ -78,7 +80,7 @@
   {#each TOOLS as entry (entry.tool)}
     {#if canWrite || entry.tool === "hand" || entry.tool === "select"}
       {@const supportsPreset = hasPresetPopup(entry.tool)}
-      {@const isActive = tool === entry.tool}
+      {@const isActive = !addPageOpen && tool === entry.tool}
       <button
         type="button"
         class="canvas-tool"
@@ -113,6 +115,8 @@
     <button
       type="button"
       class="canvas-tool"
+      class:active={addPageOpen}
+      aria-expanded={addPageOpen}
       aria-label="Add an object from a page"
       aria-keyshortcuts={ADD_PAGE_KEY}
       title="Add an object from a page"

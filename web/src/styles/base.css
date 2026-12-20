@@ -342,7 +342,8 @@ th {
   display: none;
 }
 
-th[aria-sort] .sort-indicator {
+th[aria-sort] .sort-indicator,
+button[data-sort]:not([data-sort="none"]) .sort-indicator {
   opacity: 1;
   color: var(--accent);
 }
@@ -353,23 +354,27 @@ button:focus-visible .sort-indicator {
 }
 
 @media (hover: hover) {
-  th:not([aria-sort]):hover .sort-indicator,
-  th:not([aria-sort]) button:hover .sort-indicator {
+  th:not([aria-sort]) button:hover .sort-indicator,
+  button[data-sort="none"]:hover .sort-indicator {
     opacity: 1;
     color: var(--text);
   }
 }
 
 th[aria-sort="ascending"] .sort-icon-idle,
-th[aria-sort="descending"] .sort-icon-idle {
+th[aria-sort="descending"] .sort-icon-idle,
+button[data-sort="ascending"] .sort-icon-idle,
+button[data-sort="descending"] .sort-icon-idle {
   display: none;
 }
 
-th[aria-sort="ascending"] .sort-icon-asc {
+th[aria-sort="ascending"] .sort-icon-asc,
+button[data-sort="ascending"] .sort-icon-asc {
   display: inline-flex;
 }
 
-th[aria-sort="descending"] .sort-icon-desc {
+th[aria-sort="descending"] .sort-icon-desc,
+button[data-sort="descending"] .sort-icon-desc {
   display: inline-flex;
 }
 

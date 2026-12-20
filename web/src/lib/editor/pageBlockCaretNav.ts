@@ -151,7 +151,6 @@ function captureMovedFocus(
     '.image-block-focus',
     '.canvas-surface',
     '.map-surface',
-    '.checklist-add-item',
     '.table-add-row',
     '[data-table-add-column]',
     '.view-text-content',

@@ -393,17 +393,19 @@
 
 <style>
   .group-list {
-    display: flex;
-    flex-direction: column;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 10px;
     margin: 0;
     padding: 0;
     list-style: none;
   }
 
   .group-row {
-    display: flex;
+    display: grid;
+    grid-template-columns: subgrid;
+    grid-column: 1 / -1;
     align-items: center;
-    gap: 10px;
     min-width: 0;
     padding: 10px 0;
   }
@@ -413,8 +415,8 @@
   }
 
   .group-info {
+    grid-column: 1;
     display: flex;
-    flex: 1;
     flex-direction: column;
     gap: 2px;
     min-width: 0;
@@ -443,8 +445,9 @@
   }
 
   .group-actions {
+    grid-column: 2;
+    justify-self: end;
     position: relative;
-    flex: none;
   }
 
   .group-tooltip {

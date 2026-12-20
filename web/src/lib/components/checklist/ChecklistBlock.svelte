@@ -66,7 +66,6 @@
       trimmed: Array<{ item: ChecklistItemState; html: string }>,
     ) => void;
     onEnterItem: (item: ChecklistItemState) => "keep" | undefined;
-    onAddFirstItem?: () => void;
     onDraftEnter: (html: string) => "clear" | undefined;
     onDraftLabel: (html: string, key: string) => void;
     onDraftBlur: (html: string, key: string) => void;
@@ -384,15 +383,6 @@
   $effect(() => {
     return () => domPool.destroyRows();
   });
-
-  function handleAddItem(): void {
-    const last = props.items.findLast((entry) => !entry.foreign);
-    if (!last) {
-      props.onAddFirstItem?.();
-      return;
-    }
-    props.onEnterItem({ ...last, indent: 0 });
-  }
 </script>
 
 <svelte:window
@@ -428,18 +418,6 @@
     }}
   >
     <div class="checklist-editor" bind:this={listRoot}></div>
-    {#if props.canWriteSource() && reorderable && !props.draft && (props.items.length > 0 || Boolean(props.onAddFirstItem))}
-      <button
-        type="button"
-        class="checklist-add-item"
-        contenteditable="false"
-        data-touch-drag-ignore
-        onclick={handleAddItem}
-      >
-        <span aria-hidden="true">+</span>
-        <span>Add item</span>
-      </button>
-    {/if}
   </div>
 {:else}
   <p class="muted small">

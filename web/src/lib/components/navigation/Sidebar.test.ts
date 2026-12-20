@@ -1024,7 +1024,7 @@ describe('Sidebar keyboard', () => {
     expect(container.querySelector('.page-row')).toHaveClass('selected')
   })
 
-  it('exposes collapse-all and level-by-level expand controls with accurate disabled states and tooltips', async () => {
+  it('combines collapse-all and level-by-level expand into one rotating button', async () => {
     const docId = documentId('0190a000-0000-7000-8000-000000009002')
     const nested = folder({
       id: '0.0.0',
@@ -1072,11 +1072,10 @@ describe('Sidebar keyboard', () => {
       }),
     )
 
-    const expandBtn = screen.getByRole('button', { name: 'Expand next level' })
-    const collapseBtn = screen.getByRole('button', { name: 'Collapse all' })
-    expect(expandBtn).toBeDisabled()
-    expect(collapseBtn).toBeEnabled()
-    await userEvent.click(collapseBtn)
+    const toggleBtn = screen.getByRole('button', { name: 'Collapse all' })
+    expect(toggleBtn).toBeEnabled()
+    expect(toggleBtn.querySelector('svg')).toHaveClass('collapse')
+    await userEvent.click(toggleBtn)
     expect(onCollapseAllFolders).toHaveBeenCalledOnce()
 
     await rerender(
@@ -1087,10 +1086,11 @@ describe('Sidebar keyboard', () => {
         onExpandNextFolderLevel,
       }),
     )
-    expect(collapseBtn).toBeDisabled()
-    expect(expandBtn).toBeEnabled()
-    expect(expandBtn).toHaveAttribute('title', 'Expand level 1')
-    await userEvent.click(expandBtn)
+    expect(toggleBtn).toBeEnabled()
+    expect(toggleBtn).toHaveAttribute('aria-label', 'Expand level 1')
+    expect(toggleBtn).toHaveAttribute('title', 'Expand level 1')
+    expect(toggleBtn.querySelector('svg')).not.toHaveClass('collapse')
+    await userEvent.click(toggleBtn)
     expect(onExpandNextFolderLevel).toHaveBeenCalledOnce()
 
     await rerender(
@@ -1101,9 +1101,10 @@ describe('Sidebar keyboard', () => {
         onExpandNextFolderLevel,
       }),
     )
-    expect(collapseBtn).toBeEnabled()
-    expect(expandBtn).toBeEnabled()
-    expect(expandBtn).toHaveAttribute('title', 'Expand level 2')
+    expect(toggleBtn).toBeEnabled()
+    expect(toggleBtn).toHaveAttribute('aria-label', 'Expand level 2')
+    expect(toggleBtn).toHaveAttribute('title', 'Expand level 2')
+    expect(toggleBtn.querySelector('svg')).not.toHaveClass('collapse')
 
     await rerender(
       props({
@@ -1129,8 +1130,8 @@ describe('Sidebar keyboard', () => {
       }),
     )
     expect(screen.getByRole('region', { name: 'Favorites' })).toBeVisible()
-    expect(expandBtn).toBeEnabled()
-    expect(collapseBtn).toBeEnabled()
+    expect(toggleBtn).toBeEnabled()
+    expect(toggleBtn).toHaveAttribute('aria-label', 'Expand level 2')
   })
 
   it('omits the sidebar search input and does not intercept Ctrl+F', async () => {

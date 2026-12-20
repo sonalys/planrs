@@ -4,7 +4,7 @@ import type {
   AwarenessSelectionPart,
 } from '@/lib/collab/awareness'
 import { entryLabels } from '@/lib/collab/entryLabels.svelte'
-import { richTextToPlainText } from '@/lib/editor/richText'
+import { isRichTextEmpty, richTextToPlainText } from '@/lib/editor/richText'
 import type {
   ChecklistDraft,
   ChecklistItemState,
@@ -848,13 +848,15 @@ export function createChecklistDomPool(
     li.dataset.checklistKey = draft.key
     li.dataset.focusKey = 'checklist:draft'
     li.dataset.indent = String(draft.indent)
+    const label = document.createElement('label')
     const input = document.createElement('input')
     input.type = 'checkbox'
     input.disabled = true
     input.setAttribute('aria-label', host.rowConfig.labelName)
+    label.append(input)
     const content = document.createElement('div')
     content.className = 'check-label-editor'
-    li.append(input, content)
+    li.append(label, content)
     draftElement = li
     draftInput = input
     draftKey = draft.key
@@ -999,6 +1001,31 @@ export function createChecklistDomPool(
             activateRowForEvent(event)
           }
         }
+      }
+    }
+    const isUndo =
+      (event.metaKey || event.ctrlKey) &&
+      !event.altKey &&
+      !event.shiftKey &&
+      event.key.toLowerCase() === 'z'
+    if (isUndo && host.onDraftBackspace) {
+      const target = event.target
+      const draftRow =
+        target instanceof Element ? target.closest('.checklist-draft') : null
+      const { draft } = latest
+      if (
+        draftRow &&
+        draft &&
+        !draft.creating &&
+        latest.canWriteSource &&
+        isRichTextEmpty(draft.label) &&
+        (target.textContent?.trim() ?? '') === '' &&
+        !draftRow.querySelector('.mention-picker, .reference-picker')
+      ) {
+        event.preventDefault()
+        event.stopPropagation()
+        host.onDraftBackspace()
+        return
       }
     }
     const isTab =

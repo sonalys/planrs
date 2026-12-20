@@ -275,6 +275,7 @@ export function saveHeadingSection(id: string, value: string): void {
 export {
   addSectionAfter,
   addSectionBefore,
+  captureBlockTreeChildren,
   confirmRemoveSection,
   forgetSectionState,
   handleMovedPageBlocks,

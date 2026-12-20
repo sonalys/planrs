@@ -1171,14 +1171,14 @@ describe('PageSections Alt+ArrowUp/Down block movement', () => {
         ),
       )
     })
-    const addItemButton = container.querySelector<HTMLElement>(
-      `[data-page-section="${localChecklist}"] .checklist-add-item`,
+    const localStartCaret = container.querySelector<HTMLElement>(
+      `[data-section-widget-frame="${localChecklist}"] [data-block-start]`,
     )
-    if (!addItemButton) throw new Error('checklist add-item button missing')
-    addItemButton.focus()
+    if (!localStartCaret) throw new Error('local checklist start caret missing')
+    expect(document.activeElement).toBe(localStartCaret)
     await userEvent.keyboard('{Alt>}{ArrowUp}{/Alt}')
     await waitFor(() => expect(blockIds(container)).toEqual(initial))
-    expect(document.activeElement).toBe(addItemButton)
+    expect(document.activeElement).toBe(localStartCaret)
     const viewEntryEditor = container.querySelector<HTMLElement>(
       `[data-page-section="${checklistView}"] .check-row .rich-text-content`,
     )
