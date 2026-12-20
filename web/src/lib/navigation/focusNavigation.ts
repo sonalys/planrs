@@ -527,6 +527,7 @@ export function focusTableCell(
 }
 
 function focusMountedTextSection(id: string): boolean {
+  if (typeof document === 'undefined') return false
   const section = document.querySelector<HTMLElement>(
     `[data-page-section="${CSS.escape(id)}"]`,
   )
@@ -549,8 +550,10 @@ function focusMountedTextSection(id: string): boolean {
 }
 
 export async function focusTextSection(id: string, attempt = 0): Promise<void> {
+  if (typeof document === 'undefined') return
   if (focusMountedTextSection(id)) return
   await tick()
+  if (typeof document === 'undefined') return
   if (focusMountedTextSection(id)) return
   if (attempt < 20) {
     setTimeout(() => void focusTextSection(id, attempt + 1), 50)

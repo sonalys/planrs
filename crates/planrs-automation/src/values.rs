@@ -477,7 +477,10 @@ fn fits(kind: &str, value: &Value) -> bool {
         ("date", Value::String(text)) => is_date(text),
         ("color", Value::String(text)) => is_color(text),
         ("url", Value::String(text)) => is_link(text),
-        ("url", Value::Object(record)) => record.get("href").is_some_and(Value::is_string),
+        ("url", Value::Object(record)) => record
+            .get("href")
+            .and_then(Value::as_str)
+            .is_some_and(is_link),
         ("reference", Value::Object(record)) => record.get("$ref").is_some_and(Value::is_string),
         ("user", Value::Object(record)) => record.get("$user").is_some_and(Value::is_string),
         ("coordinates", Value::Object(record)) => {
@@ -495,7 +498,14 @@ fn inferred_type(value: &Value) -> &'static str {
         Value::Array(_) => "list",
         Value::Object(record) if record.get("$user").is_some_and(Value::is_string) => "user",
         Value::Object(record) if record.get("$ref").is_some_and(Value::is_string) => "reference",
-        Value::Object(record) if record.get("href").is_some_and(Value::is_string) => "url",
+        Value::Object(record)
+            if record
+                .get("href")
+                .and_then(Value::as_str)
+                .is_some_and(is_link) =>
+        {
+            "url"
+        }
         Value::Object(_) => "dict",
         Value::Null | Value::String(_) => "string",
     }
@@ -794,6 +804,30 @@ mod tests {
         assert_eq!(
             stored_value(None, Some(&json!("Old")), json!(3)).unwrap(),
             Some(json!({ "type": "integer", "value": 3 }))
+        );
+    }
+
+    #[test]
+    fn url_objects_require_a_valid_link_href() {
+        let invalid = json!({ "href": "http://" });
+        let valid = json!({ "href": "https://example.com" });
+        assert!(!fits("url", &invalid));
+        assert!(fits("url", &valid));
+        assert_eq!(inferred_type(&invalid), "dict");
+        assert_eq!(inferred_type(&valid), "url");
+
+        let link = json!({ "type": "url", "value": { "href": "https://a.example" } });
+        assert_eq!(
+            stored_value(Some("Site"), Some(&link), json!("http://")).unwrap(),
+            Some(json!({ "type": "string", "value": "http://" }))
+        );
+        assert_eq!(
+            stored_value(Some("Site"), Some(&link), invalid).unwrap(),
+            Some(json!({ "type": "dict", "value": { "href": "http://" } }))
+        );
+        assert_eq!(
+            stored_value(Some("Site"), Some(&link), valid.clone()).unwrap(),
+            Some(json!({ "type": "url", "value": valid }))
         );
     }
 }
