@@ -2051,4 +2051,611 @@ describe('table block automations in-write and on the device (FR-AUTO-223–227)
       coreLifecycle.getUserDirectory = prevDir
     }
   })
+
+  it('matches cross-document ids case-insensitively when watching remote property edits', async () => {
+    const remote = otherDocument({ Flag: { type: 'string', value: 'off' } })
+    const page = openPage([], {
+      a_case: {
+        name: 'Case watch',
+        enabled: true,
+        context: {
+          flag: {
+            kind: 'property',
+            name: 'Flag',
+            document: remote,
+            type: 'string',
+          },
+          out: { kind: 'property', name: 'Out', type: 'string' },
+        },
+        when: [{ kind: 'changed', handle: 'flag' }],
+        if: [],
+        then: [{ kind: 'set', handle: 'out', value: 'flag' }],
+      },
+    })
+    const remoteDoc = elsewhere.documents.get(remote) as
+      | WasmCrdtDocument
+      | undefined
+    if (!remoteDoc) throw new Error('missing remote')
+    remoteDoc.setProperty(
+      'Flag',
+      JSON.stringify({ type: 'string', value: 'on' }),
+    )
+    reportLocalChanges(remote.toUpperCase(), remoteDoc.takeLocalChanges())
+    await automationRunsSettled()
+    expect(property(page, 'Out')).toEqual({ type: 'string', value: 'on' })
+  })
+
+  it('reads owning page state via withDocumentSocket when pageDocumentState switches mid-run', async () => {
+    const remote = otherPage({ Bonus: integer(5) })
+    const remoteBonusId = propertyId(
+      elsewhere.documents.get(remote) as WasmCrdtDocument,
+      'Bonus',
+    )
+    const page = openPage([], {})
+    const pageId = routingState.selectedId
+    if (!pageId) throw new Error('missing pageId')
+    declarePage(page, pageId)
+    writePageProperty(page, pageId, 'Input', integer(0))
+    writePageProperty(page, pageId, 'Out', integer(0))
+    const inputId = propertyId(page, 'Input')
+    const outId = propertyId(page, 'Out')
+    page.setAutomation(
+      'a_swap',
+      JSON.stringify({
+        name: 'Swap doc mid-run',
+        enabled: true,
+        rules: [
+          {
+            on: `<expression v="1"><value doc="${pageId}" property="${inputId}"/>.changed</expression>`,
+            if: [
+              `<expression v="1"><value doc="${pageId}" property="${inputId}"/> &gt; 0</expression>`,
+            ],
+            then: [
+              {
+                kind: 'set',
+                target: { value: { doc: pageId, property: outId } },
+                value: `<expression v="1"><value doc="${pageId}" property="${inputId}"/> + <value doc="${remote}" property="${remoteBonusId}"/></expression>`,
+              },
+            ],
+          },
+        ],
+      }),
+    )
+    page.takeAutomationRuns()
+    page.takeLocalChanges()
+    refreshSnapshot()
+
+    const wrongPage = new WasmCrdtDocument()
+    const wrongPageId = newDocumentId()
+    declarePage(wrongPage, wrongPageId)
+    writePageProperty(wrongPage, wrongPageId, 'Input', integer(999))
+    elsewhere.documents.set(pageId, page)
+    elsewhere.beforeRead = async (docId) => {
+      if (docId === remote) {
+        routingState.selectedId = wrongPageId
+        pageDocumentState.crdt = wrongPage
+      }
+    }
+    writePageProperty(page, pageId, 'Input', integer(12))
+    await reportPage(page)
+    elsewhere.beforeRead = null
+    wrongPage.free()
+    expect(
+      vi.mocked(withDocumentSocket).mock.calls.map(([id]) => id),
+    ).toContain(pageId)
+    expect(property(page, 'Out')).toEqual(integer(17))
+  })
+
+  it('catches withDocumentSocket errors when re-reading owning page without poisoning singleQueue', async () => {
+    const remote = otherPage({ Bonus: integer(5) })
+    const remoteBonusId = propertyId(
+      elsewhere.documents.get(remote) as WasmCrdtDocument,
+      'Bonus',
+    )
+    const page = openPage([], {})
+    const pageId = routingState.selectedId
+    if (!pageId) throw new Error('missing pageId')
+    declarePage(page, pageId)
+    writePageProperty(page, pageId, 'Input', integer(0))
+    writePageProperty(page, pageId, 'Out', integer(0))
+    const inputId = propertyId(page, 'Input')
+    const outId = propertyId(page, 'Out')
+    page.setAutomation(
+      'a_fail_owner',
+      JSON.stringify({
+        name: 'Fail owner read',
+        enabled: true,
+        concurrency: 'single',
+        rules: [
+          {
+            on: `<expression v="1"><value doc="${pageId}" property="${inputId}"/>.changed</expression>`,
+            if: [],
+            then: [
+              {
+                kind: 'set',
+                target: { value: { doc: pageId, property: outId } },
+                value: `<expression v="1"><value doc="${pageId}" property="${inputId}"/> + <value doc="${remote}" property="${remoteBonusId}"/></expression>`,
+              },
+            ],
+          },
+        ],
+      }),
+    )
+    page.takeAutomationRuns()
+    page.takeLocalChanges()
+    refreshSnapshot()
+
+    const wrongPage = new WasmCrdtDocument()
+    const wrongPageId = newDocumentId()
+    declarePage(wrongPage, wrongPageId)
+    elsewhere.documents.set(pageId, page)
+    elsewhere.fail.add(pageId)
+    elsewhere.beforeRead = async (docId) => {
+      if (docId === remote) {
+        routingState.selectedId = wrongPageId
+        pageDocumentState.crdt = wrongPage
+      }
+    }
+    writePageProperty(page, pageId, 'Input', integer(3))
+    await reportPage(page)
+    expect(told.errors).toEqual([
+      'Automation “Fail owner read” failed: socket offline',
+    ])
+
+    told.errors = []
+    elsewhere.fail.delete(pageId)
+    elsewhere.beforeRead = null
+    routingState.selectedId = pageId
+    pageDocumentState.crdt = page
+    refreshSnapshot()
+    writePageProperty(page, pageId, 'Input', integer(10))
+    await reportPage(page)
+    wrongPage.free()
+    expect(told.errors).toEqual([])
+    expect(property(page, 'Out')).toEqual(integer(15))
+  })
+
+  it('prevents abortGeneration ABA race when a superseded run wakes after a newer run settled and a third started', async () => {
+    const remote = otherDocument({ Bonus: integer(1) })
+    const target = otherDocument({})
+    const page = openPage([], {
+      a_aba: {
+        name: 'ABA guard',
+        enabled: true,
+        concurrency: 'abort_previous',
+        context: {
+          input: { kind: 'property', name: 'Input', type: 'integer' },
+          bonus: {
+            kind: 'property',
+            name: 'Bonus',
+            document: remote,
+            type: 'integer',
+          },
+          out: {
+            kind: 'property',
+            name: 'Out',
+            document: target,
+            type: 'integer',
+          },
+        },
+        when: [{ kind: 'changed', handle: 'input' }],
+        if: [],
+        then: [{ kind: 'set', handle: 'out', value: 'input + bonus' }],
+      },
+    })
+    const pageId = routingState.selectedId ?? ''
+    const remoteGates: Array<() => void> = []
+    let readCount = 0
+    elsewhere.beforeRead = async (docId) => {
+      if (docId !== remote) return
+      readCount += 1
+      if (readCount === 1 || readCount === 3) {
+        await new Promise<void>((resolve) => {
+          remoteGates.push(resolve)
+        })
+      }
+    }
+
+    page.setProperty('Input', JSON.stringify(integer(10)))
+    reportLocalChanges(pageId, page.takeLocalChanges())
+    await vi.waitFor(() => expect(remoteGates).toHaveLength(1))
+
+    page.setProperty('Input', JSON.stringify(integer(20)))
+    reportLocalChanges(pageId, page.takeLocalChanges())
+    await vi.waitFor(() =>
+      expect(
+        property(elsewhere.documents.get(target) as WasmCrdtDocument, 'Out'),
+      ).toEqual(integer(21)),
+    )
+
+    page.setProperty('Input', JSON.stringify(integer(30)))
+    reportLocalChanges(pageId, page.takeLocalChanges())
+    await vi.waitFor(() => expect(remoteGates).toHaveLength(2))
+
+    remoteGates[0]()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(
+      property(elsewhere.documents.get(target) as WasmCrdtDocument, 'Out'),
+    ).toEqual(integer(21))
+
+    remoteGates[1]()
+    await automationRunsSettled()
+    expect(
+      property(elsewhere.documents.get(target) as WasmCrdtDocument, 'Out'),
+    ).toEqual(integer(31))
+  })
+
+  it('validates entry parent against owner crdt in misnamedBlock and reads member & recurring child blocks when switched mid-run', async () => {
+    const remote = otherPage({ Tag: { type: 'string', value: 'ok' } })
+    const remoteTagId = propertyId(
+      elsewhere.documents.get(remote) as WasmCrdtDocument,
+      'Tag',
+    )
+    const checklistId = newSectionId()
+    const entryId = newSectionId()
+    const entryId2 = newSectionId()
+    const recurringId = newSectionId()
+    const taskId = newSectionId()
+    const compId = newSectionId()
+    const actorId = '99999999-9999-4999-8999-999999999999'
+
+    const page = new WasmCrdtDocument()
+    const pageId = newDocumentId()
+    declarePage(page, pageId)
+    page.setPageId(pageId)
+    page.setPageBlocks(
+      JSON.stringify([
+        { id: checklistId, type: 'checklist' },
+        { id: recurringId, type: 'recurring', recurring: { title: 'Chores' } },
+      ]),
+    )
+    page.addBlocks(
+      JSON.stringify([
+        {
+          block: {
+            id: entryId,
+            type: 'entry',
+            label: 'Ship',
+            checked: true,
+            indent: 0,
+          },
+          parent: checklistId,
+        },
+        {
+          block: {
+            id: entryId2,
+            type: 'entry',
+            label: 'Verify',
+            checked: true,
+            indent: 0,
+          },
+          parent: checklistId,
+        },
+        {
+          block: {
+            id: taskId,
+            type: 'recurring_task',
+            title: 'Standup',
+            schedule: { kind: 'daily', time: '09:00', timezone: 'UTC' },
+            scheduleMode: 'fixed',
+            rotationMode: 'unassigned',
+            poolMode: 'include',
+            assignees: [],
+            rotateAfter: 1,
+            createdAt: '2026-01-01T00:00:00.000Z',
+          },
+          parent: recurringId,
+        },
+        {
+          block: {
+            id: compId,
+            type: 'recurring_completion',
+            count: 1,
+            completedBy: actorId,
+            completedAt: '2026-01-02T09:00:00.000Z',
+          },
+          parent: taskId,
+        },
+      ]),
+    )
+    writePageProperty(page, pageId, 'Go', integer(0))
+    writePageProperty(page, pageId, 'Out', { type: 'string', value: '' })
+    const goId = propertyId(page, 'Go')
+    const outId = propertyId(page, 'Out')
+    page.setAutomation(
+      'a_owner_blocks',
+      JSON.stringify({
+        name: 'Owner blocks mid-run',
+        enabled: true,
+        rules: [
+          {
+            on: `<expression v="1"><value doc="${pageId}" property="${goId}"/>.changed</expression>`,
+            if: [],
+            then: [
+              {
+                kind: 'set',
+                target: { value: { doc: pageId, property: outId } },
+                value: `<expression v="1">\`\${<value doc="${pageId}" block="${entryId}" field="label"/>}:\${<value doc="${pageId}" block="${taskId}" field="completed_count"/>}:\${<value doc="${pageId}" block="${checklistId}"/>.filter(|x| x.checked).count()}:\${<value doc="${remote}" property="${remoteTagId}"/>}\`</expression>`,
+              },
+            ],
+          },
+        ],
+      }),
+    )
+    page.takeAutomationRuns()
+    page.takeLocalChanges()
+    routingState.selectedId = pageId
+    pageDocumentState.crdt = page
+    pageDocumentState.socket = {
+      sendUpdate: vi.fn(),
+    } as unknown as DocumentSocket
+    refreshSnapshot()
+
+    const wrongPage = new WasmCrdtDocument()
+    const wrongPageId = newDocumentId()
+    declarePage(wrongPage, wrongPageId)
+    elsewhere.documents.set(pageId, page)
+    elsewhere.beforeRead = async (docId) => {
+      if (docId === remote) {
+        routingState.selectedId = wrongPageId
+        pageDocumentState.crdt = wrongPage
+      }
+    }
+    writePageProperty(page, pageId, 'Go', integer(1))
+    await reportPage(page)
+    elsewhere.beforeRead = null
+    wrongPage.free()
+    expect(told.errors).toEqual([])
+    expect(
+      vi.mocked(withDocumentSocket).mock.calls.map(([id]) => id),
+    ).toContain(pageId)
+    expect(property(page, 'Out')).toEqual({
+      type: 'string',
+      value: 'Ship:1:2:ok',
+    })
+  })
+
+  it('uses canWriteLocally(pageId) rather than selected page pageCanWrite when navigated away mid-run', async () => {
+    const remote = otherPage({ Bonus: integer(5) })
+    const remoteBonusId = propertyId(
+      elsewhere.documents.get(remote) as WasmCrdtDocument,
+      'Bonus',
+    )
+    const page = openPage([], {})
+    const pageId = routingState.selectedId
+    if (!pageId) throw new Error('missing pageId')
+    declarePage(page, pageId)
+    writePageProperty(page, pageId, 'Input', integer(0))
+    writePageProperty(page, pageId, 'Out', integer(0))
+    const inputId = propertyId(page, 'Input')
+    const outId = propertyId(page, 'Out')
+    page.setAutomation(
+      'a_authz',
+      JSON.stringify({
+        name: 'Authz mid-run',
+        enabled: true,
+        rules: [
+          {
+            on: `<expression v="1"><value doc="${pageId}" property="${inputId}"/>.changed</expression>`,
+            if: [],
+            then: [
+              {
+                kind: 'set',
+                target: { value: { doc: pageId, property: outId } },
+                value: `<expression v="1"><value doc="${pageId}" property="${inputId}"/> + <value doc="${remote}" property="${remoteBonusId}"/></expression>`,
+              },
+            ],
+          },
+        ],
+      }),
+    )
+    page.takeAutomationRuns()
+    page.takeLocalChanges()
+    refreshSnapshot()
+
+    const wrongPage = new WasmCrdtDocument()
+    const wrongPageId = newDocumentId()
+    declarePage(wrongPage, wrongPageId)
+    elsewhere.documents.set(pageId, page)
+
+    elsewhere.beforeRead = async (docId) => {
+      if (docId === remote) {
+        routingState.selectedId = wrongPageId
+        pageDocumentState.crdt = wrongPage
+        accessState.pageCanWrite = false
+        access.canWrite = (id) => id === pageId
+      }
+    }
+    writePageProperty(page, pageId, 'Input', integer(4))
+    await reportPage(page)
+    expect(property(page, 'Out')).toEqual(integer(9))
+
+    routingState.selectedId = pageId
+    pageDocumentState.crdt = page
+    accessState.pageCanWrite = true
+    access.canWrite = () => true
+    refreshSnapshot()
+    elsewhere.beforeRead = async (docId) => {
+      if (docId === remote) {
+        routingState.selectedId = wrongPageId
+        pageDocumentState.crdt = wrongPage
+        accessState.pageCanWrite = true
+        access.canWrite = (id) => id !== pageId
+      }
+    }
+    writePageProperty(page, pageId, 'Input', integer(50))
+    await reportPage(page)
+    elsewhere.beforeRead = null
+    access.canWrite = () => true
+    accessState.pageCanWrite = true
+    wrongPage.free()
+    expect(property(page, 'Out')).toEqual(integer(9))
+  })
+
+  it('derives prior soft-deleted comment state from fieldsBefore/crdt and prefers blocksBefore for deleted poll options and recurring completions', async () => {
+    const commentsId = newSectionId()
+    const pollId = newSectionId()
+    const recurringId = newSectionId()
+    const taskId = newSectionId()
+    const opt1 = newSectionId()
+    const comp1 = newSectionId()
+    const actorId = '99999999-9999-4999-8999-999999999999'
+
+    const page = new WasmCrdtDocument()
+    const pageId = newDocumentId()
+    declarePage(page, pageId)
+    page.setPageId(pageId)
+    page.setPageBlocks(
+      JSON.stringify([
+        { id: commentsId, type: 'comments', comments: { title: 'Thread' } },
+        {
+          id: pollId,
+          type: 'poll',
+          poll: { question: 'Pick?', multiple: false, closed: false },
+        },
+        { id: recurringId, type: 'recurring', recurring: { title: 'Tasks' } },
+      ]),
+    )
+    page.addBlocks(
+      JSON.stringify([
+        {
+          block: {
+            id: 'c_old_del',
+            type: 'comment',
+            author: actorId,
+            body: '<p>gone</p>',
+            deleted: true,
+          },
+          parent: commentsId,
+        },
+        {
+          block: {
+            id: 'c_just_del',
+            type: 'comment',
+            author: actorId,
+            body: '<p>just deleted</p>',
+            deleted: true,
+          },
+          parent: commentsId,
+        },
+        {
+          block: {
+            id: 'c_live',
+            type: 'comment',
+            author: actorId,
+            body: '<p>hi</p>',
+          },
+          parent: commentsId,
+        },
+        {
+          block: {
+            id: taskId,
+            type: 'recurring_task',
+            title: 'Standup',
+            schedule: { kind: 'daily', time: '09:00', timezone: 'UTC' },
+            scheduleMode: 'fixed',
+            rotationMode: 'unassigned',
+            poolMode: 'include',
+            assignees: [],
+            rotateAfter: 1,
+            createdAt: '2026-01-01T00:00:00.000Z',
+          },
+          parent: recurringId,
+        },
+      ]),
+    )
+    page.setAutomation(
+      'a_prior_state',
+      JSON.stringify({
+        name: 'Prior state check',
+        enabled: true,
+        context: {
+          comments: {
+            kind: 'list',
+            block: commentsId,
+            in_page: true,
+            fields: { body: { name: 'body', type: 'string' } },
+            source: {
+              kind: 'comments',
+              label: 'Thread',
+              block: commentsId,
+              fields: { body: 'body' },
+            },
+          },
+          poll_votes: {
+            kind: 'property',
+            block: pollId,
+            name: 'total_votes',
+            type: 'integer',
+            source: { kind: 'poll_field', label: 'Votes' },
+          },
+          task_count: {
+            kind: 'property',
+            block: taskId,
+            name: 'completed_count',
+            type: 'integer',
+            source: { kind: 'recurring_task_field', label: 'Done count' },
+          },
+          out: { kind: 'property', name: 'Out', type: 'string' },
+        },
+        when: [{ kind: 'changed', handle: 'poll_votes' }],
+        if: [],
+        then: [
+          {
+            kind: 'set',
+            handle: 'out',
+            value:
+              '`${comments.count()}:${old.comments.count()}:${old.poll_votes}:${old.task_count}`',
+          },
+        ],
+      }),
+    )
+    page.takeAutomationRuns()
+    page.takeLocalChanges()
+    routingState.selectedId = pageId
+    pageDocumentState.crdt = page
+    pageDocumentState.socket = {
+      sendUpdate: vi.fn(),
+    } as unknown as DocumentSocket
+    refreshSnapshot()
+
+    reportLocalChanges(
+      pageId,
+      JSON.stringify({
+        properties: {},
+        fields: {
+          c_just_del: { deleted: null },
+        },
+        labels: {},
+        inside: {
+          [commentsId]: [
+            { id: 'c_old_del', type: 'comment' },
+            { id: 'c_just_del', type: 'comment' },
+            { id: 'c_live', type: 'comment' },
+          ],
+          [pollId]: [{ id: opt1, type: 'poll_option' }],
+          [taskId]: [{ id: comp1, type: 'recurring_completion' }],
+        },
+        blocks: {
+          [opt1]: {
+            id: opt1,
+            type: 'poll_option',
+            label: 'Yes',
+            [`vote:${actorId}`]: true,
+          },
+          [comp1]: {
+            id: comp1,
+            type: 'recurring_completion',
+            count: 1,
+            completedBy: actorId,
+            completedAt: '2026-01-02T09:00:00.000Z',
+          },
+        },
+        automations: ['a_prior_state'],
+      }),
+    )
+    await automationRunsSettled()
+    expect(told.errors).toEqual([])
+    expect(property(page, 'Out')).toEqual({ type: 'string', value: '1:2:1:1' })
+  })
 })

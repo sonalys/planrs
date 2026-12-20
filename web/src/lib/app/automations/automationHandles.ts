@@ -5,6 +5,7 @@ import {
   automationOtherPages,
   readBlock,
   resolveAutomation,
+  type WasmCrdtDocument,
 } from '@/lib/api/wasm'
 import {
   type Automation,
@@ -555,13 +556,14 @@ export function automationValuesFor(
   automation: Automation,
   page: string,
   background = true,
+  ownerCrdt?: WasmCrdtDocument | null,
 ): {
   handles: Record<string, AutomationHandle>
   labels: Record<string, string>
   checked: string[]
   unloaded: string[]
 } {
-  const crdt = pageDocumentState.crdt
+  const crdt = ownerCrdt === undefined ? pageDocumentState.crdt : ownerCrdt
   if (!hasRules(automation) || !crdt || !page)
     return { handles: {}, labels: {}, checked: [], unloaded: [] }
   try {

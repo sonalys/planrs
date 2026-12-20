@@ -627,8 +627,123 @@ function pickUniqueLambdaName(
   return `${base}_${suffix}`
 }
 
+const XML_TAG_RE =
+  /<(?:\/[A-Za-z][A-Za-z0-9_-]*\s*|[A-Za-z][A-Za-z0-9_-]*(?:\s+[A-Za-z_][A-Za-z0-9_:-]*=(?:"[^"]*"|'[^']*'))*\s*\/?)>/y
+
 function wrapReceiverIfNeeded(expr: string): string {
-  return expr.startsWith('#{') || expr.startsWith('if ') ? `(${expr})` : expr
+  const trimmed = expr.trimStart()
+  if (
+    trimmed.startsWith('#{') ||
+    trimmed.startsWith('-') ||
+    trimmed.startsWith('!') ||
+    /^(?:if|switch)\b/.test(trimmed)
+  ) {
+    return `(${expr})`
+  }
+  let paren = 0
+  let bracket = 0
+  let brace = 0
+  let inStr: '"' | "'" | '`' | null = null
+  const templateBraceDepths: number[] = []
+  for (let i = 0; i < expr.length; i += 1) {
+    const ch = expr[i]
+    if (inStr === '`') {
+      if (ch === '`') {
+        if (expr[i + 1] === '`') {
+          i += 1
+          continue
+        }
+        inStr = null
+        continue
+      }
+      if (ch === '\\' && expr[i + 1] === '$' && expr[i + 2] === '{') {
+        i += 2
+        continue
+      }
+      if (ch === '$' && expr[i + 1] === '{') {
+        templateBraceDepths.push(brace)
+        brace += 1
+        inStr = null
+        i += 1
+        continue
+      }
+      continue
+    }
+    if (inStr) {
+      if (ch === '\\') {
+        i += 1
+        continue
+      }
+      if (ch === inStr) inStr = null
+      continue
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      inStr = ch
+      continue
+    }
+    if (ch === '<') {
+      XML_TAG_RE.lastIndex = i
+      const tagMatch = XML_TAG_RE.exec(expr)
+      if (tagMatch) {
+        i += tagMatch[0].length - 1
+        continue
+      }
+    }
+    if (paren === 0 && bracket === 0 && brace === 0 && ch === '&') {
+      const semi = expr.indexOf(';', i + 1)
+      if (semi !== -1 && semi - i <= 10) {
+        const ent = expr.slice(i, semi + 1)
+        if (ent === '&amp;' || ent === '&lt;' || ent === '&gt;') {
+          return `(${expr})`
+        }
+        if (/^&(?:#[0-9]+|#x[0-9A-Fa-f]+|[A-Za-z]+);$/.test(ent)) {
+          i = semi
+          continue
+        }
+      }
+      return `(${expr})`
+    }
+    if (ch === '(') paren += 1
+    else if (ch === ')' && paren > 0) paren -= 1
+    else if (ch === '[') bracket += 1
+    else if (ch === ']' && bracket > 0) bracket -= 1
+    else if (ch === '{') brace += 1
+    else if (ch === '}') {
+      if (brace > 0) brace -= 1
+      if (
+        templateBraceDepths.length > 0 &&
+        brace === templateBraceDepths[templateBraceDepths.length - 1]
+      ) {
+        templateBraceDepths.pop()
+        inStr = '`'
+      }
+    } else if (paren === 0 && bracket === 0 && brace === 0) {
+      if (
+        ch === '+' ||
+        ch === '-' ||
+        ch === '*' ||
+        ch === '/' ||
+        ch === '%' ||
+        ch === '=' ||
+        ch === '!' ||
+        ch === '|' ||
+        ch === '?' ||
+        ch === '^' ||
+        ch === '<' ||
+        ch === '>' ||
+        (ch === '.' && expr[i + 1] === '.') ||
+        (ch === 'i' &&
+          expr[i + 1] === 'n' &&
+          i > 0 &&
+          !/[A-Za-z0-9_.]/.test(expr[i - 1]) &&
+          i + 2 < expr.length &&
+          !/[A-Za-z0-9_]/.test(expr[i + 2]))
+      ) {
+        return `(${expr})`
+      }
+    }
+  }
+  return expr
 }
 
 function inferRefIsList(
@@ -1481,33 +1596,38 @@ export function compileSlotInner(slot: SlotValue, ctx: CompileCtx): string {
     case 'ref':
       return compileValueRefInner(slot.ref, ctx)
     case 'template': {
-      const merged: TemplateSegment[] = []
+      type ResolvedPart =
+        | { kind: 'text'; text: string }
+        | { kind: 'code'; inner: string }
+      const merged: ResolvedPart[] = []
       for (const seg of slot.segments) {
-        const prev = merged[merged.length - 1]
-        if (seg.kind === 'text' && prev?.kind === 'text') {
-          prev.text += seg.text
-        } else if (seg.kind !== 'text' || seg.text !== '') {
-          merged.push(seg.kind === 'text' ? { ...seg } : seg)
+        if (seg.kind === 'text') {
+          if (seg.text === '') continue
+          const prev = merged[merged.length - 1]
+          if (prev?.kind === 'text') prev.text += seg.text
+          else merged.push({ kind: 'text', text: seg.text })
+          continue
         }
+        const inner =
+          seg.kind === 'expr'
+            ? unwrapExpressionInner(seg.xml)
+            : seg.kind === 'input'
+              ? slot.resolvedInputs?.[seg.inputId]
+                ? compileSlotInner(slot.resolvedInputs[seg.inputId], ctx)
+                : ''
+              : compileValueRefInner(seg.ref, ctx)
+        if (inner) merged.push({ kind: 'code', inner })
       }
       const pieces = merged
-        .map((seg, idx) => {
-          if (seg.kind === 'text') {
+        .map((part, idx) => {
+          if (part.kind === 'text') {
             const interpAfter =
-              idx + 1 < merged.length && merged[idx + 1].kind !== 'text'
+              idx + 1 < merged.length && merged[idx + 1].kind === 'code'
             return escapeXmlText(
-              escapeRhaiTemplateText(seg.text, idx === 0, interpAfter),
+              escapeRhaiTemplateText(part.text, idx === 0, interpAfter),
             )
           }
-          if (seg.kind === 'expr') {
-            return `\${${unwrapExpressionInner(seg.xml)}}`
-          }
-          if (seg.kind === 'input') {
-            const bound = slot.resolvedInputs?.[seg.inputId]
-            const inner = bound ? compileSlotInner(bound, ctx) : ''
-            return inner ? `\${${inner}}` : ''
-          }
-          return `\${${compileValueRefInner(seg.ref, ctx)}}`
+          return `\${${part.inner}}`
         })
         .join('')
       return `\`${pieces}\``
@@ -1522,7 +1642,7 @@ export function compileSlotInner(slot: SlotValue, ctx: CompileCtx): string {
         if (!compiled) return ''
         entries.push(`${escapeXmlText(key)}: ${compiled}`)
       }
-      return entries.length > 0 ? `#{ ${entries.join(', ')} }` : ''
+      return entries.length > 0 ? `#{ ${entries.join(', ')} }` : '#{}'
     }
     case 'list': {
       const parts: Array<{ inner: string; isList: boolean }> = []

@@ -527,7 +527,7 @@ function decompileSingleEvent(
   }
 
   const pluginCallMatch =
-    /^(\uE000\d+\uE001)\.([a-z][a-z0-9_]*)\(([\s\S]*)\)$/.exec(s)
+    /^(\uE000\d+\uE001)\.([A-Za-z_][A-Za-z0-9_]{0,63})\(([\s\S]*)\)$/.exec(s)
   if (pluginCallMatch) {
     const head = singleNode(pluginCallMatch[1], nodes)
     if (head?.kind === 'plugin') {
@@ -547,7 +547,9 @@ function decompileSingleEvent(
     }
   }
 
-  const pluginMatch = /^(\uE000\d+\uE001)\.([a-z][a-z0-9_]*)$/.exec(s)
+  const pluginMatch = /^(\uE000\d+\uE001)\.([A-Za-z_][A-Za-z0-9_]{0,63})$/.exec(
+    s,
+  )
   if (pluginMatch) {
     const head = singleNode(pluginMatch[1], nodes)
     if (head?.kind === 'plugin') {

@@ -742,15 +742,27 @@ function pickNonCollidingItemName(
   return `item${idx}`
 }
 
+function isDeletedRef(
+  ref: ValueRef | null | undefined,
+  deletedIds: ReadonlySet<string>,
+  deletedAliases: ReadonlySet<string>,
+): boolean {
+  if (!ref) return false
+  return (
+    (ref.kind === 'transform_output' && deletedIds.has(ref.nodeId)) ||
+    (ref.kind === 'map_input' && deletedIds.has(ref.mapNodeId)) ||
+    (ref.kind === 'call_result' && deletedAliases.has(ref.alias.trim()))
+  )
+}
+
 function scrubDeletedNodeFromSlot(
   slot: SlotValue,
   deletedIds: ReadonlySet<string>,
+  deletedAliases: ReadonlySet<string>,
 ): SlotValue {
   if (
     slot.kind === 'ref' &&
-    ((slot.ref.kind === 'transform_output' &&
-      deletedIds.has(slot.ref.nodeId)) ||
-      (slot.ref.kind === 'map_input' && deletedIds.has(slot.ref.mapNodeId)))
+    isDeletedRef(slot.ref, deletedIds, deletedAliases)
   ) {
     return { kind: 'empty' }
   }
@@ -761,8 +773,7 @@ function scrubDeletedNodeFromSlot(
         (seg) =>
           !(
             seg.kind === 'ref' &&
-            seg.ref.kind === 'transform_output' &&
-            deletedIds.has(seg.ref.nodeId)
+            isDeletedRef(seg.ref, deletedIds, deletedAliases)
           ),
       ),
       ...(slot.inputs ? { inputs: slot.inputs } : {}),
@@ -771,7 +782,7 @@ function scrubDeletedNodeFromSlot(
   if (slot.kind === 'record') {
     const nextFields: Record<string, SlotValue> = {}
     for (const [k, v] of Object.entries(slot.fields)) {
-      nextFields[k] = scrubDeletedNodeFromSlot(v, deletedIds)
+      nextFields[k] = scrubDeletedNodeFromSlot(v, deletedIds, deletedAliases)
     }
     return { kind: 'record', fields: nextFields }
   }
@@ -779,16 +790,28 @@ function scrubDeletedNodeFromSlot(
     return {
       kind: 'list',
       items: slot.items.map((item) =>
-        scrubDeletedNodeFromSlot(item, deletedIds),
+        scrubDeletedNodeFromSlot(item, deletedIds, deletedAliases),
       ),
     }
   }
   if (slot.kind === 'conditional') {
     return {
       ...slot,
-      condition: scrubDeletedNodeFromGroup(slot.condition, deletedIds),
-      whenTrue: scrubDeletedNodeFromSlot(slot.whenTrue, deletedIds),
-      whenFalse: scrubDeletedNodeFromSlot(slot.whenFalse, deletedIds),
+      condition: scrubDeletedNodeFromGroup(
+        slot.condition,
+        deletedIds,
+        deletedAliases,
+      ),
+      whenTrue: scrubDeletedNodeFromSlot(
+        slot.whenTrue,
+        deletedIds,
+        deletedAliases,
+      ),
+      whenFalse: scrubDeletedNodeFromSlot(
+        slot.whenFalse,
+        deletedIds,
+        deletedAliases,
+      ),
     }
   }
   return slot
@@ -797,6 +820,7 @@ function scrubDeletedNodeFromSlot(
 function scrubDeletedNodeFromGroup(
   group: ConditionGroup,
   deletedIds: ReadonlySet<string>,
+  deletedAliases: ReadonlySet<string>,
 ): ConditionGroup {
   return {
     ...group,
@@ -804,8 +828,16 @@ function scrubDeletedNodeFromGroup(
       row.kind === 'compare'
         ? {
             ...row,
-            left: scrubDeletedNodeFromSlot(row.left, deletedIds),
-            right: scrubDeletedNodeFromSlot(row.right, deletedIds),
+            left: scrubDeletedNodeFromSlot(
+              row.left,
+              deletedIds,
+              deletedAliases,
+            ),
+            right: scrubDeletedNodeFromSlot(
+              row.right,
+              deletedIds,
+              deletedAliases,
+            ),
           }
         : row,
     ),
@@ -3212,6 +3244,21 @@ export function removeNode(
     }
   }
 
+  const removedCallAliases = new Set<string>()
+  for (const id of removedIds) {
+    const removed = graph.nodes[id]
+    if (removed?.kind === 'call' && removed.as.trim()) {
+      removedCallAliases.add(removed.as.trim())
+    }
+  }
+  if (removedCallAliases.size > 0) {
+    for (const [id, node] of Object.entries(graph.nodes)) {
+      if (!removedIds.has(id) && node.kind === 'call' && node.as.trim()) {
+        removedCallAliases.delete(node.as.trim())
+      }
+    }
+  }
+
   const nextNodes: Record<string, FlowNode> = {}
   for (const [id, node] of Object.entries(graph.nodes)) {
     if (removedIds.has(id)) continue
@@ -3225,30 +3272,92 @@ export function removeNode(
         bodyNodeIds: node.bodyNodeIds.filter((bid) => !removedIds.has(bid)),
       }
     }
-    if (nextNode.kind === 'value_source' && nextNode.value) {
-      nextNode = {
-        ...nextNode,
-        value: scrubDeletedNodeFromSlot(nextNode.value, removedIds),
+    if (nextNode.kind === 'value_source') {
+      if (nextNode.value || nextNode.writeValue) {
+        nextNode = {
+          ...nextNode,
+          ...(nextNode.value
+            ? {
+                value: scrubDeletedNodeFromSlot(
+                  nextNode.value,
+                  removedIds,
+                  removedCallAliases,
+                ),
+              }
+            : {}),
+          ...(nextNode.writeValue
+            ? {
+                writeValue: scrubDeletedNodeFromSlot(
+                  nextNode.writeValue,
+                  removedIds,
+                  removedCallAliases,
+                ),
+              }
+            : {}),
+        }
       }
     } else if (nextNode.kind === 'set' || nextNode.kind === 'append') {
       nextNode = {
         ...nextNode,
-        value: scrubDeletedNodeFromSlot(nextNode.value, removedIds),
+        value: scrubDeletedNodeFromSlot(
+          nextNode.value,
+          removedIds,
+          removedCallAliases,
+        ),
+      }
+    } else if (nextNode.kind === 'notify') {
+      nextNode = {
+        ...nextNode,
+        title: scrubDeletedNodeFromSlot(
+          nextNode.title,
+          removedIds,
+          removedCallAliases,
+        ),
+        body: scrubDeletedNodeFromSlot(
+          nextNode.body,
+          removedIds,
+          removedCallAliases,
+        ),
+        recipient: scrubDeletedNodeFromSlot(
+          nextNode.recipient,
+          removedIds,
+          removedCallAliases,
+        ),
+        actionLabel: scrubDeletedNodeFromSlot(
+          nextNode.actionLabel,
+          removedIds,
+          removedCallAliases,
+        ),
+        link: scrubDeletedNodeFromSlot(
+          nextNode.link,
+          removedIds,
+          removedCallAliases,
+        ),
       }
     } else if (isLoopContainerNode(nextNode)) {
       nextNode = {
         ...nextNode,
-        list: scrubDeletedNodeFromSlot(nextNode.list, removedIds),
+        list: scrubDeletedNodeFromSlot(
+          nextNode.list,
+          removedIds,
+          removedCallAliases,
+        ),
       }
     } else if (nextNode.kind === 'loop_end' && nextNode.result) {
       nextNode = {
         ...nextNode,
-        result: scrubDeletedNodeFromSlot(nextNode.result, removedIds),
+        result: scrubDeletedNodeFromSlot(
+          nextNode.result,
+          removedIds,
+          removedCallAliases,
+        ),
       }
     } else if (nextNode.kind === 'call') {
       nextNode = {
         ...nextNode,
-        args: nextNode.args.map((a) => scrubDeletedNodeFromSlot(a, removedIds)),
+        args: nextNode.args.map((a) =>
+          scrubDeletedNodeFromSlot(a, removedIds, removedCallAliases),
+        ),
       }
     } else if (
       nextNode.kind === 'condition' &&
@@ -3258,13 +3367,22 @@ export function removeNode(
         ...nextNode,
         row: {
           ...nextNode.row,
-          left: scrubDeletedNodeFromSlot(nextNode.row.left, removedIds),
-          right: scrubDeletedNodeFromSlot(nextNode.row.right, removedIds),
+          left: scrubDeletedNodeFromSlot(
+            nextNode.row.left,
+            removedIds,
+            removedCallAliases,
+          ),
+          right: scrubDeletedNodeFromSlot(
+            nextNode.row.right,
+            removedIds,
+            removedCallAliases,
+          ),
           ...(nextNode.row.itemPredicate
             ? {
                 itemPredicate: scrubDeletedNodeFromGroup(
                   nextNode.row.itemPredicate,
                   removedIds,
+                  removedCallAliases,
                 ),
               }
             : {}),
@@ -3273,46 +3391,46 @@ export function removeNode(
     } else if (nextNode.kind === 'transform') {
       const cfg = nextNode.config
       if (cfg.kind === 'filter_rows') {
-        const src =
-          cfg.source?.kind === 'transform_output' &&
-          removedIds.has(cfg.source.nodeId)
-            ? null
-            : cfg.source
+        const src = isDeletedRef(cfg.source, removedIds, removedCallAliases)
+          ? null
+          : cfg.source
         nextNode = {
           ...nextNode,
           config: {
             ...cfg,
             source: src,
-            predicate: scrubDeletedNodeFromGroup(cfg.predicate, removedIds),
+            predicate: scrubDeletedNodeFromGroup(
+              cfg.predicate,
+              removedIds,
+              removedCallAliases,
+            ),
           },
         }
       } else if (cfg.kind === 'column_aggregate') {
-        const src =
-          cfg.source?.kind === 'transform_output' &&
-          removedIds.has(cfg.source.nodeId)
-            ? null
-            : cfg.source
+        const src = isDeletedRef(cfg.source, removedIds, removedCallAliases)
+          ? null
+          : cfg.source
         nextNode = { ...nextNode, config: { ...cfg, source: src } }
       } else if (cfg.kind === 'list_item') {
-        const src =
-          cfg.source?.kind === 'transform_output' &&
-          removedIds.has(cfg.source.nodeId)
-            ? null
-            : cfg.source
+        const src = isDeletedRef(cfg.source, removedIds, removedCallAliases)
+          ? null
+          : cfg.source
         nextNode = {
           ...nextNode,
           config: {
             ...cfg,
             source: src,
-            index: scrubDeletedNodeFromSlot(cfg.index, removedIds),
+            index: scrubDeletedNodeFromSlot(
+              cfg.index,
+              removedIds,
+              removedCallAliases,
+            ),
           },
         }
       } else if (cfg.kind === 'object_transform') {
-        const src =
-          cfg.source?.kind === 'transform_output' &&
-          removedIds.has(cfg.source.nodeId)
-            ? null
-            : cfg.source
+        const src = isDeletedRef(cfg.source, removedIds, removedCallAliases)
+          ? null
+          : cfg.source
         nextNode = {
           ...nextNode,
           config: {
@@ -3320,7 +3438,11 @@ export function removeNode(
             source: src,
             fields: cfg.fields.map((f) => ({
               ...f,
-              value: scrubDeletedNodeFromSlot(f.value, removedIds),
+              value: scrubDeletedNodeFromSlot(
+                f.value,
+                removedIds,
+                removedCallAliases,
+              ),
             })),
           },
         }
@@ -3329,15 +3451,37 @@ export function removeNode(
           ...nextNode,
           config: {
             ...cfg,
-            left: scrubDeletedNodeFromSlot(cfg.left, removedIds),
+            left: scrubDeletedNodeFromSlot(
+              cfg.left,
+              removedIds,
+              removedCallAliases,
+            ),
             ...(cfg.right
-              ? { right: scrubDeletedNodeFromSlot(cfg.right, removedIds) }
+              ? {
+                  right: scrubDeletedNodeFromSlot(
+                    cfg.right,
+                    removedIds,
+                    removedCallAliases,
+                  ),
+                }
               : {}),
             ...(cfg.min
-              ? { min: scrubDeletedNodeFromSlot(cfg.min, removedIds) }
+              ? {
+                  min: scrubDeletedNodeFromSlot(
+                    cfg.min,
+                    removedIds,
+                    removedCallAliases,
+                  ),
+                }
               : {}),
             ...(cfg.max
-              ? { max: scrubDeletedNodeFromSlot(cfg.max, removedIds) }
+              ? {
+                  max: scrubDeletedNodeFromSlot(
+                    cfg.max,
+                    removedIds,
+                    removedCallAliases,
+                  ),
+                }
               : {}),
           },
         }
@@ -3346,9 +3490,19 @@ export function removeNode(
           ...nextNode,
           config: {
             ...cfg,
-            base: scrubDeletedNodeFromSlot(cfg.base, removedIds),
+            base: scrubDeletedNodeFromSlot(
+              cfg.base,
+              removedIds,
+              removedCallAliases,
+            ),
             ...(cfg.amount
-              ? { amount: scrubDeletedNodeFromSlot(cfg.amount, removedIds) }
+              ? {
+                  amount: scrubDeletedNodeFromSlot(
+                    cfg.amount,
+                    removedIds,
+                    removedCallAliases,
+                  ),
+                }
               : {}),
           },
         }
@@ -3357,7 +3511,11 @@ export function removeNode(
           ...nextNode,
           config: {
             ...cfg,
-            input: scrubDeletedNodeFromSlot(cfg.input, removedIds),
+            input: scrubDeletedNodeFromSlot(
+              cfg.input,
+              removedIds,
+              removedCallAliases,
+            ),
           },
         }
       } else if (cfg.kind === 'conditional') {
@@ -3370,11 +3528,20 @@ export function removeNode(
                   condition: scrubDeletedNodeFromGroup(
                     cfg.condition,
                     removedIds,
+                    removedCallAliases,
                   ),
                 }
               : {}),
-            whenTrue: scrubDeletedNodeFromSlot(cfg.whenTrue, removedIds),
-            whenFalse: scrubDeletedNodeFromSlot(cfg.whenFalse, removedIds),
+            whenTrue: scrubDeletedNodeFromSlot(
+              cfg.whenTrue,
+              removedIds,
+              removedCallAliases,
+            ),
+            whenFalse: scrubDeletedNodeFromSlot(
+              cfg.whenFalse,
+              removedIds,
+              removedCallAliases,
+            ),
           },
         }
       } else if (cfg.kind === 'plugin_query') {
@@ -3382,7 +3549,9 @@ export function removeNode(
           ...nextNode,
           config: {
             ...cfg,
-            args: cfg.args.map((a) => scrubDeletedNodeFromSlot(a, removedIds)),
+            args: cfg.args.map((a) =>
+              scrubDeletedNodeFromSlot(a, removedIds, removedCallAliases),
+            ),
           },
         }
       }

@@ -6,16 +6,11 @@ import {
 } from './automations'
 import type { ExpressionValues } from './expressionValues'
 import {
-  canReachControlFlow,
-  findLoopEndNode,
-  findLoopStartNode,
-  findMapInputNode,
   hasWhenGatePort,
   isConditionBearingBoolNode,
   isControlFlowEdge,
   isItemTarget,
   isReferenceWriteGate,
-  nodeHasUpstreamFlowRoot,
   resolveMapListOutputType,
   resolveTransformOutputType,
 } from './flowTypeResolver'
@@ -34,7 +29,6 @@ import {
   type LogicGateOp,
   MAX_FLOW_NESTING_DEPTH,
   type MapPassInput,
-  makeEdgeId,
   mapAncestorIds,
   mapNestingDepth,
   nodeNumericId,
@@ -55,6 +49,26 @@ import {
   type StoredFlowNode,
   sanitizeFlowGraph,
 } from './rulesDraft'
+
+function allocEdgeIdFromSet(
+  kind: FlowEdge['kind'],
+  fromNodeId: string,
+  fromPortId: string,
+  toNodeId: string,
+  toPortId: string,
+  taken: Set<string>,
+): string {
+  const base = `${kind}:${fromNodeId}:${fromPortId}->${toNodeId}:${toPortId}`
+  if (base.length <= 120 && !taken.has(base)) {
+    taken.add(base)
+    return base
+  }
+  let n = 1
+  while (taken.has(`e${n}`)) n += 1
+  const id = `e${n}`
+  taken.add(id)
+  return id
+}
 
 function normalizePos(pos: NodePosition): NodePosition {
   const clamp = (n: number): number => {
@@ -520,6 +534,7 @@ export function deserializeFlowGraph(
   }
 
   const seenEdgeKey = new Set<string>()
+  const takenEdgeIds = new Set<string>()
   const edges: FlowEdge[] = []
   for (const e of stored.edges) {
     const fromN = nodes[e.fromNodeId]
@@ -541,6 +556,7 @@ export function deserializeFlowGraph(
     const key = `${kind}:${e.fromNodeId}:${fromPortId}->${e.toNodeId}:${toPortId}`
     if (seenEdgeKey.has(key)) continue
     seenEdgeKey.add(key)
+    takenEdgeIds.add(e.id)
     edges.push({
       id: e.id,
       kind,
@@ -568,15 +584,19 @@ export function deserializeFlowGraph(
         events: [ev],
       }
       for (const oe of outgoingWhen) {
+        const id = allocEdgeIdFromSet(
+          'bool',
+          siblingId,
+          oe.fromPortId,
+          oe.toNodeId,
+          oe.toPortId,
+          takenEdgeIds,
+        )
+        seenEdgeKey.add(
+          `bool:${siblingId}:${oe.fromPortId}->${oe.toNodeId}:${oe.toPortId}`,
+        )
         edges.push({
-          id: makeEdgeId(
-            'bool',
-            siblingId,
-            oe.fromPortId,
-            oe.toNodeId,
-            oe.toPortId,
-            edges,
-          ),
+          id,
           kind: 'bool',
           fromNodeId: siblingId,
           fromPortId: oe.fromPortId,
@@ -597,7 +617,14 @@ export function deserializeFlowGraph(
     if (seenEdgeKey.has(key)) return
     seenEdgeKey.add(key)
     edges.push({
-      id: makeEdgeId(kind, fromNodeId, fromPortId, toNodeId, toPortId, edges),
+      id: allocEdgeIdFromSet(
+        kind,
+        fromNodeId,
+        fromPortId,
+        toNodeId,
+        toPortId,
+        takenEdgeIds,
+      ),
       kind,
       fromNodeId,
       fromPortId,
@@ -606,13 +633,36 @@ export function deserializeFlowGraph(
     })
   }
 
+  const loopStartByContainer = new Map<string, FlowNode>()
+  const loopEndByContainer = new Map<string, FlowNode>()
+  const mapInputByKey = new Map<string, FlowNode>()
+  for (const n of Object.values(nodes)) {
+    if (n.kind === 'loop_start') {
+      const existing = loopStartByContainer.get(n.parentLoopId)
+      if (!existing || compareNodeIds(n.id, existing.id) < 0) {
+        loopStartByContainer.set(n.parentLoopId, n)
+      }
+    } else if (n.kind === 'loop_end') {
+      const existing = loopEndByContainer.get(n.parentLoopId)
+      if (!existing || compareNodeIds(n.id, existing.id) < 0) {
+        loopEndByContainer.set(n.parentLoopId, n)
+      }
+    } else if (n.kind === 'map_input') {
+      const key = `${n.parentLoopId}:${n.inputId}`
+      const existing = mapInputByKey.get(key)
+      if (!existing || compareNodeIds(n.id, existing.id) < 0) {
+        mapInputByKey.set(key, n)
+      }
+    }
+  }
+
   const loopContainers = Object.values(nodes)
     .filter(isLoopContainerNode)
     .sort((a, b) => compareNodeIds(a.id, b.id))
 
   for (const container of loopContainers) {
-    let startNode = findLoopStartNode({ nodes }, container.id)
-    let endNode = findLoopEndNode({ nodes }, container.id)
+    let startNode = loopStartByContainer.get(container.id)
+    let endNode = loopEndByContainer.get(container.id)
     const missingStart = !startNode
     const missingEnd = !endNode
 
@@ -627,6 +677,7 @@ export function deserializeFlowGraph(
         parentLoopId: container.id,
       }
       nodes[startId] = startNode
+      loopStartByContainer.set(container.id, startNode)
     }
     if (!endNode) {
       maxId += 1
@@ -640,12 +691,14 @@ export function deserializeFlowGraph(
         ...(container.kind === 'map_list' ? { result: { kind: 'empty' } } : {}),
       }
       nodes[endId] = endNode
+      loopEndByContainer.set(container.id, endNode)
     }
     ;(container.passInputs ?? []).forEach((inp, idx) => {
-      if (!findMapInputNode({ nodes }, container.id, inp.id)) {
+      const key = `${container.id}:${inp.id}`
+      if (!mapInputByKey.has(key)) {
         maxId += 1
         const inputNodeId = `n${maxId}`
-        nodes[inputNodeId] = {
+        const inputNode: FlowNode = {
           id: inputNodeId,
           category: 'value_source',
           kind: 'map_input',
@@ -653,6 +706,8 @@ export function deserializeFlowGraph(
           parentLoopId: container.id,
           inputId: inp.id,
         }
+        nodes[inputNodeId] = inputNode
+        mapInputByKey.set(key, inputNode)
       }
     })
 
@@ -675,80 +730,95 @@ export function deserializeFlowGraph(
   const actionNodes = Object.values(nodes)
     .filter((n) => !n.parentLoopId && (n.kind === 'set' || n.kind === 'append'))
     .sort((a, b) => compareNodeIds(a.id, b.id))
-  for (const action of actionNodes) {
-    if (action.kind !== 'set' && action.kind !== 'append') continue
-    const targetEdge = edges.find(
-      (e) =>
-        e.kind === 'data' &&
-        e.toNodeId === action.id &&
-        e.toPortId === 'target',
-    )
-    const wiredTargetNode = targetEdge
-      ? nodes[targetEdge.fromNodeId]
-      : undefined
-    let targetRef: ValueRef | null = null
-    if (
-      wiredTargetNode?.kind === 'value_source' &&
-      !wiredTargetNode.parentLoopId &&
-      wiredTargetNode.value === undefined &&
-      wiredTargetNode.ref.kind === 'page_value' &&
-      wiredTargetNode.ref.of === undefined &&
-      !wiredTargetNode.ref.path?.length &&
-      !wiredTargetNode.ref.column &&
-      !wiredTargetNode.ref.field &&
-      Object.keys(wiredTargetNode.ref.attrs).length > 0
-    ) {
-      targetRef = wiredTargetNode.ref
-    } else if (
-      action.target &&
-      !isItemTarget(action.target) &&
-      Object.keys(action.target).length > 0
-    ) {
-      targetRef = { kind: 'page_value', attrs: { ...action.target } }
-    }
-    if (!targetRef) continue
-
-    const targetPort = action.kind
-    const hasValueWire = edges.some(
-      (e) =>
-        e.kind === 'data' && e.toNodeId === action.id && e.toPortId === 'value',
-    )
-    nodes[action.id] = {
-      id: action.id,
-      category: 'value_source',
-      kind: 'value_source',
-      pos: action.pos,
-      ref: targetRef,
-      writeOp: targetPort,
-      ...(!hasValueWire && action.value.kind !== 'empty'
-        ? { writeValue: action.value }
-        : {}),
-    }
-
-    for (let i = edges.length - 1; i >= 0; i -= 1) {
-      const e = edges[i]
-      if (targetEdge && e.id === targetEdge.id) {
-        edges.splice(i, 1)
-        continue
+  if (actionNodes.length > 0) {
+    const targetEdgeByNode = new Map<string, FlowEdge>()
+    const hasValueWireByNode = new Set<string>()
+    const edgeRefCount = new Map<string, number>()
+    for (const e of edges) {
+      edgeRefCount.set(e.fromNodeId, (edgeRefCount.get(e.fromNodeId) ?? 0) + 1)
+      edgeRefCount.set(e.toNodeId, (edgeRefCount.get(e.toNodeId) ?? 0) + 1)
+      if (e.kind === 'data') {
+        if (e.toPortId === 'target' && !targetEdgeByNode.has(e.toNodeId)) {
+          targetEdgeByNode.set(e.toNodeId, e)
+        } else if (e.toPortId === 'value') {
+          hasValueWireByNode.add(e.toNodeId)
+        }
       }
+    }
+    const removedEdgeIds = new Set<string>()
+    const retargetedPortByAction = new Map<string, 'set' | 'append'>()
+    for (const action of actionNodes) {
+      if (action.kind !== 'set' && action.kind !== 'append') continue
+      const targetEdge = targetEdgeByNode.get(action.id)
+      const wiredTargetNode = targetEdge
+        ? nodes[targetEdge.fromNodeId]
+        : undefined
+      let targetRef: ValueRef | null = null
       if (
-        e.kind === 'data' &&
-        e.toNodeId === action.id &&
-        e.toPortId === 'value'
+        wiredTargetNode?.kind === 'value_source' &&
+        !wiredTargetNode.parentLoopId &&
+        wiredTargetNode.value === undefined &&
+        wiredTargetNode.ref.kind === 'page_value' &&
+        wiredTargetNode.ref.of === undefined &&
+        !wiredTargetNode.ref.path?.length &&
+        !wiredTargetNode.ref.column &&
+        !wiredTargetNode.ref.field &&
+        Object.keys(wiredTargetNode.ref.attrs).length > 0
       ) {
-        edges[i] = { ...e, toPortId: targetPort }
+        targetRef = wiredTargetNode.ref
+      } else if (
+        action.target &&
+        !isItemTarget(action.target) &&
+        Object.keys(action.target).length > 0
+      ) {
+        targetRef = { kind: 'page_value', attrs: { ...action.target } }
       }
-    }
+      if (!targetRef) continue
 
-    if (wiredTargetNode) {
-      const stillReferenced = edges.some(
-        (e) =>
-          e.fromNodeId === wiredTargetNode.id ||
-          e.toNodeId === wiredTargetNode.id,
-      )
-      if (!stillReferenced) {
+      const targetPort = action.kind
+      const hasValueWire = hasValueWireByNode.has(action.id)
+      nodes[action.id] = {
+        id: action.id,
+        category: 'value_source',
+        kind: 'value_source',
+        pos: action.pos,
+        ref: targetRef,
+        writeOp: targetPort,
+        ...(!hasValueWire && action.value.kind !== 'empty'
+          ? { writeValue: action.value }
+          : {}),
+      }
+
+      if (targetEdge && !removedEdgeIds.has(targetEdge.id)) {
+        removedEdgeIds.add(targetEdge.id)
+        edgeRefCount.set(
+          targetEdge.fromNodeId,
+          (edgeRefCount.get(targetEdge.fromNodeId) ?? 1) - 1,
+        )
+        edgeRefCount.set(
+          targetEdge.toNodeId,
+          (edgeRefCount.get(targetEdge.toNodeId) ?? 1) - 1,
+        )
+      }
+      retargetedPortByAction.set(action.id, targetPort)
+
+      if (wiredTargetNode && (edgeRefCount.get(wiredTargetNode.id) ?? 0) <= 0) {
         delete nodes[wiredTargetNode.id]
       }
+    }
+    if (removedEdgeIds.size > 0 || retargetedPortByAction.size > 0) {
+      let writeIdx = 0
+      for (let i = 0; i < edges.length; i += 1) {
+        const e = edges[i]
+        if (removedEdgeIds.has(e.id)) continue
+        const targetPort =
+          e.kind === 'data' && e.toPortId === 'value'
+            ? retargetedPortByAction.get(e.toNodeId)
+            : undefined
+        edges[writeIdx] = targetPort ? { ...e, toPortId: targetPort } : e
+        writeIdx += 1
+      }
+      edges.length = writeIdx
     }
   }
   const objectTransforms = Object.values(nodes)
@@ -759,110 +829,129 @@ export function deserializeFlowGraph(
         n.config.mode !== 'extract',
     )
     .sort((a, b) => compareNodeIds(a.id, b.id))
-  for (const txNode of objectTransforms) {
-    if (
-      txNode.kind !== 'transform' ||
-      txNode.config.kind !== 'object_transform'
-    )
-      continue
-    const scopeKey = txNode.parentLoopId ?? ''
-    const parentMap = txNode.parentLoopId
-      ? nodes[txNode.parentLoopId]
-      : undefined
-    const placeFreeSourcePos = (rowIdx: number): NodePosition => {
-      const prefX = Math.round((txNode.pos.x - 300) / 20) * 20
-      let prefY = Math.round((txNode.pos.y + rowIdx * 100) / 20) * 20
-      const scopePeers = Object.values(nodes).filter(
-        (peer) => (peer.parentLoopId ?? '') === scopeKey,
-      )
-      for (let attempt = 0; attempt < 16; attempt += 1) {
-        const collides = scopePeers.some(
-          (peer) =>
-            Math.abs(peer.pos.x - prefX) < 240 &&
-            Math.abs(peer.pos.y - prefY) < 90,
-        )
-        if (!collides) break
-        prefY += 100
+  if (objectTransforms.length > 0) {
+    const wiredDataInPorts = new Set<string>()
+    for (const e of edges) {
+      if (e.kind === 'data') {
+        wiredDataInPorts.add(`${e.toNodeId}:${e.toPortId}`)
       }
-      return normalizePos({ x: prefX, y: prefY })
     }
-    txNode.config.fields = txNode.config.fields.map((row, rowIdx) => {
-      const portId = `field:${row.id}`
-      const hasFieldWire = edges.some(
-        (e) =>
-          e.kind === 'data' &&
-          e.toNodeId === txNode.id &&
-          e.toPortId === portId,
+    const scopePeersByKey = new Map<string, FlowNode[]>()
+    for (const peer of Object.values(nodes)) {
+      const sk = peer.parentLoopId ?? ''
+      const list = scopePeersByKey.get(sk)
+      if (list) list.push(peer)
+      else scopePeersByKey.set(sk, [peer])
+    }
+    for (const txNode of objectTransforms) {
+      if (
+        txNode.kind !== 'transform' ||
+        txNode.config.kind !== 'object_transform'
       )
-      if (hasFieldWire) {
-        return row.value.kind === 'empty'
-          ? row
-          : { ...row, value: { kind: 'empty' as const } }
+        continue
+      const scopeKey = txNode.parentLoopId ?? ''
+      const parentMap = txNode.parentLoopId
+        ? nodes[txNode.parentLoopId]
+        : undefined
+      let scopePeers = scopePeersByKey.get(scopeKey)
+      if (!scopePeers) {
+        scopePeers = []
+        scopePeersByKey.set(scopeKey, scopePeers)
       }
-      if (row.fromField || row.fromColumn || row.value.kind === 'empty') {
-        return row
-      }
-      const val = row.value
-      if (val.kind === 'ref') {
-        if (val.ref.kind === 'transform_output') {
-          const srcNode = nodes[val.ref.nodeId]
-          if (srcNode && (srcNode.parentLoopId ?? '') === scopeKey) {
-            const fromPort = val.ref.column
-              ? `col_out:${val.ref.column}`
-              : val.ref.field
-                ? `field:${val.ref.field}`
-                : 'out'
-            pushSynthEdge('data', srcNode.id, fromPort, txNode.id, portId)
-            return { ...row, value: { kind: 'empty' as const } }
-          }
-        } else if (val.ref.kind === 'item_field' && txNode.parentLoopId) {
-          const startNode = findLoopStartNode({ nodes }, txNode.parentLoopId)
-          if (startNode) {
-            const fromPort = val.ref.column
-              ? `col_out:${val.ref.column}`
-              : val.ref.field
-                ? `field:${val.ref.field}`
-                : 'item'
-            pushSynthEdge('data', startNode.id, fromPort, txNode.id, portId)
-            return { ...row, value: { kind: 'empty' as const } }
-          }
-        } else {
-          maxId += 1
-          const sourceId = `n${maxId}`
-          nodes[sourceId] = {
-            id: sourceId,
-            category: 'value_source',
-            kind: 'value_source',
-            pos: placeFreeSourcePos(rowIdx),
-            ...(txNode.parentLoopId
-              ? { parentLoopId: txNode.parentLoopId }
-              : {}),
-            ref: val.ref,
-          }
-          if (isLoopContainerNode(parentMap)) {
-            parentMap.bodyNodeIds.push(sourceId)
-          }
-          pushSynthEdge('data', sourceId, 'out', txNode.id, portId)
-          return { ...row, value: { kind: 'empty' as const } }
+      const placeFreeSourcePos = (rowIdx: number): NodePosition => {
+        const prefX = Math.round((txNode.pos.x - 300) / 20) * 20
+        let prefY = Math.round((txNode.pos.y + rowIdx * 100) / 20) * 20
+        for (let attempt = 0; attempt < 16; attempt += 1) {
+          const collides = scopePeers.some(
+            (peer) =>
+              Math.abs(peer.pos.x - prefX) < 240 &&
+              Math.abs(peer.pos.y - prefY) < 90,
+          )
+          if (!collides) break
+          prefY += 100
         }
+        return normalizePos({ x: prefX, y: prefY })
       }
-      maxId += 1
-      const sourceId = `n${maxId}`
-      nodes[sourceId] = {
-        id: sourceId,
-        category: 'value_source',
-        kind: 'value_source',
-        pos: placeFreeSourcePos(rowIdx),
-        ...(txNode.parentLoopId ? { parentLoopId: txNode.parentLoopId } : {}),
-        ref: { kind: 'clock', which: 'today' },
-        value: val,
-      }
-      if (isLoopContainerNode(parentMap)) {
-        parentMap.bodyNodeIds.push(sourceId)
-      }
-      pushSynthEdge('data', sourceId, 'out', txNode.id, portId)
-      return { ...row, value: { kind: 'empty' as const } }
-    })
+      txNode.config.fields = txNode.config.fields.map((row, rowIdx) => {
+        const portId = `field:${row.id}`
+        if (wiredDataInPorts.has(`${txNode.id}:${portId}`)) {
+          return row.value.kind === 'empty'
+            ? row
+            : { ...row, value: { kind: 'empty' as const } }
+        }
+        if (row.fromField || row.fromColumn || row.value.kind === 'empty') {
+          return row
+        }
+        const val = row.value
+        if (val.kind === 'ref') {
+          if (val.ref.kind === 'transform_output') {
+            const srcNode = nodes[val.ref.nodeId]
+            if (srcNode && (srcNode.parentLoopId ?? '') === scopeKey) {
+              const fromPort = val.ref.column
+                ? `col_out:${val.ref.column}`
+                : val.ref.field
+                  ? `field_out:${val.ref.field}`
+                  : 'out'
+              pushSynthEdge('data', srcNode.id, fromPort, txNode.id, portId)
+              wiredDataInPorts.add(`${txNode.id}:${portId}`)
+              return { ...row, value: { kind: 'empty' as const } }
+            }
+          } else if (val.ref.kind === 'item_field' && txNode.parentLoopId) {
+            const startNode = loopStartByContainer.get(txNode.parentLoopId)
+            if (startNode) {
+              const fromPort = val.ref.column
+                ? `col_out:${val.ref.column}`
+                : val.ref.field
+                  ? `field_out:${val.ref.field}`
+                  : 'item'
+              pushSynthEdge('data', startNode.id, fromPort, txNode.id, portId)
+              wiredDataInPorts.add(`${txNode.id}:${portId}`)
+              return { ...row, value: { kind: 'empty' as const } }
+            }
+          } else {
+            maxId += 1
+            const sourceId = `n${maxId}`
+            const created: FlowNode = {
+              id: sourceId,
+              category: 'value_source',
+              kind: 'value_source',
+              pos: placeFreeSourcePos(rowIdx),
+              ...(txNode.parentLoopId
+                ? { parentLoopId: txNode.parentLoopId }
+                : {}),
+              ref: val.ref,
+            }
+            nodes[sourceId] = created
+            scopePeers.push(created)
+            if (isLoopContainerNode(parentMap)) {
+              parentMap.bodyNodeIds.push(sourceId)
+            }
+            pushSynthEdge('data', sourceId, 'out', txNode.id, portId)
+            wiredDataInPorts.add(`${txNode.id}:${portId}`)
+            return { ...row, value: { kind: 'empty' as const } }
+          }
+        }
+        maxId += 1
+        const sourceId = `n${maxId}`
+        const created: FlowNode = {
+          id: sourceId,
+          category: 'value_source',
+          kind: 'value_source',
+          pos: placeFreeSourcePos(rowIdx),
+          ...(txNode.parentLoopId ? { parentLoopId: txNode.parentLoopId } : {}),
+          ref: { kind: 'clock', which: 'today' },
+          value: val,
+        }
+        nodes[sourceId] = created
+        scopePeers.push(created)
+        if (isLoopContainerNode(parentMap)) {
+          parentMap.bodyNodeIds.push(sourceId)
+        }
+        pushSynthEdge('data', sourceId, 'out', txNode.id, portId)
+        wiredDataInPorts.add(`${txNode.id}:${portId}`)
+        return { ...row, value: { kind: 'empty' as const } }
+      })
+    }
   }
 
   const normalizedConcurrency = normalizeConcurrencyPolicy(concurrency)
@@ -1019,6 +1108,7 @@ export function migrateLegacyFilterRows(graph: FlowGraph): void {
       parentLoopId: tx.id,
     }
 
+    const takenEdgeIds = new Set(graph.edges.map((e) => e.id))
     const pushEdge = (
       kind: 'bool' | 'data',
       fromNodeId: string,
@@ -1027,13 +1117,13 @@ export function migrateLegacyFilterRows(graph: FlowGraph): void {
       toPortId: string,
     ): void => {
       graph.edges.push({
-        id: makeEdgeId(
+        id: allocEdgeIdFromSet(
           kind,
           fromNodeId,
           fromPortId,
           toNodeId,
           toPortId,
-          graph.edges,
+          takenEdgeIds,
         ),
         kind,
         fromNodeId,
@@ -1158,9 +1248,14 @@ function collectSlotTransformRefIds(
   }
 }
 
-function directDataInputsOfNode(graph: FlowGraph, nodeId: string): string[] {
+function directDataInputsOfNode(
+  graph: FlowGraph,
+  nodeId: string,
+  dataInByNode?: ReadonlyMap<string, readonly FlowEdge[]>,
+): string[] {
   const out = new Set<string>()
-  for (const edge of graph.edges) {
+  const edges = dataInByNode ? (dataInByNode.get(nodeId) ?? []) : graph.edges
+  for (const edge of edges) {
     if (edge.kind === 'data' && edge.toNodeId === nodeId) {
       out.add(edge.fromNodeId)
     }
@@ -1251,6 +1346,81 @@ function directDataInputsOfNode(graph: FlowGraph, nodeId: string): string[] {
 }
 
 export function migrateLegacyCausality(graph: FlowGraph): void {
+  const ctrlIn = new Map<string, FlowEdge[]>()
+  const ctrlOut = new Map<string, FlowEdge[]>()
+  const dataIn = new Map<string, FlowEdge[]>()
+  const dataOut = new Map<string, FlowEdge[]>()
+  const takenEdgeIds = new Set<string>()
+  const boolEdgeKeys = new Set<string>()
+  const whenEdgeByNode = new Map<string, FlowEdge>()
+  const pushAdj = (map: Map<string, FlowEdge[]>, key: string, edge: FlowEdge) => {
+    const list = map.get(key)
+    if (list) list.push(edge)
+    else map.set(key, [edge])
+  }
+  for (const e of graph.edges) {
+    takenEdgeIds.add(e.id)
+    if (e.kind === 'bool') {
+      boolEdgeKeys.add(`${e.fromNodeId}:${e.fromPortId}->${e.toNodeId}:${e.toPortId}`)
+      if (e.toPortId === 'when' && !whenEdgeByNode.has(e.toNodeId)) {
+        whenEdgeByNode.set(e.toNodeId, e)
+      }
+    }
+    if (isControlFlowEdge(graph, e)) {
+      pushAdj(ctrlIn, e.toNodeId, e)
+      pushAdj(ctrlOut, e.fromNodeId, e)
+    }
+    if (e.kind === 'data') {
+      pushAdj(dataIn, e.toNodeId, e)
+      pushAdj(dataOut, e.fromNodeId, e)
+    }
+  }
+
+  let flowRootsDirty = true
+  let flowRoots = new Set<string>()
+  const ensureFlowRoots = (): Set<string> => {
+    if (!flowRootsDirty) return flowRoots
+    flowRoots = new Set<string>()
+    const queue: string[] = []
+    const rootKind = graph.mode === 'formula' ? 'formula_source' : 'trigger'
+    for (const node of Object.values(graph.nodes)) {
+      if (!node.parentLoopId && node.kind === rootKind) {
+        flowRoots.add(node.id)
+        queue.push(node.id)
+      }
+    }
+    for (let head = 0; head < queue.length; head += 1) {
+      const cur = queue[head]
+      for (const e of ctrlOut.get(cur) ?? []) {
+        if (!flowRoots.has(e.toNodeId)) {
+          flowRoots.add(e.toNodeId)
+          queue.push(e.toNodeId)
+        }
+      }
+    }
+    flowRootsDirty = false
+    return flowRoots
+  }
+  const hasUpstreamFlowRoot = (nodeId: string): boolean =>
+    ensureFlowRoots().has(nodeId)
+
+  const canReachCtrl = (fromId: string, targetId: string): boolean => {
+    if (fromId === targetId) return true
+    const visited = new Set<string>([fromId])
+    const queue: string[] = [fromId]
+    for (let head = 0; head < queue.length; head += 1) {
+      const cur = queue[head]
+      for (const e of ctrlOut.get(cur) ?? []) {
+        if (e.toNodeId === targetId) return true
+        if (!visited.has(e.toNodeId)) {
+          visited.add(e.toNodeId)
+          queue.push(e.toNodeId)
+        }
+      }
+    }
+    return false
+  }
+
   const pushBoolEdge = (
     fromNodeId: string,
     fromPortId: string,
@@ -1258,65 +1428,103 @@ export function migrateLegacyCausality(graph: FlowGraph): void {
     toPortId: string,
   ): boolean => {
     if (fromNodeId === toNodeId) return false
-    if (canReachControlFlow(graph, toNodeId, fromNodeId)) return false
-    const exists = graph.edges.some(
-      (e) =>
-        e.kind === 'bool' &&
-        e.fromNodeId === fromNodeId &&
-        e.fromPortId === fromPortId &&
-        e.toNodeId === toNodeId &&
-        e.toPortId === toPortId,
-    )
-    if (exists) return false
-    graph.edges.push({
-      id: makeEdgeId(
+    if (canReachCtrl(toNodeId, fromNodeId)) return false
+    const key = `${fromNodeId}:${fromPortId}->${toNodeId}:${toPortId}`
+    if (boolEdgeKeys.has(key)) return false
+    const edge: FlowEdge = {
+      id: allocEdgeIdFromSet(
         'bool',
         fromNodeId,
         fromPortId,
         toNodeId,
         toPortId,
-        graph.edges,
+        takenEdgeIds,
       ),
       kind: 'bool',
       fromNodeId,
       fromPortId,
       toNodeId,
       toPortId,
-    })
+    }
+    graph.edges.push(edge)
+    boolEdgeKeys.add(key)
+    if (toPortId === 'when' && !whenEdgeByNode.has(toNodeId)) {
+      whenEdgeByNode.set(toNodeId, edge)
+    }
+    if (isControlFlowEdge(graph, edge)) {
+      pushAdj(ctrlIn, toNodeId, edge)
+      pushAdj(ctrlOut, fromNodeId, edge)
+      flowRootsDirty = true
+    }
     return true
   }
 
   const removeEdges = (idsToRemove: ReadonlySet<string>): void => {
     if (idsToRemove.size === 0) return
-    graph.edges = graph.edges.filter((e) => !idsToRemove.has(e.id))
+    const next: FlowEdge[] = []
+    let whenDirty = false
+    for (const e of graph.edges) {
+      if (idsToRemove.has(e.id)) {
+        takenEdgeIds.delete(e.id)
+        if (e.kind === 'bool') {
+          boolEdgeKeys.delete(`${e.fromNodeId}:${e.fromPortId}->${e.toNodeId}:${e.toPortId}`)
+          if (e.toPortId === 'when') whenDirty = true
+        }
+        const inc = ctrlIn.get(e.toNodeId)
+        if (inc) ctrlIn.set(e.toNodeId, inc.filter((x) => x.id !== e.id))
+        const outc = ctrlOut.get(e.fromNodeId)
+        if (outc) ctrlOut.set(e.fromNodeId, outc.filter((x) => x.id !== e.id))
+        flowRootsDirty = true
+        continue
+      }
+      next.push(e)
+    }
+    graph.edges = next
+    if (whenDirty) {
+      whenEdgeByNode.clear()
+      for (const e of next) {
+        if (
+          e.kind === 'bool' &&
+          e.toPortId === 'when' &&
+          !whenEdgeByNode.has(e.toNodeId)
+        ) {
+          whenEdgeByNode.set(e.toNodeId, e)
+        }
+      }
+    }
   }
 
   const hasAnyCtrlEdge = (nodeId: string): boolean =>
-    graph.edges.some(
-      (e) =>
-        isControlFlowEdge(graph, e) &&
-        (e.fromNodeId === nodeId || e.toNodeId === nodeId),
-    )
+    (ctrlIn.get(nodeId)?.length ?? 0) > 0 ||
+    (ctrlOut.get(nodeId)?.length ?? 0) > 0
+
+  const directDataInputsCache = new Map<string, string[]>()
+  const cachedDataInputs = (nodeId: string): string[] => {
+    let cached = directDataInputsCache.get(nodeId)
+    if (!cached) {
+      cached = directDataInputsOfNode(graph, nodeId, dataIn)
+      directDataInputsCache.set(nodeId, cached)
+    }
+    return cached
+  }
 
   const untriggeredLeafConditions = (rootId: string): string[] => {
     const leaves = new Set<string>()
     const visited = new Set<string>()
     const queue = [rootId]
-    while (queue.length > 0) {
-      const cur = queue.shift()
-      if (cur === undefined || visited.has(cur)) continue
+    for (let head = 0; head < queue.length; head += 1) {
+      const cur = queue[head]
+      if (visited.has(cur)) continue
       visited.add(cur)
       const n = graph.nodes[cur]
       if (!n || n.parentLoopId) continue
       if (n.kind === 'condition') {
-        if (!nodeHasUpstreamFlowRoot(graph, n.id)) leaves.add(n.id)
+        if (!hasUpstreamFlowRoot(n.id)) leaves.add(n.id)
         continue
       }
       if (n.kind === 'logic_gate') {
-        for (const e of graph.edges) {
-          if (isControlFlowEdge(graph, e) && e.toNodeId === n.id) {
-            queue.push(e.fromNodeId)
-          }
+        for (const e of ctrlIn.get(n.id) ?? []) {
+          queue.push(e.fromNodeId)
         }
       }
     }
@@ -1332,19 +1540,14 @@ export function migrateLegacyCausality(graph: FlowGraph): void {
     .sort((a, b) => compareNodeIds(a.id, b.id))
 
   for (const pq of rootPluginQueries) {
-    if (!nodeHasUpstreamFlowRoot(graph, pq.id)) continue
-    const hasOutCtrl = graph.edges.some(
-      (e) => isControlFlowEdge(graph, e) && e.fromNodeId === pq.id,
-    )
-    if (hasOutCtrl) continue
+    if (!hasUpstreamFlowRoot(pq.id)) continue
+    if ((ctrlOut.get(pq.id)?.length ?? 0) > 0) continue
     const targets = new Set<string>()
     const visited = new Set<string>([pq.id])
     const queue = [pq.id]
-    while (queue.length > 0) {
-      const cur = queue.shift()
-      if (cur === undefined) break
-      for (const edge of graph.edges) {
-        if (edge.kind !== 'data' || edge.fromNodeId !== cur) continue
+    for (let head = 0; head < queue.length; head += 1) {
+      const cur = queue[head]
+      for (const edge of dataOut.get(cur) ?? []) {
         const toNode = graph.nodes[edge.toNodeId]
         if (!toNode) continue
         const topId = toNode.parentLoopId
@@ -1361,7 +1564,7 @@ export function migrateLegacyCausality(graph: FlowGraph): void {
           topNode.kind === 'notify' ||
           isReferenceWriteGate(graph, topNode)
         ) {
-          if (!nodeHasUpstreamFlowRoot(graph, topNode.id)) {
+          if (!hasUpstreamFlowRoot(topNode.id)) {
             targets.add(topNode.id)
           }
           continue
@@ -1385,12 +1588,12 @@ export function migrateLegacyCausality(graph: FlowGraph): void {
     }
   }
 
+  const rootNodes = Object.values(graph.nodes)
+    .filter((n) => !n.parentLoopId)
+    .sort((a, b) => compareNodeIds(a.id, b.id))
   const maxPasses = Object.keys(graph.nodes).length + 6
   for (let pass = 0; pass < maxPasses; pass += 1) {
     let changed = false
-    const rootNodes = Object.values(graph.nodes)
-      .filter((n) => !n.parentLoopId)
-      .sort((a, b) => compareNodeIds(a.id, b.id))
 
     for (const consumer of rootNodes) {
       if (
@@ -1402,16 +1605,12 @@ export function migrateLegacyCausality(graph: FlowGraph): void {
       ) {
         continue
       }
-      if (!nodeHasUpstreamFlowRoot(graph, consumer.id)) continue
-      const inCtrl = graph.edges.filter(
-        (e) => isControlFlowEdge(graph, e) && e.toNodeId === consumer.id,
-      )
-      const flowIn = inCtrl.filter((e) =>
-        nodeHasUpstreamFlowRoot(graph, e.fromNodeId),
-      )
+      if (!hasUpstreamFlowRoot(consumer.id)) continue
+      const inCtrl = ctrlIn.get(consumer.id) ?? []
+      const flowIn = inCtrl.filter((e) => hasUpstreamFlowRoot(e.fromNodeId))
       const pureGuardIn = inCtrl.filter(
         (e) =>
-          !nodeHasUpstreamFlowRoot(graph, e.fromNodeId) &&
+          !hasUpstreamFlowRoot(e.fromNodeId) &&
           isConditionBearingBoolNode(graph, e.fromNodeId),
       )
       if (flowIn.length === 0 || pureGuardIn.length === 0) continue
@@ -1437,18 +1636,16 @@ export function migrateLegacyCausality(graph: FlowGraph): void {
     }
     for (const gate of rootNodes) {
       if (gate.kind !== 'logic_gate' || gate.op !== 'and') continue
-      if (!nodeHasUpstreamFlowRoot(graph, gate.id)) continue
-      const inCtrl = graph.edges.filter(
-        (e) => isControlFlowEdge(graph, e) && e.toNodeId === gate.id,
-      )
+      if (!hasUpstreamFlowRoot(gate.id)) continue
+      const inCtrl = ctrlIn.get(gate.id) ?? []
       const pureIn = inCtrl.filter(
         (e) =>
-          !nodeHasUpstreamFlowRoot(graph, e.fromNodeId) &&
+          !hasUpstreamFlowRoot(e.fromNodeId) &&
           isConditionBearingBoolNode(graph, e.fromNodeId),
       )
       const nonCondFlowIn = inCtrl.filter(
         (e) =>
-          nodeHasUpstreamFlowRoot(graph, e.fromNodeId) &&
+          hasUpstreamFlowRoot(e.fromNodeId) &&
           !isConditionBearingBoolNode(graph, e.fromNodeId),
       )
       if (pureIn.length === 0 || nonCondFlowIn.length === 0) continue
@@ -1469,20 +1666,23 @@ export function migrateLegacyCausality(graph: FlowGraph): void {
       }
       if (addedAny) {
         removeEdges(new Set(nonCondFlowIn.map((e) => e.id)))
-        const remaining = graph.edges
-          .filter(
-            (e) =>
-              e.kind === 'bool' &&
-              e.toNodeId === gate.id &&
-              /^in:\d+$/.test(e.toPortId),
-          )
+        const remaining = (ctrlIn.get(gate.id) ?? [])
+          .filter((e) => e.kind === 'bool' && /^in:\d+$/.test(e.toPortId))
           .sort(
             (a, b) =>
               Number.parseInt(a.toPortId.slice(3), 10) -
               Number.parseInt(b.toPortId.slice(3), 10),
           )
+        for (const edge of remaining) {
+          boolEdgeKeys.delete(
+            `${edge.fromNodeId}:${edge.fromPortId}->${edge.toNodeId}:${edge.toPortId}`,
+          )
+        }
         remaining.forEach((edge, idx) => {
           edge.toPortId = `in:${idx}`
+          boolEdgeKeys.add(
+            `${edge.fromNodeId}:${edge.fromPortId}->${edge.toNodeId}:${edge.toPortId}`,
+          )
         })
         changed = true
       }
@@ -1491,23 +1691,17 @@ export function migrateLegacyCausality(graph: FlowGraph): void {
       if (
         node.kind !== 'transform' ||
         node.config.kind !== 'conditional' ||
-        !nodeHasUpstreamFlowRoot(graph, node.id)
+        !hasUpstreamFlowRoot(node.id)
       ) {
         continue
       }
-      const whenEdge = graph.edges.find(
-        (e) =>
-          e.kind === 'bool' && e.toNodeId === node.id && e.toPortId === 'when',
-      )
-      if (!whenEdge || nodeHasUpstreamFlowRoot(graph, whenEdge.fromNodeId)) {
+      const whenEdge = whenEdgeByNode.get(node.id)
+      if (!whenEdge || hasUpstreamFlowRoot(whenEdge.fromNodeId)) {
         continue
       }
       const leaves = untriggeredLeafConditions(whenEdge.fromNodeId)
-      const gateIn = graph.edges.filter(
-        (e) =>
-          isControlFlowEdge(graph, e) &&
-          e.toNodeId === node.id &&
-          nodeHasUpstreamFlowRoot(graph, e.fromNodeId),
+      const gateIn = (ctrlIn.get(node.id) ?? []).filter((e) =>
+        hasUpstreamFlowRoot(e.fromNodeId),
       )
       if (leaves.length === 0 || gateIn.length === 0) continue
       for (const leaf of leaves) {
@@ -1527,22 +1721,79 @@ export function migrateLegacyCausality(graph: FlowGraph): void {
           n.kind === 'call' ||
           n.kind === 'notify' ||
           isReferenceWriteGate(graph, n)) &&
-        nodeHasUpstreamFlowRoot(graph, n.id),
+        hasUpstreamFlowRoot(n.id),
     )
-    const orderedConsumers = [...wiredConsumers].sort((a, b) => {
-      if (canReachControlFlow(graph, a.id, b.id)) return -1
-      if (canReachControlFlow(graph, b.id, a.id)) return 1
-      return compareNodeIds(a.id, b.id)
-    })
+    const reachCache = new Map<string, Set<string>>()
+    const reachableFrom = (startId: string): Set<string> => {
+      let cached = reachCache.get(startId)
+      if (cached) return cached
+      cached = new Set<string>()
+      const queue = [startId]
+      for (let head = 0; head < queue.length; head += 1) {
+        const cur = queue[head]
+        for (const e of ctrlOut.get(cur) ?? []) {
+          if (!cached.has(e.toNodeId)) {
+            cached.add(e.toNodeId)
+            queue.push(e.toNodeId)
+          }
+        }
+      }
+      reachCache.set(startId, cached)
+      return cached
+    }
+    const topoIdx = new Map<string, number>()
+    {
+      const inDeg = new Map<string, number>()
+      const rootIds = new Set(rootNodes.map((n) => n.id))
+      for (const n of rootNodes) inDeg.set(n.id, 0)
+      for (const n of rootNodes) {
+        for (const e of ctrlIn.get(n.id) ?? []) {
+          if (rootIds.has(e.fromNodeId)) {
+            inDeg.set(n.id, (inDeg.get(n.id) ?? 0) + 1)
+          }
+        }
+      }
+      const order: string[] = []
+      const ready = rootNodes
+        .filter((n) => (inDeg.get(n.id) ?? 0) === 0)
+        .map((n) => n.id)
+      const emitted = new Set<string>()
+      while (ready.length > 0) {
+        ready.sort(compareNodeIds)
+        const cur = ready.shift()
+        if (cur === undefined || emitted.has(cur)) continue
+        emitted.add(cur)
+        order.push(cur)
+        for (const e of ctrlOut.get(cur) ?? []) {
+          if (!rootIds.has(e.toNodeId)) continue
+          const d = (inDeg.get(e.toNodeId) ?? 0) - 1
+          inDeg.set(e.toNodeId, d)
+          if (d === 0) ready.push(e.toNodeId)
+        }
+      }
+      for (const n of rootNodes) {
+        if (!emitted.has(n.id)) order.push(n.id)
+      }
+      for (let idx = 0; idx < order.length; idx += 1) {
+        topoIdx.set(order[idx], idx)
+      }
+    }
+    const orderedConsumers = [...wiredConsumers].sort(
+      (a, b) =>
+        (topoIdx.get(a.id) ?? 0) - (topoIdx.get(b.id) ?? 0) ||
+        compareNodeIds(a.id, b.id),
+    )
 
+    const floatingCache = new Map<string, Set<string>>()
     const floatingUpstreamOf = (consumerId: string): Set<string> => {
+      let cached = floatingCache.get(consumerId)
+      if (cached) return cached
       const floating = new Set<string>()
       const visited = new Set<string>([consumerId])
       const queue = [consumerId]
-      while (queue.length > 0) {
-        const cur = queue.shift()
-        if (cur === undefined) break
-        for (const srcId of directDataInputsOfNode(graph, cur)) {
+      for (let head = 0; head < queue.length; head += 1) {
+        const cur = queue[head]
+        for (const srcId of cachedDataInputs(cur)) {
           if (visited.has(srcId)) continue
           visited.add(srcId)
           const src = graph.nodes[srcId]
@@ -1558,6 +1809,8 @@ export function migrateLegacyCausality(graph: FlowGraph): void {
           }
         }
       }
+      cached = floating
+      floatingCache.set(consumerId, floating)
       return floating
     }
 
@@ -1572,10 +1825,9 @@ export function migrateLegacyCausality(graph: FlowGraph): void {
       for (const v of list) {
         const seen = new Set<string>([v])
         const q = [v]
-        while (q.length > 0) {
-          const cur = q.shift()
-          if (cur === undefined) break
-          for (const srcId of directDataInputsOfNode(graph, cur)) {
+        for (let head = 0; head < q.length; head += 1) {
+          const cur = q[head]
+          for (const srcId of cachedDataInputs(cur)) {
             if (seen.has(srcId)) continue
             seen.add(srcId)
             const src = graph.nodes[srcId]
@@ -1616,17 +1868,18 @@ export function migrateLegacyCausality(graph: FlowGraph): void {
       return sorted
     }
 
-    const ctrlPredSignature = (nodeId: string): string =>
-      graph.edges
-        .filter(
-          (e) =>
-            isControlFlowEdge(graph, e) &&
-            e.toNodeId === nodeId &&
-            nodeHasUpstreamFlowRoot(graph, e.fromNodeId),
-        )
+    const predSigCache = new Map<string, string>()
+    const ctrlPredSignature = (nodeId: string): string => {
+      let cached = predSigCache.get(nodeId)
+      if (cached !== undefined) return cached
+      cached = (ctrlIn.get(nodeId) ?? [])
+        .filter((e) => hasUpstreamFlowRoot(e.fromNodeId))
         .map((e) => `${e.fromNodeId}:${e.fromPortId}`)
         .sort()
         .join('|')
+      predSigCache.set(nodeId, cached)
+      return cached
+    }
 
     const findCommonGateAncestor = (
       targetIds: readonly string[],
@@ -1635,11 +1888,9 @@ export function migrateLegacyCausality(graph: FlowGraph): void {
       const ancestorSets = targetIds.map((tid) => {
         const dist = new Map<string, number>()
         const queue: Array<{ id: string; d: number }> = [{ id: tid, d: 0 }]
-        while (queue.length > 0) {
-          const cur = queue.shift()
-          if (!cur) break
-          for (const e of graph.edges) {
-            if (!isControlFlowEdge(graph, e) || e.toNodeId !== cur.id) continue
+        for (let head = 0; head < queue.length; head += 1) {
+          const cur = queue[head]
+          for (const e of ctrlIn.get(cur.id) ?? []) {
             if (!dist.has(e.fromNodeId)) {
               dist.set(e.fromNodeId, cur.d + 1)
               queue.push({ id: e.fromNodeId, d: cur.d + 1 })
@@ -1655,7 +1906,7 @@ export function migrateLegacyCausality(graph: FlowGraph): void {
         if (!cand || cand.parentLoopId || !hasWhenGatePort(cand, graph.mode)) {
           continue
         }
-        if (!nodeHasUpstreamFlowRoot(graph, candId)) continue
+        if (!hasUpstreamFlowRoot(candId)) continue
         let total = d0
         let inAll = true
         for (let i = 1; i < ancestorSets.length; i += 1) {
@@ -1683,10 +1934,11 @@ export function migrateLegacyCausality(graph: FlowGraph): void {
     for (const consumer of orderedConsumers) {
       const floatingSet = floatingUpstreamOf(consumer.id)
       if (floatingSet.size === 0) continue
+      const reachable = reachableFrom(consumer.id)
       const parallelPeers = orderedConsumers
         .filter((other) => {
           if (other.id === consumer.id) return false
-          if (canReachControlFlow(graph, consumer.id, other.id)) return false
+          if (reachable.has(other.id)) return false
           const otherFloat = floatingUpstreamOf(other.id)
           for (const fid of floatingSet) {
             if (otherFloat.has(fid)) return true
@@ -1712,13 +1964,12 @@ export function migrateLegacyCausality(graph: FlowGraph): void {
         }
       }
 
-      const spliceSet = new Set(spliceTargetIds)
-      const incoming = graph.edges.filter(
-        (e) =>
-          isControlFlowEdge(graph, e) &&
-          spliceSet.has(e.toNodeId) &&
-          nodeHasUpstreamFlowRoot(graph, e.fromNodeId),
-      )
+      const incoming: FlowEdge[] = []
+      for (const tid of spliceTargetIds) {
+        for (const e of ctrlIn.get(tid) ?? []) {
+          if (hasUpstreamFlowRoot(e.fromNodeId)) incoming.push(e)
+        }
+      }
       if (incoming.length === 0) continue
 
       const chain = topoSortFloating(floatingSet)

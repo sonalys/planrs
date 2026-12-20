@@ -410,6 +410,29 @@ export function hydrateFlowGraph(
             false,
             letBindings,
           )
+          if (action.elseActions && action.elseActions.length > 0) {
+            const notId = allocId()
+            nodes[notId] = {
+              id: notId,
+              category: 'logic_gate',
+              pos: { x: 0, y: 0 },
+              kind: 'logic_gate',
+              op: 'not',
+              inputCount: 1,
+            }
+            pushEdge('bool', condRoots[0], 'out', notId, 'in:0')
+            importActionTree(
+              action.elseActions,
+              [{ fromNodeId: notId, fromPortId: 'out' }],
+              ctx,
+              callIdByAlias,
+              actionIds,
+              loopBodyIds,
+              null,
+              false,
+              letBindings,
+            )
+          }
           return
         }
         const guardConnectors: FlowConnector[] = [

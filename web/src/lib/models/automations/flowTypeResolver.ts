@@ -1301,6 +1301,19 @@ export function resolveMapInputType(
   )
 }
 
+function findColumnByFieldKey(
+  columns: ExpressionValues['columns'],
+  key: string,
+): ExpressionValues['columns'][number] | undefined {
+  const rawSuffix = key.slice('v_col_'.length)
+  const dashedSuffix = rawSuffix.replaceAll('_', '-')
+  return (
+    columns.find((c) => c.attrs.id === rawSuffix) ??
+    columns.find((c) => c.attrs.id === dashedSuffix) ??
+    columns.find((c) => c.attrs.id.replaceAll('-', '_') === rawSuffix)
+  )
+}
+
 export function mapInputFieldOutputs(
   node: MapInputNode,
   graph: FlowGraph,
@@ -1325,9 +1338,9 @@ export function mapInputFieldOutputs(
   for (const [key, fieldType] of Object.entries(shape.fields)) {
     if (out.length >= MAX_FIELD_PORTS) break
     if (key.startsWith('v_col_')) {
-      const colId = key.slice('v_col_'.length).replaceAll('_', '-')
-      const col = safeValues.columns.find((c) => c.attrs.id === colId)
+      const col = findColumnByFieldKey(safeValues.columns, key)
       if (!col) continue
+      const colId = col.attrs.id
       const portId = `col_out:${colId}`
       if (seen.has(portId)) continue
       seen.add(portId)
@@ -1487,21 +1500,21 @@ export function loopItemFieldOutputs(
     for (const [key, fieldType] of Object.entries(shape.fields)) {
       if (out.length >= MAX_FIELD_PORTS) break
       if (key.startsWith('v_col_')) {
-        const colId = key.slice('v_col_'.length).replaceAll('_', '-')
-        const col = safeValues.columns.find((c) => c.attrs.id === colId)
+        const col = findColumnByFieldKey(safeValues.columns, key)
+        let colId = col?.attrs.id
         let colName = col?.name
         if (!colName) {
           for (const v of safeValues.variables) {
-            if (
-              v.handle.kind === 'list' &&
-              v.handle.source?.columns?.[key] === colId
-            ) {
-              colName = v.handle.source.fields?.[key]
+            if (v.handle.kind !== 'list') continue
+            const mappedId = v.handle.source?.columns?.[key]
+            if (mappedId) {
+              colId = mappedId
+              colName = v.handle.source?.fields?.[key]
               if (colName) break
             }
           }
         }
-        if (!colName) continue
+        if (!colName || !colId) continue
         const portId = `col_out:${colId}`
         if (seen.has(portId)) continue
         seen.add(portId)
@@ -3278,8 +3291,7 @@ export function transformFieldOutputs(
     for (const [key, fieldType] of Object.entries(recordShape.fields)) {
       if (out.length >= MAX_FIELD_PORTS) break
       if (key.startsWith('v_col_')) {
-        const colId = key.slice('v_col_'.length).replaceAll('_', '-')
-        const col = safeValues.columns.find((c) => c.attrs.id === colId)
+        const col = findColumnByFieldKey(safeValues.columns, key)
         if (col) {
           const portId = `col_out:${col.attrs.id}`
           if (!seen.has(portId)) {
