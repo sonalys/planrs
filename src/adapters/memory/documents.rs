@@ -843,9 +843,14 @@ impl DocumentRepository for InMemoryDocumentRepository {
         if self.documents.lock().await.contains_key(&id) {
             return Err(RepositoryError::DocumentIdTaken(id));
         }
+        let source_id_str = source.to_string();
+        let doc_id_str = id.to_string();
         let mut copied = CrdtDocument::restore(&state, &[])
             .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
-        if copied.clear_automation_traces() {
+        if copied
+            .prepare_for_clone(&source_id_str, &doc_id_str)
+            .map_err(RepositoryError::corrupt("Stored document is invalid"))?
+        {
             state = copied.encode_state();
         }
         let now = Utc::now();
@@ -866,25 +871,28 @@ impl DocumentRepository for InMemoryDocumentRepository {
         let mentions = mentions_since(&copied, &BTreeMap::new(), now);
         let commenters = commenters_since(&copied, &BTreeMap::new(), now);
         let search_chunks = copied.extract_search_chunks();
-        let doc_id_str = id.to_string();
         let _ = copied.declare_from_row(
             self.pages_by_id,
             &doc_id_str,
             merged.get("content_type").and_then(Value::as_str),
         );
-        let automations = source_automations
+        let automations = scheduled_automations(&copied)
             .into_iter()
-            .map(|(automation_id, automation)| {
-                (
-                    automation_id,
+            .filter_map(|scheduled| {
+                let automation_author = source_automations
+                    .get(&scheduled.id)
+                    .map(|existing| existing.author_id)
+                    .or(author)?;
+                Some((
+                    scheduled.id,
                     MemoryAutomation::new(
-                        automation.author_id,
-                        automation.definition,
-                        automation.every_minutes,
-                        automation.trigger_subscriptions,
+                        automation_author,
+                        scheduled.definition,
+                        scheduled.every_minutes,
+                        scheduled.trigger_subscriptions,
                         now,
                     ),
-                )
+                ))
             })
             .collect();
         let mut documents = self.documents.lock().await;

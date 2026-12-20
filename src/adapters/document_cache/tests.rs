@@ -56,7 +56,7 @@ impl Tables {
             .map(|(_, event, update)| (*event, update.clone()))
             .collect();
         let updates: Vec<Vec<u8>> = tail.iter().map(|(_, update)| update.clone()).collect();
-        let document = match CrdtDocument::restore(&row.snapshot, &updates) {
+        let mut document = match CrdtDocument::restore(&row.snapshot, &updates) {
             Ok(document) => document,
             Err(error) => {
                 return Some(Err(RepositoryError::corrupt("Stored document is invalid")(
@@ -64,6 +64,7 @@ impl Tables {
                 )));
             }
         };
+        document.set_page_id(&id.to_string());
         Some(Ok(StoredDocument {
             document,
             created_at: row.created_at,
@@ -2176,5 +2177,294 @@ async fn guarded_write_failure_trace_preserves_and_claims_server_client_id() {
             .traces
             .len(),
         2
+    );
+}
+#[tokio::test]
+async fn block_edits_project_automations_only_for_block_dependent_plugin_triggers() {
+    const PLUGIN: &str = "0190a000-0000-7000-8000-00000000bb77";
+    const CHK: &str = "0190a000-0000-7000-8000-00000000cc71";
+    const ENTRY: &str = "0190a000-0000-7000-8000-00000000cc72";
+
+    let catalog: PluginCatalog = serde_json::from_value(json!({
+        "plugins": [{
+            "id": PLUGIN,
+            "name": "Healthcheck",
+            "functions": [],
+            "triggers": [{
+                "name": "health_changed",
+                "wit_name": "health-changed",
+                "params": [{ "name": "target", "type": { "type": "string" } }],
+                "payload": {
+                    "type": "record",
+                    "fields": { "healthy": { "type": "boolean" } }
+                }
+            }]
+        }]
+    }))
+    .unwrap();
+
+    let cache = cache(4);
+    let id = create(&cache);
+    let page = id.to_string();
+    let author = UserId::new();
+    let projections = || cache.store().tables().automation_projections;
+
+    let edit_doc = |state: &CrdtDocument, f: &dyn Fn(&mut CrdtDocument)| {
+        let mut doc = CrdtDocument::restore(&state.encode_state(), &[]).unwrap();
+        doc.set_page_id(&page);
+        let before = state.state_vector();
+        f(&mut doc);
+        doc.encode_state_since(&before)
+    };
+
+    let loaded = cache.load(id).await.unwrap().unwrap();
+    let add_blocks = edit_doc(loaded.document(), &|doc| {
+        doc.add_block(&json!({ "id": CHK, "type": "checklist" }), None, None)
+            .unwrap();
+        doc.add_block(&json!({ "id": ENTRY, "type": "entry" }), None, Some(CHK))
+            .unwrap();
+        doc.set_block_fields(ENTRY, &json!({ "label": "https://a.example.com" }))
+            .unwrap();
+    });
+    cache
+        .append_update(id, author, &add_blocks)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        projections(),
+        0,
+        "block edits on pages without automations must not project automations"
+    );
+
+    let loaded = cache.load(id).await.unwrap().unwrap();
+    let add_literal_plugin = edit_doc(loaded.document(), &|doc| {
+        doc.set_automation_with(
+            "lit",
+            &json!({
+                "name": "Literal Monitor",
+                "enabled": true,
+                "context": {
+                    "status": { "kind": "property", "name": "Status" }
+                },
+                "when": [{
+                    "kind": "plugin",
+                    "installation_id": PLUGIN,
+                    "trigger": "health_changed",
+                    "args": ["\"https://example.com\""]
+                }],
+                "then": [{ "kind": "set", "handle": "status", "value": "\"down\"" }]
+            }),
+            &catalog,
+        )
+        .unwrap();
+    });
+    cache
+        .append_update(id, author, &add_literal_plugin)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(projections(), 1);
+
+    let loaded = cache.load(id).await.unwrap().unwrap();
+    let edit_block_field = edit_doc(loaded.document(), &|doc| {
+        doc.set_block_fields(ENTRY, &json!({ "checked": true }))
+            .unwrap();
+    });
+    cache
+        .append_update(id, author, &edit_block_field)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        projections(),
+        1,
+        "block edit with only literal plugin triggers must not re-project automations"
+    );
+
+    let loaded = cache.load(id).await.unwrap().unwrap();
+    let add_prop_plugin = edit_doc(loaded.document(), &|doc| {
+        doc.set_automation_with(
+            "prop_dep",
+            &json!({
+                "name": "Property Monitor",
+                "enabled": true,
+                "context": {
+                    "url": { "kind": "property", "name": "URL" },
+                    "status": { "kind": "property", "name": "Status" }
+                },
+                "when": [{
+                    "kind": "plugin",
+                    "installation_id": PLUGIN,
+                    "trigger": "health_changed",
+                    "args": ["url"]
+                }],
+                "then": [{ "kind": "set", "handle": "status", "value": "\"down\"" }]
+            }),
+            &catalog,
+        )
+        .unwrap();
+    });
+    cache
+        .append_update(id, author, &add_prop_plugin)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(projections(), 2);
+
+    let loaded = cache.load(id).await.unwrap().unwrap();
+    let edit_block_again = edit_doc(loaded.document(), &|doc| {
+        doc.set_block_fields(ENTRY, &json!({ "checked": false }))
+            .unwrap();
+    });
+    cache
+        .append_update(id, author, &edit_block_again)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        projections(),
+        2,
+        "block edit with only property-dependent plugin triggers must not re-project automations"
+    );
+
+    set(&cache, id, "URL", json!("https://prop.example.com")).await;
+    assert_eq!(
+        projections(),
+        3,
+        "property edit with parameterized plugin trigger must re-project automations"
+    );
+
+    let loaded = cache.load(id).await.unwrap().unwrap();
+    let add_block_plugin = edit_doc(loaded.document(), &|doc| {
+        doc.set_automation_with(
+            "blk_dep",
+            &json!({
+                "name": "Block Monitor",
+                "enabled": true,
+                "context": {
+                    "target": { "kind": "property", "name": "label", "block": ENTRY },
+                    "status": { "kind": "property", "name": "Status" }
+                },
+                "when": [{
+                    "kind": "plugin",
+                    "installation_id": PLUGIN,
+                    "trigger": "health_changed",
+                    "args": ["target"]
+                }],
+                "then": [{ "kind": "set", "handle": "status", "value": "\"down\"" }]
+            }),
+            &catalog,
+        )
+        .unwrap();
+    });
+    cache
+        .append_update(id, author, &add_block_plugin)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(projections(), 4);
+
+    let loaded = cache.load(id).await.unwrap().unwrap();
+    let edit_label = edit_doc(loaded.document(), &|doc| {
+        doc.set_block_fields(ENTRY, &json!({ "label": "https://b.example.com" }))
+            .unwrap();
+    });
+    cache
+        .append_update(id, author, &edit_label)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        projections(),
+        5,
+        "label edit with block-dependent plugin trigger must re-project automations"
+    );
+
+    let loaded = cache.load(id).await.unwrap().unwrap();
+    let edit_checked = edit_doc(loaded.document(), &|doc| {
+        doc.set_block_fields(ENTRY, &json!({ "checked": true }))
+            .unwrap();
+    });
+    cache
+        .append_update(id, author, &edit_checked)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        projections(),
+        6,
+        "block field edit with block-dependent plugin trigger must re-project automations"
+    );
+
+    let loaded = cache.load(id).await.unwrap().unwrap();
+    let remove_block_plugin = edit_doc(loaded.document(), &|doc| {
+        assert!(doc.remove_automation("blk_dep"));
+    });
+    cache
+        .append_update(id, author, &remove_block_plugin)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(projections(), 7);
+
+    let loaded = cache.load(id).await.unwrap().unwrap();
+    let edit_after_remove = edit_doc(loaded.document(), &|doc| {
+        doc.set_block_fields(ENTRY, &json!({ "checked": false }))
+            .unwrap();
+    });
+    cache
+        .append_update(id, author, &edit_after_remove)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        projections(),
+        7,
+        "block edit after removing block-dependent plugin trigger must not re-project automations"
+    );
+
+    let loaded = cache.load(id).await.unwrap().unwrap();
+    let add_rules_block_plugin = edit_doc(loaded.document(), &|doc| {
+        doc.set_automation_with(
+            "rules_blk_dep",
+            &json!({
+                "name": "Rules Block Monitor",
+                "enabled": true,
+                "rules": [{
+                    "on": format!(
+                        "<expression v=\"1\"><plugin id=\"{PLUGIN}\"/>.health_changed(<value doc=\"{page}\" block=\"{ENTRY}\" field=\"label\"/>)</expression>"
+                    ),
+                    "then": [{
+                        "kind": "notify",
+                        "title": "<expression v=\"1\">&quot;Alert&quot;</expression>"
+                    }]
+                }]
+            }),
+            &catalog,
+        )
+        .unwrap();
+    });
+    cache
+        .append_update(id, author, &add_rules_block_plugin)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(projections(), 8);
+
+    let loaded = cache.load(id).await.unwrap().unwrap();
+    let edit_rules_label = edit_doc(loaded.document(), &|doc| {
+        doc.set_block_fields(ENTRY, &json!({ "label": "https://c.example.com" }))
+            .unwrap();
+    });
+    cache
+        .append_update(id, author, &edit_rules_label)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        projections(),
+        9,
+        "rules-based block-dependent plugin trigger must re-project on block label edit"
     );
 }

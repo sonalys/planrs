@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::Ordering;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -21,6 +22,64 @@ pub const AUTOMATIONS_ROOT: &str = "map:automations";
 pub const MAX_AUTOMATIONS: usize = 64;
 pub const MAX_AUTOMATION_ENTRY_BYTES: usize = 512 * 1024;
 pub const MAX_AUTOMATION_KEY_BYTES: usize = 1_024;
+pub(crate) const BLOCK_PLUGIN_TRIGGER_UNKNOWN: u8 = 0;
+const BLOCK_PLUGIN_TRIGGER_FALSE: u8 = 1;
+const BLOCK_PLUGIN_TRIGGER_TRUE: u8 = 2;
+
+fn handle_is_block_dependent(handle: &planrs_automation::Handle) -> bool {
+    match handle {
+        planrs_automation::Handle::Property { block, .. } => block.is_some(),
+        planrs_automation::Handle::Object { fields, .. } => {
+            fields.values().any(|slot| slot.block.is_some())
+        }
+        planrs_automation::Handle::List { .. } => true,
+    }
+}
+
+fn expr_mentions_ident(expr: &str, ident: &str) -> bool {
+    if ident.is_empty() {
+        return false;
+    }
+    let bytes = expr.as_bytes();
+    let is_ident_byte = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut offset = 0;
+    while let Some(pos) = expr[offset..].find(ident) {
+        let start = offset + pos;
+        let end = start + ident.len();
+        let before_ok = start == 0 || !is_ident_byte(bytes[start - 1]);
+        let after_ok = end == bytes.len() || !is_ident_byte(bytes[end]);
+        if before_ok && after_ok {
+            return true;
+        }
+        offset = start + expr[start..].chars().next().map_or(1, char::len_utf8);
+    }
+    false
+}
+
+fn plugin_trigger_arg_is_block_dependent(
+    arg: &str,
+    context: &BTreeMap<String, planrs_automation::Handle>,
+) -> bool {
+    if planrs_automation::dsl::scan(arg).iter().any(|found| {
+        matches!(
+            found.what,
+            planrs_automation::dsl::What::Value(planrs_automation::dsl::Address {
+                at: planrs_automation::dsl::At::Block { .. }
+                    | planrs_automation::dsl::At::Field { .. }
+                    | planrs_automation::dsl::At::Row { .. }
+                    | planrs_automation::dsl::At::Cell { .. },
+                ..
+            })
+        )
+    }) {
+        return true;
+    }
+    context.iter().any(|(name, handle)| {
+        planrs_automation::dsl::value_chip(name).is_none()
+            && handle_is_block_dependent(handle)
+            && expr_mentions_ident(arg, name)
+    })
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AutomationRun {
     pub automation: String,
@@ -1111,6 +1170,49 @@ impl CrdtDocument {
                                 t,
                                 planrs_automation::Trigger::Plugin { args, .. }
                                     if !args.is_empty()
+                            )
+                        })
+                })
+            })
+    }
+    #[must_use]
+    pub fn has_block_dependent_plugin_trigger(&self) -> bool {
+        match self
+            .block_dependent_plugin_trigger_cache
+            .load(Ordering::Relaxed)
+        {
+            BLOCK_PLUGIN_TRIGGER_FALSE => return false,
+            BLOCK_PLUGIN_TRIGGER_TRUE => return true,
+            _ => {}
+        }
+        let result = self.compute_has_block_dependent_plugin_trigger();
+        self.block_dependent_plugin_trigger_cache.store(
+            if result {
+                BLOCK_PLUGIN_TRIGGER_TRUE
+            } else {
+                BLOCK_PLUGIN_TRIGGER_FALSE
+            },
+            Ordering::Relaxed,
+        );
+        result
+    }
+    fn compute_has_block_dependent_plugin_trigger(&self) -> bool {
+        if self.automations.len(&self.doc.transact()) == 0 {
+            return false;
+        }
+        self.automations()
+            .into_iter()
+            .take(MAX_AUTOMATIONS)
+            .any(|(_, def)| {
+                self.parse_automation(&def).is_ok_and(|auto| {
+                    auto.enabled
+                        && auto.when.iter().any(|t| {
+                            matches!(
+                                t,
+                                planrs_automation::Trigger::Plugin { args, .. }
+                                    if args.iter().any(|arg| {
+                                        plugin_trigger_arg_is_block_dependent(arg, &auto.context)
+                                    })
                             )
                         })
                 })
@@ -2394,6 +2496,8 @@ impl CrdtDocument {
     }
     pub fn set_page_id(&mut self, id: &str) {
         self.automation_page = Some(id.to_owned());
+        self.block_dependent_plugin_trigger_cache
+            .store(BLOCK_PLUGIN_TRIGGER_UNKNOWN, Ordering::Relaxed);
     }
     pub fn set_actor_id(&mut self, actor: Option<&str>) {
         self.automation_actor = actor.and_then(planrs_automation::normalize_uuid);
