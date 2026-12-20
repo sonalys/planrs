@@ -136,7 +136,7 @@ describe('notifications store', () => {
         document_id: DOC_ID,
         block_id: dueTaskId,
       },
-      dedup_key: `recurring:${DOC_ID}:Task due: Water plants:count:1@${dueAtMs}`,
+      dedup_key: `recurring:${DOC_ID}:${dueTaskId}:count:1@${dueAtMs}`,
       created_at: '2026-12-15T08:00:00.000Z',
     })
   })
@@ -390,6 +390,7 @@ describe('notifications store', () => {
       taskId: futureTaskId,
       title: 'Weekly sync',
       dueAtMs: Date.parse('2026-12-15T10:30:00.000Z'),
+      dedupKey: `recurring:${DOC_ID}:${futureTaskId}:count:1@${Date.parse('2026-12-15T10:30:00.000Z')}`,
       scheduleSummary: 'Every 2 hours',
       scheduleMode: 'fixed',
       rotationMode: 'unassigned',

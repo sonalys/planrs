@@ -308,6 +308,14 @@ async fn trigger_and_automation_notifications_dispatch_with_dedup() {
     let linked_doc = server
         .document(json!({ "title": "Target Page", "folder": PROJECTS_FOLDER }))
         .await;
+    server
+        .grant(
+            &SubjectId::user(alice_id),
+            "document",
+            &linked_doc.id.to_string(),
+            "viewer",
+        )
+        .await;
     dispatch_automation_notifications(
         &server.state,
         doc.id,
@@ -350,10 +358,7 @@ async fn trigger_and_automation_notifications_dispatch_with_dedup() {
     assert_eq!(items[1]["kind"], json!("recurring_task_due"));
     assert_eq!(
         items[1]["dedupKey"],
-        json!(format!(
-            "recurring:{}:Task due: Backup DB:count:0@1797325200000",
-            doc.id
-        ))
+        json!(format!("recurring:{}:task-1:count:0@1797325200000", doc.id))
     );
 }
 
@@ -1140,7 +1145,7 @@ async fn web_push_subscribes_delivers_encrypted_notifications_and_prunes_gone_en
     assert!(sent[0].body.len() > 86);
 
     let dedup_key = format!(
-        "recurring:{}:Task due: Check backups:count:1@1797411600000",
+        "recurring:{}:0190a000-0000-7000-8000-000000000801:count:1@1797411600000",
         doc.id
     );
     let mark_read = tower::ServiceExt::oneshot(
@@ -3196,4 +3201,1394 @@ async fn recurring_tasks_endpoint_lists_due_and_upcoming_for_user_without_loadin
             .unwrap();
     assert_eq!(undo_again_json["undone"], json!(true));
     assert_eq!(undo_again_json["already_undone"], json!(true));
+}
+
+#[tokio::test]
+async fn push_read_refuses_fabrication_and_uses_stable_recurring_dedup_key() {
+    use crate::controller::router::app_with_state;
+    use axum::{body::to_bytes, http::StatusCode};
+
+    let server = TestServer::start().await;
+    let (alice_id, alice_token) = server.session("alice", "member").await;
+    let doc = server
+        .document(json!({ "title": "Chores", "folder": PROJECTS_FOLDER }))
+        .await;
+    server
+        .grant(
+            &SubjectId::user(alice_id),
+            "document",
+            &doc.id.to_string(),
+            "editor",
+        )
+        .await;
+
+    let mut crdt = server
+        .state
+        .dependencies
+        .document_repository
+        .load_document(doc.id)
+        .await
+        .unwrap()
+        .unwrap()
+        .into_document();
+    let initial_sv = crdt.state_vector();
+    let due_created = (Utc::now() - chrono::Duration::hours(3)).to_rfc3339();
+    let future_created = (Utc::now() - chrono::Duration::minutes(5)).to_rfc3339();
+    let due_task_id = "0190a000-0000-7000-8000-000000002001";
+    let future_task_id = "0190a000-0000-7000-8000-000000002002";
+    crdt.add_blocks(&[
+        crate::crdt::NewBlock {
+            block: json!({ "id": "rec-sec-1", "type": "recurring" }),
+            parent: None,
+            before: None,
+            label: None,
+        },
+        crate::crdt::NewBlock {
+            block: json!({
+                "id": due_task_id,
+                "type": "recurring_task",
+                "title": "Original title",
+                "schedule": { "every_minutes": 60 },
+                "scheduleMode": "fixed",
+                "rotationMode": "unassigned",
+                "assignees": [],
+                "createdAt": due_created,
+            }),
+            parent: Some("rec-sec-1".to_string()),
+            before: None,
+            label: None,
+        },
+        crate::crdt::NewBlock {
+            block: json!({
+                "id": future_task_id,
+                "type": "recurring_task",
+                "title": "Future task",
+                "schedule": { "every_minutes": 1440 },
+                "scheduleMode": "fixed",
+                "rotationMode": "unassigned",
+                "assignees": [],
+                "createdAt": future_created,
+            }),
+            parent: Some("rec-sec-1".to_string()),
+            before: None,
+            label: None,
+        },
+    ])
+    .unwrap();
+    server
+        .state
+        .dependencies
+        .document_repository
+        .append_update(doc.id, alice_id, &crdt.encode_state_since(&initial_sv))
+        .await
+        .unwrap();
+
+    let app = app_with_state(server.state.clone());
+    for fabricated in [
+        json!({
+            "dedup_key": "mention:forged-1",
+            "kind": "mention",
+            "title": "Forged mention",
+            "body": "Spoofed text",
+            "document_id": doc.id.to_string(),
+            "block_id": due_task_id,
+        }),
+        json!({
+            "dedup_key": "automation:forged-2",
+            "kind": "automation",
+            "title": "Forged automation",
+            "body": "Spoofed",
+            "document_id": doc.id.to_string(),
+            "block_id": due_task_id,
+        }),
+        json!({
+            "dedup_key": format!("recurring:{}:{future_task_id}:count:1@9999999999999", doc.id),
+            "kind": "recurring_task_due",
+            "title": "Future task",
+            "body": "Not due yet",
+            "document_id": doc.id.to_string(),
+            "block_id": future_task_id,
+        }),
+        json!({
+            "dedup_key": format!("recurring:{}:{due_task_id}:count:99@1000", doc.id),
+            "kind": "recurring_task_due",
+            "title": "Wrong occurrence",
+            "body": "Spoofed",
+            "document_id": doc.id.to_string(),
+            "block_id": due_task_id,
+        }),
+    ] {
+        let res = tower::ServiceExt::oneshot(
+            app.clone(),
+            axum::http::Request::builder()
+                .method("POST")
+                .uri("/api/push/read")
+                .header("cookie", format!("session={alice_token}"))
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(fabricated.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    }
+    assert!(
+        server
+            .state
+            .dependencies
+            .user_repository
+            .list_user_notifications(alice_id, None, 20)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let verify_res = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/push/verify-due")
+            .header("cookie", format!("session={alice_token}"))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                json!({
+                    "candidates": [{ "document_id": doc.id.to_string(), "task_id": due_task_id }]
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    let verify_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(verify_res.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    let dedup_before_rename = verify_json["results"][0]["dedup_key"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(dedup_before_rename.starts_with(&format!("recurring:{}:{due_task_id}:", doc.id)));
+    assert!(!dedup_before_rename.contains("Original title"));
+
+    let legit_read = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/push/read")
+            .header("cookie", format!("session={alice_token}"))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                json!({
+                    "dedup_key": dedup_before_rename,
+                    "kind": "recurring_task_due",
+                    "title": "ATTACKER SPOOFED TITLE",
+                    "body": "ATTACKER SPOOFED BODY",
+                    "document_id": doc.id.to_string(),
+                    "block_id": due_task_id,
+                    "created_at": "2000-01-01T00:00:00Z",
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(legit_read.status(), StatusCode::NO_CONTENT);
+
+    let stored = server
+        .state
+        .dependencies
+        .user_repository
+        .list_user_notifications(alice_id, None, 10)
+        .await
+        .unwrap();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].title, "Task Reminder");
+    assert_eq!(stored[0].body, "Original title task is due");
+    assert!(stored[0].read_at.is_some());
+    assert!(!stored[0].created_at.starts_with("2000-01-01"));
+
+    let rename_sv = crdt.state_vector();
+    crdt.patch_block(due_task_id, &json!({ "title": "Renamed title" }))
+        .unwrap();
+    server
+        .state
+        .dependencies
+        .document_repository
+        .append_update(doc.id, alice_id, &crdt.encode_state_since(&rename_sv))
+        .await
+        .unwrap();
+
+    let after_rename = tower::ServiceExt::oneshot(
+        app,
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/push/verify-due")
+            .header("cookie", format!("session={alice_token}"))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                json!({
+                    "candidates": [{ "document_id": doc.id.to_string(), "task_id": due_task_id }]
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    let after_rename_json: serde_json::Value = serde_json::from_slice(
+        &to_bytes(after_rename.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        after_rename_json["results"][0]["dedup_key"],
+        json!(dedup_before_rename)
+    );
+    assert_eq!(after_rename_json["results"][0]["due"], json!(false));
+}
+
+#[tokio::test]
+async fn automation_notification_strips_unreadable_cross_document_redirect() {
+    let server = TestServer::start().await;
+    let (alice_id, _) = server.session("alice", "member").await;
+    let (bob_id, _) = server.session("bob", "member").await;
+
+    let shared_doc = server
+        .document(json!({ "title": "Shared", "folder": PROJECTS_FOLDER }))
+        .await;
+    let secret_doc = server
+        .document(json!({ "title": "Secret", "folder": PROJECTS_FOLDER }))
+        .await;
+    let revocable_doc = server
+        .document(json!({ "title": "Revocable", "folder": PROJECTS_FOLDER }))
+        .await;
+    server
+        .grant(
+            &SubjectId::user(alice_id),
+            "document",
+            &shared_doc.id.to_string(),
+            "editor",
+        )
+        .await;
+    server
+        .grant(
+            &SubjectId::user(bob_id),
+            "document",
+            &secret_doc.id.to_string(),
+            "owner",
+        )
+        .await;
+    server
+        .grant(
+            &SubjectId::user(alice_id),
+            "document",
+            &revocable_doc.id.to_string(),
+            "viewer",
+        )
+        .await;
+
+    dispatch_automation_notifications(
+        &server.state,
+        shared_doc.id,
+        alice_id,
+        "Cross doc",
+        &[
+            EmittedNotification {
+                title: "Secret redirect".to_string(),
+                body: "Body".to_string(),
+                recipients: vec![alice_id.to_string()],
+                document_id: Some(secret_doc.id.to_string()),
+                block_id: Some("secret-block".to_string()),
+                property: Some("Salary".to_string()),
+                action_label: Some("Open secret".to_string()),
+            },
+            EmittedNotification {
+                title: "Revocable redirect".to_string(),
+                body: "Body".to_string(),
+                recipients: vec![alice_id.to_string()],
+                document_id: Some(revocable_doc.id.to_string()),
+                block_id: Some("rev-block".to_string()),
+                property: Some("Status".to_string()),
+                action_label: Some("Open revocable".to_string()),
+            },
+        ],
+    )
+    .await;
+
+    let before_revoke = graphql_call(
+        &server.state,
+        authenticated(alice_id, "alice", "member"),
+        "{ myNotifications { items { title actionJson } } }".to_string(),
+    )
+    .await;
+    let items_before = before_revoke["data"]["myNotifications"]["items"]
+        .as_array()
+        .unwrap();
+    let secret_item = items_before
+        .iter()
+        .find(|item| item["title"] == json!("Secret redirect"))
+        .unwrap();
+    let secret_action: serde_json::Value =
+        serde_json::from_str(secret_item["actionJson"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        secret_action,
+        json!({
+            "kind": "redirect",
+            "document_id": shared_doc.id.to_string(),
+        })
+    );
+    let revocable_item = items_before
+        .iter()
+        .find(|item| item["title"] == json!("Revocable redirect"))
+        .unwrap();
+    let revocable_action: serde_json::Value =
+        serde_json::from_str(revocable_item["actionJson"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        revocable_action["document_id"],
+        json!(revocable_doc.id.to_string())
+    );
+
+    server
+        .state
+        .dependencies
+        .document_repository
+        .delete_document(revocable_doc.id, bob_id)
+        .await
+        .unwrap();
+
+    let after_revoke = graphql_call(
+        &server.state,
+        authenticated(alice_id, "alice", "member"),
+        "{ myNotifications { items { title actionJson } } }".to_string(),
+    )
+    .await;
+    let items_after = after_revoke["data"]["myNotifications"]["items"]
+        .as_array()
+        .unwrap();
+    let revocable_after = items_after
+        .iter()
+        .find(|item| item["title"] == json!("Revocable redirect"))
+        .unwrap();
+    let revocable_after_action: serde_json::Value =
+        serde_json::from_str(revocable_after["actionJson"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        revocable_after_action,
+        json!({
+            "kind": "redirect",
+            "document_id": shared_doc.id.to_string(),
+        })
+    );
+}
+
+#[tokio::test]
+async fn read_cursor_does_not_suppress_unnotified_overdue_recurring_tasks() {
+    use crate::controller::router::app_with_state;
+    use axum::{body::to_bytes, http::StatusCode};
+
+    let server = TestServer::start().await;
+    let (alice_id, alice_token) = server.session("alice", "member").await;
+    let doc = server
+        .document(json!({ "title": "Chores", "folder": PROJECTS_FOLDER }))
+        .await;
+    server
+        .grant(
+            &SubjectId::user(alice_id),
+            "document",
+            &doc.id.to_string(),
+            "editor",
+        )
+        .await;
+
+    server
+        .state
+        .dependencies
+        .user_repository
+        .advance_notification_read_cursor(alice_id, Utc::now(), None)
+        .await
+        .unwrap();
+
+    let mut crdt = server
+        .state
+        .dependencies
+        .document_repository
+        .load_document(doc.id)
+        .await
+        .unwrap()
+        .unwrap()
+        .into_document();
+    let sv = crdt.state_vector();
+    let created_at = (Utc::now() - chrono::Duration::hours(3)).to_rfc3339();
+    let task_id = "0190a000-0000-7000-8000-000000002101";
+    crdt.add_blocks(&[
+        crate::crdt::NewBlock {
+            block: json!({ "id": "rec-cursor-1", "type": "recurring" }),
+            parent: None,
+            before: None,
+            label: None,
+        },
+        crate::crdt::NewBlock {
+            block: json!({
+                "id": task_id,
+                "type": "recurring_task",
+                "title": "Overdue task",
+                "schedule": { "every_minutes": 60 },
+                "scheduleMode": "fixed",
+                "rotationMode": "unassigned",
+                "assignees": [],
+                "createdAt": created_at,
+            }),
+            parent: Some("rec-cursor-1".to_string()),
+            before: None,
+            label: None,
+        },
+    ])
+    .unwrap();
+    server
+        .state
+        .dependencies
+        .document_repository
+        .append_update(doc.id, alice_id, &crdt.encode_state_since(&sv))
+        .await
+        .unwrap();
+
+    let app = app_with_state(server.state.clone());
+    let list_res = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("GET")
+            .uri("/api/push/recurring-tasks")
+            .header("cookie", format!("session={alice_token}"))
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(list_res.status(), StatusCode::OK);
+    let list_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(list_res.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(list_json["tasks"][0]["due"], json!(true));
+    let dedup_key = list_json["tasks"][0]["dedup_key"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let due_at_ms = list_json["tasks"][0]["due_at_ms"].as_i64().unwrap();
+
+    let verify_res = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/push/verify-due")
+            .header("cookie", format!("session={alice_token}"))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                json!({
+                    "candidates": [{ "document_id": doc.id.to_string(), "task_id": task_id }]
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    let verify_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(verify_res.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert_eq!(verify_json["results"][0]["due"], json!(true));
+
+    server
+        .state
+        .dependencies
+        .user_repository
+        .insert_user_notifications(&[crate::ports::repository::NewUserNotification {
+            user_id: alice_id,
+            kind: crate::ports::repository::NotificationKind::RecurringTaskDue,
+            title: "Task Reminder".to_string(),
+            body: "Overdue task is due".to_string(),
+            actor_id: None,
+            document_id: Some(doc.id),
+            action: crate::ports::repository::NotificationAction::Redirect {
+                document_id: doc.id.to_string(),
+                block_id: Some(task_id.to_string()),
+                property: None,
+                label: None,
+            },
+            dedup_key: Some(dedup_key),
+            created_at: chrono::DateTime::from_timestamp_millis(due_at_ms),
+        }])
+        .await
+        .unwrap();
+
+    let after_delivered = tower::ServiceExt::oneshot(
+        app,
+        axum::http::Request::builder()
+            .method("GET")
+            .uri("/api/push/recurring-tasks")
+            .header("cookie", format!("session={alice_token}"))
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    let after_json: serde_json::Value = serde_json::from_slice(
+        &to_bytes(after_delivered.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(after_json["tasks"][0]["due"], json!(false));
+}
+
+#[tokio::test]
+async fn recurring_tasks_endpoint_scans_past_512_unreadable_triggers() {
+    use crate::controller::router::app_with_state;
+    use axum::{body::to_bytes, http::StatusCode};
+
+    let server = TestServer::start().await;
+    let (alice_id, _) = server.session("alice", "member").await;
+    let (bob_id, bob_token) = server.session("bob", "member").await;
+
+    let alice_doc = server
+        .document(json!({ "title": "Alice Private", "folder": PROJECTS_FOLDER }))
+        .await;
+    let bob_doc = server
+        .document(json!({ "title": "Bob Tasks", "folder": PROJECTS_FOLDER }))
+        .await;
+    server
+        .grant(
+            &SubjectId::user(alice_id),
+            "document",
+            &alice_doc.id.to_string(),
+            "owner",
+        )
+        .await;
+    server
+        .grant(
+            &SubjectId::user(bob_id),
+            "document",
+            &bob_doc.id.to_string(),
+            "owner",
+        )
+        .await;
+
+    {
+        let mut crdt = server
+            .documents
+            .load_document(alice_doc.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .into_document();
+        let sv = crdt.state_vector();
+        let earlier = (Utc::now() - chrono::Duration::hours(10)).to_rfc3339();
+        let mut blocks = vec![crate::crdt::NewBlock {
+            block: json!({ "id": "rec-alice-many", "type": "recurring" }),
+            parent: None,
+            before: None,
+            label: None,
+        }];
+        for idx in 0..520usize {
+            blocks.push(crate::crdt::NewBlock {
+                block: json!({
+                    "id": format!("0190a000-0000-7000-8000-{idx:012}"),
+                    "type": "recurring_task",
+                    "title": format!("Alice task {idx}"),
+                    "schedule": { "every_minutes": 60 },
+                    "scheduleMode": "fixed",
+                    "rotationMode": "unassigned",
+                    "assignees": [],
+                    "createdAt": earlier,
+                }),
+                parent: Some("rec-alice-many".to_string()),
+                before: None,
+                label: None,
+            });
+        }
+        crdt.add_blocks(&blocks).unwrap();
+        server
+            .documents
+            .append_update(alice_doc.id, alice_id, &crdt.encode_state_since(&sv))
+            .await
+            .unwrap();
+    }
+
+    let bob_task_id = "0190a000-0000-7000-8000-000000009999";
+    {
+        let mut crdt = server
+            .documents
+            .load_document(bob_doc.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .into_document();
+        let sv = crdt.state_vector();
+        let later = (Utc::now() - chrono::Duration::hours(2)).to_rfc3339();
+        crdt.add_blocks(&[
+            crate::crdt::NewBlock {
+                block: json!({ "id": "rec-bob-1", "type": "recurring" }),
+                parent: None,
+                before: None,
+                label: None,
+            },
+            crate::crdt::NewBlock {
+                block: json!({
+                    "id": bob_task_id,
+                    "type": "recurring_task",
+                    "title": "Bob due task",
+                    "schedule": { "every_minutes": 60 },
+                    "scheduleMode": "fixed",
+                    "rotationMode": "unassigned",
+                    "assignees": [],
+                    "createdAt": later,
+                }),
+                parent: Some("rec-bob-1".to_string()),
+                before: None,
+                label: None,
+            },
+        ])
+        .unwrap();
+        server
+            .documents
+            .append_update(bob_doc.id, bob_id, &crdt.encode_state_since(&sv))
+            .await
+            .unwrap();
+    }
+
+    let app = app_with_state(server.state.clone());
+    let bob_res = tower::ServiceExt::oneshot(
+        app,
+        axum::http::Request::builder()
+            .method("GET")
+            .uri("/api/push/recurring-tasks")
+            .header("cookie", format!("session={bob_token}"))
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(bob_res.status(), StatusCode::OK);
+    let bob_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(bob_res.into_body(), usize::MAX).await.unwrap()).unwrap();
+    let tasks = bob_json["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0]["task_id"], json!(bob_task_id));
+    assert_eq!(tasks[0]["due"], json!(true));
+}
+
+#[tokio::test]
+async fn my_notifications_returns_continuation_cursor_beyond_five_unreadable_batches() {
+    let server = TestServer::start().await;
+    let (alice_id, _) = server.session("alice", "member").await;
+    let (bob_id, _) = server.session("bob", "member").await;
+
+    let readable_doc = server
+        .document(json!({ "title": "Readable", "folder": PROJECTS_FOLDER }))
+        .await;
+    let private_doc = server
+        .document(json!({ "title": "Private", "folder": PROJECTS_FOLDER }))
+        .await;
+    server
+        .grant(
+            &SubjectId::user(alice_id),
+            "document",
+            &readable_doc.id.to_string(),
+            "viewer",
+        )
+        .await;
+    server
+        .grant(
+            &SubjectId::user(bob_id),
+            "document",
+            &private_doc.id.to_string(),
+            "owner",
+        )
+        .await;
+
+    let base = Utc::now() - chrono::Duration::hours(2);
+    let mut entries = vec![crate::ports::repository::NewUserNotification {
+        user_id: alice_id,
+        kind: crate::ports::repository::NotificationKind::Mention,
+        title: "Older readable".to_string(),
+        body: "Visible".to_string(),
+        actor_id: Some(bob_id),
+        document_id: Some(readable_doc.id),
+        action: crate::ports::repository::NotificationAction::Redirect {
+            document_id: readable_doc.id.to_string(),
+            block_id: None,
+            property: None,
+            label: None,
+        },
+        dedup_key: Some("mention:older-readable".to_string()),
+        created_at: Some(base),
+    }];
+    for idx in 1..=16i64 {
+        entries.push(crate::ports::repository::NewUserNotification {
+            user_id: alice_id,
+            kind: crate::ports::repository::NotificationKind::Mention,
+            title: format!("Unreadable {idx}"),
+            body: "Hidden".to_string(),
+            actor_id: Some(bob_id),
+            document_id: Some(private_doc.id),
+            action: crate::ports::repository::NotificationAction::Redirect {
+                document_id: private_doc.id.to_string(),
+                block_id: None,
+                property: None,
+                label: None,
+            },
+            dedup_key: Some(format!("mention:hidden-{idx}")),
+            created_at: Some(base + chrono::Duration::seconds(idx)),
+        });
+    }
+    server
+        .state
+        .dependencies
+        .user_repository
+        .insert_user_notifications(&entries)
+        .await
+        .unwrap();
+
+    let page1 = graphql_call(
+        &server.state,
+        authenticated(alice_id, "alice", "member"),
+        "{ myNotifications(limit: 2) { items { title } nextCursor } }".to_string(),
+    )
+    .await;
+    assert_eq!(
+        page1["data"]["myNotifications"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    let cursor = page1["data"]["myNotifications"]["nextCursor"]
+        .as_str()
+        .expect("continuation cursor required when scan cap hit")
+        .to_string();
+
+    let page2 = graphql_call(
+        &server.state,
+        authenticated(alice_id, "alice", "member"),
+        format!(
+            "{{ myNotifications(before: \"{cursor}\", limit: 2) {{ items {{ title }} nextCursor }} }}"
+        ),
+    )
+    .await;
+    let items2 = page2["data"]["myNotifications"]["items"]
+        .as_array()
+        .unwrap();
+    assert_eq!(items2.len(), 1);
+    assert_eq!(items2[0]["title"], json!("Older readable"));
+    assert!(page2["data"]["myNotifications"]["nextCursor"].is_null());
+}
+
+#[tokio::test]
+async fn complete_recurring_concurrent_deduplicates_and_undo_removes_single_completion() {
+    use crate::controller::router::app_with_state;
+    use axum::{body::to_bytes, http::StatusCode};
+
+    let server = TestServer::start().await;
+    let (alice_id, alice_token) = server.session("alice", "member").await;
+    let (bob_id, bob_token) = server.session("bob", "member").await;
+    let doc = server
+        .document(json!({ "title": "Team Chores", "folder": PROJECTS_FOLDER }))
+        .await;
+    for uid in [alice_id, bob_id] {
+        server
+            .grant(
+                &SubjectId::user(uid),
+                "document",
+                &doc.id.to_string(),
+                "editor",
+            )
+            .await;
+    }
+
+    let task_id = "0190a000-0000-7000-8000-000000002201";
+    let created_at = (Utc::now() - chrono::Duration::hours(3)).to_rfc3339();
+    {
+        let mut crdt = server
+            .documents
+            .load_document(doc.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .into_document();
+        let sv = crdt.state_vector();
+        crdt.add_blocks(&[
+            crate::crdt::NewBlock {
+                block: json!({ "id": "rec-race-1", "type": "recurring" }),
+                parent: None,
+                before: None,
+                label: None,
+            },
+            crate::crdt::NewBlock {
+                block: json!({
+                    "id": task_id,
+                    "type": "recurring_task",
+                    "title": "Check logs",
+                    "schedule": { "every_minutes": 60 },
+                    "scheduleMode": "fixed",
+                    "rotationMode": "unassigned",
+                    "assignees": [],
+                    "createdAt": created_at,
+                }),
+                parent: Some("rec-race-1".to_string()),
+                before: None,
+                label: None,
+            },
+        ])
+        .unwrap();
+        server
+            .documents
+            .append_update(doc.id, alice_id, &crdt.encode_state_since(&sv))
+            .await
+            .unwrap();
+    }
+
+    let app = app_with_state(server.state.clone());
+    let verify_res = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/push/verify-due")
+            .header("cookie", format!("session={alice_token}"))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                json!({
+                    "candidates": [{ "document_id": doc.id.to_string(), "task_id": task_id }]
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    let verify_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(verify_res.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    let occ = verify_json["results"][0]["occurrence_key"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let complete_body = json!({
+        "document_id": doc.id.to_string(),
+        "task_id": task_id,
+        "occurrence_key": occ,
+    })
+    .to_string();
+    let mut handles = Vec::new();
+    for _ in 0..5 {
+        let app = app.clone();
+        let token = alice_token.clone();
+        let body = complete_body.clone();
+        handles.push(tokio::spawn(async move {
+            let res = tower::ServiceExt::oneshot(
+                app,
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/api/push/complete-recurring")
+                    .header("cookie", format!("session={token}"))
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+            let json: serde_json::Value =
+                serde_json::from_slice(&to_bytes(res.into_body(), usize::MAX).await.unwrap())
+                    .unwrap();
+            json["already_completed"].as_bool().unwrap()
+        }));
+    }
+    let mut winners = 0usize;
+    let mut losers = 0usize;
+    for handle in handles {
+        if handle.await.unwrap() {
+            losers += 1;
+        } else {
+            winners += 1;
+        }
+    }
+    assert_eq!(winners, 1);
+    assert_eq!(losers, 4);
+
+    let after_race = server
+        .documents
+        .load_document(doc.id)
+        .await
+        .unwrap()
+        .unwrap()
+        .document()
+        .snapshot()
+        .unwrap()
+        .inside
+        .get(task_id)
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(after_race.len(), 1);
+
+    let alice_comp_id = "0190a000-0000-7000-8000-0000000022aa";
+    let bob_comp_id = "0190a000-0000-7000-8000-0000000022bb";
+    {
+        let mut crdt = server
+            .documents
+            .load_document(doc.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .into_document();
+        let sv = crdt.state_vector();
+        let now_iso = Utc::now().to_rfc3339();
+        crdt.add_blocks(&[
+            crate::crdt::NewBlock {
+                block: json!({
+                    "id": alice_comp_id,
+                    "type": "recurring_completion",
+                    "count": 2,
+                    "completedBy": alice_id.to_string(),
+                    "completedAt": now_iso,
+                }),
+                parent: Some(task_id.to_string()),
+                before: None,
+                label: None,
+            },
+            crate::crdt::NewBlock {
+                block: json!({
+                    "id": bob_comp_id,
+                    "type": "recurring_completion",
+                    "count": 2,
+                    "completedBy": bob_id.to_string(),
+                    "completedAt": now_iso,
+                }),
+                parent: Some(task_id.to_string()),
+                before: None,
+                label: None,
+            },
+        ])
+        .unwrap();
+        server
+            .documents
+            .append_update(doc.id, bob_id, &crdt.encode_state_since(&sv))
+            .await
+            .unwrap();
+    }
+
+    let undo_res = tower::ServiceExt::oneshot(
+        app,
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/push/undo-recurring")
+            .header("cookie", format!("session={bob_token}"))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                json!({
+                    "document_id": doc.id.to_string(),
+                    "task_id": task_id,
+                    "completion_id": bob_comp_id,
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(undo_res.status(), StatusCode::OK);
+    let remaining_ids: Vec<String> = server
+        .documents
+        .load_document(doc.id)
+        .await
+        .unwrap()
+        .unwrap()
+        .document()
+        .snapshot()
+        .unwrap()
+        .inside
+        .get(task_id)
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|block| block.get("id").and_then(Value::as_str).map(str::to_owned))
+        .collect();
+    assert!(!remaining_ids.contains(&bob_comp_id.to_string()));
+    assert!(remaining_ids.contains(&alice_comp_id.to_string()));
+
+    let omit_occ_task_id = "0190a000-0000-7000-8000-000000002202";
+    {
+        let mut crdt = server
+            .documents
+            .load_document(doc.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .into_document();
+        let sv = crdt.state_vector();
+        crdt.add_blocks(&[crate::crdt::NewBlock {
+            block: json!({
+                "id": omit_occ_task_id,
+                "type": "recurring_task",
+                "title": "Omitted occ key task",
+                "schedule": { "every_minutes": 60 },
+                "scheduleMode": "fixed",
+                "rotationMode": "unassigned",
+                "assignees": [],
+                "createdAt": created_at,
+            }),
+            parent: Some("rec-race-1".to_string()),
+            before: None,
+            label: None,
+        }])
+        .unwrap();
+        server
+            .documents
+            .append_update(doc.id, alice_id, &crdt.encode_state_since(&sv))
+            .await
+            .unwrap();
+    }
+    let omit_body = json!({
+        "document_id": doc.id.to_string(),
+        "task_id": omit_occ_task_id,
+    })
+    .to_string();
+    server
+        .documents
+        .set_apply_command_barrier(Some(Arc::new(tokio::sync::Barrier::new(5))));
+    let app_omit = app_with_state(server.state.clone());
+    let mut omit_handles = Vec::new();
+    for _ in 0..5 {
+        let app = app_omit.clone();
+        let token = alice_token.clone();
+        let body = omit_body.clone();
+        omit_handles.push(tokio::spawn(async move {
+            let res = tower::ServiceExt::oneshot(
+                app,
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/api/push/complete-recurring")
+                    .header("cookie", format!("session={token}"))
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+            let json: serde_json::Value =
+                serde_json::from_slice(&to_bytes(res.into_body(), usize::MAX).await.unwrap())
+                    .unwrap();
+            json["already_completed"].as_bool().unwrap()
+        }));
+    }
+    let mut omit_winners = 0usize;
+    let mut omit_losers = 0usize;
+    for handle in omit_handles {
+        if handle.await.unwrap() {
+            omit_losers += 1;
+        } else {
+            omit_winners += 1;
+        }
+    }
+    server.documents.set_apply_command_barrier(None);
+    assert_eq!(omit_winners, 1);
+    assert_eq!(omit_losers, 4);
+    let after_omit = server
+        .documents
+        .load_document(doc.id)
+        .await
+        .unwrap()
+        .unwrap()
+        .document()
+        .snapshot()
+        .unwrap()
+        .inside
+        .get(omit_occ_task_id)
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(after_omit.len(), 1);
+}
+
+#[tokio::test]
+async fn complete_recurring_task_returns_404_when_task_deleted_concurrently() {
+    use crate::controller::router::app_with_state;
+    use axum::http::StatusCode;
+
+    let server = TestServer::start().await;
+    let (alice_id, alice_token) = server.session("alice", "member").await;
+    let doc = server
+        .document(json!({ "title": "Ops", "folder": PROJECTS_FOLDER }))
+        .await;
+    server
+        .grant(
+            &SubjectId::user(alice_id),
+            "document",
+            &doc.id.to_string(),
+            "editor",
+        )
+        .await;
+    let task_id = "0190a000-0000-7000-8000-000000002301";
+    let created_at = (Utc::now() - chrono::Duration::hours(3)).to_rfc3339();
+    {
+        let mut crdt = server
+            .documents
+            .load_document(doc.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .into_document();
+        let sv = crdt.state_vector();
+        crdt.add_blocks(&[
+            crate::crdt::NewBlock {
+                block: json!({ "id": "rec-del-1", "type": "recurring" }),
+                parent: None,
+                before: None,
+                label: None,
+            },
+            crate::crdt::NewBlock {
+                block: json!({
+                    "id": task_id,
+                    "type": "recurring_task",
+                    "title": "Vanishing task",
+                    "schedule": { "every_minutes": 60 },
+                    "scheduleMode": "fixed",
+                    "rotationMode": "unassigned",
+                    "assignees": [],
+                    "createdAt": created_at,
+                }),
+                parent: Some("rec-del-1".to_string()),
+                before: None,
+                label: None,
+            },
+        ])
+        .unwrap();
+        server
+            .documents
+            .append_update(doc.id, alice_id, &crdt.encode_state_since(&sv))
+            .await
+            .unwrap();
+    }
+
+    server.documents.remove_block_before_next_command(task_id);
+    let app = app_with_state(server.state.clone());
+    let res = tower::ServiceExt::oneshot(
+        app,
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/push/complete-recurring")
+            .header("cookie", format!("session={alice_token}"))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                json!({
+                    "document_id": doc.id.to_string(),
+                    "task_id": task_id,
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn push_unread_notifications_filter_unreadable_and_sanitize_cross_doc_redirects() {
+    use crate::controller::router::app_with_state;
+    use crate::ports::repository::{NewUserNotification, NotificationAction, NotificationKind};
+    use axum::{body::to_bytes, http::StatusCode};
+
+    let server = TestServer::start().await;
+    let (alice_id, _alice_token) = server.session("alice", "member").await;
+    let (bob_id, bob_token) = server.session("bob", "member").await;
+
+    let shared_doc = server
+        .document(json!({ "title": "Shared", "folder": PROJECTS_FOLDER }))
+        .await;
+    server
+        .grant(
+            &SubjectId::user(bob_id),
+            "document",
+            &shared_doc.id.to_string(),
+            "editor",
+        )
+        .await;
+
+    let secret_doc = server
+        .document(json!({ "title": "Secret", "folder": PROJECTS_FOLDER }))
+        .await;
+    server
+        .grant(
+            &SubjectId::user(alice_id),
+            "document",
+            &secret_doc.id.to_string(),
+            "owner",
+        )
+        .await;
+
+    let trashed_doc = server
+        .document(json!({ "title": "Trashed", "folder": PROJECTS_FOLDER }))
+        .await;
+    server
+        .grant(
+            &SubjectId::user(bob_id),
+            "document",
+            &trashed_doc.id.to_string(),
+            "viewer",
+        )
+        .await;
+    server
+        .documents
+        .delete_document(trashed_doc.id, alice_id)
+        .await
+        .unwrap();
+
+    let secret_block_id = "0190a000-0000-7000-8000-000000003301";
+    let shared_block_id = "0190a000-0000-7000-8000-000000003302";
+    let created = server
+        .state
+        .dependencies
+        .user_repository
+        .insert_user_notifications(&[
+            NewUserNotification {
+                user_id: bob_id,
+                kind: NotificationKind::Mention,
+                title: "Unreadable doc".to_owned(),
+                body: "Should be dropped".to_owned(),
+                actor_id: Some(alice_id),
+                document_id: Some(secret_doc.id),
+                action: NotificationAction::Redirect {
+                    document_id: secret_doc.id.to_string(),
+                    block_id: Some(secret_block_id.to_owned()),
+                    property: None,
+                    label: None,
+                },
+                dedup_key: Some("push-filter-unreadable".to_owned()),
+                created_at: None,
+            },
+            NewUserNotification {
+                user_id: bob_id,
+                kind: NotificationKind::Mention,
+                title: "Trashed doc".to_owned(),
+                body: "Should be dropped".to_owned(),
+                actor_id: Some(alice_id),
+                document_id: Some(trashed_doc.id),
+                action: NotificationAction::Redirect {
+                    document_id: trashed_doc.id.to_string(),
+                    block_id: Some(secret_block_id.to_owned()),
+                    property: None,
+                    label: None,
+                },
+                dedup_key: Some("push-filter-trashed".to_owned()),
+                created_at: None,
+            },
+            NewUserNotification {
+                user_id: bob_id,
+                kind: NotificationKind::Automation,
+                title: "Cross-doc alert".to_owned(),
+                body: "Redirect must be sanitized".to_owned(),
+                actor_id: Some(alice_id),
+                document_id: Some(shared_doc.id),
+                action: NotificationAction::Redirect {
+                    document_id: secret_doc.id.to_string(),
+                    block_id: Some(secret_block_id.to_owned()),
+                    property: Some("secret_prop".to_owned()),
+                    label: Some("Secret Label".to_owned()),
+                },
+                dedup_key: Some("push-filter-cross-doc".to_owned()),
+                created_at: None,
+            },
+            NewUserNotification {
+                user_id: bob_id,
+                kind: NotificationKind::Mention,
+                title: "Readable mention".to_owned(),
+                body: "Keep intact".to_owned(),
+                actor_id: Some(alice_id),
+                document_id: Some(shared_doc.id),
+                action: NotificationAction::Redirect {
+                    document_id: shared_doc.id.to_string(),
+                    block_id: Some(shared_block_id.to_owned()),
+                    property: None,
+                    label: None,
+                },
+                dedup_key: Some("push-filter-readable".to_owned()),
+                created_at: None,
+            },
+        ])
+        .await
+        .unwrap();
+    let unreadable_notif = &created[0];
+    let trashed_notif = &created[1];
+    let cross_doc_notif = &created[2];
+    let readable_notif = &created[3];
+
+    let app = app_with_state(server.state.clone());
+    let recurring_res = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("GET")
+            .uri("/api/push/recurring-tasks")
+            .header("cookie", format!("session={bob_token}"))
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(recurring_res.status(), StatusCode::OK);
+    let recurring_json: serde_json::Value = serde_json::from_slice(
+        &to_bytes(recurring_res.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+
+    let verify_res = tower::ServiceExt::oneshot(
+        app,
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/push/verify-due")
+            .header("cookie", format!("session={bob_token}"))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                json!({ "candidates": [] }).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(verify_res.status(), StatusCode::OK);
+    let verify_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(verify_res.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+
+    let expected_owner_url = format!("/#/p/{}", shared_doc.id);
+    for payload in [&recurring_json, &verify_json] {
+        let unread = payload["unread_notifications"].as_array().unwrap();
+        let ids: Vec<&str> = unread
+            .iter()
+            .map(|item| item["id"].as_str().unwrap())
+            .collect();
+        assert!(!ids.contains(&unreadable_notif.id.as_str()));
+        assert!(!ids.contains(&trashed_notif.id.as_str()));
+        assert!(ids.contains(&cross_doc_notif.id.as_str()));
+        assert!(ids.contains(&readable_notif.id.as_str()));
+
+        let sanitized = unread
+            .iter()
+            .find(|item| item["id"].as_str() == Some(cross_doc_notif.id.as_str()))
+            .unwrap();
+        assert_eq!(sanitized["document_id"], json!(shared_doc.id.to_string()));
+        assert_eq!(sanitized["block_id"], Value::Null);
+        assert_eq!(sanitized["url"], json!(expected_owner_url));
+
+        let intact = unread
+            .iter()
+            .find(|item| item["id"].as_str() == Some(readable_notif.id.as_str()))
+            .unwrap();
+        assert_eq!(intact["block_id"], json!(shared_block_id));
+        assert_eq!(
+            intact["url"],
+            json!(format!("/#/p/{}/b/{}", shared_doc.id, shared_block_id))
+        );
+    }
 }

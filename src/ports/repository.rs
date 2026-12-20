@@ -24,7 +24,7 @@ pub use self::documents::{
     MAX_DOCUMENT_STATE_BYTES, NextRun, RepoDocumentQuery, RepoDocumentSearchCandidate,
     RepoDocumentSearchQuery, RepoTriggerInvocation, RestoredDocumentSnapshot, ScheduledAutomation,
     ScheduledRun, ScheduledTriggerCandidate, UpdateOutcome, UploadedBlobSummary,
-    UploadedBlobsQuery, UserDocumentActivity,
+    UploadedBlobsQuery, UserDocumentActivity, find_and_evaluate_task,
 };
 pub use super::error::{BoxError, RepositoryError, RepositoryResult};
 pub use crate::auth::AccessRelation;

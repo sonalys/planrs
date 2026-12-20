@@ -8,6 +8,10 @@ use planrs_api::{FolderPropertySchemaRecord, PropertySchemaEntry};
 use planrs_automation::{
     AutomationTrace, AutomationTriggerSubscription, ConcurrencyPolicy, TriggerNotificationSpec,
     TriggerOwnerKind,
+    recurring::{
+        RecurringTaskEvaluation, evaluate_recurring_task, format_utc_millis,
+        parse_completion_block, parse_recurring_task_block, resolve_completions,
+    },
 };
 use serde_json::{Map, Value};
 
@@ -356,9 +360,10 @@ pub trait DocumentRepository: Sync + Send {
     ) -> RepositoryResult<Vec<ClaimedTrigger>>;
     async fn list_recurring_task_triggers(
         &self,
+        after: Option<(DateTime<Utc>, DocumentId, &str)>,
         limit: i64,
     ) -> RepositoryResult<Vec<IndexedRecurringTaskTrigger>> {
-        let _ = limit;
+        let _ = (after, limit);
         Ok(Vec::new())
     }
     async fn reschedule_unreadable_automations(&self, now: DateTime<Utc>) -> RepositoryResult<u64>;
@@ -422,6 +427,17 @@ pub trait DocumentRepository: Sync + Send {
         &self,
         id: DocumentId,
         automation_id: &str,
+        at: DateTime<Utc>,
+        result: &Value,
+    ) -> RepositoryResult<()> {
+        self.record_automation_run_if_unchanged(id, automation_id, None, at, result)
+            .await
+    }
+    async fn record_automation_run_if_unchanged(
+        &self,
+        id: DocumentId,
+        automation_id: &str,
+        expected_definition: Option<&Value>,
         at: DateTime<Utc>,
         result: &Value,
     ) -> RepositoryResult<()>;
@@ -510,6 +526,7 @@ pub struct DueAutomation {
     pub author_id: UserId,
     pub name: String,
     pub concurrency: ConcurrencyPolicy,
+    pub definition: Value,
 }
 
 #[derive(Clone, Debug)]
@@ -745,6 +762,55 @@ pub enum DocumentCommand {
     RestoreSnapshot {
         snapshot: Vec<u8>,
     },
+    CompleteRecurringTask {
+        task_id: String,
+        requested_occurrence_key: Option<String>,
+        completion_id: String,
+        completed_by: String,
+        completed_at_ms: i64,
+        now_ms: i64,
+        writer_ids: Vec<String>,
+    },
+    UndoRecurringTask {
+        task_id: String,
+        completion_id: Option<String>,
+        completed_count: Option<u64>,
+        actor_id: String,
+        now_ms: i64,
+        writer_ids: Vec<String>,
+    },
+}
+
+pub fn find_and_evaluate_task(
+    snapshot: &crate::crdt::CrdtSnapshot,
+    task_id: &str,
+    now_ms: i64,
+    writer_ids: &[String],
+) -> Option<(String, RecurringTaskEvaluation)> {
+    for block in &snapshot.blocks {
+        if block.get("type").and_then(Value::as_str) != Some("recurring") {
+            continue;
+        }
+        let Some(parent_id) = block.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(children) = snapshot.inside.get(parent_id) else {
+            continue;
+        };
+        for child in children {
+            if child.get("type").and_then(Value::as_str) != Some("recurring_task") {
+                continue;
+            }
+            if child.get("id").and_then(Value::as_str) != Some(task_id) {
+                continue;
+            }
+            let completions = snapshot.inside.get(task_id).map_or(&[][..], Vec::as_slice);
+            let task = parse_recurring_task_block(child, parent_id, completions)?;
+            let eval = evaluate_recurring_task(&task, now_ms, Some(writer_ids));
+            return Some((task.rotation_mode, eval));
+        }
+    }
+    None
 }
 
 impl DocumentCommand {
@@ -770,6 +836,102 @@ impl DocumentCommand {
                 )
                 .map(drop),
             Self::RestoreSnapshot { snapshot } => document.restore_content_from(snapshot),
+            Self::CompleteRecurringTask {
+                task_id,
+                requested_occurrence_key,
+                completion_id,
+                completed_by,
+                completed_at_ms,
+                now_ms,
+                writer_ids,
+            } => {
+                let snapshot = document.snapshot()?;
+                let Some((_, current_eval)) =
+                    find_and_evaluate_task(&snapshot, task_id, *now_ms, writer_ids)
+                else {
+                    return Ok(());
+                };
+                let current_occurrence_key = current_eval
+                    .trigger_due_at_ms
+                    .map(|ms| format!("count:{}@{ms}", current_eval.next_count));
+                if let Some(requested_key) = requested_occurrence_key.as_deref()
+                    && current_occurrence_key.as_deref() != Some(requested_key)
+                {
+                    return Ok(());
+                }
+                let mut completion_block = serde_json::json!({
+                    "id": completion_id,
+                    "type": "recurring_completion",
+                    "count": current_eval.next_count,
+                    "completedBy": completed_by,
+                    "completedAt": format_utc_millis(*completed_at_ms),
+                });
+                if current_eval.schedule_mode == "fixed"
+                    && let Some(due_ms) = current_eval.due_at_ms
+                    && let Some(map) = completion_block.as_object_mut()
+                {
+                    map.insert(
+                        "scheduledFor".to_owned(),
+                        Value::String(format_utc_millis(due_ms)),
+                    );
+                }
+                document
+                    .add_blocks(&[crate::crdt::NewBlock {
+                        block: completion_block,
+                        parent: Some(task_id.clone()),
+                        before: None,
+                        label: None,
+                    }])
+                    .map(drop)
+            }
+            Self::UndoRecurringTask {
+                task_id,
+                completion_id,
+                completed_count,
+                actor_id,
+                now_ms,
+                writer_ids,
+            } => {
+                let snapshot = document.snapshot()?;
+                let Some((_, current_eval)) =
+                    find_and_evaluate_task(&snapshot, task_id, *now_ms, writer_ids)
+                else {
+                    return Ok(());
+                };
+                let raw_completions = snapshot.inside.get(task_id).map_or(&[][..], Vec::as_slice);
+                let parsed_completions: Vec<_> = raw_completions
+                    .iter()
+                    .filter_map(parse_completion_block)
+                    .collect();
+                let id_to_remove = if let Some(target_id) = completion_id.as_deref() {
+                    parsed_completions
+                        .iter()
+                        .find(|entry| entry.id == target_id)
+                        .map(|entry| entry.id.clone())
+                } else if let Some(count) = completed_count.filter(|&count| count > 0) {
+                    parsed_completions
+                        .iter()
+                        .rev()
+                        .find(|entry| entry.count == count && entry.completed_by == *actor_id)
+                        .or_else(|| {
+                            parsed_completions
+                                .iter()
+                                .rev()
+                                .find(|entry| entry.count == count)
+                        })
+                        .map(|entry| entry.id.clone())
+                } else if current_eval.status == "done" {
+                    resolve_completions(raw_completions)
+                        .last()
+                        .map(|entry| entry.id.clone())
+                } else {
+                    None
+                };
+                if let Some(id_to_remove) = id_to_remove {
+                    document.remove_block_trees(&[id_to_remove])?;
+                }
+                Ok(())
+            }
         }
     }
 }

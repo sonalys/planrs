@@ -70,7 +70,7 @@ async fn plugin_installation(
 fn stored_bytes(key: &str, size: usize) -> planrs::ports::plugins::StorageChange {
     planrs::ports::plugins::StorageChange {
         set: BTreeMap::from([(key.to_owned(), vec![7; size])]),
-        removed: Vec::new(),
+        ..Default::default()
     }
 }
 #[tokio::test]
@@ -105,8 +105,8 @@ async fn plugin_store_writes_check_the_quota_again_when_they_commit() {
             .commit_storage(
                 id,
                 &StorageChange {
-                    set: BTreeMap::new(),
                     removed: vec!["a".to_owned()],
+                    ..Default::default()
                 },
                 1024,
             )
@@ -467,6 +467,100 @@ async fn plugin_background_leases_enforce_single_owner_and_cascade_on_delete() {
                 .unwrap()
                 .is_none()
         );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn postgres_plugin_storage_commit_detects_cas_conflict() {
+    with_database(|database| async move {
+        use planrs::ports::plugins::{PluginRepository, StorageChange};
+        let installation = plugin_installation(&database, "cas-fixture", 1024).await;
+        let id = installation.id;
+        let repository = &database.repository;
+
+        let initial = BTreeMap::from([("k".to_owned(), b"v1".to_vec())]);
+        repository
+            .commit_storage(
+                id,
+                &StorageChange::between(&BTreeMap::new(), &initial),
+                1024,
+            )
+            .await
+            .unwrap();
+        let before_a = repository.storage(id).await.unwrap();
+        let before_b = repository.storage(id).await.unwrap();
+        let mut after_a = before_a.clone();
+        after_a.insert("k".to_owned(), b"v2".to_vec());
+        let mut after_b = before_b.clone();
+        after_b.insert("k".to_owned(), b"v3".to_vec());
+
+        repository
+            .commit_storage(id, &StorageChange::between(&before_a, &after_a), 1024)
+            .await
+            .unwrap();
+        assert!(matches!(
+            repository
+                .commit_storage(id, &StorageChange::between(&before_b, &after_b), 1024)
+                .await,
+            Err(RepositoryError::PluginStorageConflict)
+        ));
+        assert_eq!(
+            repository.storage_get(id, "k").await.unwrap(),
+            Some(b"v2".to_vec())
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn postgres_plugin_clear_storage_locks_installation_row_for_update() {
+    with_database(|database| async move {
+        use planrs::ports::plugins::{PluginRepository, StorageChange};
+        let installation = plugin_installation(&database, "clear-lock-fixture", 1024).await;
+        let id = installation.id;
+        let repository = &database.repository;
+
+        let initial = BTreeMap::from([("k".to_owned(), b"v1".to_vec())]);
+        repository
+            .commit_storage(
+                id,
+                &StorageChange::between(&BTreeMap::new(), &initial),
+                1024,
+            )
+            .await
+            .unwrap();
+        let stale_before = repository.storage(id).await.unwrap();
+
+        let mut holder = database.pool.begin().await.unwrap();
+        sqlx::query("SELECT 1 FROM plugin_installations WHERE id = $1 FOR UPDATE")
+            .bind(id)
+            .fetch_one(&mut *holder)
+            .await
+            .unwrap();
+
+        let repo_for_clear = database.repository.clone();
+        let clear_task = tokio::spawn(async move { repo_for_clear.clear_storage(id).await });
+
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        assert!(!clear_task.is_finished());
+
+        holder.commit().await.unwrap();
+        clear_task.await.unwrap().unwrap();
+        assert!(repository.storage(id).await.unwrap().is_empty());
+
+        let mut stale_after = stale_before.clone();
+        stale_after.insert("k".to_owned(), b"v2".to_vec());
+        assert!(matches!(
+            repository
+                .commit_storage(
+                    id,
+                    &StorageChange::between(&stale_before, &stale_after),
+                    1024,
+                )
+                .await,
+            Err(RepositoryError::PluginStorageConflict)
+        ));
     })
     .await;
 }

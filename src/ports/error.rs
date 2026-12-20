@@ -36,6 +36,8 @@ pub enum RepositoryError {
     RepositoryTaken,
     #[error("The plugin's store is full")]
     PluginStorageFull,
+    #[error("The plugin's store changed while the call was running")]
+    PluginStorageConflict,
     #[error("{context}")]
     Corrupt {
         context: &'static str,
@@ -81,6 +83,7 @@ impl RepositoryError {
                 | Self::ForeignClient
                 | Self::RepositoryTaken
                 | Self::PluginStorageFull
+                | Self::PluginStorageConflict
         )
     }
     pub fn from_update_error(error: crate::crdt::CrdtError) -> Self {

@@ -494,7 +494,7 @@ async fn run_one_cancellable(
     if !dependency_sources.is_empty() {
         let mut seen = HashSet::new();
         seen.insert(due.document_id);
-        for src_id in dependency_sources {
+        for &src_id in &dependency_sources {
             if !seen.insert(src_id) {
                 continue;
             }
@@ -532,89 +532,106 @@ async fn run_one_cancellable(
         answers.set_group_members(directory.group_members);
     }
     let mut commands: Vec<(Part, PluginCall)> = Vec::new();
-    for _ in 0..=MAX_PLUGIN_CALLS {
+    for attempt in 0..=MAX_PLUGIN_CALLS {
+        if attempt > 0 {
+            let recheck = tokio::select! {
+                biased;
+                () = wait_cancelled(&mut cancel) => {
+                    return Some((failed(ABORTED_BY_NEWER_RUN.to_owned()), false));
+                }
+                res = author_access(state, due, &dependency_sources) => res,
+            };
+            match recheck {
+                Ok(AuthorAccess::Writes(_)) => {}
+                Ok(AuthorAccess::DocumentGone) => return None,
+                Ok(AuthorAccess::Refused(reason)) => {
+                    return Some((failed(reason.to_string()), false));
+                }
+                Err(error) => {
+                    tracing::error!(
+                        error = &error as &dyn std::error::Error,
+                        document_id = %due.document_id,
+                        automation = %due.automation_id,
+                        "Failed to re-check who may run a scheduled automation"
+                    );
+                    return Some((failed(INTERNAL_ERROR_MESSAGE.to_string()), false));
+                }
+            }
+        }
         if is_cancelled(cancel.as_ref()) {
             return Some((failed(ABORTED_BY_NEWER_RUN.to_owned()), false));
         }
-        let ran = tokio::select! {
-            biased;
-            () = wait_cancelled(&mut cancel) => {
-                return Some((failed(ABORTED_BY_NEWER_RUN.to_owned()), false));
+        let plugin_answers = Answers {
+            catalog,
+            answers: &answers,
+        };
+        let ran = match trigger {
+            RunTrigger::Schedule => {
+                state
+                    .dependencies
+                    .document_repository
+                    .run_scheduled_automation_with(
+                        due.document_id,
+                        &due.automation_id,
+                        due.author_id,
+                        now,
+                        plugin_answers,
+                    )
+                    .await
             }
-            res = async {
-                let plugin_answers = Answers {
-                    catalog,
-                    answers: &answers,
-                };
-                match trigger {
-                    RunTrigger::Schedule => {
-                        state
-                            .dependencies
-                            .document_repository
-                            .run_scheduled_automation_with(
-                                due.document_id,
-                                &due.automation_id,
-                                due.author_id,
-                                now,
-                                plugin_answers,
-                            )
-                            .await
-                    }
-                    RunTrigger::Plugin {
-                        installation_id,
-                        trigger,
-                        inputs_json,
-                        payload,
-                    } => {
-                        state
-                            .dependencies
-                            .document_repository
-                            .run_trigger_automation_with(
-                                due.document_id,
-                                &due.automation_id,
-                                RepoTriggerInvocation::Plugin {
-                                    installation_id,
-                                    trigger,
-                                    inputs_json,
-                                    payload,
-                                },
-                                due.author_id,
-                                now,
-                                plugin_answers,
-                            )
-                            .await
-                    }
-                    RunTrigger::BlockScheduled {
-                        owner_kind,
-                        owner_id,
-                        trigger_kind,
-                        slot_key,
-                        occurrence_key,
-                        ..
-                    } => {
-                        state
-                            .dependencies
-                            .document_repository
-                            .run_trigger_automation_with(
-                                due.document_id,
-                                &due.automation_id,
-                                RepoTriggerInvocation::BlockScheduled {
-                                    owner_kind,
-                                    owner_id,
-                                    trigger_kind,
-                                    slot_key,
-                                    expected_occurrence_key: occurrence_key,
-                                    writers: trigger_writers.as_deref(),
-                                    external_properties: ext_props_ref,
-                                },
-                                due.author_id,
-                                now,
-                                plugin_answers,
-                            )
-                            .await
-                    }
-                }
-            } => res,
+            RunTrigger::Plugin {
+                installation_id,
+                trigger,
+                inputs_json,
+                payload,
+            } => {
+                state
+                    .dependencies
+                    .document_repository
+                    .run_trigger_automation_with(
+                        due.document_id,
+                        &due.automation_id,
+                        RepoTriggerInvocation::Plugin {
+                            installation_id,
+                            trigger,
+                            inputs_json,
+                            payload,
+                        },
+                        due.author_id,
+                        now,
+                        plugin_answers,
+                    )
+                    .await
+            }
+            RunTrigger::BlockScheduled {
+                owner_kind,
+                owner_id,
+                trigger_kind,
+                slot_key,
+                occurrence_key,
+                ..
+            } => {
+                state
+                    .dependencies
+                    .document_repository
+                    .run_trigger_automation_with(
+                        due.document_id,
+                        &due.automation_id,
+                        RepoTriggerInvocation::BlockScheduled {
+                            owner_kind,
+                            owner_id,
+                            trigger_kind,
+                            slot_key,
+                            expected_occurrence_key: occurrence_key,
+                            writers: trigger_writers.as_deref(),
+                            external_properties: ext_props_ref,
+                        },
+                        due.author_id,
+                        now,
+                        plugin_answers,
+                    )
+                    .await
+            }
         };
         let ScheduledRun { outcome, run } = match ran {
             Ok(Some(ran)) => ran,
@@ -640,6 +657,9 @@ async fn run_one_cancellable(
             }
             return Some((run, stored));
         };
+        if is_cancelled(cancel.as_ref()) {
+            return Some((failed(ABORTED_BY_NEWER_RUN.to_owned()), false));
+        }
         let named = call.display_name(catalog);
         let Some(plugins) = &state.dependencies.plugins else {
             let message = format!("{named}: {PLUGINS_OFF}");
@@ -834,7 +854,13 @@ async fn run_and_record(
     if let Err(error) = state
         .dependencies
         .document_repository
-        .record_automation_run(due.document_id, &due.automation_id, now, &result)
+        .record_automation_run_if_unchanged(
+            due.document_id,
+            &due.automation_id,
+            Some(&due.definition),
+            now,
+            &result,
+        )
         .await
     {
         tracing::error!(

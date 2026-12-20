@@ -1201,8 +1201,7 @@ export function collectScheduledRecurringTasksFromSnapshot(
           : evaluated.status
       const occurrenceKey = `count:${evaluated.nextCount}@${triggerDueAtMs}`
       const taskTitle = task.title || 'Recurring task'
-      const title = `Task due: ${taskTitle}`
-      const dedupKey = `recurring:${docId}:${title}:${occurrenceKey}`
+      const dedupKey = `recurring:${docId}:${task.id}:${occurrenceKey}`
       const url = parsedDocId
         ? `/${routeHash(null, parsedDocId, task.id)}`
         : `/${notificationsRouteHash()}`
@@ -1895,7 +1894,7 @@ export function collectDueRecurringNotificationsFromSnapshot(
       const dueIso = new Date(triggerDueAtMs).toISOString()
       const occurrenceKey = `count:${evaluated.nextCount}@${triggerDueAtMs}`
       const taskTitle = task.title || 'Recurring task'
-      const dedupKey = `recurring:${docId}:Task due: ${taskTitle}:${occurrenceKey}`
+      const dedupKey = `recurring:${docId}:${task.id}:${occurrenceKey}`
       out.push({
         id: makeOfflineId('recurring'),
         kind: 'recurring_task_due',

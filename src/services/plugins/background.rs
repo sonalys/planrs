@@ -812,8 +812,8 @@ impl BackgroundHost for ServerBackgroundHost {
 
     async fn storage_remove(&self, key: &str) {
         let change = StorageChange {
-            set: std::collections::BTreeMap::new(),
             removed: vec![key.to_owned()],
+            ..Default::default()
         };
         if let Err(error) = self
             .repository

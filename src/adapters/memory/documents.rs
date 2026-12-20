@@ -230,22 +230,43 @@ fn refresh_memory_dependent_triggers_for_source(
     now: DateTime<Utc>,
 ) {
     let registry = TriggerRegistry::global();
-    let props_obj = source_props.and_then(Value::as_object);
+    let mut live_props: HashMap<DocumentId, Value> = documents
+        .iter()
+        .filter(|(doc_id, doc)| **doc_id != source_id && doc.deleted_at.is_none())
+        .map(|(doc_id, doc)| (*doc_id, doc.properties.clone()))
+        .collect();
+    if let Some(props) = source_props {
+        live_props.insert(source_id, props.clone());
+    }
     for document in documents.values_mut() {
         for (key, trig) in &mut document.triggers {
-            let Some(property) = trig.dependencies.iter().find_map(|dep| {
+            let references_source = trig.dependencies.iter().any(|dep| {
+                let TriggerDependency::DocumentProperty { document_id, .. } = dep;
+                DocumentId::parse(document_id).ok() == Some(source_id)
+            });
+            if !references_source {
+                continue;
+            }
+            let mut resolved = None;
+            for dep in &trig.dependencies {
                 let TriggerDependency::DocumentProperty {
                     document_id,
                     property,
                 } = dep;
-                (DocumentId::parse(document_id).ok() == Some(source_id))
-                    .then_some(property.as_str())
-            }) else {
-                continue;
-            };
-            let resolved = props_obj.and_then(|props| {
-                registry.resolve_property_dependency(&key.trigger_kind, props, property)
-            });
+                let Ok(dep_doc_id) = DocumentId::parse(document_id) else {
+                    continue;
+                };
+                if let Some(found) = live_props
+                    .get(&dep_doc_id)
+                    .and_then(Value::as_object)
+                    .and_then(|props| {
+                        registry.resolve_property_dependency(&key.trigger_kind, props, property)
+                    })
+                {
+                    resolved = Some(found);
+                    break;
+                }
+            }
             let refreshed = reconcile_dependency_refresh(
                 &trig.recurrence,
                 trig.missed_policy,
@@ -477,6 +498,10 @@ pub struct InMemoryDocumentRepository {
     next_snapshot_id: Mutex<i64>,
     reads: DocumentReads,
     panicking_runs: std::sync::Mutex<HashSet<String>>,
+    #[cfg(test)]
+    remove_block_before_command: std::sync::Mutex<Option<String>>,
+    #[cfg(test)]
+    apply_command_barrier: std::sync::Mutex<Option<std::sync::Arc<tokio::sync::Barrier>>>,
     pages_by_id: bool,
     permission_generation: Option<std::sync::Arc<std::sync::atomic::AtomicI64>>,
 }
@@ -491,6 +516,10 @@ impl Default for InMemoryDocumentRepository {
             next_snapshot_id: Mutex::default(),
             reads: DocumentReads::default(),
             panicking_runs: std::sync::Mutex::default(),
+            #[cfg(test)]
+            remove_block_before_command: std::sync::Mutex::default(),
+            #[cfg(test)]
+            apply_command_barrier: std::sync::Mutex::default(),
             pages_by_id: PAGES_BY_ID,
             permission_generation: None,
         }
@@ -529,6 +558,33 @@ impl InMemoryDocumentRepository {
         let document = documents.get_mut(&id).expect("the document exists");
         document.snapshot = vec![0xff, 0xff, 0xff, 0xff, 0xff];
         document.live = None;
+    }
+
+    #[cfg(test)]
+    pub async fn mark_automation_unreadable(
+        &self,
+        id: DocumentId,
+        automation_id: &str,
+        error: &str,
+    ) {
+        let mut documents = self.documents.lock().await;
+        let document = documents.get_mut(&id).expect("the document exists");
+        let automation = document
+            .automations
+            .get_mut(automation_id)
+            .expect("the automation exists");
+        automation.next_run_at = None;
+        automation.schedule_error = Some(error.to_owned());
+    }
+
+    #[cfg(test)]
+    pub fn remove_block_before_next_command(&self, block_id: &str) {
+        *self.remove_block_before_command.lock().unwrap() = Some(block_id.to_owned());
+    }
+
+    #[cfg(test)]
+    pub fn set_apply_command_barrier(&self, barrier: Option<std::sync::Arc<tokio::sync::Barrier>>) {
+        *self.apply_command_barrier.lock().unwrap() = barrier;
     }
 
     fn is_workspace_page(document: &MemoryDocument) -> bool {
@@ -1264,6 +1320,12 @@ impl DocumentRepository for InMemoryDocumentRepository {
         actor_id: UserId,
         command: DocumentCommand,
     ) -> RepositoryResult<Option<UpdateOutcome>> {
+        #[cfg(test)]
+        let barrier = self.apply_command_barrier.lock().unwrap().clone();
+        #[cfg(test)]
+        if let Some(barrier) = barrier {
+            barrier.wait().await;
+        }
         let mut documents = self.documents.lock().await;
         let Some(document) = documents.get_mut(&id) else {
             return Ok(None);
@@ -1282,6 +1344,11 @@ impl DocumentRepository for InMemoryDocumentRepository {
             Some(crdt) => crdt,
             None => document.restored(id, self.pages_by_id)?,
         };
+        #[cfg(test)]
+        if let Some(block_id) = self.remove_block_before_command.lock().unwrap().take() {
+            let _ = crdt.remove_block(&block_id);
+            document.snapshot = crdt.encode_state();
+        }
         let before_index_folders = is_workspace_index.then(|| index_folder_snapshot(&crdt));
         let before_notifications = (!skip_notifications).then(|| crdt.notification_snapshot());
         let delta = match crdt.edit_and_encode_delta(|crdt| command.edit(crdt)) {
@@ -2401,6 +2468,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
                         .to_string(),
                     author_id: automation.author_id,
                     concurrency: planrs_automation::read_concurrency(&automation.definition),
+                    definition: automation.definition.clone(),
                     automation_id,
                 })
             })
@@ -2419,9 +2487,11 @@ impl DocumentRepository for InMemoryDocumentRepository {
             .flat_map(|(id, document)| {
                 document.triggers.iter().filter_map(move |(key, trig)| {
                     let at = trig.fire_at.filter(|at| *at <= now)?;
-                    if trig.occurrence_key.is_some()
-                        && trig.last_fired_occurrence_key == trig.occurrence_key
-                    {
+                    if trig.occurrence_key.is_some() {
+                        if trig.last_fired_occurrence_key == trig.occurrence_key {
+                            return None;
+                        }
+                    } else if trig.last_fired_at.is_some() {
                         return None;
                     }
                     Some((at, *id, key.clone()))
@@ -2456,6 +2526,8 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 if let Some((next_ms, next_occ)) = advance_after_fire(&trig.recurrence, now_ms) {
                     trig.fire_at = DateTime::from_timestamp_millis(next_ms);
                     trig.occurrence_key = Some(next_occ);
+                } else if claimed_occ.is_none() {
+                    trig.fire_at = None;
                 }
                 trig.last_fired_occurrence_key.clone_from(&claimed_occ);
                 trig.last_fired_at = Some(now);
@@ -2479,6 +2551,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
                             .trim()
                             .to_string(),
                         concurrency: planrs_automation::read_concurrency(&automation.definition),
+                        definition: automation.definition.clone(),
                     })
                     .collect();
                 Some(ClaimedTrigger {
@@ -2500,6 +2573,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
 
     async fn list_recurring_task_triggers(
         &self,
+        after: Option<(DateTime<Utc>, DocumentId, &str)>,
         limit: i64,
     ) -> RepositoryResult<Vec<IndexedRecurringTaskTrigger>> {
         let documents = self.documents.lock().await;
@@ -2513,6 +2587,12 @@ impl DocumentRepository for InMemoryDocumentRepository {
                         return None;
                     }
                     let fire_at = trig.fire_at?;
+                    if let Some((after_at, after_doc, after_task)) = after
+                        && (fire_at, *id, key.owner_id.as_str())
+                            <= (after_at, after_doc, after_task)
+                    {
+                        return None;
+                    }
                     Some(IndexedRecurringTaskTrigger {
                         document: summary.clone(),
                         task_id: key.owner_id.clone(),
@@ -2539,6 +2619,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
         let mut rescheduled = 0;
         for automation in documents
             .values_mut()
+            .filter(|document| document.deleted_at.is_none())
             .flat_map(|document| document.automations.values_mut())
             .filter(|automation| automation.schedule_error.is_some())
         {
@@ -2768,6 +2849,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
                             .trim()
                             .to_string(),
                         concurrency: planrs_automation::read_concurrency(&automation.definition),
+                        definition: automation.definition.clone(),
                     })
             })
             .collect();
@@ -2868,17 +2950,20 @@ impl DocumentRepository for InMemoryDocumentRepository {
         Ok(Some(outcome))
     }
 
-    async fn record_automation_run(
+    async fn record_automation_run_if_unchanged(
         &self,
         id: DocumentId,
         automation_id: &str,
+        expected_definition: Option<&Value>,
         at: DateTime<Utc>,
         result: &Value,
     ) -> RepositoryResult<()> {
         let mut documents = self.documents.lock().await;
-        if let Some(automation) = documents
-            .get_mut(&id)
-            .and_then(|document| document.automations.get_mut(automation_id))
+        if let Some(document) = documents.get_mut(&id)
+            && document.deleted_at.is_none()
+            && let Some(automation) = document.automations.get_mut(automation_id)
+            && expected_definition.is_none_or(|expected| automation.definition == *expected)
+            && automation.last_run_at.is_none_or(|prev| prev <= at)
         {
             automation.last_run_at = Some(at);
             automation.last_result = Some(result.clone());
@@ -2912,9 +2997,11 @@ impl DocumentRepository for InMemoryDocumentRepository {
                             .iter()
                             .filter_map(|(key, trig)| {
                                 let fire_at = trig.fire_at?;
-                                if trig.occurrence_key.is_some()
-                                    && trig.last_fired_occurrence_key == trig.occurrence_key
-                                {
+                                if trig.occurrence_key.is_some() {
+                                    if trig.last_fired_occurrence_key == trig.occurrence_key {
+                                        return None;
+                                    }
+                                } else if trig.last_fired_at.is_some() {
                                     return None;
                                 }
                                 let subscribed =

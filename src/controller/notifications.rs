@@ -277,6 +277,9 @@ async fn filter_readable_recipients(
     let Ok(Some(summary)) = summary else {
         return HashSet::new();
     };
+    if summary.deleted_at.is_some() {
+        return HashSet::new();
+    }
     let candidate_users: Vec<UserSummary> = unique_ids
         .into_iter()
         .filter_map(|id| users_by_id.get(&id).cloned())
@@ -672,7 +675,7 @@ async fn dispatch_recurring_trigger_notification(state: &AppState, item: &Claime
     let doc_id_str = item.document_id.to_string();
     let title = planrs_automation::RECURRING_REMINDER_TITLE.to_owned();
     let body = planrs_automation::format_recurring_due_body(&eval.title);
-    let dedup_key = format!("recurring:{doc_id_str}:Task due: {}:{occ}", eval.title);
+    let dedup_key = super::push::recurring_dedup_key(&doc_id_str, &item.owner_id, &occ);
     let created_at = chrono::DateTime::from_timestamp_millis(due_ms).unwrap_or(item.fire_at);
     let mut entries = Vec::with_capacity(recipients.len());
     for uid in recipients {
@@ -739,12 +742,7 @@ async fn dispatch_spec_trigger_notification(state: &AppState, item: &ClaimedTrig
     }
     let doc_id_str = item.document_id.to_string();
     let occ = item.occurrence_key.as_deref().unwrap_or("");
-    let dedup_subject = if spec.title == planrs_automation::RECURRING_REMINDER_TITLE {
-        spec.body.as_str()
-    } else {
-        spec.title.as_str()
-    };
-    let dedup_key = format!("recurring:{doc_id_str}:{dedup_subject}:{occ}");
+    let dedup_key = super::push::recurring_dedup_key(&doc_id_str, &item.owner_id, occ);
     let mut entries = Vec::with_capacity(recipients.len());
     for uid in recipients {
         entries.push(NewUserNotification {
@@ -793,6 +791,38 @@ pub(crate) async fn dispatch_automation_notifications(
     if readable.is_empty() {
         return;
     }
+    let owner_doc_id_str = document_id.to_string();
+    let mut external_target_candidates: HashMap<DocumentId, Vec<UserId>> = HashMap::new();
+    for emitted in notifications {
+        let target_doc_id = emitted
+            .document_id
+            .as_deref()
+            .and_then(|raw| DocumentId::parse(raw).ok())
+            .unwrap_or(document_id);
+        if target_doc_id == document_id {
+            continue;
+        }
+        let target_list = external_target_candidates.entry(target_doc_id).or_default();
+        if emitted.recipients.is_empty() {
+            if readable.contains(&author_id) {
+                target_list.push(author_id);
+            }
+        } else {
+            for raw in &emitted.recipients {
+                if let Ok(uid) = UserId::parse(raw)
+                    && readable.contains(&uid)
+                {
+                    target_list.push(uid);
+                }
+            }
+        }
+    }
+    let mut target_readable: HashMap<DocumentId, HashSet<UserId>> =
+        HashMap::with_capacity(external_target_candidates.len());
+    for (target_doc_id, candidates) in external_target_candidates {
+        let allowed = filter_readable_recipients(state, target_doc_id, candidates).await;
+        target_readable.insert(target_doc_id, allowed);
+    }
     let fallback_body = if automation_name.trim().is_empty() {
         String::new()
     } else {
@@ -833,6 +863,25 @@ pub(crate) async fn dispatch_automation_notifications(
             if !readable.contains(&uid) || !seen.insert(uid) {
                 continue;
             }
+            let can_read_target = target_doc_id == document_id
+                || target_readable
+                    .get(&target_doc_id)
+                    .is_some_and(|allowed| allowed.contains(&uid));
+            let action = if can_read_target {
+                NotificationAction::Redirect {
+                    document_id: target_doc_id_str.clone(),
+                    block_id: emitted.block_id.clone(),
+                    property: target_property.clone(),
+                    label: action_label.clone(),
+                }
+            } else {
+                NotificationAction::Redirect {
+                    document_id: owner_doc_id_str.clone(),
+                    block_id: None,
+                    property: None,
+                    label: None,
+                }
+            };
             entries.push(NewUserNotification {
                 user_id: uid,
                 kind: NotificationKind::Automation,
@@ -844,12 +893,7 @@ pub(crate) async fn dispatch_automation_notifications(
                 },
                 actor_id: None,
                 document_id: Some(document_id),
-                action: NotificationAction::Redirect {
-                    document_id: target_doc_id_str.clone(),
-                    block_id: emitted.block_id.clone(),
-                    property: target_property.clone(),
-                    label: action_label.clone(),
-                },
+                action,
                 dedup_key: None,
                 created_at: None,
             });
