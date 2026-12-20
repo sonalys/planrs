@@ -235,6 +235,8 @@ describe("the picker's tree of the page's values", () => {
     expect(typeAhead(shown, 3, 's')).toBe(2)
     expect(typeAhead(shown, 2, 'st')).toBe(2)
     expect(typeAhead(shown, 0, 'z')).toBeNull()
+    expect(typeAhead([], 0, 'a')).toBeNull()
+    expect(typeAhead([], 0, 'ab')).toBeNull()
   })
   it('searches the whole tree, keeping each match where it lies', () => {
     const root = valueTree(all)

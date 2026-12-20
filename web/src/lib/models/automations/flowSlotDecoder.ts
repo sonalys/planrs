@@ -111,8 +111,16 @@ function lastTopLevelDot(text: string): number {
   for (let i = 0; i < text.length; i += 1) {
     const ch = text[i]
     if (inStr) {
-      if (ch === '\\') i += 1
-      else if (ch === inStr) inStr = null
+      if (inStr === '`') {
+        if (ch === '`') {
+          if (text[i + 1] === '`') i += 1
+          else inStr = null
+        }
+      } else if (ch === '\\') {
+        i += 1
+      } else if (ch === inStr) {
+        inStr = null
+      }
       continue
     }
     if (ch === '"' || ch === "'" || ch === '`') {
@@ -132,6 +140,14 @@ function lastTopLevelDot(text: string): number {
   return found
 }
 
+function isEscapedAt(text: string, index: number): boolean {
+  let slashes = 0
+  for (let j = index - 1; j >= 0 && text[j] === '\\'; j -= 1) {
+    slashes += 1
+  }
+  return slashes % 2 === 1
+}
+
 function splitTrailingMethodCall(
   text: string,
 ): { receiver: string; method: string; argsText: string } | null {
@@ -142,10 +158,21 @@ function splitTrailingMethodCall(
   for (let i = text.length - 1; i >= 0; i -= 1) {
     const ch = text[i]
     if (inStr) {
-      if (ch === inStr && text[i - 1] !== '\\') inStr = null
+      if (inStr === '`') {
+        if (ch === '`') {
+          if (i > 0 && text[i - 1] === '`') i -= 1
+          else inStr = null
+        }
+      } else if (ch === inStr && !isEscapedAt(text, i)) {
+        inStr = null
+      }
       continue
     }
-    if (ch === '"' || ch === "'" || ch === '`') {
+    if (ch === '`') {
+      inStr = ch
+      continue
+    }
+    if ((ch === '"' || ch === "'") && !isEscapedAt(text, i)) {
       inStr = ch
       continue
     }

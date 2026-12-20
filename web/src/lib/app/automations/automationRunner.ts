@@ -77,8 +77,10 @@ type Members = Record<string, Array<Record<string, Slot>>>
 
 type Inside = LocalChanges['inside']
 
-function shownType(id: string): string | undefined {
-  const crdt = pageDocumentState.crdt
+function shownType(
+  id: string,
+  crdt: WasmCrdtDocument | null = pageDocumentState.crdt,
+): string | undefined {
   const block = crdt ? readBlock(crdt, id) : null
   return block ? (typeof block.type === 'string' ? block.type : '') : undefined
 }
@@ -106,7 +108,10 @@ function resolvePollDeadlineUtc(
   ) as string | null
 }
 
-function misnamedBlock(automation: Automation): string | undefined {
+function misnamedBlock(
+  automation: Automation,
+  crdt: WasmCrdtDocument | null = pageDocumentState.crdt,
+): string | undefined {
   const context = Object.entries(automation.context ?? {})
   for (const [name, handle] of context) {
     if (handle.kind !== 'list' || !handle.in_page) continue
@@ -119,13 +124,12 @@ function misnamedBlock(automation: Automation): string | undefined {
           : handle.source?.kind === 'recurring'
             ? 'recurring'
             : 'checklist'
-    const type = shownType(handle.block.trim())
+    const type = shownType(handle.block.trim(), crdt)
     if (type === undefined)
       return `its list ‘${list}’ is no longer on this page`
     if (type !== expected)
       return `its list ‘${list}’ names no ${expected} of this page`
   }
-  const crdt = pageDocumentState.crdt
   for (const [name, handle] of context) {
     const pollHandle =
       handle.source?.kind === 'poll' || handle.source?.kind === 'poll_field'
@@ -163,12 +167,16 @@ function misnamedBlock(automation: Automation): string | undefined {
       }
       const parent = typeof block.parent === 'string' ? block.parent : ''
       if (isRow) {
-        if (block.type !== 'row' || !parent || shownType(parent) !== 'table')
+        if (
+          block.type !== 'row' ||
+          !parent ||
+          shownType(parent, crdt) !== 'table'
+        )
           return `its row ‘${label}’ names no row of a table of this page`
       } else if (
         block.type !== 'entry' ||
         !parent ||
-        shownType(parent) !== 'checklist'
+        shownType(parent, crdt) !== 'checklist'
       ) {
         return `its entry ‘${label}’ names no entry of a checklist of this page`
       }
@@ -180,11 +188,25 @@ function misnamedBlock(automation: Automation): string | undefined {
 function membersOf(
   automation: Automation,
   inside: Inside = {},
+  crdt: WasmCrdtDocument | null = pageDocumentState.crdt,
+  allowPageSections = true,
+  fieldsBefore: LocalChanges['fields'] = {},
+  blocksBefore: NonNullable<LocalChanges['blocks']> = {},
 ): { members: Members; before: Members; problem?: string } {
   const members: Members = {}
   const before: Members = {}
-  let problem = misnamedBlock(automation)
-  const crdt = pageDocumentState.crdt
+  let problem = misnamedBlock(automation, crdt)
+  const wasCommentDeleted = (id: string): boolean => {
+    const prevFields = fieldsBefore[id]
+    if (prevFields && Object.hasOwn(prevFields, 'deleted')) {
+      return prevFields.deleted === true
+    }
+    const prevBlock = blocksBefore[id]
+    if (isRecord(prevBlock) && Object.hasOwn(prevBlock, 'deleted')) {
+      return prevBlock.deleted === true
+    }
+    return (crdt ? readBlock(crdt, id)?.deleted : undefined) === true
+  }
   for (const [name, handle] of Object.entries(automation.context ?? {})) {
     if (handle.kind !== 'list') continue
     const label = handle.source?.label ?? name
@@ -207,7 +229,7 @@ function membersOf(
               ? 'recurring_task'
               : 'entry'
       const lying =
-        crdt && shownType(block) === expectedParent
+        crdt && shownType(block, crdt) === expectedParent
           ? readBlocksInside(crdt, block)
           : []
       const held = lying.filter((child) =>
@@ -220,7 +242,9 @@ function membersOf(
               : child.type === 'row',
       )
       const was = inside[block]?.filter(
-        (entry) => (entry as { type?: unknown }).type === expectedMember,
+        (entry) =>
+          (entry as { type?: unknown }).type === expectedMember &&
+          (expectedMember !== 'comment' || !wasCommentDeleted(entry.id)),
       )
       members[name] = held.map((entry) => entryMember(handle.fields, entry))
       before[name] = (was ?? held).map((entry) =>
@@ -230,8 +254,27 @@ function membersOf(
         problem ??= `its list ${label} holds more than ${MAX_MEMBERS} items`
       continue
     }
-    const list = listMembers(handle)
+    const list = allowPageSections ? listMembers(handle) : null
     members[name] = list ?? []
+    const block = handle.block.trim()
+    const expectedMember =
+      handle.source?.kind === 'table'
+        ? 'row'
+        : handle.source?.kind === 'comments'
+          ? 'comment'
+          : handle.source?.kind === 'recurring'
+            ? 'recurring_task'
+            : 'entry'
+    const was = inside[block]?.filter((child) => {
+      const kind = (child as { type?: unknown }).type
+      return (
+        kind === expectedMember &&
+        (expectedMember !== 'comment' || !wasCommentDeleted(child.id))
+      )
+    })
+    before[name] = was
+      ? was.map((entry) => entryMember(handle.fields, entry))
+      : members[name]
     if (!list) problem ??= `its list ${label} is no longer on this page`
     else if (list.length > MAX_MEMBERS)
       problem ??= `its list ${label} holds more than ${MAX_MEMBERS} items`
@@ -323,7 +366,8 @@ function watching(document: string, properties: readonly string[]): Fired[] {
         trigger.kind !== 'schedule' &&
         slotsWatched(automation, members, trigger.handle).some(
           (slot) =>
-            slot.document === document && properties.includes(slot.name),
+            (slot.document ?? '').trim().toLowerCase() === docLower &&
+            properties.includes(slot.name),
         ),
     )
     if (watched) fired.push({ id, automation: stored })
@@ -478,8 +522,10 @@ async function persistClientTrace(
   if (routingState.selectedId === pageId) {
     const crdt = pageDocumentState.crdt
     if (!crdt || !isPageWritable()) return
-    const update = recordAutomationTrace(crdt, automationId, normalized)
-    if (!addsNothing(update)) sendPageTraceUpdate(update)
+    try {
+      const update = recordAutomationTrace(crdt, automationId, normalized)
+      if (!addsNothing(update)) sendPageTraceUpdate(update)
+    } catch {}
     return
   }
   if (!canWriteLocally(pageId as DocumentId)) return
@@ -543,7 +589,7 @@ async function writeDocument(
         })
       : copy.applyAutomationWrites(json)
     if (addsNothing(update)) {
-      return { update, changed: [], recordedTrace: Boolean(withTrace) }
+      return { update, changed: [], recordedTrace: false }
     }
     const after = storedAt(copy, writes)
     return {
@@ -674,6 +720,12 @@ function isPageWritable(): boolean {
   )
 }
 
+function isOwningPageWritable(pageId: string): boolean {
+  return routingState.selectedId === pageId
+    ? isPageWritable()
+    : canWriteLocally(pageId as DocumentId)
+}
+
 function mayRun(
   definition: Automation,
   pageId: string,
@@ -682,7 +734,7 @@ function mayRun(
   before: Members,
 ): boolean {
   const context = automation.context ?? {}
-  const pageWritable = isPageWritable()
+  const pageWritable = isOwningPageWritable(pageId)
   for (const other of Object.keys(otherPagesOf(definition, pageId))) {
     if (!canReadReference(other as DocumentId)) return false
   }
@@ -820,7 +872,7 @@ async function run(
     if (!canReadReference(other as DocumentId)) return
   }
   if (hasRules(definition)) {
-    const pageWritable = isPageWritable()
+    const pageWritable = isOwningPageWritable(pageId)
     for (const rule of definition.rules ?? []) {
       if (
         isRecord(rule) &&
@@ -851,13 +903,130 @@ async function run(
     )
     return
   }
-  const { handles, labels } = automationValuesFor(definition, pageId, false)
-  let automation: Automation
-  try {
-    automation = resolvedForRun(definition, pageId, handles)
-  } catch (error) {
-    if (!isAborted()) {
-      const msg = errorText(error)
+  const onPage =
+    changed.document.trim().toLowerCase() === pageId.trim().toLowerCase()
+  const readOwnerSnapshot = (ownerCrdt: WasmCrdtDocument | null, onSelected: boolean) => {
+    const resolvedValues = automationValuesFor(
+      definition,
+      pageId,
+      false,
+      ownerCrdt,
+    )
+    let resolvedAutomation: Automation | null = null
+    let resolveError: unknown = null
+    try {
+      resolvedAutomation = resolvedForRun(
+        definition,
+        pageId,
+        resolvedValues.handles,
+      )
+    } catch (error) {
+      resolveError = error
+    }
+    const memberInfo = resolvedAutomation
+      ? membersOf(
+          resolvedAutomation,
+          onPage ? changed.changes.inside : {},
+          ownerCrdt,
+          onSelected,
+          onPage ? changed.changes.fields : {},
+          onPage ? (changed.changes.blocks ?? {}) : {},
+        )
+      : null
+    const ownerBlocks = new Map<string, Record<string, unknown> | null>()
+    const ownerChildren = new Map<string, CoreBlock[]>()
+    if (!onSelected && ownerCrdt && resolvedAutomation) {
+      const cacheBlock = (blockId: string | undefined): void => {
+        if (blockId && !ownerBlocks.has(blockId)) {
+          ownerBlocks.set(blockId, readBlock(ownerCrdt, blockId))
+        }
+      }
+      const cacheChildren = (blockId: string | undefined): void => {
+        if (!blockId || ownerChildren.has(blockId)) return
+        cacheBlock(blockId)
+        const kids = readBlocksInside(ownerCrdt, blockId)
+        ownerChildren.set(blockId, kids)
+        for (const k of kids) {
+          cacheBlock(k.id)
+        }
+      }
+      for (const handle of Object.values(resolvedAutomation.context ?? {})) {
+        const needsChildren =
+          handle.source?.kind === 'poll' ||
+          handle.source?.kind === 'poll_field' ||
+          handle.source?.kind === 'recurring_task' ||
+          handle.source?.kind === 'recurring_task_field'
+        for (const { slot: s } of handleSlots(handle)) {
+          cacheBlock(s.block)
+          if (needsChildren) cacheChildren(s.block)
+        }
+      }
+      if (memberInfo) {
+        for (const [mName, handle] of Object.entries(
+          resolvedAutomation.context ?? {},
+        )) {
+          const isRecurringList =
+            handle.kind === 'list' && handle.source?.kind === 'recurring'
+          for (const list of [
+            memberInfo.members[mName],
+            memberInfo.before[mName],
+          ]) {
+            for (const member of list ?? []) {
+              for (const s of Object.values(member)) {
+                cacheBlock(s.block)
+                if (isRecurringList) cacheChildren(s.block)
+              }
+            }
+          }
+        }
+      }
+    }
+    return {
+      ...resolvedValues,
+      resolvedAutomation,
+      resolveError,
+      memberInfo,
+      ownerBlocks,
+      ownerChildren,
+    }
+  }
+  let ownerSnapshot: ReturnType<typeof readOwnerSnapshot>
+  if (routingState.selectedId === pageId) {
+    ownerSnapshot = readOwnerSnapshot(pageDocumentState.crdt, true)
+  } else if (canReadReference(pageId as DocumentId)) {
+    let captured: ReturnType<typeof readOwnerSnapshot> | null = null
+    try {
+      await withDocumentSocket(pageId as DocumentId, (copy) => {
+        captured = readOwnerSnapshot(copy, false)
+      })
+    } catch (error) {
+      if (!isAborted()) {
+        const msg = errorText(error)
+        showError(`Automation “${name}” failed: ${msg}`)
+        await persistClientTrace(
+          pageId,
+          automationId,
+          makeFailedClientTrace(
+            automationId,
+            definition,
+            startedAtMs,
+            elapsedUs(),
+            msg,
+          ),
+          isAborted,
+        )
+      }
+      return
+    }
+    ownerSnapshot = captured ?? readOwnerSnapshot(null, false)
+  } else {
+    ownerSnapshot = readOwnerSnapshot(null, false)
+  }
+  if (isAborted()) return
+  const { handles, labels, ownerBlocks, ownerChildren } = ownerSnapshot
+  if (ownerSnapshot.resolveError || !ownerSnapshot.resolvedAutomation || !ownerSnapshot.memberInfo) {
+    if (!isAborted() && ownerSnapshot.resolveError) {
+      const msg = errorText(ownerSnapshot.resolveError)
       showError(`Automation “${name}” failed: ${msg}`)
       await persistClientTrace(
         pageId,
@@ -874,12 +1043,8 @@ async function run(
     }
     return
   }
-  const onPage = changed.document === pageId
-  const {
-    members,
-    before: membersBefore,
-    problem,
-  } = membersOf(automation, onPage ? changed.changes.inside : {})
+  const automation = ownerSnapshot.resolvedAutomation
+  const { members, before: membersBefore, problem } = ownerSnapshot.memberInfo
   if (problem) {
     if (!isAborted()) {
       showError(`Automation “${name}” failed: ${problem}`)
@@ -909,13 +1074,18 @@ async function run(
     } = changed.changes
     const currentCrdt = (): WasmCrdtDocument | null =>
       routingState.selectedId === pageId ? pageDocumentState.crdt : null
-    const blocks = new Map<string, Record<string, unknown> | null>()
+    const blocks = new Map<string, Record<string, unknown> | null>(ownerBlocks)
     const blockOf = (block: string): Record<string, unknown> | null => {
       if (!blocks.has(block)) {
         const live = currentCrdt()
         blocks.set(block, live ? readBlock(live, block) : null)
       }
       return blocks.get(block) ?? null
+    }
+    const childrenOf = (block: string): CoreBlock[] => {
+      const live = currentCrdt()
+      if (live) return readBlocksInside(live, block)
+      return ownerChildren.get(block) ?? []
     }
     const pollBlockIds = new Set<string>()
     for (const handle of Object.values(automation.context ?? {})) {
@@ -1195,14 +1365,18 @@ async function run(
       const nowMultiple = nowPoll?.multiple === true
       const nowClosed = nowPoll?.closed === true
       const nowDeadline = resolvePollDeadlineUtc(nowPoll, propsNowFor)
-      const livePollCrdt = currentCrdt()
-      const nowChildren = livePollCrdt
-        ? readBlocksInside(livePollCrdt, pollId)
-        : []
+      const nowChildren = childrenOf(pollId)
       const nowOptIds = nowChildren
         .filter((c) => c.type === 'poll_option')
         .map((c) => c.id)
 
+      const wasChildren = onPage ? insideBefore[pollId] : undefined
+      const wasChildById = new Map(
+        (wasChildren ?? []).map((child) => [
+          child.id,
+          child as unknown as Record<string, unknown>,
+        ]),
+      )
       const buildOptions = (optIds: readonly string[], reverse: boolean) => {
         const opts: Array<{
           id: string
@@ -1213,7 +1387,13 @@ async function run(
         let totalVotes = 0
         const uniqueVoters = new Set<string>()
         for (const optId of optIds) {
-          const raw = blockOf(optId)
+          const raw =
+            blockOf(optId) ??
+            (reverse
+              ? ((isRecord(blocksBefore[optId]) ? blocksBefore[optId] : null) ??
+                wasChildById.get(optId) ??
+                null)
+              : null)
           let label = raw && typeof raw.label === 'string' ? raw.label : ''
           const votes = new Set<string>()
           if (raw) {
@@ -1273,18 +1453,18 @@ async function run(
         const prevD = resolvePollDeadlineUtc(nowPoll, propsBeforeFor)
         if (prevD !== nowDeadline) prevPollByField.set('deadline', prevD)
       }
-      const wasChildren = onPage ? insideBefore[pollId] : undefined
+      const wasOptIds = wasChildren
+        ? wasChildren
+            .filter((c) => (c as { type?: unknown }).type === 'poll_option')
+            .map((c) => c.id)
+        : nowOptIds
       const anyOptChanged =
         onPage &&
         (wasChildren !== undefined ||
-          nowOptIds.some((id) => Object.hasOwn(fieldsBefore, id)))
+          nowOptIds.some((id) => Object.hasOwn(fieldsBefore, id)) ||
+          wasOptIds.some((id) => Object.hasOwn(fieldsBefore, id)))
       if (anyOptChanged) {
-        const prevOptIds = wasChildren
-          ? wasChildren
-              .filter((c) => (c as { type?: unknown }).type === 'poll_option')
-              .map((c) => c.id)
-          : nowOptIds
-        const prevSnap = buildOptions(prevOptIds, true)
+        const prevSnap = buildOptions(wasOptIds, true)
         if (
           JSON.stringify(prevSnap.options) !== JSON.stringify(nowSnap.options)
         ) {
@@ -1413,10 +1593,7 @@ async function run(
           : (Object.entries(insideBefore).find(([, children]) =>
               children.some((c) => c.id === taskId),
             )?.[0] ?? '')
-      const liveTaskCrdt = currentCrdt()
-      const nowChildren = liveTaskCrdt
-        ? readBlocksInside(liveTaskCrdt, taskId)
-        : []
+      const nowChildren = childrenOf(taskId)
       const nowCompBlocks = nowChildren.filter(isRecurringCompletionBlock)
       const nowTaskBlock = buildReversedBlock(taskId, 'recurring_task', nowRaw)
       const nowFields = evalRecurringFields(
@@ -1442,11 +1619,20 @@ async function run(
           wasCompIds.some((id) => Object.hasOwn(fieldsBefore, id)))
       let wasFields: Record<string, unknown> | null = null
       if (taskTouched) {
+        const wasChildById = new Map(
+          (wasChildren ?? []).map((child) => [
+            child.id,
+            child as unknown as Record<string, unknown>,
+          ]),
+        )
         const wasCompBlocks = wasCompIds.map((compId) =>
           buildReversedBlock(
             compId,
             'recurring_completion',
-            blockOf(compId),
+            blockOf(compId) ??
+              (isRecord(blocksBefore[compId]) ? blocksBefore[compId] : null) ??
+              wasChildById.get(compId) ??
+              null,
             fieldsBefore[compId],
           ),
         )
@@ -1522,7 +1708,8 @@ async function run(
         ...(slot.document ? { document: slot.document } : {}),
         property: slot.name,
         value: read.get(slot.document ?? pageId)?.[slot.name] ?? null,
-        ...((slot.document ?? pageId) === changed.document &&
+        ...((slot.document ?? pageId).trim().toLowerCase() ===
+          changed.document.trim().toLowerCase() &&
         Object.hasOwn(before, slot.name)
           ? { changed: true, old: before[slot.name] ?? null }
           : {}),
@@ -1663,7 +1850,7 @@ export function runAutomationsWatching(
   const pageId = routingState.selectedId
   if (!pageId) return
   const fired =
-    document === pageId
+    document.trim().toLowerCase() === pageId.trim().toLowerCase()
       ? leftToDevice(changes.automations)
       : watching(document, Object.keys(changes.properties))
   if (fired.length === 0) return
@@ -1687,7 +1874,7 @@ export function runAutomationsWatching(
       continue
     }
     const key = `${pageId}:${item.id}`
-    const generation = (abortGeneration.get(key) ?? 0) + 1
+    const generation = ++nextAbortGeneration
     abortGeneration.set(key, generation)
     track(
       run(
@@ -1696,7 +1883,11 @@ export function runAutomationsWatching(
         item.automation,
         { document, changes },
         () => abortGeneration.get(key) !== generation,
-      ),
+      ).finally(() => {
+        if (abortGeneration.get(key) === generation) {
+          abortGeneration.delete(key)
+        }
+      }),
     )
   }
 
@@ -1706,12 +1897,15 @@ export function runAutomationsWatching(
         await run(pageId, id, automation, { document, changes })
       }
     })
-    singleQueue = next
-    track(next)
+    const settled = next.catch(() => undefined)
+    singleQueue = settled
+    track(settled)
   }
 }
 
 let singleQueue: Promise<void> = Promise.resolve()
+
+let nextAbortGeneration = 0
 
 const abortGeneration = new Map<string, number>()
 

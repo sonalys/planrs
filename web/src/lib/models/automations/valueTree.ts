@@ -169,6 +169,7 @@ export function typeAhead(
   from: number,
   text: string,
 ): number | null {
+  if (shown.length === 0) return null
   const prefix = text.toLowerCase()
   for (let step = text.length > 1 ? 0 : 1; step <= shown.length; step += 1) {
     const index = (from + step) % shown.length

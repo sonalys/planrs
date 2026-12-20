@@ -373,6 +373,8 @@ function collectInlineTransformIdsOfNode(node: FlowNode): string[] {
       collectSlotTransformIds(node.title, out)
       collectSlotTransformIds(node.body, out)
       collectSlotTransformIds(node.recipient, out)
+      collectSlotTransformIds(node.actionLabel, out)
+      collectSlotTransformIds(node.link, out)
       break
     default:
       break
@@ -697,7 +699,11 @@ function irMentionsIdent(items: readonly IrAction[], ident: string): boolean {
             re.test(item.action.title) ||
             (item.action.body !== undefined && re.test(item.action.body)) ||
             (item.action.recipient !== undefined &&
-              re.test(item.action.recipient))
+              re.test(item.action.recipient)) ||
+            (item.action.action_label !== undefined &&
+              re.test(item.action.action_label)) ||
+            (typeof item.action.link === 'string' &&
+              re.test(item.action.link))
           )
         }
         return false
@@ -2542,7 +2548,8 @@ export function compileFlowWithMap(
     }
     if (
       attachedIds.length > 0 &&
-      new TextEncoder().encode(JSON.stringify(flow)).length >
+      new TextEncoder().encode(JSON.stringify(flow)).length +
+        flow.nodes.length * 4 >
         MAX_FLOW_JSON_BYTES
     ) {
       for (const storedNode of flow.nodes) {

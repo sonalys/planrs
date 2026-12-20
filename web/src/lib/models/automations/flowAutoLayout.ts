@@ -626,11 +626,18 @@ export function computeTidyPositions(
     return compareNodeIds(ia, ib)
   })
 
-  const portOrderOn = (nodeId: string, portId: string): number => {
-    const ports = portsByNode[nodeId] ?? []
-    const idx = ports.findIndex((p) => p.side === 'in' && p.id === portId)
-    return idx >= 0 ? idx : 999
+  const inPortOrderByNode = new Map<string, Map<string, number>>()
+  for (const node of scopeNodes) {
+    const map = new Map<string, number>()
+    const ports = portsByNode[node.id] ?? []
+    for (let i = 0; i < ports.length; i += 1) {
+      const p = ports[i]
+      if (p.side === 'in' && !map.has(p.id)) map.set(p.id, i)
+    }
+    inPortOrderByNode.set(node.id, map)
   }
+  const portOrderOn = (nodeId: string, portId: string): number =>
+    inPortOrderByNode.get(nodeId)?.get(portId) ?? 999
 
   let cursorY = TIDY_ORIGIN_Y
 
@@ -723,25 +730,67 @@ export function computeTidyPositions(
         )
 
     const branchesOf = new Map<string, Set<number>>()
+    const minBranch = new Map<string, number>()
+    const maxBranch = new Map<string, number>()
     for (const id of comp) branchesOf.set(id, new Set())
     const reachedForward = new Set<string>()
     let nextBranchId = 0
 
-    const markBranch = (id: string, b: number): void => {
-      branchesOf.get(id)?.add(b)
+    const markBranch = (id: string, b: number): boolean => {
+      const set = branchesOf.get(id)
+      if (!set || set.has(b)) return false
+      if (set.size >= 2) {
+        const curMin = minBranch.get(id) ?? b
+        const curMax = maxBranch.get(id) ?? b
+        if (b >= curMin && b <= curMax) return false
+      }
+      set.add(b)
+      const curMin = minBranch.get(id)
+      if (curMin === undefined || b < curMin) minBranch.set(id, b)
+      const curMax = maxBranch.get(id)
+      if (curMax === undefined || b > curMax) maxBranch.set(id, b)
+      return true
+    }
+
+    const boolOutCache = new Map<string, ReturnType<typeof boolOut>>()
+    const cachedBoolOut = (id: string) => {
+      let cached = boolOutCache.get(id)
+      if (!cached) {
+        cached = boolOut(id)
+        boolOutCache.set(id, cached)
+      }
+      return cached
+    }
+
+    const propagateBranch = (startId: string, branchId: number): void => {
+      if (!markBranch(startId, branchId)) return
+      const queue = [startId]
+      for (let head = 0; head < queue.length; head += 1) {
+        const cur = queue[head]
+        for (const e of cachedBoolOut(cur)) {
+          if (markBranch(e.to, branchId)) {
+            queue.push(e.to)
+          }
+        }
+      }
     }
 
     const walkFlow = (
       id: string,
       branchId: number,
-      path: Set<string>,
+      activePath: Set<string>,
     ): void => {
+      if (reachedForward.has(id)) {
+        propagateBranch(id, branchId)
+        return
+      }
       reachedForward.add(id)
       markBranch(id, branchId)
-      const outs = boolOut(id)
+      activePath.add(id)
+      const outs = cachedBoolOut(id)
       let usedSameBranch = false
       for (const e of outs) {
-        if (path.has(e.to)) continue
+        if (activePath.has(e.to)) continue
         let targetBranch: number
         if (!usedSameBranch && e.fromPortId !== 'else') {
           usedSameBranch = true
@@ -750,10 +799,9 @@ export function computeTidyPositions(
           targetBranch = nextBranchId
           nextBranchId += 1
         }
-        const nextPath = new Set(path)
-        nextPath.add(e.to)
-        walkFlow(e.to, targetBranch, nextPath)
+        walkFlow(e.to, targetBranch, activePath)
       }
+      activePath.delete(id)
     }
 
     const propagateBackward = (): void => {
@@ -770,8 +818,7 @@ export function computeTidyPositions(
             const targetBranches = branchesOf.get(e.to)
             if (!targetBranches) continue
             for (const b of targetBranches) {
-              if (!set.has(b)) {
-                set.add(b)
+              if (markBranch(id, b)) {
                 changed = true
               }
             }
@@ -786,7 +833,7 @@ export function computeTidyPositions(
 
     for (const tid of triggers) {
       reachedForward.add(tid)
-      const outs = boolOut(tid)
+      const outs = cachedBoolOut(tid)
       if (outs.length === 0) {
         markBranch(tid, nextBranchId)
         nextBranchId += 1
@@ -799,7 +846,8 @@ export function computeTidyPositions(
         const branchId =
           idx === 0 && e.fromPortId !== 'else' ? firstBranch : nextBranchId++
         markBranch(tid, branchId)
-        walkFlow(e.to, branchId, new Set([tid, e.to]))
+        const activePath = new Set([tid])
+        walkFlow(e.to, branchId, activePath)
       })
     }
 
@@ -816,7 +864,7 @@ export function computeTidyPositions(
       if ((branchesOf.get(rid)?.size ?? 0) > 0) continue
       const b = nextBranchId
       nextBranchId += 1
-      walkFlow(rid, b, new Set([rid]))
+      walkFlow(rid, b, new Set())
     }
     propagateBackward()
     for (const id of comp) {
@@ -824,29 +872,15 @@ export function computeTidyPositions(
       if (isDataNode(id)) continue
       const b = nextBranchId
       nextBranchId += 1
-      walkFlow(id, b, new Set([id]))
+      walkFlow(id, b, new Set())
     }
     propagateBackward()
 
-    const minBranchOf = (id: string): number => {
-      const set = branchesOf.get(id)
-      if (!set || set.size === 0) return Number.POSITIVE_INFINITY
-      let min = Number.POSITIVE_INFINITY
-      for (const b of set) {
-        if (b < min) min = b
-      }
-      return min
-    }
+    const minBranchOf = (id: string): number =>
+      minBranch.get(id) ?? Number.POSITIVE_INFINITY
 
-    const maxBranchOf = (id: string): number => {
-      const set = branchesOf.get(id)
-      if (!set || set.size === 0) return Number.POSITIVE_INFINITY
-      let max = -1
-      for (const b of set) {
-        if (b > max) max = b
-      }
-      return max
-    }
+    const maxBranchOf = (id: string): number =>
+      maxBranch.get(id) ?? Number.POSITIVE_INFINITY
 
     const rowOf = new Map<string, number>()
     const occupied = new Map<number, Set<number>>()
@@ -897,6 +931,56 @@ export function computeTidyPositions(
       }
     }
 
+    const isDataNodeCache = new Map<string, boolean>()
+    const cachedIsDataNode = (id: string): boolean => {
+      let cached = isDataNodeCache.get(id)
+      if (cached === undefined) {
+        cached = isDataNode(id)
+        isDataNodeCache.set(id, cached)
+      }
+      return cached
+    }
+    const branchPipeByMin = new Map<number, string[]>()
+    const exclDataByBranch = new Map<number, Map<number, string[]>>()
+    const sharedDataByBranch = new Map<number, Map<number, string[]>>()
+    const triggerIdsInComp: string[] = []
+    const pushBucket = (
+      map: Map<number, Map<number, string[]>>,
+      b: number,
+      c: number,
+      id: string,
+    ) => {
+      let byCol = map.get(b)
+      if (!byCol) {
+        byCol = new Map()
+        map.set(b, byCol)
+      }
+      const list = byCol.get(c)
+      if (list) list.push(id)
+      else byCol.set(c, [id])
+    }
+    for (const id of comp) {
+      const isTrig = isTriggerKind(graph.nodes[id].kind)
+      if (isTrig) {
+        triggerIdsInComp.push(id)
+        continue
+      }
+      const bSet = branchesOf.get(id)
+      const minB = minBranchOf(id)
+      const c = colOf.get(id) ?? 0
+      if (cachedIsDataNode(id)) {
+        if (bSet && bSet.size === 1) {
+          pushBucket(exclDataByBranch, minB, c, id)
+        } else if (bSet && bSet.size > 1 && Number.isFinite(minB)) {
+          pushBucket(sharedDataByBranch, minB, c, id)
+        }
+      } else if (Number.isFinite(minB)) {
+        const list = branchPipeByMin.get(minB)
+        if (list) list.push(id)
+        else branchPipeByMin.set(minB, [id])
+      }
+    }
+
     let nextBranchRow = 0
 
     for (let b = 0; b < nextBranchId; b += 1) {
@@ -922,14 +1006,8 @@ export function computeTidyPositions(
         }
         return assigned
       }
-      const branchPipe = comp
-        .filter(
-          (id) =>
-            !rowOf.has(id) &&
-            !isTriggerKind(graph.nodes[id].kind) &&
-            !isDataNode(id) &&
-            minBranchOf(id) === b,
-        )
+      const branchPipe = (branchPipeByMin.get(b) ?? [])
+        .filter((id) => !rowOf.has(id))
         .sort((a, d) => {
           const ca = colOf.get(a) ?? 0
           const cd = colOf.get(d) ?? 0
@@ -952,8 +1030,8 @@ export function computeTidyPositions(
         placeNode(pid, Math.max(leadRow, preferred), false, true)
       }
       const readyTriggers: Array<{ id: string; preferredRow: number }> = []
-      for (const id of comp) {
-        if (rowOf.has(id) || !isTriggerKind(graph.nodes[id].kind)) continue
+      for (const id of triggerIdsInComp) {
+        if (rowOf.has(id)) continue
         const outs = outEdges.get(id) ?? []
         if (outs.length === 0) {
           if (minBranchOf(id) === b) {
@@ -976,26 +1054,24 @@ export function computeTidyPositions(
       for (const trig of readyTriggers) {
         placeNode(trig.id, trig.preferredRow, false, true)
       }
-      for (let c = maxCol; c >= 0; c -= 1) {
-        const exclData = comp.filter(
-          (id) =>
-            !rowOf.has(id) &&
-            colOf.get(id) === c &&
-            isDataNode(id) &&
-            (branchesOf.get(id)?.size ?? 0) === 1 &&
-            branchesOf.get(id)?.has(b),
-        )
-        if (exclData.length === 0) continue
-        const ranked = exclData.map((id) => ({
-          id,
-          ...firstConsumerMetrics(id, leadRow),
-        }))
-        ranked.sort(
-          (a, d) =>
-            a.row - d.row || a.port - d.port || compareNodeIds(a.id, d.id),
-        )
-        for (const item of ranked) {
-          placeNode(item.id, Math.max(leadRow, item.row), true, true)
+      const exclByCol = exclDataByBranch.get(b)
+      if (exclByCol) {
+        for (let c = maxCol; c >= 0; c -= 1) {
+          const exclData = (exclByCol.get(c) ?? []).filter(
+            (id) => !rowOf.has(id),
+          )
+          if (exclData.length === 0) continue
+          const ranked = exclData.map((id) => ({
+            id,
+            ...firstConsumerMetrics(id, leadRow),
+          }))
+          ranked.sort(
+            (a, d) =>
+              a.row - d.row || a.port - d.port || compareNodeIds(a.id, d.id),
+          )
+          for (const item of ranked) {
+            placeNode(item.id, Math.max(leadRow, item.row), true, true)
+          }
         }
       }
       const sharedFloor =
@@ -1003,27 +1079,25 @@ export function computeTidyPositions(
           ? Math.max(leadRow + 1, maxExclusiveDataRow + 1)
           : leadRow
 
-      for (let c = maxCol; c >= 0; c -= 1) {
-        const sharedData = comp.filter(
-          (id) =>
-            !rowOf.has(id) &&
-            colOf.get(id) === c &&
-            isDataNode(id) &&
-            (branchesOf.get(id)?.size ?? 0) > 1 &&
-            minBranchOf(id) === b,
-        )
-        if (sharedData.length === 0) continue
-        const ranked = sharedData.map((id) => ({
-          id,
-          maxB: maxBranchOf(id),
-          ...firstConsumerMetrics(id, sharedFloor),
-        }))
-        ranked.sort(
-          (a, d) =>
-            a.maxB - d.maxB || a.port - d.port || compareNodeIds(a.id, d.id),
-        )
-        for (const item of ranked) {
-          placeNode(item.id, sharedFloor, false, true)
+      const sharedByCol = sharedDataByBranch.get(b)
+      if (sharedByCol) {
+        for (let c = maxCol; c >= 0; c -= 1) {
+          const sharedData = (sharedByCol.get(c) ?? []).filter(
+            (id) => !rowOf.has(id),
+          )
+          if (sharedData.length === 0) continue
+          const ranked = sharedData.map((id) => ({
+            id,
+            maxB: maxBranchOf(id),
+            ...firstConsumerMetrics(id, sharedFloor),
+          }))
+          ranked.sort(
+            (a, d) =>
+              a.maxB - d.maxB || a.port - d.port || compareNodeIds(a.id, d.id),
+          )
+          for (const item of ranked) {
+            placeNode(item.id, sharedFloor, false, true)
+          }
         }
       }
 
@@ -1031,10 +1105,16 @@ export function computeTidyPositions(
         nextBranchRow = maxPlacedInBranch + 1
       }
     }
+    const restByCol = new Map<number, string[]>()
+    for (const id of comp) {
+      if (rowOf.has(id)) continue
+      const c = colOf.get(id) ?? 0
+      const list = restByCol.get(c)
+      if (list) list.push(id)
+      else restByCol.set(c, [id])
+    }
     for (let c = 0; c <= maxCol; c += 1) {
-      const rest = comp
-        .filter((id) => !rowOf.has(id) && colOf.get(id) === c)
-        .sort(compareNodeIds)
+      const rest = (restByCol.get(c) ?? []).sort(compareNodeIds)
       for (const id of rest) {
         rowOf.set(id, claimRow(c, nextBranchRow, true))
       }
