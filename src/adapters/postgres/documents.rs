@@ -1687,6 +1687,7 @@ async fn refresh_dependent_triggers_for_map(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     sources: &HashMap<Uuid, (Option<&Value>, DateTime<Utc>)>,
 ) -> RepositoryResult<()> {
+    type DepKey = (Uuid, String, String, String, String);
     if sources.is_empty() {
         return Ok(());
     }
@@ -1762,7 +1763,6 @@ async fn refresh_dependent_triggers_for_map(
     .map_err(RepositoryError::storage(
         "Failed to query full trigger dependency sets",
     ))?;
-    type DepKey = (Uuid, String, String, String, String);
     let mut deps_by_trigger: HashMap<DepKey, Vec<(Uuid, String, Option<Value>)>> = HashMap::new();
     for dep_row in &dep_rows {
         let key = (

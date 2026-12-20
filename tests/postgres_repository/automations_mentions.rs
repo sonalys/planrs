@@ -1753,7 +1753,7 @@ async fn postgres_list_recurring_task_triggers_keyset_pagination() {
         };
         let t0 = Utc::now() - chrono::Duration::hours(2);
         let t1 = t0 + chrono::Duration::minutes(5);
-        let seeds = vec![
+        let seeds = [
             (low_doc, "task-a1", t0),
             (low_doc, "task-a2", t0),
             (low_doc, "task-a3", t0),

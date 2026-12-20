@@ -1196,11 +1196,6 @@ impl<S: DocumentStore> DocumentCache<S> {
             id: DocumentId,
             slot: Option<Arc<Slot>>,
         }
-        impl<S: DocumentStore> SlotFinishGuard<'_, S> {
-            fn slot(&self) -> &Slot {
-                self.slot.as_deref().expect("slot guard active")
-            }
-        }
         impl<S: DocumentStore> Drop for SlotFinishGuard<'_, S> {
             fn drop(&mut self) {
                 if let Some(slot) = self.slot.take() {
@@ -1215,7 +1210,10 @@ impl<S: DocumentStore> DocumentCache<S> {
             slot: Some(self.touch(id)),
         };
         let result = async {
-            let mut guard = finish_guard.slot().entry.lock().await;
+            let Some(slot) = finish_guard.slot.as_deref() else {
+                return Ok(None);
+            };
+            let mut guard = slot.entry.lock().await;
             let mut reloaded = false;
             loop {
                 match self
@@ -2001,7 +1999,7 @@ mod section_cache_tests {
             let append_fut = cache.append_update(id, UserId::new(), &delta);
             tokio::select! {
                 biased;
-                _ = entered_fut => {}
+                () = entered_fut => {}
                 _ = append_fut => panic!("append should wait on release"),
             }
         }
