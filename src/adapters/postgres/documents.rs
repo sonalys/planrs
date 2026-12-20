@@ -52,7 +52,8 @@ use crate::{
     services::{
         planning::{
             clone_properties, commented_members, learnt_schedule, next_scheduled_run,
-            projected_triggers, reread_schedule, tagged_members, whole_milliseconds,
+            projected_triggers, reread_schedule, scheduled_automations, tagged_members,
+            whole_milliseconds,
         },
         property_schemas::validate_moved_index_folder,
     },
@@ -3134,33 +3135,45 @@ impl DocumentRepository for PostgresRepository {
         let source_props = source_summary.properties;
         let override_props = properties.clone();
         let pages_by_id = self.pages_by_id;
-        let (mentions, commenters, search_chunks, state, merged, cloned_triggers) =
-            tokio::task::spawn_blocking(move || {
-                let mut cloned_doc = loaded.into_document();
-                let mentions = tagged_members(&cloned_doc);
-                let commenters = commented_members(&cloned_doc);
-                cloned_doc.clear_automation_traces();
-                let search_chunks = cloned_doc.extract_search_chunks();
-                let state = cloned_doc.encode_state();
-                let merged = clone_properties(&source_props, &override_props);
-                let doc_id_str = id.to_string();
-                let _ = cloned_doc.declare_from_row(
-                    pages_by_id,
-                    &doc_id_str,
-                    merged.get("content_type").and_then(Value::as_str),
-                );
-                let cloned_triggers = projected_triggers(&cloned_doc, Some(&doc_id_str));
-                (
-                    mentions,
-                    commenters,
-                    search_chunks,
-                    state,
-                    merged,
-                    cloned_triggers,
-                )
-            })
-            .await
-            .map_err(RepositoryError::storage("Document clone task failed"))?;
+        let source_id_str = source.to_string();
+        let doc_id_str = id.to_string();
+        let (
+            mentions,
+            commenters,
+            search_chunks,
+            state,
+            merged,
+            cloned_automations,
+            cloned_triggers,
+        ) = tokio::task::spawn_blocking(move || {
+            let mut cloned_doc = loaded.into_document();
+            let mentions = tagged_members(&cloned_doc);
+            let commenters = commented_members(&cloned_doc);
+            cloned_doc
+                .prepare_for_clone(&source_id_str, &doc_id_str)
+                .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
+            let merged = clone_properties(&source_props, &override_props);
+            let _ = cloned_doc.declare_from_row(
+                pages_by_id,
+                &doc_id_str,
+                merged.get("content_type").and_then(Value::as_str),
+            );
+            let search_chunks = cloned_doc.extract_search_chunks();
+            let state = cloned_doc.encode_state();
+            let cloned_automations = scheduled_automations(&cloned_doc);
+            let cloned_triggers = projected_triggers(&cloned_doc, Some(&doc_id_str));
+            Ok::<_, RepositoryError>((
+                mentions,
+                commenters,
+                search_chunks,
+                state,
+                merged,
+                cloned_automations,
+                cloned_triggers,
+            ))
+        })
+        .await
+        .map_err(RepositoryError::storage("Document clone task failed"))??;
         let state = state.as_slice();
 
         let is_blob = merged.get("content_type").and_then(Value::as_str)
@@ -3273,57 +3286,70 @@ impl DocumentRepository for PostgresRepository {
                 "Failed to record who commented on the cloned document",
             ))?;
         }
-        let scheduled = sqlx::query(
-            "SELECT automation_id, author_id, definition, every_minutes \
-             FROM document_automations WHERE document_id = $1",
-        )
-        .bind(source.as_uuid())
-        .fetch_all(&mut *transaction)
-        .await
-        .map_err(RepositoryError::storage(
-            "Failed to read what the cloned document schedules",
-        ))?;
         let now = whole_milliseconds(Utc::now());
-        for row in &scheduled {
-            let definition = column::<Json<Value>>(row, "definition")?.0;
-            let next = learnt_schedule(&definition, now);
-            sqlx::query(
-                "INSERT INTO document_automations \
-                     (document_id, automation_id, author_id, definition, every_minutes, \
-                      next_run_at, schedule_error, anchor_at) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+        if !cloned_automations.is_empty() {
+            let source_authors: HashMap<String, Uuid> = sqlx::query(
+                "SELECT automation_id, author_id \
+                 FROM document_automations WHERE document_id = $1",
             )
-            .bind(id.as_uuid())
-            .bind(column::<String>(row, "automation_id")?)
-            .bind(column::<Uuid>(row, "author_id")?)
-            .bind(Json(&definition))
-            .bind(column::<Option<i32>>(row, "every_minutes")?)
-            .bind(next.at)
-            .bind(next.error)
-            .bind(now)
-            .execute(&mut *transaction)
+            .bind(source.as_uuid())
+            .fetch_all(&mut *transaction)
             .await
             .map_err(RepositoryError::storage(
-                "Failed to record what the cloned document schedules",
-            ))?;
+                "Failed to read what the cloned document schedules",
+            ))?
+            .into_iter()
+            .map(|row| {
+                Ok((
+                    column::<String>(&row, "automation_id")?,
+                    column::<Uuid>(&row, "author_id")?,
+                ))
+            })
+            .collect::<RepositoryResult<_>>()?;
+            let mut inserted_automations: Vec<ScheduledAutomation> =
+                Vec::with_capacity(cloned_automations.len());
+            for automation in cloned_automations {
+                let Some(automation_author) = source_authors
+                    .get(&automation.id)
+                    .copied()
+                    .or_else(|| author.map(|author| author.as_uuid()))
+                else {
+                    continue;
+                };
+                let next = learnt_schedule(&automation.definition, now);
+                let every_minutes = automation
+                    .every_minutes
+                    .map(i32::try_from)
+                    .transpose()
+                    .map_err(RepositoryError::storage(
+                        "Automation schedule interval exceeds integer range",
+                    ))?;
+                sqlx::query(
+                    "INSERT INTO document_automations \
+                         (document_id, automation_id, author_id, definition, every_minutes, \
+                          next_run_at, schedule_error, anchor_at) \
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+                )
+                .bind(id.as_uuid())
+                .bind(&automation.id)
+                .bind(automation_author)
+                .bind(Json(&automation.definition))
+                .bind(every_minutes)
+                .bind(next.at)
+                .bind(next.error)
+                .bind(now)
+                .execute(&mut *transaction)
+                .await
+                .map_err(RepositoryError::storage(
+                    "Failed to record what the cloned document schedules",
+                ))?;
+                inserted_automations.push(automation);
+            }
+            if !inserted_automations.is_empty() {
+                sync_automation_trigger_subscriptions(&mut transaction, id, &inserted_automations)
+                    .await?;
+            }
         }
-        sqlx::query(
-            "INSERT INTO automation_trigger_subscriptions \
-                 (document_id, automation_id, target_owner_kind, target_owner_id, \
-                  trigger_kind, match_scope, inputs_json) \
-             SELECT $1, automation_id, target_owner_kind, target_owner_id, \
-                    trigger_kind, match_scope, inputs_json \
-             FROM automation_trigger_subscriptions \
-             WHERE document_id = $2 \
-             ON CONFLICT DO NOTHING",
-        )
-        .bind(id.as_uuid())
-        .bind(source.as_uuid())
-        .execute(&mut *transaction)
-        .await
-        .map_err(RepositoryError::storage(
-            "Failed to record cloned automation trigger subscriptions",
-        ))?;
 
         let summary = document_summary_from_row(&row)?;
         if !is_blob {

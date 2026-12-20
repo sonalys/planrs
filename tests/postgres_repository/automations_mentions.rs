@@ -2096,3 +2096,263 @@ async fn postgres_concurrent_mutual_cross_page_trigger_updates_never_deadlock() 
     })
     .await;
 }
+#[tokio::test]
+async fn postgres_cloning_rewrites_self_refs_reprojects_subscriptions_and_executes_on_clone() {
+    const POLL: &str = "22222222-2222-4222-8222-2222222222aa";
+    with_database(|database| async move {
+        let ann = UserId::new();
+        let ext_id = database.seed(ann, json!({ "content_type": "page" })).await;
+        let ext_page = ext_id.to_string();
+        let mut ext_doc = CrdtDocument::restore(&database.state(ext_id).await, &[]).unwrap();
+        ext_doc.declare_page(&ext_page).unwrap();
+        let ext_sv = ext_doc.state_vector();
+        ext_doc
+            .create_property(
+                &ext_page,
+                "cutoff",
+                &json!({ "type": "date", "value": "2030-07-10" }),
+                1,
+            )
+            .unwrap();
+        database
+            .repository
+            .append_update(ext_id, ann, &ext_doc.encode_state_since(&ext_sv))
+            .await
+            .unwrap()
+            .unwrap();
+
+        let src_id = database.seed(ann, json!({ "content_type": "page" })).await;
+        let src_page = src_id.to_string();
+        let mut src_doc = CrdtDocument::restore(&database.state(src_id).await, &[]).unwrap();
+        src_doc.declare_page(&src_page).unwrap();
+        let src_sv = src_doc.state_vector();
+        let stamp_id = src_doc
+            .create_property(
+                &src_page,
+                "Stamp",
+                &json!({ "type": "string", "value": "before" }),
+                1,
+            )
+            .unwrap();
+        let log_id = src_doc
+            .create_property(
+                &src_page,
+                "Log",
+                &json!({ "type": "string", "value": "" }),
+                2,
+            )
+            .unwrap();
+        src_doc
+            .add_block(
+                &json!({
+                    "id": POLL,
+                    "type": "poll",
+                    "poll": {
+                        "question": "Ship?",
+                        "deadlineRef": { "$ref": ext_page, "property": "cutoff" }
+                    }
+                }),
+                None,
+                None,
+            )
+            .unwrap();
+        src_doc
+            .set_automation(
+                "hourly_self",
+                &json!({
+                    "name": "Hourly Self",
+                    "enabled": true,
+                    "rules": [{
+                        "on": "<expression v=\"1\">every(time.hour)</expression>",
+                        "then": [
+                            {
+                                "kind": "set",
+                                "target": { "value": { "doc": src_page, "property": stamp_id } },
+                                "value": "<expression v=\"1\">&quot;stamped&quot;</expression>"
+                            },
+                            {
+                                "kind": "notify",
+                                "title": "<expression v=\"1\">&quot;Ref&quot;</expression>",
+                                "link": { "$ref": ext_page, "property": "cutoff" }
+                            }
+                        ]
+                    }]
+                }),
+            )
+            .unwrap();
+        let poll_chip = format!(r#"<value block="{POLL}" doc="{src_page}"/>"#);
+        src_doc
+            .set_automation(
+                "poll_self",
+                &json!({
+                    "name": "Poll Self",
+                    "enabled": true,
+                    "rules": [{
+                        "on": format!(r#"<expression v="1">{poll_chip}.deadline</expression>"#),
+                        "then": [{
+                            "kind": "set",
+                            "target": { "value": { "doc": src_page, "property": log_id } },
+                            "value": r#"<expression v="1">"closed"</expression>"#
+                        }]
+                    }]
+                }),
+            )
+            .unwrap();
+        database
+            .repository
+            .append_update(src_id, ann, &src_doc.encode_state_since(&src_sv))
+            .await
+            .unwrap()
+            .unwrap();
+
+        let src_due = database
+            .repository
+            .list_document_automations(src_id)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|a| a.automation == "hourly_self")
+            .unwrap()
+            .next_run_at
+            .unwrap();
+        database
+            .repository
+            .run_scheduled_automation(src_id, "hourly_self", ann, src_due)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            database
+                .repository
+                .load_document(src_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .document()
+                .automation_trace_summary("hourly_self")
+                .traces
+                .len(),
+            1
+        );
+
+        let direct_copy_id = DocumentId::new();
+        database
+            .repository
+            .clone_document_with_id(src_id, direct_copy_id, &json!({}))
+            .await
+            .unwrap()
+            .unwrap();
+
+        let batch_copy_id = DocumentId::new();
+        database
+            .repository
+            .apply_document_batch(
+                ann,
+                &[DocumentBatchEntry {
+                    id: batch_copy_id,
+                    source: Some(src_id),
+                    properties: json!({}),
+                    update: None,
+                    relations: Vec::new(),
+                    uploaded_blob: None,
+                }],
+            )
+            .await
+            .unwrap();
+
+        for clone_id in [direct_copy_id, batch_copy_id] {
+            let clone_page = clone_id.to_string();
+            let clone_doc = database
+                .repository
+                .load_document(clone_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .into_document();
+            assert!(clone_doc.automation_traces().is_empty());
+            let autos = clone_doc.automations();
+            assert_eq!(autos.len(), 2);
+            for (_, raw) in &autos {
+                let text = raw.to_string();
+                assert!(
+                    !text.contains(&src_page),
+                    "source page id leaked into clone CRDT automation: {text}"
+                );
+                assert!(text.contains(&clone_page));
+                let parsed = clone_doc.parse_automation(raw).unwrap();
+                assert!(
+                    planrs_automation::analyze(&parsed).is_ok(),
+                    "cloned automation failed analysis: {:?}",
+                    planrs_automation::analyze(&parsed)
+                );
+            }
+            let hourly_text = autos
+                .iter()
+                .find(|(id, _)| id == "hourly_self")
+                .unwrap()
+                .1
+                .to_string();
+            assert!(hourly_text.contains(&ext_page));
+
+            let projected_defs: Vec<(String, Value)> = sqlx::query(
+                "SELECT automation_id, definition FROM document_automations \
+                 WHERE document_id = $1 ORDER BY automation_id",
+            )
+            .bind(clone_id.as_uuid())
+            .fetch_all(&database.pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| {
+                (
+                    row.get::<String, _>("automation_id"),
+                    row.get::<sqlx::types::Json<Value>, _>("definition").0,
+                )
+            })
+            .collect();
+            assert_eq!(projected_defs.len(), 2);
+            for (_, def) in &projected_defs {
+                let text = def.to_string();
+                assert!(
+                    !text.contains(&src_page),
+                    "source page id leaked into document_automations row: {text}"
+                );
+                assert!(text.contains(&clone_page));
+            }
+
+            let sub_count: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM automation_trigger_subscriptions \
+                 WHERE document_id = $1 AND automation_id = 'poll_self' \
+                   AND target_owner_kind = 'block' AND target_owner_id = $2",
+            )
+            .bind(clone_id.as_uuid())
+            .bind(POLL)
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+            assert_eq!(sub_count, 1);
+
+            let ran = database
+                .repository
+                .run_scheduled_automation(
+                    clone_id,
+                    "hourly_self",
+                    ann,
+                    src_due + chrono::Duration::hours(2),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                matches!(ran.run.result, planrs::crdt::AutomationResult::Rules { .. }),
+                "scheduled automation must execute on Postgres clone: {:?}",
+                ran.run
+            );
+            assert_eq!(
+                database.loaded_properties(clone_id).await["Stamp"]["value"],
+                json!("stamped")
+            );
+        }
+    })
+    .await;
+}

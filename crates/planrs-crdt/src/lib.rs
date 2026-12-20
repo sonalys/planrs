@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU8, Ordering},
 };
 
 use serde::Deserialize;
@@ -187,6 +187,7 @@ pub struct CrdtDocument {
     commenters: MapRef,
     commenters_changed: Arc<AtomicBool>,
     automations: MapRef,
+    block_dependent_plugin_trigger_cache: Arc<AtomicU8>,
     #[cfg(feature = "server")]
     automations_changed: Arc<AtomicBool>,
     #[cfg(feature = "server")]
@@ -280,6 +281,18 @@ impl CrdtDocument {
             });
         }
         let automations = doc.get_or_insert_map(AUTOMATIONS_ROOT);
+        let block_dependent_plugin_trigger_cache =
+            Arc::new(AtomicU8::new(automations::BLOCK_PLUGIN_TRIGGER_UNKNOWN));
+        {
+            let observed_block_plugin_trigger = block_dependent_plugin_trigger_cache.clone();
+            automations.observe_deep(
+                "block_dependent_plugin_trigger_cache",
+                move |_txn, _events| {
+                    observed_block_plugin_trigger
+                        .store(automations::BLOCK_PLUGIN_TRIGGER_UNKNOWN, Ordering::Relaxed);
+                },
+            );
+        }
         #[cfg(feature = "server")]
         let automations_changed = Arc::new(AtomicBool::new(false));
         #[cfg(feature = "server")]
@@ -309,6 +322,13 @@ impl CrdtDocument {
             fields.observe_deep("fields_changed", move |_txn, _events| {
                 observed_fields.store(true, Ordering::Relaxed);
             });
+            let observed_labels = page_blocks_changed.clone();
+            doc.get_or_insert_xml_fragment(LABELS_ROOT).observe_deep(
+                "labels_page_blocks_changed",
+                move |_txn, _events| {
+                    observed_labels.store(true, Ordering::Relaxed);
+                },
+            );
         }
         #[cfg(feature = "server")]
         let notifications_dirty = Arc::new(Mutex::new(NotificationDirty::default()));
@@ -1031,6 +1051,7 @@ impl CrdtDocument {
             commenters,
             commenters_changed,
             automations,
+            block_dependent_plugin_trigger_cache,
             #[cfg(feature = "server")]
             automations_changed,
             #[cfg(feature = "server")]

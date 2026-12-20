@@ -796,7 +796,8 @@ fn applied(document: &CrdtDocument, delta: Vec<u8>) -> RepositoryResult<Applied>
     let automations_changed = document.take_automations_changed();
     let should_project_automations = automations_changed
         || ((properties.is_some() || !section_changes.is_empty())
-            && document.has_parameterized_plugin_triggers());
+            && document.has_parameterized_plugin_triggers())
+        || (page_blocks_changed && document.has_block_dependent_plugin_trigger());
     let automations = should_project_automations.then(|| scheduled_automations(document));
     let triggers_dirty = document.take_triggers_dirty();
     let triggers = (triggers_dirty

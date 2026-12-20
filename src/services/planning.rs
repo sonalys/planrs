@@ -242,7 +242,13 @@ pub fn plan_batch_document_with_schemas(
         Some(source) => {
             let mut doc = CrdtDocument::restore(source.state, &[])
                 .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
-            let state = if doc.clear_automation_traces() {
+            let prepared = match entry.source {
+                Some(source_id) => doc
+                    .prepare_for_clone(&source_id.to_string(), &entry.id.to_string())
+                    .map_err(RepositoryError::corrupt("Stored document is invalid"))?,
+                None => doc.clear_automation_traces(),
+            };
+            let state = if prepared {
                 doc.encode_state()
             } else {
                 source.state.to_vec()

@@ -3897,3 +3897,249 @@ fn prepare_for_clone_rewrites_self_references_clears_traces_and_runs_cloned_auto
         Some(&json!({ "type": "string", "value": "Score 95" }))
     );
 }
+#[test]
+fn has_block_dependent_plugin_trigger_detects_and_caches_with_invalidation() {
+    use std::sync::atomic::Ordering;
+
+    const PAGE: &str = "0190a000-0000-7000-8000-00000000aa11";
+    const PLUGIN: &str = "0190a000-0000-7000-8000-00000000bb22";
+    const BLK: &str = "0190a000-0000-7000-8000-00000000cc33";
+    const ENTRY: &str = "0190a000-0000-7000-8000-00000000cc34";
+    const TBL: &str = "0190a000-0000-7000-8000-00000000dd44";
+    const ROW: &str = "0190a000-0000-7000-8000-00000000dd45";
+    const COL: &str = "0190a000-0000-7000-8000-00000000dd46";
+
+    let catalog: planrs_automation::plugins::PluginCatalog = serde_json::from_value(json!({
+        "plugins": [{
+            "id": PLUGIN,
+            "name": "Healthcheck",
+            "functions": [],
+            "triggers": [{
+                "name": "health_changed",
+                "wit_name": "health-changed",
+                "params": [{ "name": "target", "type": { "type": "string" } }],
+                "payload": {
+                    "type": "record",
+                    "fields": { "healthy": { "type": "boolean" } }
+                }
+            }]
+        }]
+    }))
+    .unwrap();
+
+    let mut doc = CrdtDocument::with_client_id(1);
+    doc.declare_page(PAGE).unwrap();
+    let url_prop = doc
+        .create_property(
+            PAGE,
+            "URL",
+            &json!({ "type": "string", "value": "https://example.com" }),
+            NOW,
+        )
+        .unwrap();
+    let status_prop = doc
+        .create_property(
+            PAGE,
+            "Status",
+            &json!({ "type": "string", "value": "ok" }),
+            NOW,
+        )
+        .unwrap();
+    doc.add_block(&json!({ "id": BLK, "type": "checklist" }), None, None)
+        .unwrap();
+    doc.add_block(&json!({ "id": ENTRY, "type": "entry" }), None, Some(BLK))
+        .unwrap();
+    doc.set_block_fields(ENTRY, &json!({ "label": "https://entry.example.com" }))
+        .unwrap();
+    doc.add_block(&json!({ "id": TBL, "type": "table" }), None, None)
+        .unwrap();
+    doc.add_block(
+        &json!({ "id": COL, "type": "column", "name": "Host", "columnType": "string" }),
+        None,
+        Some(TBL),
+    )
+    .unwrap();
+    let mut row_block = serde_json::Map::new();
+    row_block.insert("id".to_owned(), json!(ROW));
+    row_block.insert("type".to_owned(), json!("row"));
+    row_block.insert(
+        COL.to_owned(),
+        json!({ "type": "string", "value": "api.example.com" }),
+    );
+    doc.add_block(&Value::Object(row_block), None, Some(TBL))
+        .unwrap();
+
+    assert_eq!(
+        doc.block_dependent_plugin_trigger_cache
+            .load(Ordering::Relaxed),
+        crate::automations::BLOCK_PLUGIN_TRIGGER_UNKNOWN
+    );
+    assert!(!doc.has_block_dependent_plugin_trigger());
+    assert_ne!(
+        doc.block_dependent_plugin_trigger_cache
+            .load(Ordering::Relaxed),
+        crate::automations::BLOCK_PLUGIN_TRIGGER_UNKNOWN
+    );
+
+    let make_rule = |enabled: bool, on_expr: String| {
+        json!({
+            "name": "Monitor",
+            "enabled": enabled,
+            "rules": [{
+                "on": format!("<expression v=\"1\">{on_expr}</expression>"),
+                "then": [{
+                    "kind": "set",
+                    "target": { "value": { "doc": PAGE, "property": status_prop } },
+                    "value": "<expression v=\"1\">&quot;down&quot;</expression>"
+                }]
+            }]
+        })
+    };
+
+    doc.set_automation_with(
+        "lit",
+        &make_rule(
+            true,
+            format!("<plugin id=\"{PLUGIN}\"/>.health_changed(&quot;https://example.com&quot;)"),
+        ),
+        &catalog,
+    )
+    .unwrap();
+    assert_eq!(
+        doc.block_dependent_plugin_trigger_cache
+            .load(Ordering::Relaxed),
+        crate::automations::BLOCK_PLUGIN_TRIGGER_UNKNOWN
+    );
+    assert!(!doc.has_block_dependent_plugin_trigger());
+
+    doc.set_automation_with(
+        "prop_only",
+        &make_rule(
+            true,
+            format!(
+                "<plugin id=\"{PLUGIN}\"/>.health_changed(<value doc=\"{PAGE}\" property=\"{url_prop}\"/>)"
+            ),
+        ),
+        &catalog,
+    )
+    .unwrap();
+    assert!(!doc.has_block_dependent_plugin_trigger());
+
+    let cached_before_block_edit = doc
+        .block_dependent_plugin_trigger_cache
+        .load(Ordering::Relaxed);
+    doc.set_block_fields(ENTRY, &json!({ "checked": true }))
+        .unwrap();
+    doc.set_block_fields(ENTRY, &json!({ "label": "https://updated.example.com" }))
+        .unwrap();
+    assert_eq!(
+        doc.block_dependent_plugin_trigger_cache
+            .load(Ordering::Relaxed),
+        cached_before_block_edit
+    );
+
+    doc.set_automation_with(
+        "field_dep",
+        &make_rule(
+            true,
+            format!(
+                "<plugin id=\"{PLUGIN}\"/>.health_changed(<value doc=\"{PAGE}\" block=\"{ENTRY}\" field=\"label\"/>)"
+            ),
+        ),
+        &catalog,
+    )
+    .unwrap();
+    assert_eq!(
+        doc.block_dependent_plugin_trigger_cache
+            .load(Ordering::Relaxed),
+        crate::automations::BLOCK_PLUGIN_TRIGGER_UNKNOWN
+    );
+    assert!(doc.has_block_dependent_plugin_trigger());
+
+    let restored = CrdtDocument::restore(&doc.encode_state(), &[]).unwrap();
+    assert_eq!(
+        restored
+            .block_dependent_plugin_trigger_cache
+            .load(Ordering::Relaxed),
+        crate::automations::BLOCK_PLUGIN_TRIGGER_UNKNOWN
+    );
+    assert!(restored.has_block_dependent_plugin_trigger());
+
+    let rebuilt = CrdtDocument::rebuild(&doc.encode_state());
+    assert!(rebuilt.has_block_dependent_plugin_trigger());
+
+    doc.set_automation_with(
+        "field_dep",
+        &make_rule(
+            false,
+            format!(
+                "<plugin id=\"{PLUGIN}\"/>.health_changed(<value doc=\"{PAGE}\" block=\"{ENTRY}\" field=\"label\"/>)"
+            ),
+        ),
+        &catalog,
+    )
+    .unwrap();
+    assert!(!doc.has_block_dependent_plugin_trigger());
+
+    doc.set_automation_with(
+        "cell_dep",
+        &make_rule(
+            true,
+            format!(
+                "<plugin id=\"{PLUGIN}\"/>.health_changed(`https://${{<value doc=\"{PAGE}\" block=\"{TBL}\" row=\"{ROW}\" column=\"{COL}\"/>}}/health`)"
+            ),
+        ),
+        &catalog,
+    )
+    .unwrap();
+    assert!(doc.has_block_dependent_plugin_trigger());
+    assert!(doc.remove_automation("cell_dep"));
+    assert!(!doc.has_block_dependent_plugin_trigger());
+
+    doc.set_automation_with(
+        "legacy_prop",
+        &json!({
+            "name": "Legacy Prop",
+            "enabled": true,
+            "context": {
+                "url": { "kind": "property", "name": "URL" },
+                "status": { "kind": "property", "name": "Status" }
+            },
+            "when": [{ "kind": "plugin", "installation_id": PLUGIN, "trigger": "health_changed", "args": ["url"] }],
+            "then": [{ "kind": "set", "handle": "status", "value": "\"down\"" }]
+        }),
+        &catalog,
+    )
+    .unwrap();
+    assert!(!doc.has_block_dependent_plugin_trigger());
+
+    doc.set_automation_with(
+        "legacy_blk",
+        &json!({
+            "name": "Legacy Block",
+            "enabled": true,
+            "context": {
+                "target": { "kind": "property", "name": "label", "block": ENTRY },
+                "status": { "kind": "property", "name": "Status" }
+            },
+            "when": [{ "kind": "plugin", "installation_id": PLUGIN, "trigger": "health_changed", "args": ["target"] }],
+            "then": [{ "kind": "set", "handle": "status", "value": "\"down\"" }]
+        }),
+        &catalog,
+    )
+    .unwrap();
+    assert!(doc.has_block_dependent_plugin_trigger());
+
+    let mut peer = CrdtDocument::restore(&doc.encode_state(), &[]).unwrap();
+    assert!(peer.has_block_dependent_plugin_trigger());
+    let sv = doc.state_vector();
+    assert!(doc.remove_automation("legacy_blk"));
+    let update = doc.encode_state_since(&sv);
+    peer.apply_update(&update).unwrap();
+    assert_eq!(
+        peer.block_dependent_plugin_trigger_cache
+            .load(Ordering::Relaxed),
+        crate::automations::BLOCK_PLUGIN_TRIGGER_UNKNOWN
+    );
+    assert!(!peer.has_block_dependent_plugin_trigger());
+}
