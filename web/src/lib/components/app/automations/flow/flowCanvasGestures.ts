@@ -460,7 +460,7 @@ export interface FlowCanvasGestureHost {
   getSurface: () => HTMLDivElement | null
   getSurfaceSize: () => { width: number; height: number }
   getViewport: () => Viewport
-  setViewport: (next: Viewport) => void
+  setViewport: (next: Viewport, programmatic?: boolean) => void
   getGraph: () => FlowGraph
   getLayout: () => FlowLayout
   getValues: () => ExpressionValues
@@ -505,8 +505,8 @@ export interface FlowCanvasGestureHost {
   onPointer?: (point: { x: number; y: number } | null) => void
   onStopFollow?: () => void
   onCloseMap?: () => void
-  openAddMenu?: () => void
-  openFilteredPalette: (mode: ToolbarPaletteMode) => void
+  openAddMenu?: (openedByKey?: string) => void
+  openFilteredPalette: (mode: ToolbarPaletteMode, openedByKey?: string) => void
   openBridgePalette: (
     fromNodeId: string,
     fromPortId: string,
@@ -568,9 +568,9 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
     } catch {}
   }
 
-  function moveView(next: Viewport): void {
+  function moveView(next: Viewport, programmatic = false): void {
     if (host.isFollowing()) host.onStopFollow?.()
-    host.setViewport(next)
+    host.setViewport(next, programmatic)
   }
 
   function zoomStep(direction: 1 | -1): void {
@@ -1472,7 +1472,7 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
       if (!atNodeLimit) {
         event.preventDefault()
         event.stopPropagation()
-        host.openAddMenu?.()
+        if (!event.repeat) host.openAddMenu?.(event.key)
       }
       return
     }
@@ -1481,37 +1481,37 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
       if (!isFormula && !inMapScope && !atNodeLimit) {
         event.preventDefault()
         event.stopPropagation()
-        host.openFilteredPalette('trigger')
+        if (!event.repeat) host.openFilteredPalette('trigger', event.key)
       }
     } else if (event.key === '2') {
       if (!atNodeLimit) {
         event.preventDefault()
         event.stopPropagation()
-        host.openFilteredPalette('value')
+        if (!event.repeat) host.openFilteredPalette('value', event.key)
       }
     } else if (event.key === '3') {
       if (!(isFormula && !inMapScope) && !atNodeLimit) {
         event.preventDefault()
         event.stopPropagation()
-        host.onAddStep('condition')
+        if (!event.repeat) host.onAddStep('condition')
       }
     } else if (event.key === '4') {
       if (!(isFormula && !inMapScope) && !atNodeLimit) {
         event.preventDefault()
         event.stopPropagation()
-        host.onAddStep('logic_gate')
+        if (!event.repeat) host.onAddStep('logic_gate')
       }
     } else if (event.key === '5') {
       if (!atNodeLimit) {
         event.preventDefault()
         event.stopPropagation()
-        host.openFilteredPalette('transform')
+        if (!event.repeat) host.openFilteredPalette('transform', event.key)
       }
     } else if (event.key === '6') {
       if (!inMapScope && !atNodeLimit) {
         event.preventDefault()
         event.stopPropagation()
-        host.openFilteredPalette('action')
+        if (!event.repeat) host.openFilteredPalette('action', event.key)
       }
     }
   }

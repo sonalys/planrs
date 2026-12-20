@@ -6,6 +6,7 @@
     androidAppState,
     checkForAndroidRelease,
     installAndroidApkUpdate,
+    isAndroidBrowser,
     switchAndroidServer,
   } from "@/lib/app/core/androidApp.svelte";
   import { promptInstall, pwaState } from "@/lib/app/core/pwa.svelte";
@@ -52,7 +53,11 @@
   );
 
   $effect(() => {
-    if (networkOnline && !androidAppState.latestRelease) {
+    if (
+      networkOnline &&
+      (androidAppState.native || isAndroidBrowser()) &&
+      !androidAppState.latestRelease
+    ) {
       void checkForAndroidRelease(false);
     }
   });

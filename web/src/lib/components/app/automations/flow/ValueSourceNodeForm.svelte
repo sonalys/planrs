@@ -39,6 +39,10 @@
     resolveWiredTransformPort,
     resolveWiredTransformPorts,
   } from './transformFormHelpers'
+  import {
+    isInvalidNumericLiteral,
+    parseNumericLiteralInput,
+  } from './numericLiteralInput'
 
   interface Props {
     node: ValueSourceNode
@@ -433,18 +437,20 @@
           type="number"
           step={lit.valueType === 'integer' ? '1' : 'any'}
           inputmode={lit.valueType === 'integer' ? 'numeric' : 'decimal'}
+          aria-invalid={isInvalidNumericLiteral(lit.value, lit.valueType) ? 'true' : undefined}
           {disabled}
           value={String(lit.value)}
           oninput={(e) => {
             const raw = e.currentTarget.value
-            const parsed =
-              lit.valueType === 'integer' ? Number.parseInt(raw, 10) : Number.parseFloat(raw)
+            const numericType =
+              lit.valueType === 'integer' ? 'integer' : 'float'
+            const nextValue = parseNumericLiteralInput(raw, numericType)
             emitNode({
               ...node,
               value: {
                 kind: 'literal',
-                valueType: lit.valueType,
-                value: Number.isFinite(parsed) ? parsed : 0,
+                valueType: numericType,
+                value: nextValue,
               },
             })
           }}

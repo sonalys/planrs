@@ -283,7 +283,11 @@
   let surfaceSize = $state({ width: 960, height: 560 });
   let viewport = $state<Viewport>({ x: 32, y: 40, zoom: 1 });
   let hasInitialFit = false;
-  const scopeViewports = new Map<string, Viewport>();
+  let viewportAutoFitted = true;
+  const scopeViewports = new Map<
+    string,
+    { viewport: Viewport; autoFitted: boolean }
+  >();
   let heroCardNodeId = $state<string | null>(null);
   let heroStageActive = $state(false);
 
@@ -383,6 +387,7 @@
   let valuePicker = $state<FlowValuePickerState | null>(null);
   let valuePickerTriggerEl: HTMLElement | null = null;
   let paletteOpen = $state(false);
+  let paletteOpenedByKey = $state<string | null>(null);
   let paletteTarget = $state<PaletteTarget | null>(null);
   let paletteSpliceEdgeId = $state<string | null>(null);
   let paletteBridge = $state<{
@@ -441,7 +446,7 @@
       typeof requestAnimationFrame !== "function" ||
       durationMs <= 0
     ) {
-      gestures.moveView(target);
+      gestures.moveView(target, true);
       return;
     }
     const start = { ...viewport };
@@ -450,7 +455,7 @@
       Math.abs(target.y - start.y) < 0.5 &&
       Math.abs(target.zoom - start.zoom) < 0.002
     ) {
-      gestures.moveView(target);
+      gestures.moveView(target, true);
       return;
     }
     preInspectorViewport = null;
@@ -477,9 +482,10 @@
     getSurface: () => surface,
     getSurfaceSize: () => surfaceSize,
     getViewport: () => viewport,
-    setViewport: (next) => {
+    setViewport: (next, programmatic = false) => {
       cancelCameraAnimation();
       preInspectorViewport = null;
+      if (!programmatic) viewportAutoFitted = false;
       viewport = next;
     },
     getGraph: () => graph,
@@ -537,16 +543,17 @@
     onPointer: (pt) => onpointer?.(pt),
     onStopFollow: () => onstopfollow?.(),
     onCloseMap: () => onclosemap?.(),
-    openAddMenu: () => {
+    openAddMenu: (openedByKey?: string) => {
       if (toolbarRef?.openCompactAddMenu()) return;
       openPalette(
         { parentLoopId: activeScopeId ?? undefined },
         anchorForButtonOrSurface(
           toolbarRef?.getButtonAnchor("trigger") ?? null,
         ),
+        openedByKey ?? null,
       );
     },
-    openFilteredPalette: (mode: ToolbarPaletteMode) => {
+    openFilteredPalette: (mode: ToolbarPaletteMode, openedByKey?: string) => {
       toolbarRef?.closeCompactAddMenu();
       openPalette(
         {
@@ -554,6 +561,7 @@
           filterGroups: toolbarPaletteGroupsFor(mode),
         },
         anchorForButtonOrSurface(toolbarRef?.getButtonAnchor(mode) ?? null),
+        openedByKey ?? null,
       );
     },
     openBridgePalette,
@@ -977,10 +985,22 @@
       if (!surface) return;
       const rect = surface.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
+        const prevWidth = surfaceSize.width;
+        const prevHeight = surfaceSize.height;
         surfaceSize = { width: rect.width, height: rect.height };
         if (!hasInitialFit) {
           hasInitialFit = true;
           if (!followed) fitToView();
+        } else if (
+          viewportAutoFitted &&
+          !followed &&
+          !draggingNode &&
+          !wireDrag &&
+          !panning &&
+          (Math.abs(rect.width - prevWidth) > 1 ||
+            Math.abs(rect.height - prevHeight) > 1)
+        ) {
+          fitToView();
         }
       }
     };
@@ -1135,6 +1155,7 @@
       height: Math.max(80, size.height - clearance),
     };
     preInspectorViewport = null;
+    viewportAutoFitted = true;
     viewport = revealViewport(
       { x: 0, y: 0, zoom: 1 },
       canvasContentBounds(),
@@ -1372,10 +1393,15 @@
     });
   }
 
-  function openPalette(target: PaletteTarget, anchorEl: HTMLElement): void {
+  function openPalette(
+    target: PaletteTarget,
+    anchorEl: HTMLElement,
+    openedByKey: string | null = null,
+  ): void {
     if (!canEdit) return;
     closeValuePicker(false);
     paletteTriggerEl = anchorEl;
+    paletteOpenedByKey = openedByKey;
     paletteSpliceEdgeId = null;
     paletteBridge = null;
     paletteDrop = null;
@@ -1394,6 +1420,7 @@
     if (!canEdit) return;
     closeValuePicker(false);
     paletteTriggerEl = anchorEl;
+    paletteOpenedByKey = null;
     paletteTarget = null;
     paletteBridge = null;
     paletteDrop = null;
@@ -1419,6 +1446,7 @@
     if (!canEdit) return;
     closeValuePicker(false);
     paletteTriggerEl = anchorEl;
+    paletteOpenedByKey = null;
     paletteTarget = null;
     paletteSpliceEdgeId = null;
     paletteDrop = null;
@@ -1444,6 +1472,7 @@
       surface?.querySelector<HTMLElement>(
         `[data-port-node-id="${CSS.escape(drag.anchorNodeId)}"][data-port-side="${drag.direction}"][data-port-id="${CSS.escape(drag.anchorPortId)}"]`,
       ) ?? surface;
+    paletteOpenedByKey = null;
     paletteTarget = null;
     paletteSpliceEdgeId = null;
     paletteBridge = null;
@@ -1462,6 +1491,7 @@
 
   function closePalette(restoreFocus = true): void {
     paletteOpen = false;
+    paletteOpenedByKey = null;
     paletteTarget = null;
     paletteSpliceEdgeId = null;
     paletteBridge = null;
@@ -1540,14 +1570,15 @@
       rect,
     );
     if (!next) return;
-    if (cancelFollow) gestures.moveView(next);
+    if (cancelFollow) gestures.moveView(next, true);
     else viewport = next;
   }
 
   function restoreOrFitScopeViewport(scopeKey: string): void {
     const saved = scopeViewports.get(scopeKey);
     if (saved) {
-      viewport = { ...saved };
+      viewport = { ...saved.viewport };
+      viewportAutoFitted = saved.autoFitted;
     } else {
       fitToView();
     }
@@ -1562,7 +1593,10 @@
     const prevKey = activeScopeId ?? "__root__";
     const nextKey = opts.nextScopeId ?? "__root__";
     preInspectorViewport = null;
-    scopeViewports.set(prevKey, { ...viewport });
+    scopeViewports.set(prevKey, {
+      viewport: { ...viewport },
+      autoFitted: viewportAutoFitted,
+    });
     closePalette(false);
     closeValuePicker(false);
     pendingConnect = null;
@@ -1644,8 +1678,11 @@
     await routePostTransitionFocus();
   }
 
-  export function focusNode(nodeId: string, opts?: { pan?: boolean }): void {
-    focusNodeById(nodeId, opts);
+  export function focusNode(
+    nodeId: string,
+    opts?: { pan?: boolean },
+  ): boolean {
+    return focusNodeById(nodeId, opts);
   }
 
   export function revealNode(
@@ -1675,21 +1712,29 @@
         y: usableHeight / 2 - (rect.y + rect.height / 2) * targetZoom,
       };
       if (opts.smooth) animateViewportTo(target);
-      else gestures.moveView(target);
+      else gestures.moveView(target, true);
       return;
     }
     ensureNodeVisible(rect);
   }
 
-  function focusNodeById(nodeId: string, opts?: { pan?: boolean }): void {
+  function focusNodeById(nodeId: string, opts?: { pan?: boolean }): boolean {
     focusedNodeId = nodeId;
     const rect = layout.nodes[nodeId];
     if (rect && opts?.pan !== false) ensureNodeVisible(rect);
+    const immediate = surface?.querySelector<HTMLElement>(
+      `[data-node-id="${CSS.escape(nodeId)}"]`,
+    );
+    if (immediate) {
+      immediate.focus({ preventScroll: true });
+      return document.activeElement === immediate;
+    }
     void tick().then(() => {
       surface
         ?.querySelector<HTMLElement>(`[data-node-id="${CSS.escape(nodeId)}"]`)
         ?.focus({ preventScroll: true });
     });
+    return Boolean(rect);
   }
 
   function handleNodeKeyDown(nodeId: string, event: KeyboardEvent): void {
@@ -1722,6 +1767,7 @@
             afterNodeId: node.id,
           },
           el,
+          event.key,
         );
       }
       return;
@@ -2172,6 +2218,7 @@
 
   <FlowNodePalette
     open={paletteOpen}
+    openedByKey={paletteOpenedByKey}
     options={paletteOptions}
     spliceSteps={paletteSpliceSteps}
     dropSteps={paletteDropSteps}

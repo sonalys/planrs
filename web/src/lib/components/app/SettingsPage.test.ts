@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/svelte'
+import { render, screen, waitFor, within } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -22,6 +22,10 @@ import {
   resetRepositoriesState,
 } from '@/lib/app/repositories/repositories.svelte'
 import { pwaState, resetPwaStateForTests } from '@/lib/app/core/pwa.svelte'
+import {
+  androidAppState,
+  resetAndroidAppStateForTests,
+} from '@/lib/app/core/androidApp.svelte'
 import { STORAGE_KEY, syncThemeFromStorage } from '@/lib/app/core/theme.svelte'
 import {
   resetThemesAdminState,
@@ -1036,5 +1040,33 @@ describe('SettingsPage', () => {
     setup({ settingsTab: 'offline' })
     expect(screen.getByText('Storage protection')).toBeVisible()
     expect(screen.getByText('Persistent')).toBeVisible()
+  })
+
+  it('does not fetch /api/android/release when opening Account settings on desktop web', async () => {
+    resetAndroidAppStateForTests()
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(null, { status: 404 }))
+    try {
+      setup({ settingsTab: 'account', networkOnline: true })
+      await Promise.resolve()
+      const androidCalls = fetchSpy.mock.calls.filter(([input]) =>
+        String(input).includes('/api/android/release'),
+      )
+      expect(androidCalls).toHaveLength(0)
+
+      androidAppState.native = true
+      androidAppState.versionCode = 1
+      setup({ settingsTab: 'account', networkOnline: true })
+      await waitFor(() => {
+        const nativeCalls = fetchSpy.mock.calls.filter(([input]) =>
+          String(input).includes('/api/android/release'),
+        )
+        expect(nativeCalls.length).toBeGreaterThanOrEqual(1)
+      })
+    } finally {
+      fetchSpy.mockRestore()
+      resetAndroidAppStateForTests()
+    }
   })
 })

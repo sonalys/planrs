@@ -1,6 +1,11 @@
 import { cleanup, render, waitFor } from '@testing-library/svelte'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { userEvent } from 'vitest/browser'
+import { page, userEvent } from 'vitest/browser'
+import { initWasm } from '@/lib/api/wasm'
+import {
+  nextRecurringOccurrence,
+  previewRecurringSchedule,
+} from '@/lib/app/page/blockRecurring.svelte'
 import { newSectionId, userId } from '@/lib/models/ids'
 import type { RecurringTaskState } from '@/lib/models/page/recurring'
 import type { UserDirectoryEntry } from '@/lib/models/types'
@@ -540,6 +545,268 @@ describe('RecurringTasksBlock (browser)', () => {
         expect(row.classList.contains('is-editing-task')).toBe(true)
       })
       expect(getComputedStyle(taskCell).boxShadow).not.toBe('none')
+    } finally {
+      host.remove()
+    }
+  })
+
+  it('fits the add and edit recurring task forms cleanly inside 390x844 mobile without right-edge clipping', async () => {
+    await page.viewport(390, 844)
+    const host = document.createElement('div')
+    host.style.width = '358px'
+    document.body.append(host)
+
+    try {
+      const { container } = render(RecurringTasksBlock, {
+        target: host,
+        props: {
+          tasks: sampleTasks(),
+          canWrite: true,
+          currentUserId: ALICE_ID,
+          users: USERS,
+          writableUserIds: [ALICE_ID, BOB_ID],
+          onAddTask: vi.fn(),
+          onUpdateTask: vi.fn(),
+        },
+      })
+
+      const card = container.querySelector('.recurring-card') as HTMLElement
+      const addBtn = container.querySelector(
+        '.recurring-ghost-add',
+      ) as HTMLButtonElement
+      await userEvent.click(addBtn)
+
+      const form = await waitFor(() => {
+        const el = container.querySelector('.recurring-form') as HTMLElement | null
+        if (!el) throw new Error('expected recurring form')
+        return el
+      })
+      expect(form.closest('.recurring-table-wrap')).toBeNull()
+
+      const cardRect = card.getBoundingClientRect()
+      const formRect = form.getBoundingClientRect()
+      expect(formRect.right).toBeLessThanOrEqual(cardRect.right + 1.5)
+      expect(form.scrollWidth).toBeLessThanOrEqual(form.clientWidth + 1.5)
+
+      for (const selector of [
+        'input[name="taskTitle"]',
+        'button[aria-label="Cancel task form"]',
+        'select[aria-label="Repeats"]',
+        'button[type="submit"]',
+      ]) {
+        const el = form.querySelector(selector) as HTMLElement
+        expect(el).not.toBeNull()
+        expect(el.getBoundingClientRect().right).toBeLessThanOrEqual(
+          cardRect.right + 1.5,
+        )
+      }
+
+      const editBtn = container.querySelector(
+        'button[aria-label="Edit Clean cat bowl"]',
+      ) as HTMLButtonElement
+      await userEvent.click(editBtn)
+      const editForm = await waitFor(() => {
+        const el = container.querySelector(
+          'form[aria-label="Edit recurring task"]',
+        ) as HTMLElement | null
+        if (!el) throw new Error('expected edit form')
+        return el
+      })
+      expect(editForm.closest('.recurring-table-wrap')).toBeNull()
+      expect(editForm.getBoundingClientRect().right).toBeLessThanOrEqual(
+        cardRect.right + 1.5,
+      )
+      expect(editForm.scrollWidth).toBeLessThanOrEqual(editForm.clientWidth + 1.5)
+    } finally {
+      host.remove()
+    }
+  })
+
+  it('keeps unchecked * * * * * checkbox visually unchecked on hover after undo and matches aria-checked', async () => {
+    await initWasm()
+    const now = Date.now()
+    const taskId = newSectionId()
+    const completionId = newSectionId()
+    const completedTask: RecurringTaskState = {
+      id: taskId,
+      title: 'Minute heartbeat',
+      schedule: { cron: '* * * * *', time_zone: 'UTC' },
+      scheduleMode: 'fixed',
+      rotationMode: 'unassigned',
+      poolMode: 'include',
+      assignees: [],
+      rotateAfter: 1,
+      rotationSeed: 9,
+      createdAt: new Date(now - 120_000).toISOString(),
+      createdAtMs: now - 120_000,
+      completions: [
+        {
+          id: completionId,
+          count: 1,
+          completedBy: ALICE_ID,
+          completedAt: new Date(now).toISOString(),
+          completedAtMs: now,
+          conflictCount: 0,
+        },
+      ],
+    }
+
+    const host = document.createElement('div')
+    host.style.width = '664px'
+    document.body.append(host)
+
+    try {
+      const { container, rerender } = render(RecurringTasksBlock, {
+        target: host,
+        props: {
+          tasks: [completedTask],
+          canWrite: true,
+          currentUserId: ALICE_ID,
+          users: USERS,
+          writableUserIds: [ALICE_ID],
+          nextOccurrence: nextRecurringOccurrence,
+          onUndoCompletion: async () => {
+            await rerender({
+              tasks: [{ ...completedTask, completions: [] }],
+              canWrite: true,
+              currentUserId: ALICE_ID,
+              users: USERS,
+              writableUserIds: [ALICE_ID],
+              nextOccurrence: nextRecurringOccurrence,
+            })
+          },
+        },
+      })
+
+      const checkBtn = container.querySelector(
+        '.recurring-check-btn',
+      ) as HTMLButtonElement
+      expect(checkBtn.getAttribute('aria-checked')).toBe('true')
+      expect(checkBtn.querySelector('svg')).not.toBeNull()
+
+      await userEvent.click(checkBtn)
+      await waitFor(() => {
+        expect(checkBtn.getAttribute('aria-checked')).toBe('false')
+      })
+
+      await userEvent.hover(checkBtn)
+      expect(checkBtn.classList.contains('is-done')).toBe(false)
+      expect(checkBtn.querySelector('svg')).toBeNull()
+
+      const probe = document.createElement('div')
+      probe.style.backgroundColor = 'var(--accent-soft)'
+      document.body.append(probe)
+      const accentSoft = getComputedStyle(probe).backgroundColor
+      probe.remove()
+      expect(getComputedStyle(checkBtn).backgroundColor).not.toBe(accentSoft)
+
+      const expandBtn = container.querySelector(
+        '.recurring-expand-trigger',
+      ) as HTMLButtonElement
+      await userEvent.click(expandBtn)
+      await waitFor(() => {
+        expect(container.textContent).toContain('No completions recorded yet')
+      })
+    } finally {
+      host.remove()
+    }
+  })
+
+  it('submits on a single click after clearing cron validation errors without layout shift and handles 0 0 30 2 * / * * * * * responsively', async () => {
+    await initWasm()
+    const onAddTask = vi.fn()
+    const host = document.createElement('div')
+    host.style.width = '664px'
+    document.body.append(host)
+
+    try {
+      const { container } = render(RecurringTasksBlock, {
+        target: host,
+        props: {
+          tasks: [],
+          canWrite: true,
+          currentUserId: ALICE_ID,
+          users: USERS,
+          writableUserIds: [ALICE_ID, BOB_ID],
+          nextOccurrence: nextRecurringOccurrence,
+          previewSchedule: previewRecurringSchedule,
+          onAddTask,
+        },
+      })
+
+      await userEvent.click(
+        container.querySelector('.recurring-ghost-add') as HTMLButtonElement,
+      )
+      const form = container.querySelector('.recurring-form') as HTMLElement
+      const titleInput = form.querySelector(
+        'input[name="taskTitle"]',
+      ) as HTMLInputElement
+      const repeatsSelect = form.querySelector(
+        'select[aria-label="Repeats"]',
+      ) as HTMLSelectElement
+      const submitBtn = form.querySelector(
+        'button[type="submit"]',
+      ) as HTMLButtonElement
+
+      await userEvent.fill(titleInput, 'Cron check')
+      await userEvent.selectOptions(repeatsSelect, 'cron')
+      expect(repeatsSelect.value).toBe('cron')
+
+      const cronInput = await waitFor(() => {
+        const el = form.querySelector('.recurring-cron-input') as HTMLInputElement | null
+        if (!el) throw new Error('expected cron input')
+        return el
+      })
+      expect(repeatsSelect.value).toBe('cron')
+
+      const t0 = performance.now()
+      await userEvent.fill(cronInput, '0 0 30 2 *')
+      await userEvent.click(submitBtn)
+      const elapsed = performance.now() - t0
+      expect(elapsed).toBeLessThan(2000)
+      expect(onAddTask).not.toHaveBeenCalled()
+      await waitFor(() => {
+        expect(form.querySelector('[role="alert"]')?.textContent).toContain(
+          'no upcoming runs',
+        )
+      })
+      expect(form.textContent).toContain('No upcoming runs.')
+
+      await userEvent.fill(cronInput, '99 99 * * *')
+      await userEvent.click(submitBtn)
+      await waitFor(() => {
+        expect(form.querySelector('[role="alert"]')?.textContent).toContain(
+          'Invalid schedule:',
+        )
+      })
+      expect(onAddTask).not.toHaveBeenCalled()
+
+      await userEvent.fill(cronInput, '* * * * *')
+      expect(repeatsSelect.value).toBe('cron')
+      const topBeforePreview = submitBtn.getBoundingClientRect().top
+
+      const previewList = await waitFor(() => {
+        const el = form.querySelector(
+          'ol.recurring-preview-times',
+        ) as HTMLElement | null
+        if (!el) throw new Error('expected preview list')
+        return el
+      })
+      const listStyle = getComputedStyle(previewList)
+      expect(listStyle.display).toBe('flex')
+      expect(listStyle.listStyleType).toBe('none')
+      expect(
+        Math.abs(submitBtn.getBoundingClientRect().top - topBeforePreview),
+      ).toBeLessThanOrEqual(4)
+
+      await userEvent.click(submitBtn)
+      await waitFor(() => {
+        expect(onAddTask).toHaveBeenCalledTimes(1)
+      })
+      expect(onAddTask.mock.calls[0]?.[0]).toMatchObject({
+        title: 'Cron check',
+        schedule: { cron: '* * * * *' },
+      })
     } finally {
       host.remove()
     }

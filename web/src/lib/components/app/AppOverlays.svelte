@@ -11,6 +11,8 @@
   import { groupSubject, INHERIT_SUBJECT } from '@/lib/models/ids'
   import { contextMenuTitle } from '@/lib/models/workspace/contextTarget'
   import { activityName } from '@/lib/models/workspace/users'
+  import { parseRoute } from '@/lib/navigation/router'
+  import type { ConfirmOptions } from '@/lib/utils/confirm'
   import {
     canCreateFolderKey,
     canCreateInPageFolder,
@@ -62,6 +64,7 @@
     chooseEmoji,
   } from '@/lib/app/page/pageTitle.svelte'
   import {
+    currentRouteHash,
     openDocumentReference,
     openUserProfile,
   } from '@/lib/app/core/routing.svelte'
@@ -102,6 +105,58 @@
     startPageRename,
     workspaceTreeState,
   } from '@/lib/app/workspace/workspaceTree.svelte'
+
+  function confirmRouteKey(hash: string): string {
+    const noQuery = hash.split('?')[0] ?? ''
+    return noQuery.replace(/\/b\/[^/]+$/, '')
+  }
+
+  const activeRouteKey = $derived(confirmRouteKey(currentRouteHash()))
+  let confirmOpenedFor: ConfirmOptions | null = null
+  let confirmOpenedRouteKey: string | null = null
+
+  $effect(() => {
+    const routeKey = activeRouteKey
+    const dialog = dialogsState.confirmDialog
+    if (!dialog) {
+      confirmOpenedFor = null
+      confirmOpenedRouteKey = null
+      return
+    }
+    if (dialog !== confirmOpenedFor) {
+      confirmOpenedFor = dialog
+      confirmOpenedRouteKey = routeKey
+      return
+    }
+    if (routeKey !== confirmOpenedRouteKey) {
+      if (dialogsState.confirmBusy) return
+      confirmOpenedFor = null
+      confirmOpenedRouteKey = null
+      closeConfirm()
+    }
+  })
+
+  $effect(() => {
+    if (!dialogsState.confirmDialog || typeof window === 'undefined') return
+    const onHashChange = () => {
+      if (dialogsState.confirmBusy) return
+      const hash = window.location.hash
+      if (!hash || !parseRoute(hash)) return
+      const nextKey = confirmRouteKey(hash)
+      if (
+        confirmOpenedRouteKey !== null &&
+        nextKey !== confirmOpenedRouteKey
+      ) {
+        confirmOpenedFor = null
+        confirmOpenedRouteKey = null
+        closeConfirm()
+      }
+    }
+    window.addEventListener('hashchange', onHashChange)
+    return () => {
+      window.removeEventListener('hashchange', onHashChange)
+    }
+  })
 </script>
 
 {#if authState.session && (sidebarSelectionState.selectedPageIds.length > 0 || sidebarSelectionState.selectedFolderIds.length > 0)}

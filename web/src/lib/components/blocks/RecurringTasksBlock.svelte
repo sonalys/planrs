@@ -202,6 +202,33 @@
 
   const userById = $derived(new Map(users.map((entry) => [entry.id, entry])));
 
+  const MAX_OCCURRENCE_CACHE = 256;
+  let cachedOccurrenceSource: ScheduleNextOccurrenceFn | null = null;
+  const occurrenceCache = new Map<string, number | null>();
+
+  const cachedNextOccurrence: ScheduleNextOccurrenceFn = (
+    schedule,
+    anchorMs,
+    afterMs,
+  ) => {
+    const fn = nextOccurrence;
+    if (fn !== cachedOccurrenceSource) {
+      occurrenceCache.clear();
+      cachedOccurrenceSource = fn;
+    }
+    const key = `${schedule.every_minutes ?? ""}|${schedule.cron ?? ""}|${schedule.time_zone ?? ""}|${anchorMs}|${afterMs}`;
+    if (occurrenceCache.has(key)) {
+      return occurrenceCache.get(key) ?? null;
+    }
+    const result = fn(schedule, anchorMs, afterMs);
+    if (occurrenceCache.size >= MAX_OCCURRENCE_CACHE) {
+      const oldest = occurrenceCache.keys().next().value;
+      if (oldest !== undefined) occurrenceCache.delete(oldest);
+    }
+    occurrenceCache.set(key, result);
+    return result;
+  };
+
   interface EvaluatedTaskRow {
     task: RecurringTaskState;
     evaluation: RecurringTaskEvaluation;
@@ -213,7 +240,7 @@
       evaluation: evaluateRecurringTask(
         task,
         now,
-        nextOccurrence,
+        cachedNextOccurrence,
         writableUserIds,
       ),
     })),
@@ -811,7 +838,9 @@
                     }}
                     onkeydown={handleStopKeydown}
                   >
-                    <Icon name="check" size={13} />
+                    {#if isDoneCycle}
+                      <Icon name="check" size={13} />
+                    {/if}
                   </button>
                   <button
                     type="button"
@@ -1122,40 +1151,33 @@
               </tr>
             {/if}
           {/each}
-        {#if canWrite && addingTask}
-          <tr class="recurring-form-row">
-            <td colspan={columnCount} class="recurring-form-cell">
-              <RecurringTaskForm
-                {users}
-                {writableUserIds}
-                busy={submitBusy}
-                {previewSchedule}
-                onsubmit={(input) => void handleAddSubmit(input)}
-                oncancel={() => void closeForm()}
-              />
-            </td>
-          </tr>
-        {/if}
-        {#if canWrite && editingTask}
-          <tr class="recurring-form-row">
-            <td colspan={columnCount} class="recurring-form-cell">
-              {#key editingTask.id}
-                <RecurringTaskForm
-                  initial={editingTask}
-                  {users}
-                  {writableUserIds}
-                  busy={submitBusy}
-                  {previewSchedule}
-                  onsubmit={(input) => void handleEditSubmit(editingTask.id, input)}
-                  oncancel={() => void closeForm()}
-                />
-              {/key}
-            </td>
-          </tr>
-        {/if}
       </tbody>
     </table>
   </div>
+
+  {#if canWrite && addingTask}
+    <RecurringTaskForm
+      {users}
+      {writableUserIds}
+      busy={submitBusy}
+      {previewSchedule}
+      onsubmit={(input) => void handleAddSubmit(input)}
+      oncancel={() => void closeForm()}
+    />
+  {/if}
+  {#if canWrite && editingTask}
+    {#key editingTask.id}
+      <RecurringTaskForm
+        initial={editingTask}
+        {users}
+        {writableUserIds}
+        busy={submitBusy}
+        {previewSchedule}
+        onsubmit={(input) => void handleEditSubmit(editingTask.id, input)}
+        oncancel={() => void closeForm()}
+      />
+    {/key}
+  {/if}
 
   {#if canWrite}
     <div class="recurring-footer-actions">

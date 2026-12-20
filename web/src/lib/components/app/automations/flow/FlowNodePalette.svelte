@@ -728,6 +728,7 @@
 
   interface Props {
     open: boolean;
+    openedByKey?: string | null;
     options: readonly FlowPaletteOption[];
 
     spliceSteps?: readonly InsertableStep[] | null;
@@ -754,6 +755,7 @@
 
   let {
     open,
+    openedByKey = null,
     options,
     spliceSteps = null,
     dropSteps = null,
@@ -765,9 +767,11 @@
     onclose,
   }: Props = $props();
 
+  const uid = $props.id();
   let query = $state("");
   let panel = $state<HTMLDivElement | null>(null);
   let searchInput = $state<HTMLInputElement | null>(null);
+  let suppressedOpeningKey: string | null = null;
 
   const isSpliceMode = $derived(spliceSteps !== null);
   const isDropMode = $derived(!isSpliceMode && dropSteps !== null);
@@ -817,18 +821,53 @@
   $effect(() => {
     if (!open) {
       query = "";
+      suppressedOpeningKey = null;
       return;
     }
+    const openingKey =
+      openedByKey && openedByKey.length === 1 ? openedByKey.toLowerCase() : null;
+    suppressedOpeningKey = openingKey;
     let frame = 0;
+    let releaseTimer: ReturnType<typeof setTimeout> | null = null;
     let cancelled = false;
+    const clearSuppressedKey = () => {
+      suppressedOpeningKey = null;
+      if (releaseTimer !== null) {
+        clearTimeout(releaseTimer);
+        releaseTimer = null;
+      }
+    };
+    const onWindowKeyUp = (event: KeyboardEvent) => {
+      if (
+        suppressedOpeningKey !== null &&
+        event.key.toLowerCase() === suppressedOpeningKey
+      ) {
+        clearSuppressedKey();
+      }
+    };
+    if (openingKey && typeof window !== "undefined") {
+      window.addEventListener("keyup", onWindowKeyUp, true);
+      releaseTimer = setTimeout(clearSuppressedKey, 200);
+    }
     void tick().then(() => {
       if (cancelled) return;
       frame = requestAnimationFrame(() => {
-        if (!cancelled) searchInput?.focus({ preventScroll: true });
+        if (cancelled) return;
+        if (
+          suppressedOpeningKey !== null &&
+          query.toLowerCase() === suppressedOpeningKey
+        ) {
+          query = "";
+        }
+        searchInput?.focus({ preventScroll: true });
       });
     });
     return () => {
       cancelled = true;
+      clearSuppressedKey();
+      if (openingKey && typeof window !== "undefined") {
+        window.removeEventListener("keyup", onWindowKeyUp, true);
+      }
       if (frame) cancelAnimationFrame(frame);
     };
   });
@@ -847,7 +886,27 @@
     onselectdrop?.(step);
   }
 
+  function handleSearchBeforeInput(event: InputEvent): void {
+    if (
+      suppressedOpeningKey !== null &&
+      event.data &&
+      event.data.toLowerCase() === suppressedOpeningKey
+    ) {
+      event.preventDefault();
+      suppressedOpeningKey = null;
+    }
+  }
+
   function handleSearchKeydown(event: KeyboardEvent): void {
+    if (suppressedOpeningKey !== null) {
+      if (event.key.toLowerCase() === suppressedOpeningKey && event.repeat) {
+        event.preventDefault();
+        return;
+      }
+      if (event.key.toLowerCase() !== suppressedOpeningKey) {
+        suppressedOpeningKey = null;
+      }
+    }
     if (event.key === "Enter") {
       event.preventDefault();
       if (event.isComposing || event.keyCode === 229) return;
@@ -963,6 +1022,7 @@
         autocorrect="off"
         autocapitalize="none"
         spellcheck="false"
+        onbeforeinput={handleSearchBeforeInput}
         onkeydown={handleSearchKeydown}
       />
       <button
@@ -989,17 +1049,22 @@
           <div>
             <div class="flow-palette-group-label">Compatible Steps</div>
             <ul class="flow-palette-items">
-              {#each filteredSplice as step (step.id)}
+              {#each filteredSplice as step, stepIdx (step.id)}
                 {@const cat = categoryVarForSpliceStep(step)}
+                {@const titleId = `${uid}-splice-title-${stepIdx}`}
+                {@const descId = `${uid}-splice-desc-${stepIdx}`}
                 <li>
                   <button
                     type="button"
                     class="flow-palette-item"
                     data-step-id={step.id}
+                    aria-labelledby={titleId}
+                    aria-describedby={descId}
                     onclick={() => chooseSplice(step)}
                   >
                     <span
                       class="flow-node-icon"
+                      aria-hidden="true"
                       style:--node-accent={`var(--flow-cat-${cat})`}
                       style:--node-accent-bg={`var(--flow-cat-${cat}-bg)`}
                     >
@@ -1008,6 +1073,7 @@
                     <span class="flow-palette-item-body">
                       <span class="flow-palette-item-head">
                         <span
+                          id={titleId}
                           class="flow-palette-item-title"
                           title={step.label}
                         >
@@ -1022,7 +1088,7 @@
                           </span>
                         {/if}
                       </span>
-                      <span class="flow-palette-item-desc">{step.detail}</span>
+                      <span id={descId} class="flow-palette-item-desc">{step.detail}</span>
                     </span>
                   </button>
                 </li>
@@ -1043,17 +1109,22 @@
             <div role="group" aria-label={section.label}>
               <div class="flow-palette-group-label">{section.label}</div>
               <ul class="flow-palette-items">
-                {#each section.items as step (step.id)}
+                {#each section.items as step, stepIdx (step.id)}
+                  {@const titleId = `${uid}-drop-title-${sectionIdx}-${stepIdx}`}
+                  {@const descId = `${uid}-drop-desc-${sectionIdx}-${stepIdx}`}
                   <li>
                     <button
                       type="button"
                       class="flow-palette-item"
                       data-drop-step-id={step.id}
+                      aria-labelledby={titleId}
+                      aria-describedby={descId}
                       aria-disabled={step.disabledReason ? "true" : undefined}
                       onclick={() => chooseDrop(step)}
                     >
                       <span
                         class="flow-node-icon"
+                        aria-hidden="true"
                         style:--node-accent={`var(--flow-cat-${step.category})`}
                         style:--node-accent-bg={`var(--flow-cat-${step.category}-bg)`}
                       >
@@ -1061,12 +1132,13 @@
                       </span>
                       <span class="flow-palette-item-body">
                         <span
+                          id={titleId}
                           class="flow-palette-item-title"
                           title={step.title}
                         >
                           {step.title}
                         </span>
-                        <span class="flow-palette-item-desc">
+                        <span id={descId} class="flow-palette-item-desc">
                           {step.disabledReason ?? step.description}
                         </span>
                       </span>
@@ -1087,17 +1159,22 @@
           <div role="group" aria-label={section.label}>
             <div class="flow-palette-group-label">{section.label}</div>
             <ul class="flow-palette-items">
-              {#each section.items as option (option.id)}
+              {#each section.items as option, itemIdx (option.id)}
+                {@const titleId = `${uid}-opt-title-${sectionIdx}-${itemIdx}`}
+                {@const descId = `${uid}-opt-desc-${sectionIdx}-${itemIdx}`}
                 <li>
                   <button
                     type="button"
                     class="flow-palette-item"
                     data-palette-id={option.id}
+                    aria-labelledby={titleId}
+                    aria-describedby={descId}
                     aria-disabled={option.disabledReason ? "true" : undefined}
                     onclick={() => choose(option)}
                   >
                     <span
                       class="flow-node-icon"
+                      aria-hidden="true"
                       style:--node-accent={`var(--flow-cat-${option.category})`}
                       style:--node-accent-bg={`var(--flow-cat-${option.category}-bg)`}
                     >
@@ -1105,12 +1182,13 @@
                     </span>
                     <span class="flow-palette-item-body">
                       <span
+                        id={titleId}
                         class="flow-palette-item-title"
                         title={option.title}
                       >
                         {option.title}
                       </span>
-                      <span class="flow-palette-item-desc">
+                      <span id={descId} class="flow-palette-item-desc">
                         {option.disabledReason ?? option.description}
                       </span>
                     </span>
