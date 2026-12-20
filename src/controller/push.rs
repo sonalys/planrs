@@ -1848,6 +1848,19 @@ pub(super) async fn undo_recurring_task(
             "Invalid task_id",
         ));
     }
+    let requested_id = payload
+        .completion_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToOwned::to_owned);
+    if requested_id.is_none() && payload.completed_count.is_none() {
+        return Err(HttpApiError::new(
+            StatusCode::BAD_REQUEST,
+            ApiErrorCode::BadRequest,
+            "completion_id or completed_count is required",
+        ));
+    }
     let principal = AccessPrincipal::authenticated(SubjectId::user(user.user_id), user.groups);
     let Some((summary, access)) = document_with_access(&state, &principal, doc_id)
         .await
@@ -1885,48 +1898,6 @@ pub(super) async fn undo_recurring_task(
     let writer_ids: Vec<String> = writers.into_iter().map(|id| id.to_string()).collect();
     let user_id_str = user.user_id.to_string();
 
-    let requested_id = payload
-        .completion_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned);
-    let effective_completion_id = if requested_id.is_some() || payload.completed_count.is_some() {
-        requested_id
-    } else {
-        let initial_loaded = state
-            .dependencies
-            .document_repository
-            .load_document(doc_id)
-            .await
-            .map_err(internal_error)?
-            .ok_or_else(|| {
-                HttpApiError::new(
-                    StatusCode::NOT_FOUND,
-                    ApiErrorCode::NotFound,
-                    "Document not found",
-                )
-            })?;
-        let initial_snapshot = initial_loaded
-            .document()
-            .snapshot()
-            .map_err(|error| internal_error(error.to_string()))?;
-        let Some((_, initial_eval)) =
-            find_and_evaluate_task(&initial_snapshot, &task_id, now_ms, &writer_ids)
-        else {
-            return Err(HttpApiError::new(
-                StatusCode::NOT_FOUND,
-                ApiErrorCode::NotFound,
-                "Recurring task not found",
-            ));
-        };
-        if initial_eval.status == "done" {
-            find_task_last_completion_id(&initial_snapshot, &task_id)
-        } else {
-            None
-        }
-    };
-
     let outcome = match state
         .dependencies
         .document_repository
@@ -1935,7 +1906,7 @@ pub(super) async fn undo_recurring_task(
             user.user_id,
             DocumentCommand::UndoRecurringTask {
                 task_id: task_id.clone(),
-                completion_id: effective_completion_id,
+                completion_id: requested_id,
                 completed_count: payload.completed_count,
                 actor_id: user_id_str.clone(),
                 now_ms,
