@@ -2514,15 +2514,15 @@ async fn poll_deadline_cross_page_ref_updates_and_enforces_read_access() {
     let refused = workspace.tick(due_june_19).await;
     assert_eq!(refused.claimed, 1);
     assert_eq!(refused.stored, 0);
-    assert_eq!(refused.failed, 1);
+    assert_eq!(refused.failed, 0);
     let recorded = workspace.schedule("linked_dl").await;
-    let err_msg = recorded.last_result.unwrap()["message"]
-        .as_str()
-        .unwrap_or("")
-        .to_owned();
     assert!(
-        !err_msg.contains("2030-06-18") && !err_msg.contains("2030-06-19"),
-        "refusal error must not leak source date: {err_msg}"
+        recorded.last_run_at.is_none(),
+        "unauthorized dependency trigger must not leak deadline timestamp via last_run_at"
+    );
+    assert!(
+        recorded.last_result.is_none(),
+        "unauthorized dependency trigger must not leak existence or error via last_result"
     );
     assert_eq!(
         workspace.property("Summary").await.unwrap()["value"],
@@ -4662,4 +4662,85 @@ async fn tick_cache_invalidates_across_semaphore_wait_for_document_and_user_muta
             "mutation during semaphore wait must invalidate TickCache so fast_b performs a fresh relation read"
         );
     }
+}
+
+#[tokio::test]
+async fn unauthorized_cross_doc_poll_deadline_ref_does_not_leak_via_last_run_at_or_last_result() {
+    const POLL: &str = "11111111-1111-4111-8111-111111111198";
+    let workspace = Workspace::new().await;
+    let attacker = workspace.member("mallory", Some("editor")).await;
+    let page = workspace.document.to_string();
+    let victim_doc = workspace
+        .state
+        .dependencies
+        .document_repository
+        .create_document(&json!({
+            "content_type": "page",
+            "title": "Secret Roadmap",
+            "cutoff": { "type": "date", "value": "2030-08-10" }
+        }))
+        .await
+        .unwrap()
+        .id;
+    let mut prop_id = String::new();
+    workspace
+        .save(attacker, |doc| {
+            prop_id = doc
+                .create_property(&page, "Leak", &json!({ "type": "string", "value": "" }), 1)
+                .unwrap();
+            doc.add_block(
+                &json!({
+                    "id": POLL,
+                    "type": "poll",
+                    "poll": {
+                        "question": "Probe?",
+                        "deadlineRef": { "$ref": victim_doc.to_string(), "property": "cutoff" }
+                    }
+                }),
+                None,
+                None,
+            )
+            .unwrap();
+            let poll_chip = format!(r#"<value block="{POLL}" doc="{page}"/>"#);
+            doc.set_automation(
+                "probe",
+                &json!({
+                    "name": "Probe",
+                    "enabled": true,
+                    "rules": [{
+                        "on": format!(r#"<expression v="1">{poll_chip}.deadline</expression>"#),
+                        "then": [{
+                            "kind": "set",
+                            "target": { "value": { "doc": page, "property": prop_id } },
+                            "value": r#"<expression v="1">trigger.deadline</expression>"#
+                        }]
+                    }]
+                }),
+            )
+            .unwrap();
+        })
+        .await;
+
+    let (code_before, status_before) = workspace.status(Some(attacker)).await;
+    assert_eq!(code_before, StatusCode::OK);
+    assert_eq!(status_before[0]["next_run_at"], Value::Null);
+    assert_eq!(status_before[0]["last_run_at"], Value::Null);
+    assert_eq!(status_before[0]["last_result"], Value::Null);
+
+    let secret_fire_at = DateTime::parse_from_rfc3339("2030-08-11T00:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    let ticked = workspace.tick(secret_fire_at).await;
+    assert_eq!(ticked.stored, 0);
+    assert_eq!(ticked.failed, 0);
+
+    let (code_after, status_after) = workspace.status(Some(attacker)).await;
+    assert_eq!(code_after, StatusCode::OK);
+    assert_eq!(status_after[0]["next_run_at"], Value::Null);
+    assert_eq!(status_after[0]["last_run_at"], Value::Null);
+    assert_eq!(status_after[0]["last_result"], Value::Null);
+    assert_eq!(
+        workspace.property("Leak").await.unwrap()["value"],
+        json!("")
+    );
 }

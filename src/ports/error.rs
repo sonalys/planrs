@@ -38,6 +38,8 @@ pub enum RepositoryError {
     PluginStorageFull,
     #[error("The plugin's store changed while the call was running")]
     PluginStorageConflict,
+    #[error("The plugin background lease was lost")]
+    PluginLeaseLost,
     #[error("{context}")]
     Corrupt {
         context: &'static str,

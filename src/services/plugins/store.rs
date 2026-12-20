@@ -767,8 +767,15 @@ impl Plugins {
             .await?
             .ok_or(PluginError::NotFound)?;
         self.forget(id);
+        let reset_status = if !saved.enabled {
+            BackgroundStatus::Disabled
+        } else if !saved.limits.background_allowed {
+            BackgroundStatus::NotGranted
+        } else {
+            BackgroundStatus::Stopped
+        };
         self.repository
-            .reset_background_state(id, BackgroundStatus::Stopped, Utc::now())
+            .reset_background_state(id, reset_status, Utc::now())
             .await?;
         self.repository.delete_unreferenced_artifacts().await?;
         self.host_line(
@@ -838,20 +845,22 @@ impl Plugins {
             if !loaded.has_validation() {
                 return Ok(());
             }
-            let candidate_secrets = self
-                .candidate_secrets_for(current.id, &current.manifest, secret_edits)
-                .await?;
-            let validation = loaded
-                .validate_settings(next_settings, &candidate_secrets)
-                .await;
-            let plugin_problems = match validation {
-                Ok(found) => map_validation_problems(&current.manifest, found),
-                Err(why) => vec![Problem::new("settings", why)],
-            };
-            if !plugin_problems.is_empty() {
-                return Err(PluginError::Invalid(plugin_problems));
+            if loaded.limits() == next_limits {
+                let candidate_secrets = self
+                    .candidate_secrets_for(current.id, &current.manifest, secret_edits)
+                    .await?;
+                let validation = loaded
+                    .validate_settings(next_settings, &candidate_secrets)
+                    .await;
+                let plugin_problems = match validation {
+                    Ok(found) => map_validation_problems(&current.manifest, found),
+                    Err(why) => vec![Problem::new("settings", why)],
+                };
+                if !plugin_problems.is_empty() {
+                    return Err(PluginError::Invalid(plugin_problems));
+                }
+                return Ok(());
             }
-            return Ok(());
         }
         let Some(bytes) = self.repository.get_artifact(&current.sha256).await? else {
             return Ok(());
@@ -1087,8 +1096,15 @@ impl Plugins {
             .await?
             .ok_or(PluginError::NotFound)?;
         self.forget(id);
+        let reset_status = if !saved.enabled {
+            BackgroundStatus::Disabled
+        } else if !saved.limits.background_allowed {
+            BackgroundStatus::NotGranted
+        } else {
+            BackgroundStatus::Stopped
+        };
         self.repository
-            .reset_background_state(id, BackgroundStatus::Stopped, Utc::now())
+            .reset_background_state(id, reset_status, Utc::now())
             .await?;
         for message in lines {
             self.host_line(&saved, LogLevel::Info, message).await;

@@ -774,78 +774,20 @@ impl PluginRepository for PostgresRepository {
         change: &StorageChange,
         quota: u64,
     ) -> RepositoryResult<()> {
-        if change.is_empty() {
-            return Ok(());
-        }
-        let mut transaction = self.pool.begin().await.map_err(RepositoryError::storage(
-            "Failed to start writing a plugin's store",
-        ))?;
-        let exists = sqlx::query("SELECT 1 FROM plugin_installations WHERE id = $1 FOR UPDATE")
-            .bind(id)
-            .fetch_optional(&mut *transaction)
+        self.commit_storage_inner(id, None, change, quota).await
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn commit_background_storage(
+        &self,
+        id: Uuid,
+        owner_id: Uuid,
+        now: DateTime<Utc>,
+        change: &StorageChange,
+        quota: u64,
+    ) -> RepositoryResult<()> {
+        self.commit_storage_inner(id, Some((owner_id, now)), change, quota)
             .await
-            .map_err(RepositoryError::storage("Failed to lock a plugin's store"))?;
-        if exists.is_none() {
-            return Ok(());
-        }
-        if !change.expected.is_empty() {
-            let expected_keys: Vec<&str> = change.expected.keys().map(String::as_str).collect();
-            let current_rows = sqlx::query(
-                "SELECT key, value FROM plugin_storage WHERE installation_id = $1 AND key = ANY($2)",
-            )
-            .bind(id)
-            .bind(&expected_keys)
-            .fetch_all(&mut *transaction)
-            .await
-            .map_err(RepositoryError::storage("Failed to verify a plugin's store"))?;
-            let mut current: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-            for row in &current_rows {
-                current.insert(column(row, "key")?, column(row, "value")?);
-            }
-            for (key, expected) in &change.expected {
-                if current.get(key) != expected.as_ref() {
-                    return Err(RepositoryError::PluginStorageConflict);
-                }
-            }
-        }
-        if !change.removed.is_empty() {
-            sqlx::query("DELETE FROM plugin_storage WHERE installation_id = $1 AND key = ANY($2)")
-                .bind(id)
-                .bind(&change.removed)
-                .execute(&mut *transaction)
-                .await
-                .map_err(RepositoryError::storage("Failed to write a plugin's store"))?;
-        }
-        for (key, value) in &change.set {
-            sqlx::query(
-                "INSERT INTO plugin_storage (installation_id, key, value) VALUES ($1, $2, $3) \
-                 ON CONFLICT (installation_id, key) DO UPDATE SET value = EXCLUDED.value",
-            )
-            .bind(id)
-            .bind(key)
-            .bind(value)
-            .execute(&mut *transaction)
-            .await
-            .map_err(RepositoryError::storage("Failed to write a plugin's store"))?;
-        }
-        let used: i64 = sqlx::query(
-            "SELECT COALESCE(SUM(octet_length(key) + octet_length(value)), 0)::BIGINT AS used \
-             FROM plugin_storage WHERE installation_id = $1",
-        )
-        .bind(id)
-        .fetch_one(&mut *transaction)
-        .await
-        .map_err(RepositoryError::storage(
-            "Failed to measure a plugin's store",
-        ))?
-        .try_get("used")
-        .map_err(RepositoryError::corrupt("Failed to decode a stored column"))?;
-        if !change.set.is_empty() && u64::try_from(used).unwrap_or(u64::MAX) > quota {
-            return Err(RepositoryError::PluginStorageFull);
-        }
-        commit_transaction(transaction)
-            .await
-            .map_err(RepositoryError::storage("Failed to write a plugin's store"))
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
@@ -986,5 +928,113 @@ impl PluginRepository for PostgresRepository {
         .await
         .map_err(RepositoryError::storage("Failed to trim plugin logs"))?;
         Ok(old.rows_affected() + many.rows_affected())
+    }
+}
+
+impl PostgresRepository {
+    async fn commit_storage_inner(
+        &self,
+        id: Uuid,
+        lease_owner: Option<(Uuid, DateTime<Utc>)>,
+        change: &StorageChange,
+        quota: u64,
+    ) -> RepositoryResult<()> {
+        if change.is_empty() {
+            return Ok(());
+        }
+        let mut transaction = self.pool.begin().await.map_err(RepositoryError::storage(
+            "Failed to start writing a plugin's store",
+        ))?;
+        let exists = sqlx::query("SELECT 1 FROM plugin_installations WHERE id = $1 FOR UPDATE")
+            .bind(id)
+            .fetch_optional(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage("Failed to lock a plugin's store"))?;
+        if exists.is_none() {
+            return if lease_owner.is_some() {
+                Err(RepositoryError::PluginLeaseLost)
+            } else {
+                Ok(())
+            };
+        }
+        if let Some((owner_id, now)) = lease_owner {
+            let valid = sqlx::query(
+                "SELECT 1 FROM plugin_background_state \
+                 WHERE installation_id = $1 \
+                   AND owner_id = $2 \
+                   AND lease_until IS NOT NULL \
+                   AND lease_until > $3 \
+                 FOR SHARE",
+            )
+            .bind(id)
+            .bind(owner_id)
+            .bind(now)
+            .fetch_optional(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to verify plugin background lease",
+            ))?;
+            if valid.is_none() {
+                return Err(RepositoryError::PluginLeaseLost);
+            }
+        }
+        if !change.expected.is_empty() {
+            let expected_keys: Vec<&str> = change.expected.keys().map(String::as_str).collect();
+            let current_rows = sqlx::query(
+                "SELECT key, value FROM plugin_storage WHERE installation_id = $1 AND key = ANY($2)",
+            )
+            .bind(id)
+            .bind(&expected_keys)
+            .fetch_all(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage("Failed to verify a plugin's store"))?;
+            let mut current: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+            for row in &current_rows {
+                current.insert(column(row, "key")?, column(row, "value")?);
+            }
+            for (key, expected) in &change.expected {
+                if current.get(key) != expected.as_ref() {
+                    return Err(RepositoryError::PluginStorageConflict);
+                }
+            }
+        }
+        if !change.removed.is_empty() {
+            sqlx::query("DELETE FROM plugin_storage WHERE installation_id = $1 AND key = ANY($2)")
+                .bind(id)
+                .bind(&change.removed)
+                .execute(&mut *transaction)
+                .await
+                .map_err(RepositoryError::storage("Failed to write a plugin's store"))?;
+        }
+        for (key, value) in &change.set {
+            sqlx::query(
+                "INSERT INTO plugin_storage (installation_id, key, value) VALUES ($1, $2, $3) \
+                 ON CONFLICT (installation_id, key) DO UPDATE SET value = EXCLUDED.value",
+            )
+            .bind(id)
+            .bind(key)
+            .bind(value)
+            .execute(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage("Failed to write a plugin's store"))?;
+        }
+        let used: i64 = sqlx::query(
+            "SELECT COALESCE(SUM(octet_length(key) + octet_length(value)), 0)::BIGINT AS used \
+             FROM plugin_storage WHERE installation_id = $1",
+        )
+        .bind(id)
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to measure a plugin's store",
+        ))?
+        .try_get("used")
+        .map_err(RepositoryError::corrupt("Failed to decode a stored column"))?;
+        if !change.set.is_empty() && u64::try_from(used).unwrap_or(u64::MAX) > quota {
+            return Err(RepositoryError::PluginStorageFull);
+        }
+        commit_transaction(transaction)
+            .await
+            .map_err(RepositoryError::storage("Failed to write a plugin's store"))
     }
 }

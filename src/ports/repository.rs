@@ -21,10 +21,11 @@ pub use self::documents::{
     DocumentSectionChange, DocumentSnapshot, DocumentSnapshotHistory,
     DocumentSnapshotHistorySummary, DocumentSnapshotSummary, DocumentSummary, DocumentUpdate,
     DueAutomation, IndexedRecurringTaskTrigger, KnownDocumentState, LoadedDocument,
-    MAX_DOCUMENT_STATE_BYTES, NextRun, RepoDocumentQuery, RepoDocumentSearchCandidate,
-    RepoDocumentSearchQuery, RepoTriggerInvocation, RestoredDocumentSnapshot, ScheduledAutomation,
-    ScheduledRun, ScheduledTriggerCandidate, UpdateOutcome, UploadedBlobSummary,
-    UploadedBlobsQuery, UserDocumentActivity, find_and_evaluate_task,
+    MAX_DOCUMENT_STATE_BYTES, NextRun, ReconcileSchemaArgs, RepoDocumentQuery,
+    RepoDocumentSearchCandidate, RepoDocumentSearchQuery, RepoTriggerInvocation,
+    RestoredDocumentSnapshot, ScheduledAutomation, ScheduledRun, ScheduledTriggerCandidate,
+    UpdateOutcome, UploadedBlobSummary, UploadedBlobsQuery, UserDocumentActivity,
+    find_and_evaluate_task,
 };
 pub use super::error::{BoxError, RepositoryError, RepositoryResult};
 pub use crate::auth::AccessRelation;

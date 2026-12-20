@@ -117,6 +117,7 @@ pub(super) struct RawStoredDocument {
     pub(super) snapshot: Vec<u8>,
     pub(super) tail: Vec<TailUpdate>,
     pub(super) content_type: Option<String>,
+    pub(super) properties: Value,
     pub(super) created_at: DateTime<Utc>,
     pub(super) snapshot_event_id: i64,
     pub(super) snapshot_epoch: i64,
@@ -131,11 +132,17 @@ pub(super) fn raw_stored_document(
     tail: Vec<TailUpdate>,
     pages_by_id: bool,
 ) -> RepositoryResult<RawStoredDocument> {
+    let properties = column::<Json<Value>>(row, "properties")?.0;
+    let content_type = properties
+        .get("content_type")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
     Ok(RawStoredDocument {
         id,
         snapshot: column(row, "snapshot")?,
         tail,
-        content_type: column(row, "content_type")?,
+        content_type,
+        properties,
         created_at: column(row, "created_at")?,
         snapshot_event_id: column(row, "snapshot_event_id")?,
         snapshot_epoch: column(row, "snapshot_epoch")?,
@@ -164,6 +171,9 @@ pub(super) fn restore_stored_document(raw: RawStoredDocument) -> RepositoryResul
             raw.content_type.as_deref(),
         )
         .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
+    let initial_sql_properties =
+        crate::services::planning::crdt_properties_uninitialized(&document)
+            .then_some(raw.properties);
     Ok(StoredDocument {
         document,
         created_at: raw.created_at,
@@ -175,6 +185,7 @@ pub(super) fn restore_stored_document(raw: RawStoredDocument) -> RepositoryResul
         clients: client_owners(&raw.crdt_clients),
         is_workspace_index,
         skip_notifications,
+        initial_sql_properties,
     })
 }
 fn client_owners(stored: &Value) -> ClientOwners {

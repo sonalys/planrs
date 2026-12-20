@@ -76,6 +76,7 @@ impl Tables {
             clients: row.clients.clone(),
             is_workspace_index: false,
             skip_notifications: false,
+            initial_sql_properties: None,
         }))
     }
 }

@@ -25,6 +25,7 @@ use uuid::Uuid;
 
 use super::{
     PostgresRepository, allow_long_statements, column, commit_transaction, document_insert_error,
+    document_write_error,
     rows::{
         RawStoredDocument, TailUpdate, client_owners_json, document_summary_from_row,
         every_minutes_from_row, optional_user_id_from_row, raw_stored_document,
@@ -51,7 +52,8 @@ use crate::{
     },
     services::{
         planning::{
-            apply_crdt_property_overrides, clone_properties, commented_members, learnt_schedule,
+            apply_crdt_property_overrides, apply_crdt_property_updates_with_seed, clone_properties,
+            commented_members, has_applicable_crdt_property_overrides, learnt_schedule,
             next_scheduled_run, projected_triggers, reread_schedule, scheduled_automations,
             tagged_members, whole_milliseconds,
         },
@@ -790,18 +792,27 @@ fn push_collection_rule_sql(
                 )
                 .push_bind(key_lower)
                 .push(" AND (");
+                let trimmed_owned = trimmed.to_string();
+                let trimmed_prefix = dpv_prefix(&trimmed_owned);
+                let val_prefix = dpv_prefix(&val_lower);
                 if val_lower == "true" || val_lower == "false" {
                     let bool_val = val_lower == "true";
                     qb.push("(p.bool_val IS NOT NULL AND p.bool_val = ")
                         .push_bind(bool_val)
                         .push(
                             ") OR (p.bool_val IS NULL AND p.num_val IS NULL AND p.date_val IS NULL AND (\
-                             (p.ref_val IS NOT NULL AND (p.ref_val COLLATE \"C\" = ",
+                             (p.ref_val IS NOT NULL AND ((left(p.ref_val, 256) COLLATE \"C\" = ",
                         )
-                        .push_bind(trimmed.to_string())
-                        .push(" OR (p.text_val_lower IS NOT NULL AND p.text_val_lower COLLATE \"C\" = ")
+                        .push_bind(trimmed_prefix)
+                        .push(" AND p.ref_val COLLATE \"C\" = ")
+                        .push_bind(trimmed_owned)
+                        .push(") OR (p.text_val_lower IS NOT NULL AND left(p.text_val_lower, 256) COLLATE \"C\" = ")
+                        .push_bind(val_prefix.clone())
+                        .push(" AND p.text_val_lower COLLATE \"C\" = ")
                         .push_bind(val_lower.clone())
-                        .push("))) OR (p.ref_val IS NULL AND p.text_val_lower IS NOT NULL AND p.text_val_lower COLLATE \"C\" = ")
+                        .push("))) OR (p.ref_val IS NULL AND p.text_val_lower IS NOT NULL AND left(p.text_val_lower, 256) COLLATE \"C\" = ")
+                        .push_bind(val_prefix)
+                        .push(" AND p.text_val_lower COLLATE \"C\" = ")
                         .push_bind(val_lower)
                         .push(")))");
                 } else if let Ok(num) = trimmed.parse::<f64>()
@@ -817,12 +828,18 @@ fn push_collection_rule_sql(
                             ") OR (p.bool_val IS NULL AND p.num_val IS NULL AND (\
                              (p.date_val IS NOT NULL AND p.date_val COLLATE \"C\" = ",
                         )
-                        .push_bind(trimmed.to_string())
-                        .push(") OR (p.date_val IS NULL AND p.ref_val IS NOT NULL AND (p.ref_val COLLATE \"C\" = ")
-                        .push_bind(trimmed.to_string())
-                        .push(" OR (p.text_val_lower IS NOT NULL AND p.text_val_lower COLLATE \"C\" = ")
+                        .push_bind(trimmed_owned.clone())
+                        .push(") OR (p.date_val IS NULL AND p.ref_val IS NOT NULL AND ((left(p.ref_val, 256) COLLATE \"C\" = ")
+                        .push_bind(trimmed_prefix)
+                        .push(" AND p.ref_val COLLATE \"C\" = ")
+                        .push_bind(trimmed_owned)
+                        .push(") OR (p.text_val_lower IS NOT NULL AND left(p.text_val_lower, 256) COLLATE \"C\" = ")
+                        .push_bind(val_prefix.clone())
+                        .push(" AND p.text_val_lower COLLATE \"C\" = ")
                         .push_bind(val_lower.clone())
-                        .push("))) OR (p.date_val IS NULL AND p.ref_val IS NULL AND p.text_val_lower IS NOT NULL AND p.text_val_lower COLLATE \"C\" = ")
+                        .push("))) OR (p.date_val IS NULL AND p.ref_val IS NULL AND p.text_val_lower IS NOT NULL AND left(p.text_val_lower, 256) COLLATE \"C\" = ")
+                        .push_bind(val_prefix)
+                        .push(" AND p.text_val_lower COLLATE \"C\" = ")
                         .push_bind(val_lower)
                         .push(")))");
                 } else {
@@ -830,12 +847,18 @@ fn push_collection_rule_sql(
                         "p.bool_val IS NULL AND p.num_val IS NULL AND (\
                          (p.date_val IS NOT NULL AND p.date_val COLLATE \"C\" = ",
                     )
-                    .push_bind(trimmed.to_string())
-                    .push(") OR (p.date_val IS NULL AND p.ref_val IS NOT NULL AND (p.ref_val COLLATE \"C\" = ")
-                    .push_bind(trimmed.to_string())
-                    .push(" OR (p.text_val_lower IS NOT NULL AND p.text_val_lower COLLATE \"C\" = ")
+                    .push_bind(trimmed_owned.clone())
+                    .push(") OR (p.date_val IS NULL AND p.ref_val IS NOT NULL AND ((left(p.ref_val, 256) COLLATE \"C\" = ")
+                    .push_bind(trimmed_prefix)
+                    .push(" AND p.ref_val COLLATE \"C\" = ")
+                    .push_bind(trimmed_owned)
+                    .push(") OR (p.text_val_lower IS NOT NULL AND left(p.text_val_lower, 256) COLLATE \"C\" = ")
+                    .push_bind(val_prefix.clone())
+                    .push(" AND p.text_val_lower COLLATE \"C\" = ")
                     .push_bind(val_lower.clone())
-                    .push("))) OR (p.date_val IS NULL AND p.ref_val IS NULL AND p.text_val_lower IS NOT NULL AND p.text_val_lower COLLATE \"C\" = ")
+                    .push("))) OR (p.date_val IS NULL AND p.ref_val IS NULL AND p.text_val_lower IS NOT NULL AND left(p.text_val_lower, 256) COLLATE \"C\" = ")
+                    .push_bind(val_prefix)
+                    .push(" AND p.text_val_lower COLLATE \"C\" = ")
                     .push_bind(val_lower)
                     .push("))");
                 }
@@ -1086,6 +1109,9 @@ async fn folder_subtrees_have_pages_in_tx(
     ))?;
     column(&row, "has_pages")
 }
+fn dpv_prefix(value: &str) -> String {
+    value.chars().take(256).collect()
+}
 fn is_non_empty_yrs_snapshot(snapshot: &[u8]) -> bool {
     !snapshot.is_empty() && snapshot != [0, 0]
 }
@@ -1127,14 +1153,17 @@ const APPEND_UPDATE: &str = concat!(
          FOR SHARE \
      ), \
      live AS ( \
-         SELECT id, state_current, author_id IS NULL AS unauthored FROM documents \
+         SELECT id, state_current, author_id IS NULL AS unauthored, \
+                properties AS old_properties \
+         FROM documents \
          WHERE id = $1 AND created_at = $6 AND deleted_at IS NULL \
            AND ($11::bigint IS NULL OR EXISTS (SELECT 1 FROM perm_ok)) \
            AND ($12::bigint IS NULL OR snapshot_epoch = $12) \
+           AND snapshot_epoch = $13 \
            AND COALESCE(( \
                SELECT id FROM document_updates WHERE document_id = $1 ORDER BY id DESC LIMIT 1 \
            ), 0) <= $4 \
-         FOR KEY SHARE \
+         FOR NO KEY UPDATE \
      ), \
      event AS ( \
          INSERT INTO document_updates (document_id, actor_id, update_data) \
@@ -1209,7 +1238,44 @@ const APPEND_UPDATE: &str = concat!(
     projected_properties!("documents.properties"),
     ") \
      ) \
-     SELECT id, created_at FROM event"
+     SELECT event.id, event.created_at, \
+            live.old_properties->>'content_type' AS content_type, \
+            live.old_properties->>'folder' AS folder, \
+            live.old_properties->>'parent' AS parent, \
+            (live.old_properties IS DISTINCT FROM ",
+    projected_properties!("live.old_properties"),
+    ") AS properties_changed, \
+            CASE WHEN $5::jsonb IS NOT NULL \
+                  AND live.old_properties->>'content_type' = 'page' \
+                  AND NULLIF(btrim(COALESCE(live.old_properties->>'parent', ''), E' \\t\\n\\r'), '') IS NULL \
+                  AND NULLIF(btrim(COALESCE(live.old_properties->>'folder', ''), E' \\t\\n\\r'), '') IS NOT NULL \
+                  AND EXISTS (SELECT 1 FROM folder_property_schemas) \
+                 THEN COALESCE( \
+                     (SELECT jsonb_agg( \
+                          jsonb_build_object( \
+                              'folder_key', s.folder_key, \
+                              'schema', s.schema, \
+                              'version', s.version, \
+                              'updated_at', s.updated_at \
+                          ) ORDER BY s.folder_key ASC \
+                      ) \
+                      FROM ( \
+                          SELECT array_remove( \
+                              string_to_array( \
+                                  btrim(btrim(COALESCE(live.old_properties->>'folder', ''), E' \\t\\n\\r'), '/'), \
+                                  '/' \
+                              ), \
+                              '' \
+                          ) AS parts \
+                      ) p \
+                      CROSS JOIN LATERAL generate_subscripts(p.parts, 1) AS i \
+                      JOIN folder_property_schemas s \
+                        ON s.folder_key = array_to_string(p.parts[1:i], '/')), \
+                     '[]'::jsonb \
+                 ) \
+                 ELSE '[]'::jsonb \
+            END AS schemas \
+     FROM event JOIN live ON TRUE"
 );
 
 pub(super) async fn mark_triggers_indexed_in_tx(
@@ -1550,6 +1616,41 @@ pub(super) async fn sync_document_triggers(
         ))?;
     }
 
+    let removed_owners: HashSet<(TriggerOwnerKind, &str)> = plan
+        .remove_owners
+        .iter()
+        .map(|(kind, id)| (*kind, id.as_str()))
+        .collect();
+    let removed_recurring_task_ids: Vec<String> = existing_triggers
+        .iter()
+        .filter(|trig| {
+            trig.key.trigger_kind == RECURRING_TASK_DUE_KIND
+                && (removed_owners.contains(&(trig.key.owner_kind, trig.key.owner_id.as_str()))
+                    || plan.remove_triggers.contains(&trig.key))
+        })
+        .map(|trig| trig.key.owner_id.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if !removed_recurring_task_ids.is_empty() {
+        sqlx::query(
+            "UPDATE user_notifications \
+             SET read_at = COALESCE(read_at, $3) \
+             WHERE document_id = $1 \
+               AND kind = 'recurring_task_due' \
+               AND read_at IS NULL \
+               AND action_json->>'block_id' = ANY($2::text[])",
+        )
+        .bind(document_id.as_uuid())
+        .bind(&removed_recurring_task_ids)
+        .bind(now)
+        .execute(&mut **transaction)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to dismiss notifications for removed recurring tasks",
+        ))?;
+    }
+
     if !plan.upsert_owners.is_empty() {
         let up_kinds: Vec<String> = plan
             .upsert_owners
@@ -1791,26 +1892,27 @@ async fn refresh_dependent_triggers_for_map(
     }
     let source_ids: Vec<Uuid> = sources.keys().copied().collect();
     let rows = sqlx::query(
-        "SELECT t.document_id, t.owner_kind, t.owner_id, t.trigger_kind, t.slot_key, \
+        "WITH dep_keys AS ( \
+             SELECT DISTINCT document_id, owner_kind, owner_id, trigger_kind, slot_key \
+             FROM document_trigger_dependencies \
+             WHERE source_document_id = ANY($1) \
+         ) \
+         SELECT t.document_id, t.owner_kind, t.owner_id, t.trigger_kind, t.slot_key, \
                 t.parent_block_id, t.recurrence_kind, t.recurrence_json, \
                 t.missed_policy, t.missed_window_ms, t.locality, \
                 t.fire_at, t.occurrence_key, t.last_fired_occurrence_key, \
                 t.notification_json, t.metadata_json, o.owner_type \
-         FROM document_triggers t \
+         FROM dep_keys k \
+         JOIN document_triggers t \
+           ON t.document_id = k.document_id \
+          AND t.owner_kind = k.owner_kind \
+          AND t.owner_id = k.owner_id \
+          AND t.trigger_kind = k.trigger_kind \
+          AND t.slot_key = k.slot_key \
          JOIN document_trigger_owners o \
            ON o.document_id = t.document_id \
           AND o.owner_kind = t.owner_kind \
           AND o.owner_id = t.owner_id \
-         WHERE EXISTS ( \
-             SELECT 1 \
-             FROM document_trigger_dependencies d \
-             WHERE d.document_id = t.document_id \
-               AND d.owner_kind = t.owner_kind \
-               AND d.owner_id = t.owner_id \
-               AND d.trigger_kind = t.trigger_kind \
-               AND d.slot_key = t.slot_key \
-               AND d.source_document_id = ANY($1) \
-         ) \
          ORDER BY t.document_id, t.owner_kind, t.owner_id, t.trigger_kind, t.slot_key \
          FOR UPDATE OF t",
     )
@@ -2226,7 +2328,7 @@ impl DocumentStore for PgDocumentStore {
             .map_err(RepositoryError::storage(CONTEXT))?;
         let row = sqlx::query(
             "SELECT snapshot, snapshot_event_id, snapshot_epoch, state_current, created_at, \
-                    crdt_clients, properties->>'content_type' AS content_type \
+                    crdt_clients, properties \
              FROM documents WHERE id = $1",
         )
         .bind(id.as_uuid())
@@ -2272,7 +2374,7 @@ impl DocumentStore for PgDocumentStore {
             .map_err(RepositoryError::storage(CONTEXT))?;
         let rows = sqlx::query(
             "SELECT id, snapshot, snapshot_event_id, snapshot_epoch, state_current, created_at, \
-                    crdt_clients, properties->>'content_type' AS content_type \
+                    crdt_clients, properties \
              FROM documents WHERE id = ANY($1)",
         )
         .bind(&uuids)
@@ -2401,75 +2503,26 @@ impl DocumentStore for PgDocumentStore {
                 .into_iter()
                 .filter(|&id| id != self_uuid)
                 .partition(|&id| id < self_uuid);
-            let mut source_props =
-                load_trigger_source_properties_for_share(&mut transaction, &before_sources).await?;
-            if let Some(props) = append.properties {
-                let meta_row = sqlx::query(
-                    "WITH doc AS ( \
-                         SELECT properties->>'content_type' AS content_type, \
-                                properties->>'folder' AS folder, \
-                                properties->>'parent' AS parent \
-                         FROM documents \
-                         WHERE id = $1 AND deleted_at IS NULL \
-                         FOR NO KEY UPDATE \
-                     ) \
-                     SELECT doc.content_type, doc.folder, doc.parent, \
-                            COALESCE( \
-                                (SELECT jsonb_agg( \
-                                     jsonb_build_object( \
-                                         'folder_key', s.folder_key, \
-                                         'schema', s.schema, \
-                                         'version', s.version, \
-                                         'updated_at', s.updated_at \
-                                     ) ORDER BY s.folder_key ASC \
-                                 ) \
-                                 FROM ( \
-                                     SELECT array_remove( \
-                                         string_to_array( \
-                                             btrim(btrim(COALESCE(doc.folder, ''), E' \\t\\n\\r'), '/'), \
-                                             '/' \
-                                         ), \
-                                         '' \
-                                     ) AS parts \
-                                     WHERE doc.content_type = 'page' \
-                                       AND NULLIF(btrim(COALESCE(doc.parent, ''), E' \\t\\n\\r'), '') IS NULL \
-                                       AND NULLIF(btrim(COALESCE(doc.folder, ''), E' \\t\\n\\r'), '') IS NOT NULL \
-                                 ) p \
-                                 CROSS JOIN LATERAL generate_subscripts(p.parts, 1) AS i \
-                                 JOIN folder_property_schemas s \
-                                   ON s.folder_key = array_to_string(p.parts[1:i], '/')), \
-                                '[]'::jsonb \
-                            ) AS schemas \
-                     FROM doc",
+            let locks_docs_before_append =
+                !before_sources.is_empty() || !after_sources.is_empty() || needs_self_source;
+            if locks_docs_before_append
+                && let Some(expected_generation) = append.expected_permission_generation
+            {
+                let current_generation: i64 = sqlx::query_scalar(
+                    "SELECT generation FROM access_generation WHERE id = TRUE FOR SHARE",
                 )
-                .bind(self_uuid)
-                .fetch_optional(&mut *transaction)
+                .fetch_one(&mut *transaction)
                 .await
                 .map_err(RepositoryError::storage(
-                    "Failed to inspect document folder for property schema validation",
+                    "Failed to check access generation",
                 ))?;
-                if let Some(meta_row) = meta_row {
-                    let content_type: Option<String> = column(&meta_row, "content_type")?;
-                    let folder: Option<String> = column(&meta_row, "folder")?;
-                    let parent: Option<String> = column(&meta_row, "parent")?;
-                    if content_type.as_deref() == Some("page")
-                        && parent
-                            .as_deref()
-                            .is_none_or(|value| value.trim().is_empty())
-                        && let Some(folder) =
-                            folder.as_deref().filter(|value| !value.trim().is_empty())
-                    {
-                        let raw_schemas = column::<Json<Value>>(&meta_row, "schemas")?.0;
-                        let records = folder_property_schemas_from_json(&raw_schemas)?;
-                        let resolved = resolve_folder_property_schema(folder, &records);
-                        let schema = resolved.custom_effective_entries();
-                        if !schema.is_empty() {
-                            validate_properties_map_against_schema(props, &schema)
-                                .map_err(RepositoryError::InvalidUpdate)?;
-                        }
-                    }
+                if current_generation != expected_generation {
+                    return Ok(Appended::PermissionChanged);
                 }
-            } else if !after_sources.is_empty() || needs_self_source {
+            }
+            let mut source_props =
+                load_trigger_source_properties_for_share(&mut transaction, &before_sources).await?;
+            if !after_sources.is_empty() || needs_self_source {
                 sqlx::query(
                     "SELECT 1 FROM documents WHERE id = $1 AND deleted_at IS NULL FOR NO KEY UPDATE",
                 )
@@ -2496,12 +2549,33 @@ impl DocumentStore for PgDocumentStore {
                 .bind(append.commenters.map(member_uuids))
                 .bind(append.expected_permission_generation)
                 .bind(append.expected_snapshot_epoch)
+                .bind(append.cached_snapshot_epoch)
                 .fetch_optional(&mut *transaction)
                 .await
-                .map_err(RepositoryError::storage(
-                    "Failed to persist document update",
-                ))?;
+                .map_err(document_write_error("Failed to persist document update"))?;
             if let Some(ref row) = row {
+                if let Some(props) = append.properties {
+                    let content_type: Option<String> = column(row, "content_type")?;
+                    let folder: Option<String> = column(row, "folder")?;
+                    let parent: Option<String> = column(row, "parent")?;
+                    if content_type.as_deref() == Some("page")
+                        && parent
+                            .as_deref()
+                            .is_none_or(|value| value.trim().is_empty())
+                        && let Some(folder) =
+                            folder.as_deref().filter(|value| !value.trim().is_empty())
+                    {
+                        let raw_schemas = column::<Json<Value>>(row, "schemas")?.0;
+                        let records = folder_property_schemas_from_json(&raw_schemas)?;
+                        let resolved = resolve_folder_property_schema(folder, &records);
+                        let schema = resolved.custom_effective_entries();
+                        if !schema.is_empty() {
+                            validate_properties_map_against_schema(props, &schema)
+                                .map_err(RepositoryError::InvalidUpdate)?;
+                        }
+                    }
+                }
+                let properties_changed: bool = column(row, "properties_changed")?;
                 let stored_at: DateTime<Utc> = column(row, "created_at")?;
                 if needs_self_source
                     && let Some(self_props) = sqlx::query_scalar::<_, Json<Value>>(
@@ -2529,7 +2603,10 @@ impl DocumentStore for PgDocumentStore {
                     sync_automation_trigger_subscriptions(&mut transaction, append.id, automations)
                         .await?;
                 }
-                if append.triggers.is_some() && append.properties.is_some() {
+                if append.triggers.is_some()
+                    && (properties_changed || needs_self_source)
+                    && append.properties.is_some()
+                {
                     lock_document_and_dependent_triggers(&mut transaction, &[self_uuid]).await?;
                 }
                 if let Some(triggers) = append.triggers {
@@ -2543,7 +2620,9 @@ impl DocumentStore for PgDocumentStore {
                     )
                     .await?;
                 }
-                if let Some(props) = append.properties {
+                if let Some(props) = append.properties
+                    && (properties_changed || (append.triggers.is_some() && needs_self_source))
+                {
                     refresh_dependent_triggers_for_source(
                         &mut transaction,
                         append.id,
@@ -2613,11 +2692,10 @@ impl DocumentStore for PgDocumentStore {
                 .bind(append.commenters.map(member_uuids))
                 .bind(append.expected_permission_generation)
                 .bind(append.expected_snapshot_epoch)
+                .bind(append.cached_snapshot_epoch)
                 .fetch_optional(&self.pool)
                 .await
-                .map_err(RepositoryError::storage(
-                    "Failed to persist document update",
-                ))?
+                .map_err(document_write_error("Failed to persist document update"))?
         };
         if let Some(row) = row {
             if defer_search && let Some(SearchTextUpdate::Patch(delta)) = append.search_update {
@@ -2651,17 +2729,22 @@ impl DocumentStore for PgDocumentStore {
             }
         }
         let trashed: Option<bool> = column(&inspect, "trashed")?;
-        if let Some(expected_epoch) = append.expected_snapshot_epoch {
-            let current_epoch: Option<i64> = column(&inspect, "snapshot_epoch")?;
-            if current_epoch.is_some_and(|epoch| epoch != expected_epoch) {
-                return Ok(Appended::EpochMismatch);
-            }
+        if trashed.is_none() {
+            return Ok(Appended::Missing);
         }
-        Ok(match trashed {
-            None => Appended::Missing,
-            Some(true) => Appended::Trashed,
-            Some(false) => Appended::Stale,
-        })
+        if trashed == Some(true) {
+            return Ok(Appended::Trashed);
+        }
+        let current_epoch: Option<i64> = column(&inspect, "snapshot_epoch")?;
+        if let Some(expected_epoch) = append.expected_snapshot_epoch
+            && current_epoch.is_some_and(|epoch| epoch != expected_epoch)
+        {
+            return Ok(Appended::EpochMismatch);
+        }
+        if current_epoch.is_some_and(|epoch| epoch != append.cached_snapshot_epoch) {
+            return Ok(Appended::Stale);
+        }
+        Ok(Appended::Stale)
     }
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn restore_snapshot(
@@ -2748,7 +2831,7 @@ impl DocumentStore for PgDocumentStore {
         .bind(restore.preserve_title)
         .fetch_one(&mut *transaction)
         .await
-        .map_err(RepositoryError::storage(CONTEXT))?;
+        .map_err(document_write_error(CONTEXT))?;
         let snapshot_epoch: i64 = column(&updated_row, "snapshot_epoch")?;
         let persisted_properties: Value = column::<Json<Value>>(&updated_row, "properties")?.0;
         sqlx::query(
@@ -2902,7 +2985,8 @@ impl DocumentStore for PgDocumentStore {
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
         let current_row = sqlx::query(
-            "SELECT snapshot, snapshot_event_id, updated_at, author_id FROM documents \
+            "SELECT snapshot, snapshot_event_id, snapshot_epoch, updated_at, author_id \
+             FROM documents \
              WHERE id = $1 AND created_at = $2 FOR UPDATE",
         )
         .bind(write.id.as_uuid())
@@ -2916,9 +3000,12 @@ impl DocumentStore for PgDocumentStore {
         };
         let prev_snapshot: Vec<u8> = column(&current_row, "snapshot")?;
         let stored_event_id: i64 = column(&current_row, "snapshot_event_id")?;
+        let stored_snapshot_epoch: i64 = column(&current_row, "snapshot_epoch")?;
         let prev_updated_at: DateTime<Utc> = column(&current_row, "updated_at")?;
         let prev_author_id = optional_user_id_from_row(&current_row, "author_id")?;
-        if stored_event_id != write.snapshot_event_id {
+        if stored_event_id != write.snapshot_event_id
+            || stored_snapshot_epoch != write.snapshot_epoch
+        {
             if write
                 .newest_update_at
                 .is_some_and(|ts| ts > prev_updated_at)
@@ -3125,6 +3212,9 @@ impl DocumentRepository for PostgresRepository {
         let Some(source_summary) = self.get_document_summary(source).await? else {
             return Ok(None);
         };
+        if source_summary.deleted_at.is_some() {
+            return Ok(None);
+        }
         let Some(loaded) = self.load_document(source).await? else {
             return Ok(None);
         };
@@ -4120,6 +4210,7 @@ impl DocumentRepository for PostgresRepository {
                 update: column(&row, "update_data")?,
                 section_changes: Vec::new(),
                 detected_notifications: Vec::new(),
+                removed_recurring_task_ids: Vec::new(),
             });
         }
         Ok(Some(updates))
@@ -4724,21 +4815,288 @@ impl DocumentRepository for PostgresRepository {
         id: DocumentId,
         properties: &Value,
     ) -> RepositoryResult<Option<DocumentSummary>> {
+        let Some(updates) = properties.as_object() else {
+            return Err(RepositoryError::InvalidUpdate(
+                "Document properties must be a JSON object".to_string(),
+            ));
+        };
+        let has_access_change = updates.contains_key("folder")
+            || updates.contains_key("parent")
+            || updates.contains_key("content_type")
+            || updates.contains_key("owner_user_id");
+        let has_crdt_updates = has_applicable_crdt_property_overrides(properties, &HashSet::new());
+        let content_type_changed = updates.contains_key("content_type");
+
+        let execute_update = async || -> RepositoryResult<Option<DocumentSummary>> {
+            let mut pending_guard = if has_crdt_updates {
+                Some(
+                    self.search_debouncer
+                        .take_and_wait_guard(&self.pool, id)
+                        .await,
+                )
+            } else {
+                None
+            };
+            let mut transaction = self.pool.begin().await.map_err(RepositoryError::storage(
+                "Failed to start document property update",
+            ))?;
+            if has_access_change {
+                sqlx::query("SELECT 1 FROM access_generation WHERE id = TRUE FOR NO KEY UPDATE")
+                    .execute(&mut *transaction)
+                    .await
+                    .map_err(RepositoryError::storage(
+                        "Failed to lock access generation for document property update",
+                    ))?;
+            }
+            let summary = if has_crdt_updates {
+                let current_row = sqlx::query(
+                    "SELECT snapshot, snapshot_event_id, properties \
+                     FROM documents \
+                     WHERE id = $1 AND deleted_at IS NULL \
+                     FOR UPDATE",
+                )
+                .bind(id.as_uuid())
+                .fetch_optional(&mut *transaction)
+                .await
+                .map_err(RepositoryError::storage(
+                    "Failed to lock document for property update",
+                ))?;
+                let Some(current_row) = current_row else {
+                    return Ok(None);
+                };
+                let current_props = column::<Json<Value>>(&current_row, "properties")?.0;
+                let current_content_type =
+                    current_props.get("content_type").and_then(Value::as_str);
+                let next_content_type = updates
+                    .get("content_type")
+                    .and_then(Value::as_str)
+                    .or(current_content_type);
+                let is_blob = current_content_type == Some(crate::auth::BLOB_CONTENT_TYPE)
+                    || next_content_type == Some(crate::auth::BLOB_CONTENT_TYPE);
+                if is_blob {
+                    let row = sqlx::query(
+                        "UPDATE documents SET properties = properties || $2::jsonb, updated_at = now() \
+                         WHERE id = $1 AND deleted_at IS NULL \
+                         RETURNING id, created_at, updated_at, deleted_at, deleted_by, properties",
+                    )
+                    .bind(id.as_uuid())
+                    .bind(Json(properties))
+                    .fetch_optional(&mut *transaction)
+                    .await
+                    .map_err(document_write_error("Failed to update document properties"))?;
+                    row.map(|row| document_summary_from_row(&row)).transpose()?
+                } else {
+                    let snapshot: Vec<u8> = column(&current_row, "snapshot")?;
+                    let snapshot_event_id: i64 = column(&current_row, "snapshot_event_id")?;
+                    let tail_rows = sqlx::query(
+                        "SELECT id, update_data FROM document_updates \
+                         WHERE document_id = $1 AND id > $2 \
+                         ORDER BY id ASC",
+                    )
+                    .bind(id.as_uuid())
+                    .bind(snapshot_event_id)
+                    .fetch_all(&mut *transaction)
+                    .await
+                    .map_err(RepositoryError::storage(
+                        "Failed to load document tail updates for property sync",
+                    ))?;
+                    let mut max_event_id = snapshot_event_id;
+                    let mut tail = Vec::with_capacity(tail_rows.len());
+                    for tail_row in &tail_rows {
+                        let event_id: i64 = column(tail_row, "id")?;
+                        if event_id > max_event_id {
+                            max_event_id = event_id;
+                        }
+                        tail.push(column::<Vec<u8>>(tail_row, "update_data")?);
+                    }
+                    let pages_by_id = self.pages_by_id;
+                    let doc_id_str = id.to_string();
+                    let next_ct_owned = next_content_type.map(str::to_owned);
+                    let props_clone = properties.clone();
+                    let now_ms = Utc::now().timestamp_millis();
+                    let (new_snapshot, search_chunks) = tokio::task::spawn_blocking(move || {
+                        let mut doc = CrdtDocument::restore(&snapshot, &tail)
+                            .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
+                        let _ = doc.declare_from_row(
+                            pages_by_id,
+                            &doc_id_str,
+                            next_ct_owned.as_deref(),
+                        );
+                        apply_crdt_property_updates_with_seed(
+                            &mut doc,
+                            &doc_id_str,
+                            Some(&current_props),
+                            &props_clone,
+                            now_ms,
+                        )
+                        .map_err(|error| RepositoryError::InvalidUpdate(error.to_string()))?;
+                        let search_chunks = doc.extract_search_chunks();
+                        Ok::<_, RepositoryError>((doc.encode_state(), search_chunks))
+                    })
+                    .await
+                    .map_err(RepositoryError::storage(
+                        "Document property sync task failed",
+                    ))??;
+                    let row = sqlx::query(
+                        "UPDATE documents \
+                         SET properties = properties || $2::jsonb, \
+                             snapshot = $3, \
+                             snapshot_event_id = $4, \
+                             snapshot_epoch = snapshot_epoch + 1, \
+                             state_current = true, \
+                             updated_at = now() \
+                         WHERE id = $1 AND deleted_at IS NULL \
+                         RETURNING id, created_at, updated_at, deleted_at, deleted_by, properties",
+                    )
+                    .bind(id.as_uuid())
+                    .bind(Json(properties))
+                    .bind(&new_snapshot)
+                    .bind(max_event_id)
+                    .fetch_optional(&mut *transaction)
+                    .await
+                    .map_err(document_write_error("Failed to update document properties"))?;
+                    let summary = row.map(|row| document_summary_from_row(&row)).transpose()?;
+                    if let Some(ref summary) = summary {
+                        replace_search_chunks_in_tx(
+                            &mut transaction,
+                            id,
+                            &search_chunks,
+                            summary.updated_at,
+                        )
+                        .await?;
+                    }
+                    summary
+                }
+            } else {
+                let row = sqlx::query(
+                    "UPDATE documents SET properties = properties || $2::jsonb, updated_at = now() \
+                     WHERE id = $1 AND deleted_at IS NULL \
+                     RETURNING id, created_at, updated_at, deleted_at, deleted_by, properties",
+                )
+                .bind(id.as_uuid())
+                .bind(Json(properties))
+                .fetch_optional(&mut *transaction)
+                .await
+                .map_err(document_write_error("Failed to update document properties"))?;
+                row.map(|row| document_summary_from_row(&row)).transpose()?
+            };
+            if let Some(ref summary) = summary {
+                refresh_dependent_triggers_for_source(
+                    &mut transaction,
+                    id,
+                    Some(&summary.properties),
+                    summary.updated_at,
+                )
+                .await?;
+                commit_transaction(transaction)
+                    .await
+                    .map_err(RepositoryError::storage(
+                        "Failed to commit document property update",
+                    ))?;
+                if let Some(mut guard) = pending_guard.take() {
+                    guard.disarm();
+                    self.search_debouncer.drop_documents([id]);
+                }
+                if has_access_change {
+                    self.access_cache.note_local_access_change();
+                }
+                self.blob_summary_cache.invalidate(id);
+            }
+            Ok(summary)
+        };
+
+        let summary = if has_crdt_updates {
+            self.documents
+                .run_exclusive_evicted(id, execute_update)
+                .await?
+        } else {
+            let summary = execute_update().await?;
+            if content_type_changed {
+                self.documents.discard([id]);
+            }
+            summary
+        };
+
+        Ok(summary)
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn revert_document_properties_if_matching(
+        &self,
+        id: DocumentId,
+        expected: &serde_json::Map<String, Value>,
+        revert: &BTreeMap<String, Option<Value>>,
+    ) -> RepositoryResult<bool> {
+        if expected.is_empty() {
+            return Ok(false);
+        }
+        let has_access_change = expected.contains_key("folder")
+            || expected.contains_key("parent")
+            || expected.contains_key("content_type")
+            || expected.contains_key("owner_user_id");
+        let content_type_changed = expected.contains_key("content_type");
         let mut transaction = self.pool.begin().await.map_err(RepositoryError::storage(
-            "Failed to start document property update",
+            "Failed to start document property revert",
         ))?;
+        if has_access_change {
+            sqlx::query("SELECT 1 FROM access_generation WHERE id = TRUE FOR NO KEY UPDATE")
+                .execute(&mut *transaction)
+                .await
+                .map_err(RepositoryError::storage(
+                    "Failed to lock access generation for document property revert",
+                ))?;
+        }
+        let current_row = sqlx::query(
+            "SELECT properties FROM documents WHERE id = $1 AND deleted_at IS NULL FOR UPDATE",
+        )
+        .bind(id.as_uuid())
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to lock document for property revert",
+        ))?;
+        let Some(current_row) = current_row else {
+            return Ok(false);
+        };
+        let mut current_props = column::<Json<Value>>(&current_row, "properties")?.0;
+        let Some(current_map) = current_props.as_object_mut() else {
+            return Ok(false);
+        };
+        let matches = expected.iter().all(|(key, expected_val)| {
+            if expected_val.is_null() {
+                current_map.get(key).is_none_or(Value::is_null)
+            } else {
+                current_map.get(key) == Some(expected_val)
+            }
+        });
+        if !matches {
+            commit_transaction(transaction)
+                .await
+                .map_err(RepositoryError::storage(
+                    "Failed to close document property revert",
+                ))?;
+            return Ok(false);
+        }
+        for (key, previous) in revert {
+            match previous {
+                Some(value) => {
+                    current_map.insert(key.clone(), value.clone());
+                }
+                None => {
+                    current_map.remove(key);
+                }
+            }
+        }
         let row = sqlx::query(
-            "UPDATE documents SET properties = properties || $2::jsonb, updated_at = now() \
+            "UPDATE documents SET properties = $2::jsonb, updated_at = now() \
              WHERE id = $1 AND deleted_at IS NULL \
              RETURNING id, created_at, updated_at, deleted_at, deleted_by, properties",
         )
         .bind(id.as_uuid())
-        .bind(Json(properties))
+        .bind(Json(&current_props))
         .fetch_optional(&mut *transaction)
         .await
-        .map_err(RepositoryError::storage(
-            "Failed to update document properties",
-        ))?;
+        .map_err(document_write_error("Failed to revert document properties"))?;
         let summary = row.map(|row| document_summary_from_row(&row)).transpose()?;
         if let Some(ref summary) = summary {
             refresh_dependent_triggers_for_source(
@@ -4748,25 +5106,24 @@ impl DocumentRepository for PostgresRepository {
                 summary.updated_at,
             )
             .await?;
-            commit_transaction(transaction)
-                .await
-                .map_err(RepositoryError::storage(
-                    "Failed to commit document property update",
-                ))?;
-            if properties.get("folder").is_some()
-                || properties.get("parent").is_some()
-                || properties.get("content_type").is_some()
-                || properties.get("owner_user_id").is_some()
-            {
+        }
+        commit_transaction(transaction)
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to commit document property revert",
+            ))?;
+        if summary.is_some() {
+            if has_access_change {
                 self.access_cache.note_local_access_change();
             }
             self.blob_summary_cache.invalidate(id);
+            if content_type_changed {
+                self.documents.discard([id]);
+            }
+            Ok(true)
+        } else {
+            Ok(false)
         }
-        if properties.get("content_type").is_some() {
-            self.documents.discard([id]);
-        }
-
-        Ok(summary)
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
@@ -4796,6 +5153,12 @@ impl DocumentRepository for PostgresRepository {
         if subtree_ids.is_empty() {
             return Ok(Vec::new());
         }
+        sqlx::query("SELECT 1 FROM access_generation WHERE id = TRUE FOR NO KEY UPDATE")
+            .execute(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to lock access generation for document deletion",
+            ))?;
         let locked_rows = sqlx::query(
             "SELECT id, deleted_at FROM documents \
              WHERE id = ANY($1) \
@@ -4881,6 +5244,12 @@ impl DocumentRepository for PostgresRepository {
         if subtree_ids.is_empty() {
             return Ok(None);
         }
+        sqlx::query("SELECT 1 FROM access_generation WHERE id = TRUE FOR NO KEY UPDATE")
+            .execute(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to lock access generation for document restore",
+            ))?;
         let locked_rows = sqlx::query(
             "SELECT id, deleted_at FROM documents \
              WHERE id = ANY($1) \
@@ -5143,7 +5512,13 @@ impl DocumentRepository for PostgresRepository {
         allow_long_statements(&mut transaction)
             .await
             .map_err(RepositoryError::storage("Failed to start trash purge"))?;
-        let purged = sqlx::query(
+        sqlx::query("SELECT 1 FROM access_generation WHERE id = TRUE FOR NO KEY UPDATE")
+            .execute(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to lock access generation for trash purge",
+            ))?;
+        let ids: Vec<Uuid> = sqlx::query_scalar(
             "WITH RECURSIVE roots AS ( \
                      SELECT id FROM documents \
                      WHERE deleted_at IS NOT NULL AND deleted_at < $1 \
@@ -5155,12 +5530,29 @@ impl DocumentRepository for PostgresRepository {
                      JOIN subtree parent ON child.properties->>'parent' = parent.id::text \
                      WHERE child.deleted_at IS NOT NULL \
                  ) \
-                 DELETE FROM documents document \
-                 USING subtree \
-                 WHERE document.id = subtree.id \
-                 RETURNING document.id",
+                 SELECT document.id FROM documents document \
+                 JOIN subtree ON subtree.id = document.id \
+                 ORDER BY document.id ASC \
+                 FOR UPDATE",
         )
         .bind(before)
+        .fetch_all(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to lock trash purge targets",
+        ))?;
+        if ids.is_empty() {
+            commit_transaction(transaction)
+                .await
+                .map_err(RepositoryError::storage("Failed to commit trash purge"))?;
+            return Ok(0);
+        }
+        let purged = sqlx::query(
+            "DELETE FROM documents \
+             WHERE id = ANY($1) \
+             RETURNING id",
+        )
+        .bind(&ids)
         .fetch_all(&mut *transaction)
         .await
         .map_err(RepositoryError::storage("Failed to purge trash"))?;
@@ -5306,25 +5698,60 @@ impl DocumentRepository for PostgresRepository {
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn purge_pending_blobs(&self, before: DateTime<Utc>) -> RepositoryResult<u64> {
-        let purged = sqlx::query(
-            "DELETE FROM documents \
+        let mut transaction = self.pool.begin().await.map_err(RepositoryError::storage(
+            "Failed to start pending blob purge",
+        ))?;
+        sqlx::query("SELECT 1 FROM access_generation WHERE id = TRUE FOR NO KEY UPDATE")
+            .execute(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to lock access generation for pending blob purge",
+            ))?;
+        let pending_filter = serde_json::json!({
+            "content_type": crate::auth::BLOB_CONTENT_TYPE,
+            "state": crate::auth::BLOB_PENDING,
+        });
+        let ids: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM documents \
              WHERE properties @> $2::jsonb \
                AND created_at < $1 \
                AND NOT EXISTS ( \
                    SELECT 1 FROM document_snapshot_blobs sb WHERE sb.blob_id = documents.id \
                ) \
-             RETURNING id",
+             ORDER BY id ASC \
+             FOR UPDATE SKIP LOCKED",
         )
         .bind(before)
-        .bind(Json(serde_json::json!({
-            "content_type": crate::auth::BLOB_CONTENT_TYPE,
-            "state": crate::auth::BLOB_PENDING,
-        })))
-        .fetch_all(&self.pool)
+        .bind(Json(&pending_filter))
+        .fetch_all(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to lock stale pending blob documents",
+        ))?;
+        if ids.is_empty() {
+            commit_transaction(transaction)
+                .await
+                .map_err(RepositoryError::storage(
+                    "Failed to commit pending blob purge",
+                ))?;
+            return Ok(0);
+        }
+        let purged = sqlx::query(
+            "DELETE FROM documents \
+             WHERE id = ANY($1) \
+             RETURNING id",
+        )
+        .bind(&ids)
+        .fetch_all(&mut *transaction)
         .await
         .map_err(RepositoryError::storage(
             "Failed to delete stale pending blob documents",
         ))?;
+        commit_transaction(transaction)
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to commit pending blob purge",
+            ))?;
         self.discard_purged(&purged)
     }
 
@@ -5337,6 +5764,12 @@ impl DocumentRepository for PostgresRepository {
             .await
             .map_err(RepositoryError::storage(
                 "Failed to start the blob document purge",
+            ))?;
+        sqlx::query("SELECT 1 FROM access_generation WHERE id = TRUE FOR NO KEY UPDATE")
+            .execute(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to lock access generation for blob document purge",
             ))?;
         let blob_filter = serde_json::json!({ "content_type": crate::auth::BLOB_CONTENT_TYPE });
         let candidates = sqlx::query_scalar::<_, Uuid>(

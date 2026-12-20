@@ -13,7 +13,7 @@ use super::{RelationStore, rejected};
 use crate::{
     auth::{ADMIN_GROUP, MEMBER_GROUP},
     ports::repository::{
-        GroupDeletion, GroupSummary, Invitation, InvitationId, InvitationRepository,
+        DocumentId, GroupDeletion, GroupSummary, Invitation, InvitationId, InvitationRepository,
         NewUserNotification, NotificationReadCursor, OnboardingRepository, PushSubscriptionInput,
         PushSubscriptionRecord, RepositoryError, RepositoryResult, SessionRepository, SubjectId,
         User, UserFavoriteRecord, UserId, UserNotificationRecord, UserProfile, UserRepository,
@@ -535,6 +535,63 @@ impl UserRepository for InMemoryUserRepository {
             record.read_at = Some(Utc::now().to_rfc3339());
         }
         Ok(Some(record.clone()))
+    }
+
+    async fn list_user_notifications_by_dedup_keys(
+        &self,
+        user_id: UserId,
+        dedup_keys: &[String],
+    ) -> RepositoryResult<Vec<UserNotificationRecord>> {
+        if dedup_keys.is_empty() {
+            return Ok(Vec::new());
+        }
+        let wanted: HashSet<&str> = dedup_keys.iter().map(String::as_str).collect();
+        let guard = self.notifications.lock().unwrap();
+        let Some(bucket) = guard.get(&user_id) else {
+            return Ok(Vec::new());
+        };
+        Ok(bucket
+            .iter()
+            .filter(|(_, _, record)| {
+                record
+                    .dedup_key
+                    .as_deref()
+                    .is_some_and(|key| wanted.contains(key))
+            })
+            .map(|(_, _, record)| record.clone())
+            .collect())
+    }
+
+    async fn mark_recurring_task_notifications_read(
+        &self,
+        document_id: DocumentId,
+        task_ids: &[String],
+        dismissed_at: DateTime<Utc>,
+    ) -> RepositoryResult<Vec<UserNotificationRecord>> {
+        if task_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let wanted: HashSet<&str> = task_ids.iter().map(String::as_str).collect();
+        let dismissed_iso = dismissed_at.to_rfc3339();
+        let mut guard = self.notifications.lock().unwrap();
+        let mut dismissed = Vec::new();
+        for bucket in guard.values_mut() {
+            for (_, _, record) in bucket.iter_mut() {
+                if record.document_id != Some(document_id)
+                    || record.kind != crate::ports::repository::NotificationKind::RecurringTaskDue
+                    || record.read_at.is_some()
+                {
+                    continue;
+                }
+                let crate::ports::repository::NotificationAction::Redirect { ref block_id, .. } =
+                    record.action;
+                if block_id.as_deref().is_some_and(|id| wanted.contains(id)) {
+                    record.read_at = Some(dismissed_iso.clone());
+                    dismissed.push(record.clone());
+                }
+            }
+        }
+        Ok(dismissed)
     }
 
     async fn get_vapid_key(&self) -> RepositoryResult<Option<VapidKeyRecord>> {

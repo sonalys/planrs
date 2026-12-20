@@ -317,6 +317,7 @@ enum AuthorAccess {
     Writes(AccessPrincipal),
     Refused(&'static str),
     DocumentGone,
+    DependencyUnreadable,
 }
 async fn author_access(
     state: &AppState,
@@ -360,13 +361,8 @@ async fn author_access(
             continue;
         }
         match document_access_by_id(state, &principal, src_doc_id).await? {
-            None => return Ok(AuthorAccess::DocumentGone),
             Some(access) if access.can_read() => {}
-            Some(_) => {
-                return Ok(AuthorAccess::Refused(
-                    "The member who saved this automation can no longer read a document referenced by the trigger",
-                ));
-            }
+            None | Some(_) => return Ok(AuthorAccess::DependencyUnreadable),
         }
     }
     Ok(AuthorAccess::Writes(principal))
@@ -595,7 +591,7 @@ async fn run_one_cancellable(
             authorized.store(true, Ordering::Relaxed);
             principal
         }
-        Ok(AuthorAccess::DocumentGone) => return None,
+        Ok(AuthorAccess::DocumentGone | AuthorAccess::DependencyUnreadable) => return None,
         Ok(AuthorAccess::Refused(reason)) => return Some((failed(reason.to_string()), false)),
         Err(error) => {
             tracing::error!(
@@ -693,7 +689,7 @@ async fn run_one_cancellable(
             };
             match recheck {
                 Ok(AuthorAccess::Writes(_)) => {}
-                Ok(AuthorAccess::DocumentGone) => return None,
+                Ok(AuthorAccess::DocumentGone | AuthorAccess::DependencyUnreadable) => return None,
                 Ok(AuthorAccess::Refused(reason)) => {
                     return Some((failed(reason.to_string()), false));
                 }
@@ -1317,6 +1313,14 @@ pub(super) async fn dispatch_plugin_trigger_now(
     if subscribed.is_empty() {
         return ticked;
     }
+    if i64::try_from(subscribed.len()).unwrap_or(i64::MAX) >= MAX_TRIGGERED_AUTOMATIONS {
+        tracing::warn!(
+            installation_id = %installation_id,
+            trigger = %trigger,
+            limit = MAX_TRIGGERED_AUTOMATIONS,
+            "Plugin trigger dispatch hit MAX_TRIGGERED_AUTOMATIONS limit; remaining subscribed automations may be truncated"
+        );
+    }
     let catalog = tick_catalog(state).await;
     let directory = load_automation_directory(state).await;
     let catalog = catalog.as_ref();
@@ -1382,6 +1386,14 @@ async fn dispatch_plugin_trigger(
     };
     if subscribed.is_empty() {
         return;
+    }
+    if i64::try_from(subscribed.len()).unwrap_or(i64::MAX) >= MAX_TRIGGERED_AUTOMATIONS {
+        tracing::warn!(
+            installation_id = %installation_id,
+            trigger = %event.trigger,
+            limit = MAX_TRIGGERED_AUTOMATIONS,
+            "Plugin trigger dispatch hit MAX_TRIGGERED_AUTOMATIONS limit; remaining subscribed automations may be truncated"
+        );
     }
     let now = Utc::now();
     let catalog = tick_catalog(&state).await;

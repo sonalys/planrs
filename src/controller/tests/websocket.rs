@@ -52,6 +52,7 @@ async fn a_subscription_relays_only_updates_after_its_first_state() {
                 update: Vec::new(),
                 section_changes: Vec::new(),
                 detected_notifications: Vec::new(),
+                removed_recurring_task_ids: Vec::new(),
             },
         );
     }

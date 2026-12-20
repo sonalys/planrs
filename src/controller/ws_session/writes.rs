@@ -686,24 +686,42 @@ async fn persist_update_fenced_inner(
         .await?
         .ok_or_else(|| "Document not found".to_string())?;
     let persisted = publish_outcome(state, document_id, outcome);
-    if let Persisted::Stored(ref published) = persisted
-        && !published.detected_notifications.is_empty()
-    {
-        if let Some(state_arc) = state_arc {
-            crate::controller::notifications::spawn_document_notifications(
-                Arc::clone(state_arc),
-                document_id,
-                published.actor_id,
-                published.detected_notifications.clone(),
-            );
-        } else {
-            crate::controller::notifications::dispatch_document_notifications(
-                state,
-                document_id,
-                published.actor_id,
-                &published.detected_notifications,
-            )
-            .await;
+    if let Persisted::Stored(ref published) = persisted {
+        if !published.detected_notifications.is_empty() {
+            if let Some(state_arc) = state_arc {
+                crate::controller::notifications::spawn_document_notifications(
+                    Arc::clone(state_arc),
+                    document_id,
+                    published.actor_id,
+                    published.detected_notifications.clone(),
+                );
+            } else {
+                crate::controller::notifications::dispatch_document_notifications(
+                    state,
+                    document_id,
+                    published.actor_id,
+                    &published.detected_notifications,
+                )
+                .await;
+            }
+        }
+        if !published.removed_recurring_task_ids.is_empty() {
+            if let Some(state_arc) = state_arc {
+                crate::controller::notifications::spawn_dismiss_removed_recurring_task_notifications(
+                    Arc::clone(state_arc),
+                    document_id,
+                    published.removed_recurring_task_ids.clone(),
+                    published.created_at,
+                );
+            } else {
+                crate::controller::notifications::dismiss_removed_recurring_task_notifications(
+                    state,
+                    document_id,
+                    &published.removed_recurring_task_ids,
+                    published.created_at,
+                )
+                .await;
+            }
         }
     }
     Ok(persisted)
@@ -749,24 +767,42 @@ async fn persist_command_inner(
         .await?
         .ok_or_else(|| "Document not found".to_string())?;
     let persisted = publish_outcome(state, document_id, outcome);
-    if let Persisted::Stored(ref published) = persisted
-        && !published.detected_notifications.is_empty()
-    {
-        if let Some(state_arc) = state_arc {
-            crate::controller::notifications::spawn_document_notifications(
-                Arc::clone(state_arc),
-                document_id,
-                published.actor_id,
-                published.detected_notifications.clone(),
-            );
-        } else {
-            crate::controller::notifications::dispatch_document_notifications(
-                state,
-                document_id,
-                published.actor_id,
-                &published.detected_notifications,
-            )
-            .await;
+    if let Persisted::Stored(ref published) = persisted {
+        if !published.detected_notifications.is_empty() {
+            if let Some(state_arc) = state_arc {
+                crate::controller::notifications::spawn_document_notifications(
+                    Arc::clone(state_arc),
+                    document_id,
+                    published.actor_id,
+                    published.detected_notifications.clone(),
+                );
+            } else {
+                crate::controller::notifications::dispatch_document_notifications(
+                    state,
+                    document_id,
+                    published.actor_id,
+                    &published.detected_notifications,
+                )
+                .await;
+            }
+        }
+        if !published.removed_recurring_task_ids.is_empty() {
+            if let Some(state_arc) = state_arc {
+                crate::controller::notifications::spawn_dismiss_removed_recurring_task_notifications(
+                    Arc::clone(state_arc),
+                    document_id,
+                    published.removed_recurring_task_ids.clone(),
+                    published.created_at,
+                );
+            } else {
+                crate::controller::notifications::dismiss_removed_recurring_task_notifications(
+                    state,
+                    document_id,
+                    &published.removed_recurring_task_ids,
+                    published.created_at,
+                )
+                .await;
+            }
         }
     }
     Ok(persisted)

@@ -81,6 +81,45 @@ pub(super) fn validate_document_properties(
                 }
             }
         }
+        if trimmed == "content_type" {
+            match value {
+                Value::String(text) if !text.trim().is_empty() => {}
+                _ => {
+                    return Err(ServiceError::BadRequest(
+                        "Document content_type must be a non-empty string".to_string(),
+                    ));
+                }
+            }
+        }
+        if trimmed == "parent" {
+            match value {
+                Value::Null => {}
+                Value::String(parent) if DocumentId::parse(parent).is_ok() => {}
+                _ => {
+                    return Err(ServiceError::BadRequest("Invalid parent".to_string()));
+                }
+            }
+        }
+        if trimmed == "folder" {
+            match value {
+                Value::Null => {}
+                Value::String(folder) if normalize_folder_key(folder).is_some() => {}
+                _ => {
+                    return Err(ServiceError::BadRequest("Invalid folder key".to_string()));
+                }
+            }
+        }
+        if trimmed == "referrers" {
+            let valid = value.as_array().is_some_and(|items| {
+                items.iter().all(|item| {
+                    item.as_str()
+                        .is_some_and(|id| DocumentId::parse(id).is_ok())
+                })
+            });
+            if !valid {
+                return Err(ServiceError::BadRequest("Invalid referrers".to_string()));
+            }
+        }
     }
     Ok(())
 }
@@ -167,8 +206,9 @@ pub(super) async fn validate_document_placement(
     state: &AppState,
     principal: &AccessPrincipal,
     properties: &Value,
+    cloning: bool,
 ) -> Result<(), ServiceError> {
-    validate_document_placement_among(state, principal, properties, &HashMap::new(), false, None)
+    validate_document_placement_among(state, principal, properties, &HashMap::new(), cloning, None)
         .await
 }
 async fn validate_pending_blob(
@@ -258,14 +298,15 @@ pub(super) fn stored_creation_properties(properties: Value) -> Value {
     if content_type != BLOB_CONTENT_TYPE {
         let needs_default_width = !matches!(content_type, "workspace-index" | "access-index");
         let mut normalized = crate::services::planning::normalize_folder_property(properties);
-        if needs_default_width
-            && let Some(object) = normalized.as_object_mut()
-            && !object.contains_key(planrs_api::DOCUMENT_WIDTH_PROPERTY)
-        {
-            object.insert(
-                planrs_api::DOCUMENT_WIDTH_PROPERTY.to_string(),
-                Value::from(planrs_api::DEFAULT_DOCUMENT_WIDTH),
-            );
+        if let Some(object) = normalized.as_object_mut() {
+            object.remove("created_at");
+            object.remove("updated_at");
+            if needs_default_width && !object.contains_key(planrs_api::DOCUMENT_WIDTH_PROPERTY) {
+                object.insert(
+                    planrs_api::DOCUMENT_WIDTH_PROPERTY.to_string(),
+                    Value::from(planrs_api::DEFAULT_DOCUMENT_WIDTH),
+                );
+            }
         }
         return normalized;
     }

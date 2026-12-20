@@ -2562,3 +2562,281 @@ async fn postgres_batch_clone_with_padded_folder_loads_folder_schema() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn postgres_deleting_recurring_task_dismisses_unread_due_notification() {
+    with_database(|database| async move {
+        use planrs::ports::repository::{
+            NewUserNotification, NotificationAction, NotificationKind, User, UserRepository,
+        };
+
+        let repo = &database.repository;
+        repo.ensure_group("member").await.unwrap();
+        let user = User::new("rec_del_user".to_string(), "hash:rec".to_string());
+        repo.create_user(&user).await.unwrap();
+
+        let doc_id = database
+            .seed(user.id, json!({ "content_type": "page", "folder": "work" }))
+            .await;
+        let task_id = "0190a000-0000-7000-8000-000000007701";
+        let now = Utc::now();
+        {
+            let mut crdt = CrdtDocument::restore(&database.state(doc_id).await, &[]).unwrap();
+            let sv = crdt.state_vector();
+            crdt.add_blocks(&[
+                planrs::crdt::NewBlock {
+                    block: json!({ "id": "rec-pg-1", "type": "recurring" }),
+                    parent: None,
+                    before: None,
+                    label: None,
+                },
+                planrs::crdt::NewBlock {
+                    block: json!({
+                        "id": task_id,
+                        "type": "recurring_task",
+                        "title": "PG Task",
+                        "schedule": { "every_minutes": 10 },
+                        "scheduleMode": "fixed",
+                        "rotationMode": "unassigned",
+                        "assignees": [],
+                        "createdAt": now.to_rfc3339(),
+                    }),
+                    parent: Some("rec-pg-1".to_string()),
+                    before: None,
+                    label: None,
+                },
+            ])
+            .unwrap();
+            repo.append_update(doc_id, user.id, &crdt.encode_state_since(&sv))
+                .await
+                .unwrap()
+                .unwrap();
+        }
+
+        repo.insert_user_notifications(&[NewUserNotification {
+            user_id: user.id,
+            kind: NotificationKind::RecurringTaskDue,
+            title: "Task Reminder".to_owned(),
+            body: "PG Task is due".to_owned(),
+            actor_id: None,
+            document_id: Some(doc_id),
+            action: NotificationAction::Redirect {
+                document_id: doc_id.to_string(),
+                block_id: Some(task_id.to_owned()),
+                property: None,
+                label: None,
+            },
+            dedup_key: Some(format!("recurring_due:{doc_id}:{task_id}:1")),
+            created_at: Some(now),
+        }])
+        .await
+        .unwrap();
+
+        let before = repo
+            .list_user_notifications(user.id, None, 10)
+            .await
+            .unwrap();
+        assert_eq!(before.len(), 1);
+        assert!(before[0].read_at.is_none());
+
+        {
+            let mut crdt = CrdtDocument::restore(&database.state(doc_id).await, &[]).unwrap();
+            let sv = crdt.state_vector();
+            crdt.remove_block_trees(&[task_id.to_string()]).unwrap();
+            repo.append_update(doc_id, user.id, &crdt.encode_state_since(&sv))
+                .await
+                .unwrap()
+                .unwrap();
+        }
+
+        let after = repo
+            .list_user_notifications(user.id, None, 10)
+            .await
+            .unwrap();
+        assert_eq!(after.len(), 1);
+        assert!(
+            after[0].read_at.is_some(),
+            "Postgres sync_document_triggers must dismiss unread recurring_task_due notifications when the task block is deleted"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn postgres_list_notifications_by_dedup_keys_and_mark_recurring_read_partial_race() {
+    with_database(|database| async move {
+        use std::collections::HashSet;
+
+        use planrs::ports::repository::{
+            NewUserNotification, NotificationAction, NotificationKind, User, UserRepository,
+        };
+
+        let repo = &database.repository;
+        repo.ensure_group("member").await.unwrap();
+        let alice = User::new("notif_dedup_alice".to_string(), "hash:a".to_string());
+        let bob = User::new("notif_dedup_bob".to_string(), "hash:b".to_string());
+        repo.create_user(&alice).await.unwrap();
+        repo.create_user(&bob).await.unwrap();
+
+        let doc_id = database
+            .seed(alice.id, json!({ "content_type": "page", "folder": "work" }))
+            .await;
+        let base = Utc::now() - chrono::Duration::hours(2);
+        let key_1 = format!("recurring_due:{doc_id}:task-1:count:1");
+        let key_2 = format!("recurring_due:{doc_id}:task-2:count:1");
+
+        let mut rows = vec![
+            NewUserNotification {
+                user_id: alice.id,
+                kind: NotificationKind::RecurringTaskDue,
+                title: "Target 1".to_owned(),
+                body: "Target 1".to_owned(),
+                actor_id: None,
+                document_id: Some(doc_id),
+                action: NotificationAction::Redirect {
+                    document_id: doc_id.to_string(),
+                    block_id: Some("task-1".to_owned()),
+                    property: None,
+                    label: None,
+                },
+                dedup_key: Some(key_1.clone()),
+                created_at: Some(base),
+            },
+            NewUserNotification {
+                user_id: alice.id,
+                kind: NotificationKind::RecurringTaskDue,
+                title: "Target 2".to_owned(),
+                body: "Target 2".to_owned(),
+                actor_id: None,
+                document_id: Some(doc_id),
+                action: NotificationAction::Redirect {
+                    document_id: doc_id.to_string(),
+                    block_id: Some("task-2".to_owned()),
+                    property: None,
+                    label: None,
+                },
+                dedup_key: Some(key_2.clone()),
+                created_at: Some(base + chrono::Duration::seconds(1)),
+            },
+            NewUserNotification {
+                user_id: bob.id,
+                kind: NotificationKind::RecurringTaskDue,
+                title: "Bob Target".to_owned(),
+                body: "Bob Target".to_owned(),
+                actor_id: None,
+                document_id: Some(doc_id),
+                action: NotificationAction::Redirect {
+                    document_id: doc_id.to_string(),
+                    block_id: Some("task-1".to_owned()),
+                    property: None,
+                    label: None,
+                },
+                dedup_key: Some(key_1.clone()),
+                created_at: Some(base),
+            },
+        ];
+        for idx in 0..110i64 {
+            rows.push(NewUserNotification {
+                user_id: alice.id,
+                kind: NotificationKind::Mention,
+                title: format!("Noise {idx}"),
+                body: "Noise".to_owned(),
+                actor_id: Some(alice.id),
+                document_id: Some(doc_id),
+                action: NotificationAction::Redirect {
+                    document_id: doc_id.to_string(),
+                    block_id: None,
+                    property: None,
+                    label: None,
+                },
+                dedup_key: Some(format!("noise:{idx}")),
+                created_at: Some(base + chrono::Duration::seconds(idx + 10)),
+            });
+        }
+        repo.insert_user_notifications(&rows).await.unwrap();
+
+        let by_keys = repo
+            .list_user_notifications_by_dedup_keys(
+                alice.id,
+                &[key_1.clone(), key_2.clone(), "missing:key".to_owned()],
+            )
+            .await
+            .unwrap();
+        let found_keys: HashSet<String> = by_keys
+            .iter()
+            .filter_map(|item| item.dedup_key.clone())
+            .collect();
+        assert_eq!(by_keys.len(), 2);
+        assert!(by_keys.iter().all(|item| item.user_id == alice.id));
+        assert!(found_keys.contains(&key_1));
+        assert!(found_keys.contains(&key_2));
+
+        let race_task = "0190a000-0000-7000-8000-000000008801";
+        let dismissed_at = Utc::now();
+        repo.insert_user_notifications(&[
+            NewUserNotification {
+                user_id: alice.id,
+                kind: NotificationKind::RecurringTaskDue,
+                title: "Already dismissed by trigger sync".to_owned(),
+                body: "Row A".to_owned(),
+                actor_id: None,
+                document_id: Some(doc_id),
+                action: NotificationAction::Redirect {
+                    document_id: doc_id.to_string(),
+                    block_id: Some(race_task.to_owned()),
+                    property: None,
+                    label: None,
+                },
+                dedup_key: Some(format!("race:{doc_id}:{race_task}:a")),
+                created_at: Some(base),
+            },
+            NewUserNotification {
+                user_id: bob.id,
+                kind: NotificationKind::RecurringTaskDue,
+                title: "Still unread when mark runs".to_owned(),
+                body: "Row B".to_owned(),
+                actor_id: None,
+                document_id: Some(doc_id),
+                action: NotificationAction::Redirect {
+                    document_id: doc_id.to_string(),
+                    block_id: Some(race_task.to_owned()),
+                    property: None,
+                    label: None,
+                },
+                dedup_key: Some(format!("race:{doc_id}:{race_task}:b")),
+                created_at: Some(base),
+            },
+        ])
+        .await
+        .unwrap();
+
+        sqlx::query(
+            "UPDATE user_notifications SET read_at = $1 \
+             WHERE dedup_key = $2",
+        )
+        .bind(dismissed_at)
+        .bind(format!("race:{doc_id}:{race_task}:a"))
+        .execute(&database.pool)
+        .await
+        .unwrap();
+
+        let dismissed = repo
+            .mark_recurring_task_notifications_read(
+                doc_id,
+                &[race_task.to_owned()],
+                dismissed_at,
+            )
+            .await
+            .unwrap();
+        let dismissed_users: HashSet<_> = dismissed.iter().map(|item| item.user_id).collect();
+        assert_eq!(
+            dismissed.len(),
+            2,
+            "partial-update race must return both previously-marked and newly-marked rows for broadcast"
+        );
+        assert!(dismissed_users.contains(&alice.id));
+        assert!(dismissed_users.contains(&bob.id));
+        assert!(dismissed.iter().all(|item| item.read_at.is_some()));
+    })
+    .await;
+}

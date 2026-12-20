@@ -432,13 +432,39 @@ async fn plugin_endpoints_are_missing_and_the_catalog_empty_when_plugins_are_off
         (Method::PATCH, format!("/api/admin/plugins/{id}")),
         (Method::GET, format!("/api/admin/plugins/{id}/logs")),
     ] {
-        for token in [Some(workspace.admin.as_str()), None] {
-            let answer = workspace
-                .send(method.clone(), &uri, token, Some(json!({})))
-                .await;
-            assert_eq!(answer.status, StatusCode::NOT_FOUND, "{method} {uri}");
-            assert_eq!(answer.text, "", "{method} {uri}: an empty body");
-        }
+        let admin_answer = workspace
+            .send(
+                method.clone(),
+                &uri,
+                Some(workspace.admin.as_str()),
+                Some(json!({})),
+            )
+            .await;
+        assert_eq!(admin_answer.status, StatusCode::NOT_FOUND, "{method} {uri}");
+        assert_eq!(admin_answer.text, "", "{method} {uri}: an empty body");
+
+        let member_answer = workspace
+            .send(
+                method.clone(),
+                &uri,
+                Some(workspace.member.as_str()),
+                Some(json!({})),
+            )
+            .await;
+        assert_eq!(
+            member_answer.status,
+            StatusCode::FORBIDDEN,
+            "{method} {uri} as non-admin must fail auth before PLUGINS_OFF"
+        );
+
+        let anon_answer = workspace
+            .send(method.clone(), &uri, None, Some(json!({})))
+            .await;
+        assert_eq!(
+            anon_answer.status,
+            StatusCode::UNAUTHORIZED,
+            "{method} {uri} unauthenticated must fail auth before PLUGINS_OFF"
+        );
     }
     let repos = workspace
         .admin(Method::GET, "/api/admin/repositories", None)

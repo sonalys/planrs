@@ -8,6 +8,7 @@ use uuid::Uuid;
 use super::{
     PostgresRepository, column, commit_transaction,
     copy::{BinaryCopy, CopyError},
+    document_write_error,
     rows::{client_owners_json, optional_user_id_from_row},
 };
 use crate::{
@@ -57,7 +58,7 @@ async fn load_batch_sources(
     }
     let rows = sqlx::query(
         "SELECT id, snapshot, snapshot_event_id, state_current, properties, author_id \
-         FROM documents WHERE id = ANY($1) ORDER BY id",
+         FROM documents WHERE id = ANY($1) AND deleted_at IS NULL ORDER BY id",
     )
     .bind(ids)
     .fetch_all(&mut **transaction)
@@ -577,6 +578,15 @@ impl DocumentBatchWriter for PostgresRepository {
             }
         }
         let lock_source_vec: Vec<Uuid> = lock_source_ids.into_iter().collect();
+        let had_relations = rows.relations.rows() > 0;
+        if had_relations {
+            sqlx::query("SELECT 1 FROM access_generation WHERE id = TRUE FOR NO KEY UPDATE")
+                .execute(&mut *transaction)
+                .await
+                .map_err(RepositoryError::storage(
+                    "Failed to lock access generation for batch",
+                ))?;
+        }
         let mut trigger_source_props = super::documents::load_trigger_source_properties_for_share(
             &mut transaction,
             &lock_source_vec,
@@ -608,8 +618,9 @@ impl DocumentBatchWriter for PostgresRepository {
                     });
                 match conflict {
                     Some(id) => DocumentBatchError::IdTaken(id),
-                    None => RepositoryError::storage("Failed to create the batch documents")(error)
-                        .into(),
+                    None => {
+                        document_write_error("Failed to create the batch documents")(error).into()
+                    }
                 }
             })?;
         copy_batch_rows(&mut transaction, COPY_DOCUMENT_UPDATES, rows.updates)
@@ -622,7 +633,6 @@ impl DocumentBatchWriter for PostgresRepository {
             .map_err(RepositoryError::storage(
                 "Failed to update member activity summaries",
             ))?;
-        let had_relations = rows.relations.rows() > 0;
         copy_batch_rows(&mut transaction, COPY_ACCESS_RELATIONS, rows.relations)
             .await
             .map_err(RepositoryError::storage(

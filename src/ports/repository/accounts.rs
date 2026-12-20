@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
 
-use super::{InvitationId, RepositoryResult, UserId};
+use super::{DocumentId, InvitationId, RepositoryResult, UserId};
 pub use planrs_api::{
     NewUserNotification, NotificationAction, NotificationKind, NotificationReadCursor,
     UserFavoriteRecord, UserNotificationRecord, UserViewPreferenceRecord,
@@ -124,6 +124,17 @@ pub trait UserRepository: Sync + Send {
         user_id: UserId,
         before: Option<(DateTime<Utc>, uuid::Uuid)>,
         limit: usize,
+    ) -> RepositoryResult<Vec<UserNotificationRecord>>;
+    async fn list_user_notifications_by_dedup_keys(
+        &self,
+        user_id: UserId,
+        dedup_keys: &[String],
+    ) -> RepositoryResult<Vec<UserNotificationRecord>>;
+    async fn mark_recurring_task_notifications_read(
+        &self,
+        document_id: DocumentId,
+        task_ids: &[String],
+        dismissed_at: DateTime<Utc>,
     ) -> RepositoryResult<Vec<UserNotificationRecord>>;
     async fn get_notification_read_cursor(
         &self,

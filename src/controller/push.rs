@@ -24,8 +24,8 @@ use uuid::Uuid;
 
 use super::access::{
     AccessPrincipal, document_access_contexts_with_relations, document_with_access,
-    document_writers_for_summary, document_writers_for_summary_with_users, effective_access,
-    effective_relations,
+    document_writers_for_summaries_with_users, document_writers_for_summary,
+    document_writers_for_summary_with_users, effective_access, effective_relations,
 };
 use super::error::{ApiErrorCode, HandlerError, HttpApiError, client_message};
 use super::events::{NotificationEvent, publish_notification_event};
@@ -929,14 +929,6 @@ pub(super) async fn list_user_recurring_tasks(
     let read_cursor_id = read_cursor
         .as_ref()
         .and_then(|cursor| cursor.notification_id.as_deref());
-    let acknowledged_dedup_keys: HashSet<&str> = recent
-        .iter()
-        .filter(|record| {
-            record.read_at.is_some()
-                || is_covered_by_read_cursor(record, read_cursor_ms, read_cursor_id)
-        })
-        .filter_map(|record| record.dedup_key.as_deref())
-        .collect();
     let unread_notifications = build_unread_push_notifications(
         &state,
         &principal,
@@ -957,6 +949,7 @@ pub(super) async fn list_user_recurring_tasks(
         HashMap::new();
 
     let mut tasks = Vec::new();
+    let mut task_legacy_keys: Vec<String> = Vec::new();
     let mut scan_cursor: Option<(DateTime<Utc>, DocumentId, String)> = None;
     for _ in 0..MAX_INDEXED_RECURRING_SCAN_BATCHES {
         let after = scan_cursor
@@ -1181,11 +1174,7 @@ pub(super) async fn list_user_recurring_tasks(
             let notification_body = planrs_automation::format_recurring_due_body(&eval.title);
             let dedup_key = recurring_dedup_key(&doc_str, &entry.task_id, &occurrence_key);
             let legacy_key = legacy_recurring_dedup_key(&doc_str, &eval.title, &occurrence_key);
-            let already_acknowledged = acknowledged_dedup_keys.contains(dedup_key.as_str())
-                || acknowledged_dedup_keys.contains(legacy_key.as_str());
-            let due = !already_acknowledged
-                && matches!(eval.status, "due" | "overdue")
-                && due_ms <= now_ms;
+            let due = matches!(eval.status, "due" | "overdue") && due_ms <= now_ms;
             let url = format_redirect_url(&doc_str, Some(&entry.task_id));
             let user_status = if eval.status == "done"
                 && rotation_mode != "unassigned"
@@ -1198,6 +1187,7 @@ pub(super) async fn list_user_recurring_tasks(
             } else {
                 eval.status
             };
+            task_legacy_keys.push(legacy_key);
             tasks.push(UserRecurringTask {
                 document_id: doc_str,
                 document_title,
@@ -1222,6 +1212,45 @@ pub(super) async fn list_user_recurring_tasks(
                 < MAX_INDEXED_RECURRING_SCAN
         {
             break;
+        }
+    }
+
+    let mut due_dedup_keys = Vec::new();
+    let mut seen_dedup = HashSet::new();
+    for (task, legacy_key) in tasks.iter().zip(&task_legacy_keys) {
+        if task.due {
+            if seen_dedup.insert(task.dedup_key.as_str()) {
+                due_dedup_keys.push(task.dedup_key.clone());
+            }
+            if seen_dedup.insert(legacy_key.as_str()) {
+                due_dedup_keys.push(legacy_key.clone());
+            }
+        }
+    }
+    if !due_dedup_keys.is_empty() {
+        let matched = state
+            .dependencies
+            .user_repository
+            .list_user_notifications_by_dedup_keys(user.user_id, &due_dedup_keys)
+            .await
+            .map_err(internal_error)?;
+        let acknowledged: HashSet<String> = matched
+            .iter()
+            .filter(|record| {
+                record.read_at.is_some()
+                    || is_covered_by_read_cursor(record, read_cursor_ms, read_cursor_id)
+            })
+            .filter_map(|record| record.dedup_key.clone())
+            .collect();
+        if !acknowledged.is_empty() {
+            for (task, legacy_key) in tasks.iter_mut().zip(&task_legacy_keys) {
+                if task.due
+                    && (acknowledged.contains(task.dedup_key.as_str())
+                        || acknowledged.contains(legacy_key.as_str()))
+                {
+                    task.due = false;
+                }
+            }
         }
     }
 
@@ -1265,14 +1294,6 @@ pub(super) async fn verify_due_recurring(
     let read_cursor_id = read_cursor
         .as_ref()
         .and_then(|cursor| cursor.notification_id.as_deref());
-    let acknowledged_dedup_keys: HashSet<&str> = recent
-        .iter()
-        .filter(|record| {
-            record.read_at.is_some()
-                || is_covered_by_read_cursor(record, read_cursor_ms, read_cursor_id)
-        })
-        .filter_map(|record| record.dedup_key.as_deref())
-        .collect();
 
     let mut seen_pairs: HashSet<(String, String)> = HashSet::new();
     let mut normalized: Vec<(DocumentId, String, String)> = Vec::new();
@@ -1302,40 +1323,77 @@ pub(super) async fn verify_due_recurring(
 
     let mut snapshots: HashMap<DocumentId, (crate::crdt::CrdtSnapshot, Vec<String>, bool)> =
         HashMap::new();
-    for doc_id in doc_ids {
-        let Some((summary, access)) = document_with_access(&state, &principal, doc_id)
-            .await
-            .map_err(internal_error)?
-        else {
-            continue;
-        };
-        if !access.can_read() || summary.deleted_at.is_some() {
-            continue;
-        }
-        let Some(loaded) = state
+    if !doc_ids.is_empty() {
+        let summaries = state
             .dependencies
             .document_repository
-            .load_document(doc_id)
-            .await
-            .map_err(internal_error)?
-        else {
-            continue;
-        };
-        let Ok(snapshot) = loaded.document().snapshot() else {
-            continue;
-        };
-        let writers = document_writers_for_summary(&state, &summary)
+            .get_document_summaries(&doc_ids)
             .await
             .map_err(internal_error)?;
-        let user_can_write = writers.contains(&user.user_id);
-        let writer_ids: Vec<String> = writers.into_iter().map(|id| id.to_string()).collect();
-        snapshots.insert(doc_id, (snapshot, writer_ids, user_can_write));
+        let live_summaries: Vec<crate::ports::repository::DocumentSummary> = summaries
+            .into_iter()
+            .filter(|summary| summary.deleted_at.is_none())
+            .collect();
+        if !live_summaries.is_empty() {
+            let (control, chains) = document_access_contexts_with_relations(
+                &state,
+                &principal,
+                &live_summaries,
+                relations.clone(),
+            )
+            .await
+            .map_err(internal_error)?;
+            let readable_summaries: Vec<crate::ports::repository::DocumentSummary> = live_summaries
+                .into_iter()
+                .zip(chains)
+                .filter_map(|(summary, metas)| {
+                    let meta = metas.first()?;
+                    let access = effective_access(&principal, control.document_access(meta), false);
+                    access.can_read().then_some(summary)
+                })
+                .collect();
+            if !readable_summaries.is_empty() {
+                let readable_ids: Vec<DocumentId> = readable_summaries
+                    .iter()
+                    .map(|summary| summary.id)
+                    .collect();
+                let (loaded_docs, all_users) = tokio::try_join!(
+                    state
+                        .dependencies
+                        .document_repository
+                        .load_documents(&readable_ids),
+                    state.dependencies.user_repository.list_users(),
+                )
+                .map_err(internal_error)?;
+                let writers_by_doc = document_writers_for_summaries_with_users(
+                    &state,
+                    &readable_summaries,
+                    &all_users,
+                )
+                .await
+                .map_err(internal_error)?;
+                for doc_id in readable_ids {
+                    let Some(Ok(loaded)) = loaded_docs.get(&doc_id) else {
+                        continue;
+                    };
+                    let Ok(snapshot) = loaded.document().snapshot() else {
+                        continue;
+                    };
+                    let writers = writers_by_doc.get(&doc_id).map_or(&[][..], Vec::as_slice);
+                    let user_can_write = writers.contains(&user.user_id);
+                    let writer_ids: Vec<String> = writers.iter().map(ToString::to_string).collect();
+                    snapshots.insert(doc_id, (snapshot, writer_ids, user_can_write));
+                }
+            }
+        }
     }
 
     let mut results = Vec::with_capacity(normalized.len());
+    let mut legacy_keys: Vec<Option<String>> = Vec::with_capacity(normalized.len());
     for (doc_id, doc_str, task_id) in normalized {
         let url = format_redirect_url(&doc_str, Some(&task_id));
         let Some((snapshot, writer_ids, user_can_write)) = snapshots.get(&doc_id) else {
+            legacy_keys.push(None);
             results.push(VerifyDueResult {
                 document_id: doc_str,
                 task_id,
@@ -1352,6 +1410,7 @@ pub(super) async fn verify_due_recurring(
         };
         let evaluated = find_and_evaluate_task(snapshot, &task_id, now_ms, writer_ids);
         let Some((task_rotation_mode, eval)) = evaluated else {
+            legacy_keys.push(None);
             results.push(VerifyDueResult {
                 document_id: doc_str,
                 task_id,
@@ -1380,16 +1439,10 @@ pub(super) async fn verify_due_recurring(
         let legacy_key = occurrence_key
             .as_deref()
             .map(|occ| legacy_recurring_dedup_key(&doc_str, &eval.title, occ));
-        let already_acknowledged = dedup_key
-            .as_deref()
-            .is_some_and(|key| acknowledged_dedup_keys.contains(key))
-            || legacy_key
-                .as_deref()
-                .is_some_and(|key| acknowledged_dedup_keys.contains(key));
         let due = eligible
-            && !already_acknowledged
             && matches!(eval.status, "due" | "overdue")
             && due_ms.is_some_and(|ms| ms <= now_ms);
+        legacy_keys.push(legacy_key);
         results.push(VerifyDueResult {
             document_id: doc_str,
             task_id,
@@ -1402,6 +1455,54 @@ pub(super) async fn verify_due_recurring(
             body: Some(body),
             url,
         });
+    }
+
+    let mut due_dedup_keys = Vec::new();
+    let mut seen_dedup = HashSet::new();
+    for (result, legacy_key) in results.iter().zip(&legacy_keys) {
+        if result.due {
+            if let Some(key) = result.dedup_key.as_deref()
+                && seen_dedup.insert(key)
+            {
+                due_dedup_keys.push(key.to_owned());
+            }
+            if let Some(key) = legacy_key.as_deref()
+                && seen_dedup.insert(key)
+            {
+                due_dedup_keys.push(key.to_owned());
+            }
+        }
+    }
+    if !due_dedup_keys.is_empty() {
+        let matched = state
+            .dependencies
+            .user_repository
+            .list_user_notifications_by_dedup_keys(user.user_id, &due_dedup_keys)
+            .await
+            .map_err(internal_error)?;
+        let acknowledged: HashSet<String> = matched
+            .iter()
+            .filter(|record| {
+                record.read_at.is_some()
+                    || is_covered_by_read_cursor(record, read_cursor_ms, read_cursor_id)
+            })
+            .filter_map(|record| record.dedup_key.clone())
+            .collect();
+        if !acknowledged.is_empty() {
+            for (result, legacy_key) in results.iter_mut().zip(&legacy_keys) {
+                if result.due
+                    && (result
+                        .dedup_key
+                        .as_deref()
+                        .is_some_and(|key| acknowledged.contains(key))
+                        || legacy_key
+                            .as_deref()
+                            .is_some_and(|key| acknowledged.contains(key)))
+                {
+                    result.due = false;
+                }
+            }
+        }
     }
 
     let unread_notifications = build_unread_push_notifications(
@@ -1790,6 +1891,41 @@ pub(super) async fn undo_recurring_task(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(ToOwned::to_owned);
+    let effective_completion_id = if requested_id.is_some() || payload.completed_count.is_some() {
+        requested_id
+    } else {
+        let initial_loaded = state
+            .dependencies
+            .document_repository
+            .load_document(doc_id)
+            .await
+            .map_err(internal_error)?
+            .ok_or_else(|| {
+                HttpApiError::new(
+                    StatusCode::NOT_FOUND,
+                    ApiErrorCode::NotFound,
+                    "Document not found",
+                )
+            })?;
+        let initial_snapshot = initial_loaded
+            .document()
+            .snapshot()
+            .map_err(|error| internal_error(error.to_string()))?;
+        let Some((_, initial_eval)) =
+            find_and_evaluate_task(&initial_snapshot, &task_id, now_ms, &writer_ids)
+        else {
+            return Err(HttpApiError::new(
+                StatusCode::NOT_FOUND,
+                ApiErrorCode::NotFound,
+                "Recurring task not found",
+            ));
+        };
+        if initial_eval.status == "done" {
+            find_task_last_completion_id(&initial_snapshot, &task_id)
+        } else {
+            None
+        }
+    };
 
     let outcome = match state
         .dependencies
@@ -1799,7 +1935,7 @@ pub(super) async fn undo_recurring_task(
             user.user_id,
             DocumentCommand::UndoRecurringTask {
                 task_id: task_id.clone(),
-                completion_id: requested_id,
+                completion_id: effective_completion_id,
                 completed_count: payload.completed_count,
                 actor_id: user_id_str.clone(),
                 now_ms,

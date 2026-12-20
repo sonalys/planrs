@@ -254,6 +254,11 @@ pub(crate) async fn apply_document_batch_service(
                     if !access.can_read() {
                         return Err(ServiceError::NotFound);
                     }
+                    if source.deleted_at.is_some() {
+                        return Err(ServiceError::BadRequest(
+                            "Trashed documents cannot be cloned".to_string(),
+                        ));
+                    }
                     refuse_blob_source(&source.properties)?;
                     let direct = source_relations
                         .get(&source_id)

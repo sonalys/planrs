@@ -10,7 +10,7 @@ use planrs_automation::{
     TriggerOwnerKind,
     recurring::{
         RecurringTaskEvaluation, evaluate_recurring_task, format_utc_millis,
-        parse_completion_block, parse_recurring_task_block, resolve_completions,
+        parse_completion_block, parse_recurring_task_block,
     },
 };
 use serde_json::{Map, Value};
@@ -294,6 +294,12 @@ pub trait DocumentRepository: Sync + Send {
         id: DocumentId,
         properties: &Value,
     ) -> RepositoryResult<Option<DocumentSummary>>;
+    async fn revert_document_properties_if_matching(
+        &self,
+        id: DocumentId,
+        expected: &Map<String, Value>,
+        revert: &BTreeMap<String, Option<Value>>,
+    ) -> RepositoryResult<bool>;
     async fn delete_document(&self, id: DocumentId, actor_id: UserId) -> RepositoryResult<bool> {
         Ok(!self
             .delete_document_returning_ids(id, actor_id)
@@ -746,6 +752,13 @@ impl LoadedDocument {
 }
 
 #[derive(Clone, Debug)]
+pub struct ReconcileSchemaArgs {
+    pub folder_key: String,
+    pub schema_version: u64,
+    pub schema: Vec<PropertySchemaEntry>,
+}
+
+#[derive(Clone, Debug)]
 pub enum DocumentCommand {
     DefineShape {
         name: String,
@@ -758,6 +771,12 @@ pub enum DocumentCommand {
         schema_version: u64,
         schema: Vec<PropertySchemaEntry>,
         now: i64,
+    },
+    ApplyPropertyUpdates {
+        page_id: String,
+        updates: Value,
+        now_ms: i64,
+        reconcile: Option<ReconcileSchemaArgs>,
     },
     RestoreSnapshot {
         snapshot: Vec<u8>,
@@ -814,7 +833,11 @@ pub fn find_and_evaluate_task(
 }
 
 impl DocumentCommand {
-    pub(crate) fn edit(&self, document: &mut CrdtDocument) -> Result<(), CrdtError> {
+    pub(crate) fn edit_with_seed(
+        &self,
+        document: &mut CrdtDocument,
+        seed: Option<&Value>,
+    ) -> Result<(), CrdtError> {
         match self {
             Self::DefineShape { name, sections } => document
                 .define_shape(name.clone(), sections.clone())
@@ -835,6 +858,28 @@ impl DocumentCommand {
                     *now,
                 )
                 .map(drop),
+            Self::ApplyPropertyUpdates {
+                page_id,
+                updates,
+                now_ms,
+                reconcile,
+            } => {
+                crate::services::planning::apply_crdt_property_updates_with_seed(
+                    document, page_id, seed, updates, *now_ms,
+                )?;
+                if let Some(reconcile) = reconcile {
+                    document
+                        .reconcile_properties_with_schema(
+                            page_id,
+                            &reconcile.folder_key,
+                            reconcile.schema_version,
+                            &reconcile.schema,
+                            *now_ms,
+                        )
+                        .map(drop)?;
+                }
+                Ok(())
+            }
             Self::RestoreSnapshot { snapshot } => document.restore_content_from(snapshot),
             Self::CompleteRecurringTask {
                 task_id,
@@ -903,27 +948,30 @@ impl DocumentCommand {
                     .iter()
                     .filter_map(parse_completion_block)
                     .collect();
-                let id_to_remove = if let Some(target_id) = completion_id.as_deref() {
+                let latest_count = current_eval.completed_count;
+                let id_to_remove = if latest_count == 0 {
+                    None
+                } else if let Some(target_id) = completion_id.as_deref() {
                     parsed_completions
                         .iter()
-                        .find(|entry| entry.id == target_id)
+                        .find(|entry| entry.id == target_id && entry.count == latest_count)
                         .map(|entry| entry.id.clone())
-                } else if let Some(count) = completed_count.filter(|&count| count > 0) {
-                    parsed_completions
-                        .iter()
-                        .rev()
-                        .find(|entry| entry.count == count && entry.completed_by == *actor_id)
-                        .or_else(|| {
-                            parsed_completions
-                                .iter()
-                                .rev()
-                                .find(|entry| entry.count == count)
-                        })
-                        .map(|entry| entry.id.clone())
-                } else if current_eval.status == "done" {
-                    resolve_completions(raw_completions)
-                        .last()
-                        .map(|entry| entry.id.clone())
+                } else if let Some(count) = *completed_count {
+                    if count == 0 || count != latest_count {
+                        None
+                    } else {
+                        parsed_completions
+                            .iter()
+                            .rev()
+                            .find(|entry| entry.count == count && entry.completed_by == *actor_id)
+                            .or_else(|| {
+                                parsed_completions
+                                    .iter()
+                                    .rev()
+                                    .find(|entry| entry.count == count)
+                            })
+                            .map(|entry| entry.id.clone())
+                    }
                 } else {
                     None
                 };
@@ -996,6 +1044,7 @@ pub struct DocumentUpdate {
     pub update: Vec<u8>,
     pub section_changes: Vec<DocumentSectionChange>,
     pub detected_notifications: Vec<crate::crdt::DetectedDocumentNotification>,
+    pub removed_recurring_task_ids: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
