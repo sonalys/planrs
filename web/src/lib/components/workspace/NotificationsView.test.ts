@@ -132,8 +132,11 @@ describe('NotificationsView', () => {
 
     expect(screen.queryByText(/Mobile notifications/i)).toBeNull()
     expect(
-      screen.getByRole('heading', { level: 2, name: 'Notifications' }),
+      screen.getByRole('heading', { level: 2, name: 'Push notifications' }),
     ).toBeVisible()
+    expect(
+      screen.getAllByRole('heading', { name: 'Notifications' }),
+    ).toHaveLength(1)
     await userEvent.click(screen.getByRole('button', { name: 'Enable' }))
     expect(onEnable).toHaveBeenCalledTimes(1)
 
@@ -163,5 +166,58 @@ describe('NotificationsView', () => {
     expect(onSendTest).toHaveBeenCalledTimes(1)
     await userEvent.click(screen.getByRole('button', { name: 'Disable' }))
     expect(onDisable).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows a Retry button on feed errors and announces mark-all-read only after completion', async () => {
+    const onRefresh = vi.fn()
+    let resolveMark!: () => void
+    const onMarkAllRead = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveMark = resolve
+        }),
+    )
+
+    const { container, rerender } = render(
+      NotificationsView,
+      props({
+        error: 'Failed to load notifications.',
+        unreadCount: 2,
+        onRefresh,
+        onMarkAllRead,
+      }),
+    )
+
+    const alert = screen.getByRole('alert')
+    expect(alert).toHaveTextContent('Failed to load notifications.')
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(onRefresh).toHaveBeenCalledTimes(1)
+
+    const liveRegion = container.querySelector('[aria-live="polite"]')
+    const markAllBtn = screen.getByRole('button', { name: 'Mark all as read' })
+    await userEvent.click(markAllBtn)
+    expect(onMarkAllRead).toHaveBeenCalledTimes(1)
+    expect(markAllBtn).toBeDisabled()
+    await userEvent.click(markAllBtn)
+    expect(onMarkAllRead).toHaveBeenCalledTimes(1)
+    expect(liveRegion?.textContent).not.toContain(
+      'Marked all notifications as read.',
+    )
+    resolveMark()
+    await vi.waitFor(() => {
+      expect(liveRegion?.textContent).toContain('Marked all notifications as read.')
+    })
+    expect(markAllBtn).not.toBeDisabled()
+
+    const failingMark = vi.fn(async () => {
+      throw new Error('network down')
+    })
+    await rerender(props({ unreadCount: 2, onMarkAllRead: failingMark }))
+    await userEvent.click(screen.getByRole('button', { name: 'Mark all as read' }))
+    await vi.waitFor(() => {
+      expect(liveRegion?.textContent).toContain(
+        'Could not mark notifications as read.',
+      )
+    })
   })
 })

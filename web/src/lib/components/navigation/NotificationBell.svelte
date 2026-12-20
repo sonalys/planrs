@@ -110,9 +110,11 @@
           </p>
         {:else if visibleItems.length === 0}
           <p class="notification-popover-empty muted small">
-            {items.length === 0
-              ? 'No notifications yet.'
-              : 'No unread notifications.'}
+            {unreadCount > 0
+              ? 'Open all notifications to view unread items.'
+              : items.length === 0
+                ? 'No notifications yet.'
+                : 'No unread notifications.'}
           </p>
         {:else}
           <ul class="notification-card-list" role="list">
@@ -126,6 +128,11 @@
               />
             {/each}
           </ul>
+          {#if unreadCount > visibleItems.length}
+            <p class="notification-popover-more muted small">
+              Showing {visibleItems.length} of {unreadCount} unread — view all to see more.
+            </p>
+          {/if}
         {/if}
       </div>
 

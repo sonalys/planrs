@@ -1423,9 +1423,9 @@
   display: flex;
   flex-direction: column;
   width: min(400px, calc(100vw - 20px));
-  max-height: min(420px, calc(100vh - 24px));
+  max-height: min(420px, calc(100dvh - 24px));
   padding: 4px;
-  overflow: hidden;
+  overflow-y: auto;
   border: 1px solid var(--popover-border);
   border-radius: var(--radius-lg);
   background: var(--popover-bg);
@@ -1437,7 +1437,7 @@
   min-width: min(340px, calc(100vw - 20px));
   width: max-content;
   max-width: min(580px, calc(100vw - 20px));
-  max-height: min(420px, calc(100vh - 24px));
+  max-height: min(420px, calc(100dvh - 24px));
 }
 
 .reference-picker:focus,

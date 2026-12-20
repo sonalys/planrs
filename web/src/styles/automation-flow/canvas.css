@@ -1061,6 +1061,7 @@
 .flow-tool-btn {
   position: relative;
   display: inline-flex;
+  flex-shrink: 0;
   align-items: center;
   justify-content: center;
   gap: 5px;
@@ -1258,7 +1259,12 @@
       padding-inline-end: 7px;
     }
 
-    .flow-toolbar .flow-tool-key {
+    .flow-block-compact-trigger.has-key {
+      padding-inline-end: 9px;
+    }
+
+    .flow-toolbar .flow-tool-key,
+    .flow-block-compact-trigger .flow-tool-key {
       display: none;
     }
   }
@@ -1281,7 +1287,8 @@
 .floating-menu.flow-palette-popover {
   z-index: var(--z-popover);
   width: min(320px, calc(100vw - 24px));
-  max-height: min(440px, calc(100svh - 32px));
+  max-height: min(440px, calc(100dvh - 32px));
+  min-block-size: 0;
   display: flex;
   flex-direction: column;
   padding: 0;
@@ -1291,6 +1298,7 @@
 
 .flow-palette-search {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 8px;
   padding: 10px 12px;
@@ -1314,6 +1322,8 @@
 }
 
 .flow-palette-list {
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 6px;
@@ -1596,6 +1606,10 @@
 
   .flow-tool-btn.has-key {
     padding-inline-end: 8px;
+  }
+
+  .flow-block-compact-trigger.has-key {
+    padding-inline-end: 9px;
   }
 
   .flow-tool-key {

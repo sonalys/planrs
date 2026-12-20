@@ -65,7 +65,7 @@
 </script>
 
 <script lang="ts">
-  import { onMount, untrack } from "svelte";
+  import { onDestroy, onMount, untrack } from "svelte";
   import Icon from "@/lib/components/common/Icon.svelte";
   import MemberAvatar from "@/lib/components/common/MemberAvatar.svelte";
   import SegmentedControl, {
@@ -118,11 +118,16 @@
     { value: "exclude", label: "Exclude" },
   ];
 
+  const PREVIEW_DELAY_MS = 300;
+
   interface Props {
     initial?: RecurringTaskState | null;
     users?: readonly UserDirectoryEntry[];
     writableUserIds?: readonly UserId[] | null;
-    previewSchedule?: (trigger: ScheduleTrigger) => SchedulePreview;
+    busy?: boolean;
+    previewSchedule?: (
+      trigger: ScheduleTrigger,
+    ) => SchedulePreview | Promise<SchedulePreview>;
     onsubmit: (input: RecurringTaskInput) => void;
     oncancel: () => void;
   }
@@ -131,6 +136,7 @@
     initial = null,
     users = [],
     writableUserIds = null,
+    busy = false,
     previewSchedule,
     onsubmit,
     oncancel,
@@ -255,9 +261,24 @@
   let assignees = $state<UserId[]>(init.assignees);
   let rotateAfter = $state(init.rotateAfter);
   let addMemberValue = $state("");
+  type FormErrorField =
+    | "title"
+    | "interval"
+    | "days"
+    | "cron"
+    | "time"
+    | "rotateAfter"
+    | null;
+
   let formError = $state("");
+  let formErrorField = $state<FormErrorField>(null);
   let formEl = $state<HTMLFormElement | null>(null);
   let titleInputEl = $state<HTMLInputElement | null>(null);
+  let everyInputEl = $state<HTMLInputElement | null>(null);
+  let cronInputEl = $state<HTMLInputElement | null>(null);
+  let timeInputEl = $state<HTMLInputElement | null>(null);
+  let daysGroupEl = $state<HTMLDivElement | null>(null);
+  let rotateAfterInputEl = $state<HTMLInputElement | null>(null);
   let interacted = false;
 
   onMount(() => {
@@ -356,13 +377,17 @@
     }
     preset = next;
     formError = "";
+    formErrorField = null;
   }
 
   function toggleDay(targetDay: number): void {
     days = days.includes(targetDay)
       ? days.filter((held) => held !== targetDay)
       : [...days, targetDay];
-    formError = "";
+    if (formErrorField === "days") {
+      formError = "";
+      formErrorField = null;
+    }
   }
 
   function addMember(rawId: string): void {
@@ -400,9 +425,8 @@
   }
 
   const builtSchedule = $derived.by(() => buildSchedule());
-
-  const previewAnswer = $derived.by(() => {
-    if (!previewSchedule || !builtSchedule) return null;
+  const previewRequest = $derived.by(() => {
+    if (!builtSchedule) return "";
     const trigger: ScheduleTrigger =
       builtSchedule.every_minutes !== undefined
         ? { kind: "schedule", every_minutes: builtSchedule.every_minutes }
@@ -411,7 +435,68 @@
             cron: builtSchedule.cron ?? "",
             time_zone: builtSchedule.time_zone || "UTC",
           };
-    return { result: previewSchedule(trigger), zone: trigger.time_zone };
+    return JSON.stringify(trigger);
+  });
+
+  let previewGen = 0;
+  let previewAnswer = $state<{
+    result: SchedulePreview;
+    zone: string | undefined;
+  } | null>(null);
+  let previewAnswered = "";
+  let validating = $state(false);
+  let destroyed = false;
+
+  onDestroy(() => {
+    destroyed = true;
+    previewGen += 1;
+  });
+
+  $effect(() => {
+    const ask = previewSchedule;
+    const asked = previewRequest;
+    if (!ask || !asked) {
+      previewGen += 1;
+      previewAnswer = null;
+      previewAnswered = "";
+      return;
+    }
+    if (asked === previewAnswered) return;
+    previewGen += 1;
+    const gen = previewGen;
+    previewAnswer = null;
+    previewAnswered = "";
+    const timer = setTimeout(() => {
+      if (gen !== previewGen) return;
+      const trigger = JSON.parse(asked) as ScheduleTrigger;
+      let outcome: SchedulePreview | Promise<SchedulePreview>;
+      try {
+        outcome = ask(trigger);
+      } catch {
+        return;
+      }
+      const commit = (result: SchedulePreview): void => {
+        if (gen !== previewGen) return;
+        previewAnswered = asked;
+        if (
+          previewAnswer &&
+          previewAnswer.zone === trigger.time_zone &&
+          JSON.stringify(previewAnswer.result) === JSON.stringify(result)
+        ) {
+          return;
+        }
+        previewAnswer = { result, zone: trigger.time_zone };
+      };
+      if (outcome instanceof Promise) {
+        void outcome.then(commit, () => {});
+        return;
+      }
+      commit(outcome);
+    }, PREVIEW_DELAY_MS);
+    return () => {
+      previewGen += 1;
+      clearTimeout(timer);
+    };
   });
 
   const previewError = $derived(
@@ -424,32 +509,84 @@
     return !isEditing && title.trim() === "" && !interacted;
   }
 
-  function handleSubmit(event: SubmitEvent): void {
+  async function handleSubmit(event: SubmitEvent): Promise<void> {
     event.preventDefault();
-    if (shouldIgnoreUntouchedEmptySubmit()) return;
+    if (busy || validating || shouldIgnoreUntouchedEmptySubmit()) return;
     const trimmedTitle = title.trim();
     if (trimmedTitle === "") {
       formError = "Enter a task name.";
+      formErrorField = "title";
       titleInputEl?.focus();
       return;
     }
     if (trimmedTitle.length > MAX_RECURRING_TASK_TITLE_LENGTH) {
       formError = `Task name must be ${MAX_RECURRING_TASK_TITLE_LENGTH} characters or fewer.`;
+      formErrorField = "title";
       titleInputEl?.focus();
       return;
     }
     const schedule = buildSchedule();
     if (!schedule) {
-      formError =
-        preset === "weekly" && days.length === 0
-          ? "Choose at least one day of the week."
-          : preset === "interval"
-            ? "Enter a valid interval between 1 minute and 365 days."
-            : "Enter a valid 5-field cron schedule.";
+      if (preset === "weekly" && days.length === 0) {
+        formError = "Choose at least one day of the week.";
+        formErrorField = "days";
+        daysGroupEl?.querySelector<HTMLButtonElement>("button")?.focus();
+      } else if (preset === "interval") {
+        formError = "Enter a valid interval between 1 minute and 365 days.";
+        formErrorField = "interval";
+        everyInputEl?.focus();
+      } else if (preset !== "cron") {
+        formError = "Enter a valid time.";
+        formErrorField = "time";
+        timeInputEl?.focus();
+      } else {
+        formError = "Enter a valid 5-field cron schedule.";
+        formErrorField = "cron";
+        cronInputEl?.focus();
+      }
       return;
     }
-    if (previewError) {
-      formError = `Invalid schedule: ${previewError}`;
+    let effectivePreviewError = previewError;
+    if (
+      previewSchedule &&
+      previewRequest &&
+      previewRequest !== previewAnswered
+    ) {
+      const asked = previewRequest;
+      const trigger = JSON.parse(asked) as ScheduleTrigger;
+      previewGen += 1;
+      const gen = previewGen;
+      validating = true;
+      let result: SchedulePreview | null = null;
+      try {
+        const outcome = previewSchedule(trigger);
+        result = outcome instanceof Promise ? await outcome : outcome;
+      } catch {
+        result = null;
+      } finally {
+        validating = false;
+      }
+      if (destroyed || gen !== previewGen || asked !== previewRequest) {
+        return;
+      }
+      if (result) {
+        previewAnswered = asked;
+        previewAnswer = { result, zone: trigger.time_zone };
+        effectivePreviewError = "error" in result ? result.error : null;
+      }
+    }
+    if (effectivePreviewError) {
+      formError = `Invalid schedule: ${effectivePreviewError}`;
+      if (preset === "interval") {
+        formErrorField = "interval";
+        everyInputEl?.focus();
+      } else if (preset === "cron") {
+        formErrorField = "cron";
+        cronInputEl?.focus();
+      } else {
+        formErrorField = "time";
+        timeInputEl?.focus();
+      }
       return;
     }
     const parsedRotateAfter = Number(rotateAfter);
@@ -460,9 +597,12 @@
         parsedRotateAfter > MAX_ROTATE_AFTER)
     ) {
       formError = `Rotate every must be a whole number from 1 to ${MAX_ROTATE_AFTER}.`;
+      formErrorField = "rotateAfter";
+      rotateAfterInputEl?.focus();
       return;
     }
     formError = "";
+    formErrorField = null;
     onsubmit({
       title: trimmedTitle,
       schedule,
@@ -525,21 +665,17 @@
       required
       maxlength={MAX_RECURRING_TASK_TITLE_LENGTH}
       placeholder="e.g. Clean cat bowl"
-      aria-invalid={formError ? "true" : "false"}
-      aria-describedby={formError ? `${uid}-error` : undefined}
+      aria-invalid={formErrorField === "title" ? "true" : "false"}
+      aria-describedby={formErrorField === "title" ? `${uid}-error` : undefined}
       bind:value={title}
       oninput={() => {
         interacted = true;
-        if (formError) formError = "";
-      }}
-      onkeydown={(event) => {
-        if (event.key !== "Enter") return;
-        if (event.isComposing || event.keyCode === 229) return;
-        if (shouldIgnoreUntouchedEmptySubmit()) {
-          event.preventDefault();
+        if (formErrorField === "title") {
+          formError = "";
+          formErrorField = null;
         }
       }}
-      onkeypress={(event) => {
+      onkeydown={(event) => {
         if (event.key !== "Enter") return;
         if (event.isComposing || event.keyCode === 229) return;
         if (shouldIgnoreUntouchedEmptySubmit()) {
@@ -566,6 +702,7 @@
         <label class="recurring-form-label" for={`${uid}-every`}>Every</label>
         <div class="recurring-form-control recurring-form-inline">
           <input
+            bind:this={everyInputEl}
             id={`${uid}-every`}
             class="recurring-number-input"
             type="number"
@@ -573,13 +710,29 @@
             min="1"
             step="1"
             aria-label="Interval count"
+            aria-invalid={formErrorField === "interval" ? "true" : "false"}
+            aria-describedby={formErrorField === "interval"
+              ? `${uid}-error`
+              : undefined}
             bind:value={every}
+            oninput={() => {
+              if (formErrorField === "interval") {
+                formError = "";
+                formErrorField = null;
+              }
+            }}
           />
           <Select
             ariaLabel="Interval unit"
             value={unit}
             options={INTERVAL_UNIT_OPTIONS}
-            onchange={(next) => (unit = next as RecurringIntervalUnit)}
+            onchange={(next) => {
+              unit = next as RecurringIntervalUnit;
+              if (formErrorField === "interval") {
+                formError = "";
+                formErrorField = null;
+              }
+            }}
           />
         </div>
       {:else if preset === "cron"}
@@ -590,6 +743,7 @@
             Monday
           </span>
           <input
+            bind:this={cronInputEl}
             id={`${uid}-cron`}
             class="recurring-cron-input"
             type="text"
@@ -598,8 +752,20 @@
             autocorrect="off"
             spellcheck="false"
             placeholder="0 9 * * 1,4"
-            aria-describedby={`${uid}-cron-hint`}
+            aria-invalid={formErrorField === "cron" ? "true" : "false"}
+            aria-describedby={[
+              `${uid}-cron-hint`,
+              formErrorField === "cron" ? `${uid}-error` : undefined,
+            ]
+              .filter(Boolean)
+              .join(" ")}
             bind:value={cron}
+            oninput={() => {
+              if (formErrorField === "cron") {
+                formError = "";
+                formErrorField = null;
+              }
+            }}
           />
         </div>
       {:else}
@@ -607,9 +773,13 @@
           <span class="recurring-form-label" aria-hidden="true">On</span>
           <div class="recurring-form-control recurring-form-inline">
             <div
+              bind:this={daysGroupEl}
               class="recurring-weekdays"
               role="group"
               aria-label="Days of the week"
+              aria-describedby={formErrorField === "days"
+                ? `${uid}-error`
+                : undefined}
             >
               {#each WEEK_ORDER as weekday (weekday)}
                 <button
@@ -625,7 +795,13 @@
             <button
               type="button"
               class="secondary small"
-              onclick={() => (days = [...WORKING_DAYS])}
+              onclick={() => {
+                days = [...WORKING_DAYS];
+                if (formErrorField === "days") {
+                  formError = "";
+                  formErrorField = null;
+                }
+              }}
             >
               Weekdays
             </button>
@@ -646,10 +822,27 @@
         <label class="recurring-form-label" for={`${uid}-time`}>At</label>
         <div class="recurring-form-control recurring-form-inline">
           <input
+            bind:this={timeInputEl}
             id={`${uid}-time`}
             class="recurring-time-input"
             type="time"
+            aria-invalid={formErrorField === "time" ? "true" : "false"}
+            aria-describedby={formErrorField === "time"
+              ? `${uid}-error`
+              : undefined}
             bind:value={time}
+            oninput={() => {
+              if (formErrorField === "time") {
+                formError = "";
+                formErrorField = null;
+              }
+            }}
+            onchange={() => {
+              if (formErrorField === "time") {
+                formError = "";
+                formErrorField = null;
+              }
+            }}
           />
           <Select
             id={`${uid}-zone`}
@@ -736,6 +929,7 @@
         </label>
         <div class="recurring-form-control recurring-form-inline">
           <input
+            bind:this={rotateAfterInputEl}
             id={`${uid}-rotate-after`}
             class="recurring-number-input"
             type="number"
@@ -743,7 +937,17 @@
             min="1"
             max={MAX_ROTATE_AFTER}
             step="1"
+            aria-invalid={formErrorField === "rotateAfter" ? "true" : "false"}
+            aria-describedby={formErrorField === "rotateAfter"
+              ? `${uid}-error`
+              : undefined}
             bind:value={rotateAfter}
+            oninput={() => {
+              if (formErrorField === "rotateAfter") {
+                formError = "";
+                formErrorField = null;
+              }
+            }}
           />
           <span class="recurring-field-hint">
             {Number(rotateAfter) === 1 ? "completion" : "completions"}
@@ -866,11 +1070,9 @@
               options={memberSelectOptions}
               onchange={(next) => addMember(next)}
             />
-          {:else}
+          {:else if poolMode !== "exclude"}
             <span class="recurring-field-hint">
-              {poolMode === "exclude"
-                ? "All editors with write access are excluded."
-                : "All editors with write access are selected."}
+              All editors with write access are selected.
             </span>
           {/if}
         </div>
@@ -885,6 +1087,7 @@
     <button
       type="submit"
       class="primary small"
+      disabled={busy || validating}
       onpointerdown={() => {
         interacted = true;
       }}

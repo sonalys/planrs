@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { PluginCatalog } from '@/lib/api/plugins'
+  import ConfirmDialog from '@/lib/components/common/ConfirmDialog.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import Select from '@/lib/components/forms/Select.svelte'
   import type { DslType } from '@/lib/models/automations/automations'
@@ -66,6 +67,28 @@
       catalog,
     ),
   )
+
+  let confirmChecklistOpen = $state(false)
+
+  function applyChecklistShape(): void {
+    onchange({
+      ...config,
+      fields: [
+        {
+          id: 'f1',
+          key: 'label',
+          ...(srcFields.some((f) => f.kind === 'field' && f.id === 'label')
+            ? { fromField: 'label', value: { kind: 'empty' as const } }
+            : { value: { kind: 'empty' as const } }),
+        },
+        {
+          id: 'f2',
+          key: 'checked',
+          value: { kind: 'empty' as const },
+        },
+      ],
+    })
+  }
 </script>
 
 <div class="flow-field">
@@ -218,7 +241,14 @@
         {/if}
       </div>
 
-      {#if hasSource && wiredFieldPorts.length === 0}
+      {#if (hasSource || row.fromField || row.fromColumn) && wiredFieldPorts.length === 0}
+        {@const hasMatchingOption =
+          sourceSelectVal === '' ||
+          (hasSource &&
+            (sourceSelectVal === 'fld:$self' ||
+              srcFields.some(
+                (sf) => `${sf.kind === 'column' ? 'col' : 'fld'}:${sf.id}` === sourceSelectVal,
+              )))}
         <div class="flow-field">
           <label for={`${uid}-obj-src-${row.id}`}>Value source</label>
           <Select
@@ -228,14 +258,33 @@
             value={sourceSelectVal}
             options={[
               { value: '', label: 'Custom or wired value' },
-              {
-                value: 'fld:$self',
-                label: isListInput ? `Whole item (${config.itemName || 'entry'})` : 'Whole input',
-              },
-              ...srcFields.map((sf) => ({
-                value: `${sf.kind === 'column' ? 'col' : 'fld'}:${sf.id}`,
-                label: `Copy ${sf.kind === 'column' ? `#${sf.name}` : sf.name} (${compactTypeLabel(sf.type)})`,
-              })),
+              ...(hasSource
+                ? [
+                    {
+                      value: 'fld:$self',
+                      label: isListInput
+                        ? `Whole item (${config.itemName || 'entry'})`
+                        : 'Whole input',
+                    },
+                    ...srcFields.map((sf) => ({
+                      value: `${sf.kind === 'column' ? 'col' : 'fld'}:${sf.id}`,
+                      label: `Copy ${sf.kind === 'column' ? `#${sf.name}` : sf.name} (${compactTypeLabel(sf.type)})`,
+                    })),
+                  ]
+                : []),
+              ...(!hasMatchingOption
+                ? [
+                    {
+                      value: sourceSelectVal,
+                      label:
+                        sourceSelectVal === 'fld:$self'
+                          ? 'Whole input (disconnected)'
+                          : row.fromColumn
+                            ? `Missing column: #${row.fromColumn}`
+                            : `Missing field: ${row.fromField}`,
+                    },
+                  ]
+                : []),
             ]}
             onchange={(v) => {
               const next = config.fields.map((f) => {
@@ -261,6 +310,24 @@
               onchange({ ...config, fields: next })
             }}
           />
+          {#if !hasSource && !disabled}
+            <div>
+              <button
+                type="button"
+                class="secondary small"
+                onclick={() => {
+                  const next = config.fields.map((f) =>
+                    f.id === row.id
+                      ? { ...f, fromField: undefined, fromColumn: undefined }
+                      : f,
+                  )
+                  onchange({ ...config, fields: next })
+                }}
+              >
+                Reset source
+              </button>
+            </div>
+          {/if}
         </div>
       {/if}
 
@@ -323,28 +390,32 @@
         <button
           type="button"
           class="secondary small"
-          onclick={() =>
-            onchange({
-              ...config,
-              fields: [
-                {
-                  id: 'f1',
-                  key: 'label',
-                  ...(srcFields.some((f) => f.kind === 'field' && f.id === 'label')
-                    ? { fromField: 'label', value: { kind: 'empty' as const } }
-                    : { value: { kind: 'empty' as const } }),
-                },
-                {
-                  id: 'f2',
-                  key: 'checked',
-                  value: { kind: 'empty' as const },
-                },
-              ],
-            })}
+          onclick={() => {
+            if (config.fields.length === 0) applyChecklistShape()
+            else confirmChecklistOpen = true
+          }}
         >
           Checklist shape
         </button>
       {/if}
     </div>
+  {/if}
+  {#if confirmChecklistOpen}
+    <ConfirmDialog
+      dialog={{
+        title: 'Replace fields with checklist shape?',
+        message: `This replaces the ${config.fields.length} existing ${config.fields.length === 1 ? 'field' : 'fields'} with label and checked.`,
+        confirmLabel: 'Replace fields',
+        action: () => {},
+      }}
+      busy={false}
+      onclose={() => {
+        confirmChecklistOpen = false
+      }}
+      onconfirm={() => {
+        confirmChecklistOpen = false
+        applyChecklistShape()
+      }}
+    />
   {/if}
 {/if}

@@ -565,7 +565,7 @@
                 <button
                   type="button"
                   class="icon-button danger"
-                  aria-label={`Delete “${entry.automation.name}”`}
+                  aria-label={`Delete “${entry.automation.name.trim() || "Unnamed automation"}”`}
                   aria-describedby={unread
                     ? `${uid}-unread-${entry.id}`
                     : undefined}

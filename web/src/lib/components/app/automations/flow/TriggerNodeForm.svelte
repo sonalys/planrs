@@ -12,11 +12,13 @@
   } from "@/lib/components/common/SchemaBlock.svelte";
   import Select from "@/lib/components/forms/Select.svelte";
   import {
+    type AutomationProblem,
     type DslType,
     handleType,
     newScheduleBlock,
     type SchedulePreview,
     type ScheduleTrigger,
+    scheduleProblem,
   } from "@/lib/models/automations/automations";
   import type { ExpressionValues } from "@/lib/models/automations/expressionValues";
   import {
@@ -56,7 +58,11 @@
     isSharedBranch?: boolean;
     branchEventCount?: number;
     disabled?: boolean;
-    preview?: (trigger: ScheduleTrigger) => SchedulePreview;
+    problems?: readonly AutomationProblem[];
+    describedby?: string;
+    preview?: (
+      trigger: ScheduleTrigger,
+    ) => SchedulePreview | Promise<SchedulePreview>;
     onchange: (next: TriggerNode) => void;
     ondisconnect?: (edgeId: string) => void;
     onselectnode?: (nodeId: string) => void;
@@ -73,6 +79,8 @@
     isSharedBranch = false,
     branchEventCount,
     disabled = false,
+    problems = [],
+    describedby,
     preview,
     onchange,
     ondisconnect,
@@ -121,6 +129,15 @@
   const totalBranchEvents = $derived(branchEventCount ?? node.events.length);
   const branchAtLimit = $derived(totalBranchEvents >= MAX_EVENTS);
   const emptyAtLimit = $derived(!activeEvent && branchAtLimit);
+
+  const SCHEDULE_PROBLEM_RE =
+    /\b(cron|schedule|pattern|interval|every|time ?zone|date|time|weekday)\b/i;
+
+  const hasScheduleProblem = $derived(
+    problems.some(
+      (p) => p.part === "trigger" || SCHEDULE_PROBLEM_RE.test(p.message),
+    ),
+  );
 
   let picker = $state<ValueTreePicker | null>(null);
 
@@ -403,11 +420,15 @@
         </div>
       {/if}
     {:else if event.kind === "schedule"}
-            <fieldset class="flow-fieldset" {disabled}>
+      {@const scheduleInvalid =
+        scheduleProblem(event.schedule) !== null || hasScheduleProblem}
+      <fieldset class="flow-fieldset" {disabled}>
         <legend class="visually-hidden">Schedule</legend>
         <ScheduleField
           schedule={event.schedule}
           index={0}
+          invalid={scheduleInvalid}
+          describedby={scheduleInvalid ? describedby : undefined}
           {preview}
           onchange={(schedule) => patchEvent({ kind: "schedule", schedule })}
         />

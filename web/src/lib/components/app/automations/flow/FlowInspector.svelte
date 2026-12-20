@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import type { PluginCatalog } from "@/lib/api/plugins";
   import type { ExpressionValues } from "@/lib/models/automations/expressionValues";
   import Icon from "@/lib/components/common/Icon.svelte";
@@ -63,7 +63,9 @@
     problems: readonly AutomationProblem[];
     onhoverproblem?: (problem: AutomationProblem | null) => void;
     canEdit: boolean;
-    preview?: (trigger: ScheduleTrigger) => SchedulePreview;
+    preview?: (
+      trigger: ScheduleTrigger,
+    ) => SchedulePreview | Promise<SchedulePreview>;
     onupdate: (nodeId: string, updater: (node: FlowNode) => FlowNode) => void;
     onremove: (nodeId: string) => void;
     onmoveaction: (nodeId: string, direction: -1 | 1) => void;
@@ -135,13 +137,64 @@
   let floatingTop = $state<number | null>(null);
 
   const FOCUSABLE_SELECTOR =
-    'input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [contenteditable="true"], button:not([disabled]):not([aria-disabled="true"]), [tabindex]:not([tabindex="-1"]):not([disabled])';
+    'a[href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [contenteditable="true"], button:not([disabled]):not([aria-disabled="true"]), [tabindex]:not([tabindex="-1"]):not([disabled])';
+  const TABBABLE_SELECTOR =
+    'a[href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [contenteditable="true"], button:not([disabled]), [tabindex]:not([tabindex="-1"]):not([disabled])';
 
   function isVisibleFocusable(el: HTMLElement): boolean {
     if (el.closest("[hidden], [inert]")) return false;
-    if (el.hasAttribute("disabled")) return false;
+    if (el.hasAttribute("disabled") || el.matches(":disabled")) return false;
     if (el.getAttribute("aria-hidden") === "true") return false;
+    if (el.getAttribute("tabindex") === "-1") return false;
     return true;
+  }
+
+  function isPopoverElementOpen(el: Element): boolean {
+    if (!el.hasAttribute("popover")) return true;
+    const nativePopover =
+      typeof HTMLElement !== "undefined" &&
+      "showPopover" in HTMLElement.prototype;
+    try {
+      if (el.matches(":popover-open")) return true;
+      if (nativePopover) return false;
+    } catch {}
+    if (el.classList.contains(":popover-open")) return true;
+    return el.classList.contains("floating-menu") && !el.hasAttribute("hidden");
+  }
+
+  function hasOpenExternalOverlay(target: EventTarget | null): boolean {
+    if (target instanceof HTMLElement) {
+      const closestOverlay = target.closest(
+        'dialog, [role="dialog"], [role="listbox"], [role="menu"], .floating-menu:not([hidden])',
+      );
+      if (
+        closestOverlay &&
+        closestOverlay !== asideEl &&
+        isPopoverElementOpen(closestOverlay)
+      ) {
+        return true;
+      }
+      const closestPopover = target.closest("[popover]");
+      if (
+        closestPopover &&
+        closestPopover !== asideEl &&
+        !closestPopover.classList.contains("notice-stack") &&
+        isPopoverElementOpen(closestPopover)
+      ) {
+        return true;
+      }
+    }
+    const openOverlays = document.querySelectorAll(
+      'dialog[open], [role="dialog"]:not([hidden]), .flow-palette-popover:not([hidden]), .flow-value-picker-popover:not([hidden]), .floating-menu:not([hidden])',
+    );
+    for (const el of openOverlays) {
+      if (el !== asideEl && isPopoverElementOpen(el)) return true;
+    }
+    for (const el of document.querySelectorAll("[popover]")) {
+      if (el === asideEl || el.classList.contains("notice-stack")) continue;
+      if (isPopoverElementOpen(el)) return true;
+    }
+    return false;
   }
 
   export function focusFirstControl(): void {
@@ -174,13 +227,7 @@
 
   function handleInspectorKeyDown(event: KeyboardEvent): void {
     if (!node || event.key !== "Escape" || event.defaultPrevented) return;
-    if (
-      (event.target instanceof HTMLElement &&
-        event.target.closest('dialog, [role="listbox"], [role="menu"]')) ||
-      document.querySelector(
-        "dialog[open], .flow-palette-popover, .flow-value-picker-popover",
-      )
-    ) {
+    if (hasOpenExternalOverlay(event.target)) {
       return;
     }
     event.preventDefault();
@@ -361,7 +408,7 @@
         target instanceof Element ? target : target.parentElement;
       if (
         targetEl?.closest(
-          "dialog, [popover], .floating-menu, .flow-value-picker-popover, .flow-palette-popover, .flow-ref-autocomplete, .flow-topbar, .flow-sr-heading, [data-flow-save]",
+          "dialog, [popover], .floating-menu, .flow-value-picker-popover, .flow-palette-popover, .flow-topbar, .flow-toolbar, .flow-history-island, .flow-sr-heading, [data-flow-save]",
         )
       ) {
         return true;
@@ -424,23 +471,150 @@
       el.removeEventListener("focusout", onInspectorFocusOut);
     };
   });
+  const narrowModalOpen = $derived(Boolean(node) && narrowViewport);
+  const activeModalEl = $derived(narrowModalOpen ? asideEl : null);
+  let narrowModalOpener: HTMLElement | null = null;
+  let narrowModalAside: HTMLElement | null = null;
+
   $effect(() => {
-    if (!node || !narrowViewport) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
+    const modalEl = activeModalEl;
+    if (!modalEl) {
+      const opener = narrowModalOpener;
+      const prevAside = narrowModalAside;
+      narrowModalOpener = null;
+      narrowModalAside = null;
+      const stillOpen = untrack(() => Boolean(node));
       if (
-        (event.target instanceof HTMLElement &&
-          event.target.closest("dialog")) ||
-        document.querySelector("dialog[open]")
+        !stillOpen &&
+        opener?.isConnected &&
+        opener !== document.body &&
+        !prevAside?.contains(opener) &&
+        (!document.activeElement ||
+          document.activeElement === document.body ||
+          prevAside?.contains(document.activeElement))
       ) {
+        opener.focus();
+      }
+      return;
+    }
+    const activeAtOpen =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    narrowModalOpener =
+      activeAtOpen && !modalEl.contains(activeAtOpen) ? activeAtOpen : null;
+    narrowModalAside = modalEl;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      const inOverlay = hasOpenExternalOverlay(event.target);
+      if (event.key === "Escape") {
+        if (inOverlay) return;
+        event.preventDefault();
+        onclose();
         return;
       }
-      event.preventDefault();
-      onclose();
+      if (event.key === "Tab" && !inOverlay) {
+        const focusables = [
+          ...modalEl.querySelectorAll<HTMLElement>(TABBABLE_SELECTOR),
+        ].filter(isVisibleFocusable);
+        if (focusables.length === 0) {
+          event.preventDefault();
+          modalEl.focus();
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement;
+        if (event.shiftKey) {
+          if (
+            !modalEl.contains(active) ||
+            active === modalEl ||
+            active === first
+          ) {
+            event.preventDefault();
+            last.focus();
+          }
+        } else if (!modalEl.contains(active) || active === last) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
     };
     document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+    };
   });
+
+  function focusProblemControl(problem: AutomationProblem): void {
+    onhoverproblem?.(problem);
+    const body = bodyEl;
+    if (!body) return;
+    const controls = [
+      ...body.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+    ].filter(
+      (el) => isVisibleFocusable(el) && !el.closest(".flow-validation-banner"),
+    );
+    if (controls.length === 0) return;
+    const isInvalid = (el: HTMLElement): boolean =>
+      el.getAttribute("aria-invalid") === "true";
+    const pickPreferred = (
+      candidates: readonly HTMLElement[],
+    ): HTMLElement | undefined => candidates.find(isInvalid) ?? candidates[0];
+    const msg = problem.message.toLowerCase();
+    const portId = (problem as { portId?: string }).portId?.toLowerCase() ?? "";
+    const tokens = [
+      ...new Set(
+        [portId, ...msg.split(/[^a-z0-9_]+/)].filter(
+          (tok) =>
+            tok.length >= 3 &&
+            tok !== "the" &&
+            tok !== "and" &&
+            tok !== "for" &&
+            tok !== "with" &&
+            tok !== "that" &&
+            tok !== "this",
+        ),
+      ),
+    ];
+    const controlText = (el: HTMLElement): string => {
+      const id = el.id;
+      const linkedLabel = id
+        ? (body.querySelector(`label[for="${CSS.escape(id)}"]`)?.textContent ??
+          "")
+        : "";
+      return `${id} ${el.getAttribute("aria-label") ?? ""} ${linkedLabel}`.toLowerCase();
+    };
+    const scheduleMatches =
+      /cron|schedule|pattern|interval|every|time zone|timezone/.test(msg)
+        ? controls.filter((el) =>
+            /cron|every|date|time|zone/.test(el.id.toLowerCase()),
+          )
+        : [];
+    const matchedBySchedule = pickPreferred(scheduleMatches);
+    const portMatches =
+      !matchedBySchedule && portId
+        ? controls.filter((el) => controlText(el).includes(portId))
+        : [];
+    const matchedByPort = pickPreferred(portMatches);
+    const tokenMatches =
+      !matchedBySchedule && !matchedByPort
+        ? controls.filter((el) => {
+            const text = controlText(el);
+            return tokens.some((tok) => text.includes(tok));
+          })
+        : [];
+    const matchedByToken = pickPreferred(tokenMatches);
+    const firstInvalid = controls.find(isInvalid);
+    const target =
+      matchedBySchedule ??
+      matchedByPort ??
+      matchedByToken ??
+      firstInvalid ??
+      controls[0];
+    target.scrollIntoView?.({ block: "nearest" });
+    target.focus();
+  }
 
   const pills = $derived(
     node ? availableDataPills(graph, node.id, values, catalog) : [],
@@ -882,7 +1056,11 @@
                 : `${uniqueProblems.length} issues on this step`}
             </span>
           </strong>
-          <ul class="flow-validation-list" style="margin: 0;">
+          <ul
+            id={`${uid}-problems`}
+            class="flow-validation-list"
+            style="margin: 0;"
+          >
             {#each uniqueProblems as problem, idx (idx)}
               <li>
                 <button
@@ -892,7 +1070,7 @@
                   onpointerleave={() => onhoverproblem?.(null)}
                   onfocus={() => onhoverproblem?.(problem)}
                   onblur={() => onhoverproblem?.(null)}
-                  onclick={() => onhoverproblem?.(problem)}
+                  onclick={() => focusProblemControl(problem)}
                 >
                   {problem.message}
                 </button>
@@ -924,6 +1102,8 @@
           isSharedBranch={sharedBranch}
           branchEventCount={triggerBranchMeta.branchEventCount}
           disabled={!canEdit}
+          problems={uniqueProblems}
+          describedby={uniqueProblems.length > 0 ? `${uid}-problems` : undefined}
           {preview}
           onchange={(next: TriggerNode) => onupdate(node.id, () => next)}
           ondisconnect={ondisconnectedge}
@@ -1113,7 +1293,7 @@
                         for={`${uid}-pass-${pass.id}`}
                         class="visually-hidden"
                       >
-                        Pass-through input name
+                        Pass-through input name for {pass.key || pass.id}
                       </label>
                       <input
                         id={`${uid}-pass-${pass.id}`}
@@ -1123,7 +1303,6 @@
                         spellcheck="false"
                         disabled={!canEdit}
                         value={pass.key}
-                        aria-label={`Pass-through input name for ${pass.key || pass.id}`}
                         oninput={(e) => {
                           const nextName = e.currentTarget.value;
                           if (onrenamepassinput) {

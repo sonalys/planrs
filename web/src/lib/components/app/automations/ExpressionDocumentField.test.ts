@@ -648,4 +648,73 @@ describe('ExpressionDocumentField: table column triggers and projections (FR-AUT
       ),
     ).toBe(false)
   })
+
+  it('shows Retry and Reload on loader failure and auto-retries when back online', async () => {
+    const loader = await import('./expressionDocumentEditorLoader')
+    const real = loader.loadExpressionDocumentEditor
+    const spy = vi
+      .spyOn(loader, 'loadExpressionDocumentEditor')
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockRejectedValueOnce(new Error('still offline'))
+      .mockImplementation(real)
+    try {
+      setup(xml('1'))
+      await vi.dynamicImportSettled()
+      await tick()
+      expect(await screen.findByRole('button', { name: 'Retry' })).toBeInTheDocument()
+      await fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+      await vi.dynamicImportSettled()
+      await tick()
+      expect(await screen.findByRole('button', { name: 'Reload' })).toBeInTheDocument()
+      await fireEvent(window, new Event('online'))
+      const field = await loadedExpressionField('If 1')
+      expect(field.textContent).toBe('1')
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('accumulates failures when createExpressionDocumentEditor throws and resets failure state when disabled', async () => {
+    const loader = await import('./expressionDocumentEditorLoader')
+    const real = loader.loadExpressionDocumentEditor
+    let throwsRemaining = 3
+    const spy = vi
+      .spyOn(loader, 'loadExpressionDocumentEditor')
+      .mockImplementation(async () => {
+        if (throwsRemaining > 0) {
+          throwsRemaining -= 1
+          return {
+            createExpressionDocumentEditor: () => {
+              throw new Error('editor init boom')
+            },
+          }
+        }
+        return real()
+      })
+    try {
+      const { rerender } = setup(xml('1'))
+      await vi.dynamicImportSettled()
+      await tick()
+      expect(await screen.findByRole('button', { name: 'Retry' })).toBeInTheDocument()
+      await fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+      await vi.dynamicImportSettled()
+      await tick()
+      expect(await screen.findByRole('button', { name: 'Reload' })).toBeInTheDocument()
+
+      await rerender({ disabled: true })
+      await tick()
+      expect(screen.queryByRole('button', { name: 'Reload' })).toBeNull()
+
+      await rerender({ disabled: false })
+      await vi.dynamicImportSettled()
+      await tick()
+      expect(await screen.findByRole('button', { name: 'Retry' })).toBeInTheDocument()
+
+      await fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+      const field = await loadedExpressionField('If 1')
+      expect(field.textContent).toBe('1')
+    } finally {
+      spy.mockRestore()
+    }
+  })
 })

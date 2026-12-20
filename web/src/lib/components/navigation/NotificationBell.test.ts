@@ -211,4 +211,58 @@ describe('NotificationBell', () => {
     expect(screen.getByText('No unread notifications.')).toBeInTheDocument()
     expect(screen.queryByText('Read 0')).toBeNull()
   })
+
+  it('handles unreadCount greater than zero with empty loaded slice and hints when more than 8 are unread', () => {
+    const { unmount } = render(
+      NotificationBell,
+      props({
+        items: [],
+        unreadCount: 3,
+        open: true,
+        isUnread: () => false,
+      }),
+    )
+
+    expect(
+      screen.getByText('Open all notifications to view unread items.'),
+    ).toBeInTheDocument()
+    expect(screen.queryByText('No unread notifications.')).toBeNull()
+    unmount()
+
+    const unreadItems = Array.from({ length: 10 }, (_, idx) =>
+      makeNotification({ id: `u-${idx}`, title: `Unread ${idx}` }),
+    )
+    render(
+      NotificationBell,
+      props({
+        items: unreadItems,
+        unreadCount: 10,
+        open: true,
+        isUnread: () => true,
+      }),
+    )
+
+    expect(
+      screen.getByText('Showing 8 of 10 unread — view all to see more.'),
+    ).toBeInTheDocument()
+  })
+
+  it('shows the more-unread hint whenever unreadCount exceeds visibleItems.length even below 8', () => {
+    render(
+      NotificationBell,
+      props({
+        items: [
+          makeNotification({ id: 'u-1', title: 'Unread 1' }),
+          makeNotification({ id: 'u-2', title: 'Unread 2' }),
+        ],
+        unreadCount: 5,
+        open: true,
+        isUnread: () => true,
+      }),
+    )
+
+    expect(
+      screen.getByText('Showing 2 of 5 unread — view all to see more.'),
+    ).toBeInTheDocument()
+  })
 })

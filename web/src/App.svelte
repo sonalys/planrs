@@ -830,7 +830,7 @@
           onSelect={(notification) =>
             void performNotificationAction(notification)}
           onMarkRead={(notification) => void markNotificationRead(notification)}
-          onMarkAllRead={() => void markAllNotificationsRead()}
+          onMarkAllRead={markAllNotificationsRead}
           onRefresh={() => void loadNotifications()}
           onLoadMore={() => void loadMoreNotifications()}
           pushNotifications={{

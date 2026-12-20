@@ -466,6 +466,9 @@
 }
 
 .recurring-ineligible-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   color: var(--warn);
   font-size: var(--text-xs);
   font-weight: 500;
