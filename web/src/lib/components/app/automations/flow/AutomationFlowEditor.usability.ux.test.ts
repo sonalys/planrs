@@ -341,6 +341,16 @@ describe('Adversarial usability v2: Value blocks, atomic Conditions & boolean ga
     const setActId = nodeIdOf(
       firstNodeEl(container, '[data-category="action"]'),
     )
+    const boolEdgePath = container.querySelector<SVGPathElement>(
+      `path.flow-edge-path[data-edge-kind="bool"][data-to-node="${setActId}"][data-to-port="gate"]`,
+    )
+    const boolEdgeHit = boolEdgePath?.dataset.edgeId
+      ? container.querySelector<SVGPathElement>(
+          `[data-edge-hit-id="${CSS.escape(boolEdgePath.dataset.edgeId)}"]`,
+        )
+      : null
+    if (!boolEdgeHit) throw new Error('expected [AND -> Set:gate] wire hit path')
+    await fireEvent.pointerDown(boolEdgeHit, { button: 0, pointerType: 'mouse' })
     const boolPlus = container.querySelector<HTMLButtonElement>(
       `.flow-edge-insert-btn[data-edge-kind="bool"][data-to-node="${setActId}"][data-to-port="gate"]`,
     )
@@ -426,6 +436,16 @@ describe('Adversarial usability v2: Value blocks, atomic Conditions & boolean ga
     const notSetId = nodeIdOf(
       firstNodeEl(notContainer, '[data-category="action"]'),
     )
+    const notEdgePath = notContainer.querySelector<SVGPathElement>(
+      `path.flow-edge-path[data-edge-kind="bool"][data-to-node="${notSetId}"][data-to-port="gate"]`,
+    )
+    const notEdgeHit = notEdgePath?.dataset.edgeId
+      ? notContainer.querySelector<SVGPathElement>(
+          `[data-edge-hit-id="${CSS.escape(notEdgePath.dataset.edgeId)}"]`,
+        )
+      : null
+    if (!notEdgeHit) throw new Error('expected [Cond -> Set:gate] wire hit path')
+    await fireEvent.pointerDown(notEdgeHit, { button: 0, pointerType: 'mouse' })
     const notPlus = notContainer.querySelector<HTMLButtonElement>(
       `.flow-edge-insert-btn[data-edge-kind="bool"][data-to-node="${notSetId}"][data-to-port="gate"]`,
     )
@@ -1179,6 +1199,16 @@ describe('DR-0077 Graph-First UX: non-moving canvas, pull-to-spawn, grid snap, s
       `[data-edge-id*="bool:${nodeIdOf(trig1)}:out->${nodeIdOf(setCard)}:gate"]`,
     )
     expect(execEdgeBefore).not.toBeNull()
+    const dataEdgePath = container.querySelector<SVGPathElement>(
+      `path.flow-edge-path[data-edge-kind="data"][data-to-node="${nodeIdOf(setCard)}"]`,
+    )
+    const dataEdgeHit = dataEdgePath?.dataset.edgeId
+      ? container.querySelector<SVGPathElement>(
+          `[data-edge-hit-id="${CSS.escape(dataEdgePath.dataset.edgeId)}"]`,
+        )
+      : null
+    if (!dataEdgeHit) throw new Error('expected data wire hit path')
+    await fireEvent.pointerDown(dataEdgeHit, { button: 0, pointerType: 'mouse' })
     const dataPlus = container.querySelector<HTMLButtonElement>(
       `.flow-edge-insert-btn[data-edge-kind="data"][data-to-node="${nodeIdOf(setCard)}"]`,
     )
@@ -1632,6 +1662,16 @@ describe('DR-0077 Graph-First UX: non-moving canvas, pull-to-spawn, grid snap, s
     const trigCard = firstNodeEl(container, '[data-category="trigger"]')
     const setCard = firstNodeEl(container, '[data-category="action"]')
     const setId = nodeIdOf(setCard)
+    const directTrigSetHit = container.querySelector<SVGPathElement>(
+      `[data-edge-hit-id*="bool:${nodeIdOf(trigCard)}:out->${setId}:gate"]`,
+    )
+    if (!directTrigSetHit) {
+      throw new Error('expected hit path for Trigger -> Set wire')
+    }
+    await fireEvent.pointerDown(directTrigSetHit, {
+      button: 0,
+      pointerType: 'mouse',
+    })
     const directTrigSetDisconnect = container.querySelector<HTMLButtonElement>(
       `[data-disconnect-edge-id*="bool:${nodeIdOf(trigCard)}:out->${setId}:gate"]`,
     )

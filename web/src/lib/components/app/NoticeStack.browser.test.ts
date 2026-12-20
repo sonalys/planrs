@@ -225,4 +225,41 @@ describe('NoticeStack in a browser', () => {
     await waitFor(() => expect(region).not.toHaveAttribute('data-held'))
     outside.remove()
   })
+
+  it('shifts upward to avoid covering automation editor footers and flow docks', async () => {
+    await page.viewport(1024, 768)
+    render(NoticeStackHarness)
+    showNotice('Enable notifications to stay updated.')
+    await settledItems(1)
+    const stack = screen.getByRole('region', { name: 'Notifications' })
+    const defaultBottom = () =>
+      Math.round(window.innerHeight - stack.getBoundingClientRect().bottom)
+
+    expect(defaultBottom()).toBe(20)
+
+    const legacyFooter = document.createElement('div')
+    legacyFooter.className = 'automation-editor-actions'
+    const flowRoot = document.createElement('div')
+    flowRoot.className = 'flow-editor-root'
+    try {
+      document.body.append(legacyFooter)
+      await waitFor(() => expect(defaultBottom()).toBeGreaterThanOrEqual(80))
+      legacyFooter.remove()
+      await waitFor(() => expect(defaultBottom()).toBe(20))
+
+      document.body.append(flowRoot)
+      await waitFor(() => expect(defaultBottom()).toBeGreaterThanOrEqual(120))
+
+      const dock = document.createElement('div')
+      dock.className = 'flow-bottom-dock expanded'
+      flowRoot.append(dock)
+      await waitFor(() => expect(defaultBottom()).toBeGreaterThanOrEqual(340))
+
+      flowRoot.remove()
+      await waitFor(() => expect(defaultBottom()).toBe(20))
+    } finally {
+      legacyFooter.remove()
+      flowRoot.remove()
+    }
+  })
 })

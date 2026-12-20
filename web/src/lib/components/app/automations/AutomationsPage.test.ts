@@ -1047,4 +1047,36 @@ describe('AutomationsPage', () => {
     expect(item).toHaveTextContent('Needs the server · on poll deadline')
     expect(item.textContent).not.toContain('on a schedule')
   })
+
+  it('shows an overflow warning banner only when more than 64 automations exist', () => {
+    const makeEntry = (index: number) => {
+      const id = `auto-${String(index).padStart(3, '0')}`
+      const automation: Automation = {
+        name: `Automation ${index}`,
+        enabled: true,
+        context: {},
+        when: [],
+        if: [],
+        then: [],
+      }
+      return {
+        id,
+        automation,
+        report: { problems: [], analysis: null },
+        values: {},
+      }
+    }
+
+    const atLimit = Array.from({ length: 64 }, (_, i) => makeEntry(i + 1))
+    const firstRender = setup({ automations: atLimit })
+    expect(screen.queryByRole('alert')).toBeNull()
+    firstRender.unmount()
+
+    const overLimit = Array.from({ length: 65 }, (_, i) => makeEntry(i + 1))
+    setup({ automations: overLimit })
+    const alert = screen.getByRole('alert')
+    expect(alert).toHaveTextContent('65 automations')
+    expect(alert).toHaveTextContent('limit of 64')
+    expect(alert).toHaveTextContent('first 64 (by ID order)')
+  })
 })

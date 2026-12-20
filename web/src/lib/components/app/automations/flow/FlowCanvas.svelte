@@ -1,7 +1,7 @@
 <script lang="ts">
   import "@/styles/automations.css";
   import "@/styles/automation-flow.css";
-  import { onDestroy, onMount, tick, untrack } from "svelte";
+  import { flushSync, onDestroy, onMount, tick, untrack } from "svelte";
   import type { PluginCatalog } from "@/lib/api/plugins";
   import { announceStatus } from "@/lib/app/core/notices.svelte";
   import type {
@@ -73,6 +73,7 @@
   import FlowEdgeSvg, {
     type FlowDraftWire,
     type FlowEdgeRenderItem,
+    MAX_ANIMATED_WIRE_EDGES,
   } from "./FlowEdgeSvg.svelte";
   import FlowIcon from "./FlowIcon.svelte";
   import FlowNodeCard from "./FlowNodeCard.svelte";
@@ -127,6 +128,7 @@
 
   interface Props {
     graph: FlowGraph;
+    flowName?: string;
     layout: FlowLayout;
     values: ExpressionValues;
     catalog: PluginCatalog | null;
@@ -226,6 +228,7 @@
 
   let {
     graph,
+    flowName,
     layout,
     values,
     catalog,
@@ -373,6 +376,7 @@
   let hoveredNodeId = $state<string | null>(null);
   let focusedNodeId = $state<string | null>(null);
   let domFocusedNodeId = $state<string | null>(null);
+  let keyboardEdgeActions = $state(false);
   let lastSelectedId = untrack(() => selectedNodeId);
   let lastNodeCount = untrack(() => Object.keys(graph.nodes).length);
   let preInspectorViewport: Viewport | null = null;
@@ -1763,7 +1767,7 @@
               class="flow-map-crumb"
               onclick={() => onjumptoscope?.(0)}
             >
-              {graph.name.trim() || "Flow"}
+              {(flowName ?? graph.name).trim() || "Flow"}
             </button>
           </li>
           {#each mapStack as mid, idx (mid)}
@@ -1883,7 +1887,10 @@
     use:gestures.wheel
     use:gestures.twoFingers
     onauxclick={gestures.handleAuxClick}
-    onpointerdown={gestures.handleSurfacePointerDown}
+    onpointerdown={(event) => {
+      keyboardEdgeActions = false;
+      gestures.handleSurfacePointerDown(event);
+    }}
     onpointermove={gestures.handlePointerMove}
     onpointerup={gestures.handlePointerUp}
     onpointercancel={gestures.handlePointerUp}
@@ -1891,16 +1898,29 @@
     onclick={gestures.handleSurfaceClick}
     onfocusin={(event) => {
       const target = event.target instanceof HTMLElement ? event.target : null;
+      if (target?.matches(":focus-visible")) {
+        keyboardEdgeActions = true;
+      }
+      if (target?.closest("[data-edge-actions-id]")) return;
       const card = target?.closest<HTMLElement>("[data-node-id]");
       domFocusedNodeId = card?.dataset.nodeId ?? null;
     }}
     onfocusout={(event) => {
       const next =
         event.relatedTarget instanceof HTMLElement ? event.relatedTarget : null;
+      if (!next || !surface?.contains(next)) {
+        keyboardEdgeActions = false;
+      }
+      if (next?.closest("[data-edge-actions-id]")) return;
       const card = next?.closest<HTMLElement>("[data-node-id]");
       domFocusedNodeId = card?.dataset.nodeId ?? null;
     }}
     onkeydown={(event) => {
+      if (event.key === "Tab" && !keyboardEdgeActions) {
+        flushSync(() => {
+          keyboardEdgeActions = true;
+        });
+      }
       if (event.key === "Escape" && event.target === event.currentTarget) {
         if (selectedNodeId) {
           event.preventDefault();
@@ -1921,18 +1941,6 @@
       style:transform={`translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.zoom})`}
       style:--flow-inverse={1 / viewport.zoom}
     >
-      <FlowEdgeSvg
-        edges={renderEdges}
-        {draftWire}
-        selectedNodeId={traceOverlay ? null : selectedNodeId}
-        focusedNodeId={traceOverlay ? null : domFocusedNodeId}
-        {highlightedNodeId}
-        canEdit={canEdit && !traceOverlay}
-        animateFlow={!wireMotionPaused && !prefersReducedMotion}
-        oninsert={handleEdgeInsert}
-        ondisconnect={handleEdgeDisconnect}
-      />
-
       <div
         role="row"
         aria-label={inMapScope
@@ -2035,6 +2043,19 @@
         {/each}
       </div>
 
+      <FlowEdgeSvg
+        edges={renderEdges}
+        {draftWire}
+        selectedNodeId={traceOverlay ? null : selectedNodeId}
+        focusedNodeId={traceOverlay ? null : domFocusedNodeId}
+        {highlightedNodeId}
+        canEdit={canEdit && !traceOverlay}
+        animateFlow={!wireMotionPaused && !prefersReducedMotion}
+        mountAllActions={keyboardEdgeActions}
+        oninsert={handleEdgeInsert}
+        ondisconnect={handleEdgeDisconnect}
+      />
+
       {#each scopedRemotePointers as pointer (pointer.clientId)}
         <div
           class="flow-remote-pointer"
@@ -2129,6 +2150,7 @@
     {atNodeLimit}
     {prefersReducedMotion}
     {wireMotionPaused}
+    wireAnimationAvailable={renderEdges.length <= MAX_ANIMATED_WIRE_EDGES}
     onzoomstep={gestures.zoomStep}
     onresetzoom={gestures.resetZoom}
     onfit={handleFitClick}

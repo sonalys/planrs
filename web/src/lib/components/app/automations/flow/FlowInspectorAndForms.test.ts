@@ -464,6 +464,11 @@ describe('Wave 2A automation UI fixes', () => {
     const zoomBtn = document.createElement('button')
     toolbarHost.appendChild(zoomBtn)
     document.body.appendChild(toolbarHost)
+    const edgeActionsHost = document.createElement('div')
+    edgeActionsHost.className = 'flow-edge-actions visible'
+    const edgeInsertBtn = document.createElement('button')
+    edgeActionsHost.appendChild(edgeInsertBtn)
+    document.body.appendChild(edgeActionsHost)
     const workspace = document.createElement('div')
     workspace.className = 'flow-workspace'
     document.body.appendChild(workspace)
@@ -500,8 +505,14 @@ describe('Wave 2A automation UI fixes', () => {
 
       await fireEvent.pointerDown(zoomBtn)
       expect(onclose).not.toHaveBeenCalled()
+
+      await fireEvent.pointerDown(edgeInsertBtn, { pointerType: 'touch' })
+      edgeInsertBtn.focus()
+      await Promise.resolve()
+      expect(onclose).not.toHaveBeenCalled()
     } finally {
       toolbarHost.remove()
+      edgeActionsHost.remove()
       workspace.remove()
     }
   })

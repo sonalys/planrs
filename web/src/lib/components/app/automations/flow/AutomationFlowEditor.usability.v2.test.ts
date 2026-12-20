@@ -1701,6 +1701,13 @@ describe('Adversarial usability v2: bidirectional type-constrained wire insertio
     const gateCard = firstNodeEl(container, '[data-category="logic_gate"]')
     const setCard = firstNodeEl(container, '[data-category="action"]')
     if (!confCard) throw new Error('expected #Confidence card')
+    const directHit = container.querySelector<SVGPathElement>(
+      `[data-edge-hit-id*="bool:${nodeIdOf(trigCard)}:out->${nodeIdOf(setCard)}:gate"]`,
+    )
+    if (!directHit) {
+      throw new Error('expected hit path for Trigger -> Set wire')
+    }
+    await fireEvent.pointerDown(directHit, { button: 0, pointerType: 'mouse' })
     const directDisconnect = container.querySelector<HTMLButtonElement>(
       `[data-disconnect-edge-id*="bool:${nodeIdOf(trigCard)}:out->${nodeIdOf(setCard)}:gate"]`,
     )
@@ -1826,6 +1833,21 @@ describe('Adversarial usability v2: bidirectional type-constrained wire insertio
       const setActId = nodeIdOf(
         firstNodeEl(container, '[data-category="action"]'),
       )
+      const dataEdgePath = container.querySelector<SVGPathElement>(
+        `path.flow-edge-path[data-edge-kind="data"][data-to-node="${setActId}"]`,
+      )
+      const dataEdgeHit = dataEdgePath?.dataset.edgeId
+        ? container.querySelector<SVGPathElement>(
+            `[data-edge-hit-id="${CSS.escape(dataEdgePath.dataset.edgeId)}"]`,
+          )
+        : null
+      if (!dataEdgeHit) {
+        throw new Error('expected [#Status -> Set #Title] wire hit path')
+      }
+      await fireEvent.pointerDown(dataEdgeHit, {
+        button: 0,
+        pointerType: 'mouse',
+      })
       const dataPlusBtn = container.querySelector<HTMLButtonElement>(
         `.flow-edge-insert-btn[data-edge-kind="data"][data-to-node="${setActId}"]`,
       )
@@ -1937,6 +1959,13 @@ describe('Adversarial usability v2: bidirectional type-constrained wire insertio
     const gateCard = firstNodeEl(container, '[data-category="logic_gate"]')
     const setCard = firstNodeEl(container, '[data-category="action"]')
     if (!statusCard) throw new Error('expected #Status card')
+    const directHit = container.querySelector<SVGPathElement>(
+      `[data-edge-hit-id*="bool:${nodeIdOf(trigCard)}:out->${nodeIdOf(setCard)}:gate"]`,
+    )
+    if (!directHit) {
+      throw new Error('expected hit path for Trigger -> Set wire')
+    }
+    await fireEvent.pointerDown(directHit, { button: 0, pointerType: 'mouse' })
     const directDisconnect = container.querySelector<HTMLButtonElement>(
       `[data-disconnect-edge-id*="bool:${nodeIdOf(trigCard)}:out->${nodeIdOf(setCard)}:gate"]`,
     )
@@ -2065,6 +2094,18 @@ describe('Adversarial usability v2: bidirectional type-constrained wire insertio
     const setActId = nodeIdOf(
       firstNodeEl(container, '[data-category="action"]'),
     )
+    const dataEdgePath = container.querySelector<SVGPathElement>(
+      `path.flow-edge-path[data-edge-kind="data"][data-to-node="${setActId}"]`,
+    )
+    const dataEdgeHit = dataEdgePath?.dataset.edgeId
+      ? container.querySelector<SVGPathElement>(
+          `[data-edge-hit-id="${CSS.escape(dataEdgePath.dataset.edgeId)}"]`,
+        )
+      : null
+    if (!dataEdgeHit) {
+      throw new Error('expected [#Expenses -> Set #Total] wire hit path')
+    }
+    await fireEvent.pointerDown(dataEdgeHit, { button: 0, pointerType: 'mouse' })
     const dataPlusBtn = container.querySelector<HTMLButtonElement>(
       `.flow-edge-insert-btn[data-edge-kind="data"][data-to-node="${setActId}"]`,
     )
@@ -2162,6 +2203,18 @@ describe('Adversarial usability v2: bidirectional type-constrained wire insertio
     })
 
     const mapId = nodeIdOf(firstNodeEl(container, '.flow-node-map-card'))
+    const mapEdgePath = container.querySelector<SVGPathElement>(
+      `path.flow-edge-path[data-edge-kind="data"][data-to-node="${mapId}"][data-to-port="list"]`,
+    )
+    const mapEdgeHit = mapEdgePath?.dataset.edgeId
+      ? container.querySelector<SVGPathElement>(
+          `[data-edge-hit-id="${CSS.escape(mapEdgePath.dataset.edgeId)}"]`,
+        )
+      : null
+    if (!mapEdgeHit) {
+      throw new Error('expected [#Expenses -> Map List] wire hit path')
+    }
+    await fireEvent.pointerDown(mapEdgeHit, { button: 0, pointerType: 'mouse' })
     const dataPlusBtn = container.querySelector<HTMLButtonElement>(
       `.flow-edge-insert-btn[data-edge-kind="data"][data-to-node="${mapId}"][data-to-port="list"]`,
     )
@@ -2226,6 +2279,18 @@ describe('Adversarial usability v2: bidirectional type-constrained wire insertio
     const setActId = nodeIdOf(
       firstNodeEl(container, '[data-category="action"]'),
     )
+    const boolEdgePath = container.querySelector<SVGPathElement>(
+      `path.flow-edge-path[data-edge-kind="bool"][data-to-node="${setActId}"][data-to-port="gate"]`,
+    )
+    const boolEdgeHit = boolEdgePath?.dataset.edgeId
+      ? container.querySelector<SVGPathElement>(
+          `[data-edge-hit-id="${CSS.escape(boolEdgePath.dataset.edgeId)}"]`,
+        )
+      : null
+    if (!boolEdgeHit) {
+      throw new Error('expected [Compare -> Set Value:gate] wire hit path')
+    }
+    await fireEvent.pointerDown(boolEdgeHit, { button: 0, pointerType: 'mouse' })
     const boolPlusBtn = container.querySelector<HTMLButtonElement>(
       `.flow-edge-insert-btn[data-edge-kind="bool"][data-to-node="${setActId}"][data-to-port="gate"]`,
     )

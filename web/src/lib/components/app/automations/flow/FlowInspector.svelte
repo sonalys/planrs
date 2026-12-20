@@ -95,7 +95,7 @@
     onconvertformula?: () => void;
 
     onreturnfocus?: (nodeId: string) => void;
-    onclose: () => void;
+    onclose: (opts?: { restoreFocus?: boolean }) => void;
   }
 
   let {
@@ -408,7 +408,7 @@
         target instanceof Element ? target : target.parentElement;
       if (
         targetEl?.closest(
-          "dialog, [popover], .floating-menu, .flow-value-picker-popover, .flow-palette-popover, .flow-topbar, .flow-toolbar, .flow-history-island, .flow-sr-heading, [data-flow-save]",
+          "dialog, [popover], .floating-menu, .flow-value-picker-popover, .flow-palette-popover, .flow-edge-actions, .flow-topbar-actions, .flow-topbar-secondary, .flow-toolbar, .flow-history-island, .flow-sr-heading, [data-flow-save]",
         )
       ) {
         return true;
@@ -424,33 +424,51 @@
     const onWindowPointerDown = (event: PointerEvent): void => {
       if (cancelled || !node) return;
       const target = event.target as Node | null;
-      if (!target || isOwnedTarget(target)) return;
+      if (!target || isOwnedTarget(target) || hasOpenExternalOverlay(target))
+        return;
       const targetEl =
         target instanceof Element ? target : target.parentElement;
       if (targetEl?.closest(".flow-node")) return;
-      onclose();
+      onclose({ restoreFocus: false });
     };
 
     const onDocumentFocusIn = (event: FocusEvent): void => {
       if (cancelled || !readyForBlur || !node) return;
       const target = event.target as Node | null;
-      if (!target || isOwnedTarget(target)) return;
-      onclose();
+      if (!target || isOwnedTarget(target) || hasOpenExternalOverlay(target))
+        return;
+      queueMicrotask(() => {
+        if (cancelled || !readyForBlur || !node) return;
+        const active = document.activeElement;
+        if (
+          active &&
+          active !== document.body &&
+          !isOwnedTarget(active) &&
+          !hasOpenExternalOverlay(active)
+        ) {
+          onclose({ restoreFocus: false });
+        }
+      });
     };
 
     const onInspectorFocusOut = (event: FocusEvent): void => {
       if (cancelled || !readyForBlur || !node) return;
       const next = event.relatedTarget as Node | null;
       if (next !== null) {
-        if (isOwnedTarget(next)) return;
-        onclose();
+        if (isOwnedTarget(next) || hasOpenExternalOverlay(next)) return;
+        onclose({ restoreFocus: false });
         return;
       }
       void tick().then(() => {
         if (cancelled || !readyForBlur || !node) return;
         const active = document.activeElement;
-        if (active && active !== document.body && !isOwnedTarget(active)) {
-          onclose();
+        if (
+          active &&
+          active !== document.body &&
+          !isOwnedTarget(active) &&
+          !hasOpenExternalOverlay(active)
+        ) {
+          onclose({ restoreFocus: false });
         }
       });
     };
@@ -972,7 +990,7 @@
       type="button"
       class="flow-inspector-backdrop"
       aria-label="Close inspector"
-      onclick={onclose}
+      onclick={() => onclose()}
     ></button>
   {/if}
 
@@ -1035,7 +1053,7 @@
           class="flow-node-action-btn"
           aria-label="Close inspector"
           title="Close inspector"
-          onclick={onclose}
+          onclick={() => onclose()}
         >
           <Icon name="close" size={14} />
         </button>

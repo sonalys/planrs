@@ -65,6 +65,7 @@ const OFFLINE_PREFETCH_ROUTES: ReadonlyArray<LazyComponent<unknown>> = [
   lazyShareDialog,
   lazyEmojiPicker,
   lazyViewSourceEditorPanel,
+  lazyAutomationsPage,
 ]
 
 const ALL_LAZY_ROUTES: ReadonlyArray<LazyComponent<unknown>> = [

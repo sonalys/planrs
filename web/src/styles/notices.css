@@ -1,7 +1,14 @@
 .notice-stack {
   position: fixed;
   inset: auto max(20px, env(safe-area-inset-right))
-    max(20px, env(safe-area-inset-bottom)) auto;
+    min(
+      calc(
+        max(20px, env(safe-area-inset-bottom)) +
+          var(--notice-bottom-offset, 0px)
+      ),
+      calc(100dvh - 140px)
+    )
+    auto;
   z-index: var(--z-drawer);
   width: min(380px, 100vw - 40px);
   height: auto;
@@ -12,6 +19,18 @@
   background: transparent;
   color: var(--text);
   pointer-events: none;
+}
+
+:root:has(.automation-editor-actions) .notice-stack {
+  --notice-bottom-offset: 68px;
+}
+
+:root:has(.flow-editor-root) .notice-stack {
+  --notice-bottom-offset: 112px;
+}
+
+:root:has(.flow-editor-root .flow-bottom-dock.expanded) .notice-stack {
+  --notice-bottom-offset: var(--flow-dock-notice-offset, 336px);
 }
 
 .notice-list {

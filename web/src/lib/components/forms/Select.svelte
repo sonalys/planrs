@@ -151,8 +151,12 @@
     padding-left: 0;
   }
 
+  .select-control.disabled {
+    cursor: not-allowed;
+  }
+
   .select-control.disabled :global(.select-chevron) {
-    opacity: 0.5;
+    opacity: 0.45;
   }
 
   :global(.select-chevron) {

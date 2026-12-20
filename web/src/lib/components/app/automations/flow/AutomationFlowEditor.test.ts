@@ -6,6 +6,7 @@ import {
   within,
 } from '@testing-library/svelte'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { noticesState } from '@/lib/app/core/notices.svelte'
 
 import type { ExpressionValues } from '@/lib/models/automations/expressionValues'
 
@@ -1362,6 +1363,13 @@ describe('AutomationFlowEditor', () => {
       if (!btn) throw new Error(`missing port ${nid}:${side}:${pid}`)
       await fireEvent.click(btn)
     }
+    const trimToSetHit = container.querySelector<SVGPathElement>(
+      `[data-edge-hit-id*="bool:${trimId}:then->${setId}:gate"]`,
+    )
+    if (!trimToSetHit) {
+      throw new Error('expected hit path for Trim -> Set wire')
+    }
+    await fireEvent.pointerDown(trimToSetHit, { button: 0, pointerType: 'mouse' })
     const trimToSetDisconnect = container.querySelector<HTMLButtonElement>(
       `[data-disconnect-edge-id*="bool:${trimId}:then->${setId}:gate"]`,
     )
@@ -3137,6 +3145,16 @@ describe('AutomationFlowEditor', () => {
     if (!setCard?.dataset.nodeId || !trigCard?.dataset.nodeId) {
       throw new Error('expected trigger and set cards')
     }
+    const boolPath = container.querySelector<SVGPathElement>(
+      `path.flow-edge-path[data-edge-kind="bool"][data-to-node="${setCard.dataset.nodeId}"][data-to-port="gate"]`,
+    )
+    const boolHit = boolPath?.dataset.edgeId
+      ? container.querySelector<SVGPathElement>(
+          `[data-edge-hit-id="${CSS.escape(boolPath.dataset.edgeId)}"]`,
+        )
+      : null
+    if (!boolHit) throw new Error('expected bool wire into Set')
+    await fireEvent.pointerDown(boolHit, { button: 0, pointerType: 'mouse' })
     const plusBtn = container.querySelector<HTMLButtonElement>(
       `.flow-edge-insert-btn[data-edge-kind="bool"][data-to-node="${setCard.dataset.nodeId}"][data-to-port="gate"]`,
     )
@@ -5091,5 +5109,123 @@ describe('AutomationFlowEditor', () => {
       pluginCatalogState.catalog = prevCatalog
       vi.mocked(pageExpressionValues).mockReturnValue(baseValues)
     }
+  })
+
+  it('decouples automation name typing from WASM analysis and shows Could not save when onsave refuses a valid flow', async () => {
+    const initial: RulesDraft = {
+      id: 'perf-name-and-refusal',
+      name: 'Initial flow',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${DOC}" property="${STATUS_PROP}"/>.changed</expression>`,
+          if: [],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: SUMMARY_PROP },
+              value: '<expression v="1">&quot;Updated&quot;</expression>',
+            },
+          ],
+        },
+      ],
+    }
+    const analyzeSpy = vi.fn((draft: RulesDraft) => analyzeDraft(draft))
+    const onsave = vi.fn((_draft: RulesDraft) => false)
+    const onchange = vi.fn()
+
+    render(AutomationFlowEditor, {
+      props: {
+        draft: initial,
+        page: DOC,
+        pageTitle: 'Launch plan',
+        canEdit: true,
+        analyze: analyzeSpy,
+        context: contextFor,
+        onsave,
+        onchange,
+        oncancel: vi.fn(),
+      },
+    })
+
+    const callsAfterMount = analyzeSpy.mock.calls.length
+    const nameInput = screen.getByLabelText('Name') as HTMLInputElement
+
+    for (const nextName of ['R', 'Re', 'Ren', 'Rena', 'Renam', 'Renamed flow']) {
+      await fireEvent.input(nameInput, { target: { value: nextName } })
+    }
+    expect(analyzeSpy.mock.calls.length).toBe(callsAfterMount)
+    expect(screen.getByText('Unsaved changes')).toBeInTheDocument()
+    expect(onchange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ name: 'Renamed flow' }),
+    )
+
+    await fireEvent.blur(nameInput)
+    expect(analyzeSpy.mock.calls.length).toBe(callsAfterMount)
+
+    const saveBtn = screen.getByRole('button', { name: 'Save automation' })
+    await fireEvent.click(saveBtn)
+    expect(onsave).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'Renamed flow' }),
+    )
+    expect(saveBtn).toHaveClass('save-error')
+    expect(saveBtn.textContent ?? '').toContain('Could not save')
+    expect(saveBtn.textContent ?? '').not.toContain('Fix 0 issues')
+    expect(noticesState.announcement?.message).toBe(
+      'Could not save this automation',
+    )
+
+    await fireEvent.input(nameInput, { target: { value: '   ' } })
+    await fireEvent.click(saveBtn)
+    expect(screen.getByText('Give it a name')).toBeInTheDocument()
+  })
+
+  it('surfaces Fix 1 issue and validation banner when multibyte automation name exceeds 200 UTF-8 bytes', async () => {
+    const initial: RulesDraft = {
+      id: 'utf8-name-limit',
+      name: 'Valid name',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${DOC}" property="${STATUS_PROP}"/>.changed</expression>`,
+          if: [],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: SUMMARY_PROP },
+              value: '<expression v="1">&quot;Updated&quot;</expression>',
+            },
+          ],
+        },
+      ],
+    }
+    const onsave = vi.fn((_draft: RulesDraft) => true)
+
+    const { container } = render(AutomationFlowEditor, {
+      props: {
+        draft: initial,
+        page: DOC,
+        pageTitle: 'Launch plan',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave,
+        oncancel: vi.fn(),
+      },
+    })
+
+    const nameInput = screen.getByLabelText('Name') as HTMLInputElement
+    await fireEvent.input(nameInput, { target: { value: 'é'.repeat(101) } })
+
+    const saveBtn = screen.getByRole('button', { name: 'Save automation' })
+    await fireEvent.click(saveBtn)
+
+    expect(onsave).not.toHaveBeenCalled()
+    expect(saveBtn).toHaveClass('save-error')
+    expect(saveBtn.textContent ?? '').toContain('Fix 1 issue')
+    expect(saveBtn.textContent ?? '').not.toContain('Could not save')
+    const banner = container.querySelector('.flow-global-issues')
+    expect(banner).not.toBeNull()
+    expect(banner?.textContent ?? '').toContain('200 bytes')
   })
 })

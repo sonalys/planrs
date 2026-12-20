@@ -95,6 +95,39 @@
   stroke: var(--bad);
 }
 
+.flow-edge-pulse {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 2.2;
+  stroke-dasharray: 18 102;
+  opacity: 0.65;
+  pointer-events: none;
+}
+
+.flow-edge-pulse.highlighted {
+  stroke-width: 2.8;
+  opacity: 0.8;
+}
+
+@keyframes flow-edge-data-march {
+  from {
+    stroke-dashoffset: 0;
+  }
+  to {
+    stroke-dashoffset: -17;
+  }
+}
+
+@keyframes flow-edge-pulse-march {
+  from {
+    stroke-dashoffset: 0;
+  }
+  to {
+    stroke-dashoffset: -120;
+  }
+}
+
 .flow-edge-hit {
   fill: none;
   stroke: transparent;
@@ -259,6 +292,14 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  .flow-edge-data.flow-edge-animated {
+    animation: flow-edge-data-march 1.2s linear infinite;
+  }
+
+  .flow-edge-pulse {
+    animation: flow-edge-pulse-march 2.2s linear infinite;
+  }
+
   .flow-edge-path,
   .flow-edge-actions,
   .flow-edge-insert-btn,

@@ -344,7 +344,7 @@ export function createFlowGraphActions(deps: FlowGraphActionsDeps) {
       deps.getValues(),
       deps.getCatalog(),
     )
-    deps.history.commit(next)
+    deps.history.commit(next, { coalesceKey: `update-node:${nodeId}` })
   }
 
   function handleAddStep(
@@ -701,6 +701,7 @@ export function createFlowGraphActions(deps: FlowGraphActionsDeps) {
     nextName: string,
   ): void {
     if (!deps.canEdit()) return
+    const coalesceKey = `rename-port:${nodeId}:${portId}`
     if (portId.startsWith('field:')) {
       const rowId = portId.slice('field:'.length)
       deps.history.commit(
@@ -727,6 +728,7 @@ export function createFlowGraphActions(deps: FlowGraphActionsDeps) {
           deps.getValues(),
           deps.getCatalog(),
         ),
+        { coalesceKey },
       )
       return
     }
@@ -756,6 +758,7 @@ export function createFlowGraphActions(deps: FlowGraphActionsDeps) {
           deps.getValues(),
           deps.getCatalog(),
         ),
+        { coalesceKey },
       )
       return
     }
@@ -770,6 +773,7 @@ export function createFlowGraphActions(deps: FlowGraphActionsDeps) {
           deps.getValues(),
           deps.getCatalog(),
         ),
+        { coalesceKey },
       )
     }
   }
@@ -789,6 +793,7 @@ export function createFlowGraphActions(deps: FlowGraphActionsDeps) {
         deps.getValues(),
         deps.getCatalog(),
       ),
+      { coalesceKey: `rename-pass:${mapNodeId}:${inputId}` },
     )
   }
 

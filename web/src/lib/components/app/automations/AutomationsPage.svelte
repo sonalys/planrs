@@ -143,6 +143,8 @@
     oncancel,
   }: Props = $props();
   const uid = $props.id();
+  const MAX_AUTOMATIONS = 64;
+  const overAutomationLimit = $derived(automations.length > MAX_AUTOMATIONS);
   const open = $derived<{ name: string } | null>(draft ?? rules);
   const flowOpen = $derived(
     Boolean(rules && analyzeRules && rulesContext && onsaverules),
@@ -438,6 +440,16 @@
     {#if automations.length === 0}
       <p class="muted small">This page has no automations yet.</p>
     {:else}
+      {#if overAutomationLimit}
+        <div class="automations-limit-warning" role="alert">
+          <Icon name="alert-circle" size={16} />
+          <p>
+            This page has {automations.length} automations, which exceeds the
+            limit of {MAX_AUTOMATIONS}. Only the first {MAX_AUTOMATIONS} (by ID
+            order) will run or schedule until the extras are removed.
+          </p>
+        </div>
+      {/if}
       <ul class="access-list" aria-label="Automations">
         {#each automations as entry (entry.id)}
           {@const analysis = entry.report.analysis}

@@ -534,24 +534,15 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     const [restR, restG, restB] = parseRgb(resolveEdgeColor(boolEdge))
     expect(restR).toBeGreaterThan(restG)
     expect(restR).toBeGreaterThan(restB)
-    const actionPills = [
-      ...container.querySelectorAll<HTMLElement>('.flow-edge-actions'),
-    ]
-    expect(actionPills.length).toBeGreaterThanOrEqual(4)
-    for (const pill of actionPills) {
-      expect(getComputedStyle(pill).opacity).toBe('0')
-      expect(getComputedStyle(pill).pointerEvents).toBe('none')
-    }
+    expect(
+      container.querySelectorAll<HTMLElement>('.flow-edge-actions').length,
+    ).toBe(0)
     const targetEdgeId = boolEdge.dataset.edgeId
     if (!targetEdgeId) throw new Error('expected bool edge id')
     const hitPath = container.querySelector<SVGPathElement>(
       `[data-edge-hit-id="${CSS.escape(targetEdgeId)}"]`,
     )
-    const targetActions = container.querySelector<HTMLElement>(
-      `[data-edge-actions-id="${CSS.escape(targetEdgeId)}"]`,
-    )
-    if (!hitPath || !targetActions)
-      throw new Error('expected hit path and edge actions')
+    if (!hitPath) throw new Error('expected hit path')
     hitPath.dispatchEvent(
       new PointerEvent('pointerenter', {
         bubbles: true,
@@ -563,6 +554,10 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     const [hiR, hiG, hiB] = parseRgb(resolveEdgeColor(boolEdge))
     expect(hiR).toBeGreaterThan(hiG)
     expect(hiR).toBeGreaterThan(hiB)
+    const targetActions = container.querySelector<HTMLElement>(
+      `[data-edge-actions-id="${CSS.escape(targetEdgeId)}"]`,
+    )
+    if (!targetActions) throw new Error('expected hovered edge actions')
     expect(targetActions.classList.contains('visible')).toBe(false)
     expect(getComputedStyle(targetActions).pointerEvents).toBe('none')
     hitPath.dispatchEvent(
@@ -576,11 +571,9 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     await nextFrame()
     expect(targetActions.classList.contains('visible')).toBe(true)
     expect(getComputedStyle(targetActions).pointerEvents).toBe('auto')
-    for (const other of actionPills) {
-      if (other === targetActions) continue
-      expect(other.classList.contains('visible')).toBe(false)
-      expect(getComputedStyle(other).pointerEvents).toBe('none')
-    }
+    expect(
+      container.querySelectorAll<HTMLElement>('.flow-edge-actions').length,
+    ).toBe(1)
     window.dispatchEvent(
       new PointerEvent('pointerdown', { bubbles: true, pointerType: 'mouse' }),
     )
@@ -597,7 +590,10 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       }),
     )
     await nextFrame()
-    expect(targetActions.classList.contains('visible')).toBe(true)
+    const touchActions = container.querySelector<HTMLElement>(
+      `[data-edge-actions-id="${CSS.escape(targetEdgeId)}"]`,
+    )
+    expect(touchActions?.classList.contains('visible')).toBe(true)
     window.dispatchEvent(
       new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' }),
     )
@@ -671,23 +667,44 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       expect(Math.abs(screenStart.x - fromCenterX)).toBeLessThanOrEqual(1.5)
       expect(Math.abs(screenEnd.x - toCenterX)).toBeLessThanOrEqual(1.5)
     }
-    const insertButtons = [
-      ...container.querySelectorAll<HTMLButtonElement>('.flow-edge-insert-btn'),
-    ]
-    expect(insertButtons.length).toBeGreaterThanOrEqual(4)
-    for (const btn of insertButtons) {
-      const edgeId = btn.dataset.edgeId
-      const laid = layout.edges.find((e) => e.edge.id === edgeId)
-      if (!laid) throw new Error(`missing laid edge for ${edgeId}`)
-      const midScreen = svgPointToClient(svg, laid.mid)
-      const btnRect = btn.getBoundingClientRect()
-      expect(
-        Math.abs(btnRect.left + btnRect.width / 2 - midScreen.x),
-      ).toBeLessThanOrEqual(1.5)
-      expect(
-        Math.abs(btnRect.top + btnRect.height / 2 - midScreen.y),
-      ).toBeLessThanOrEqual(1.5)
+    let checkedInsertCount = 0
+    for (const laid of layout.edges) {
+      const hitEl = container.querySelector<SVGPathElement>(
+        `[data-edge-hit-id="${CSS.escape(laid.edge.id)}"]`,
+      )
+      if (!hitEl) continue
+      hitEl.dispatchEvent(
+        new PointerEvent('pointerdown', {
+          bubbles: true,
+          cancelable: true,
+          button: 0,
+          pointerType: 'mouse',
+        }),
+      )
+      await nextFrame()
+      const btn = container.querySelector<HTMLButtonElement>(
+        `.flow-edge-insert-btn[data-edge-id="${CSS.escape(laid.edge.id)}"]`,
+      )
+      if (btn) {
+        checkedInsertCount += 1
+        const midScreen = svgPointToClient(svg, laid.mid)
+        const btnRect = btn.getBoundingClientRect()
+        expect(
+          Math.abs(btnRect.left + btnRect.width / 2 - midScreen.x),
+        ).toBeLessThanOrEqual(1.5)
+        expect(
+          Math.abs(btnRect.top + btnRect.height / 2 - midScreen.y),
+        ).toBeLessThanOrEqual(1.5)
+      }
+      window.dispatchEvent(
+        new PointerEvent('pointerdown', {
+          bubbles: true,
+          pointerType: 'mouse',
+        }),
+      )
+      await nextFrame()
     }
+    expect(checkedInsertCount).toBeGreaterThanOrEqual(4)
   })
   it('aligns compact Map List multi-port wires (list, pass-through, out) and Hero-expanded inner cards within 1.5px', async () => {
     await page.viewport(1400, 900)
@@ -1155,6 +1172,11 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
         expect(cr.bottom).toBeLessThanOrEqual(bottomBarRect.top + 2)
       }
     }
+    expect(container.querySelector('.flow-inspector')).not.toBeNull()
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Close inspector' }),
+    )
+    await nextFrame()
     expect(container.querySelector('.flow-inspector')).toBeNull()
     expect(
       container.querySelector(`[data-node-id="${condId}"]`),
@@ -2803,10 +2825,7 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       const hitEl = container.querySelector<SVGPathElement>(
         `path.flow-edge-hit[data-edge-hit-id="${CSS.escape(edgeId)}"]`,
       )
-      const actionsEl = container.querySelector<HTMLElement>(
-        `[data-edge-actions-id="${CSS.escape(edgeId)}"]`,
-      )
-      if (!pathEl || !hitEl || !actionsEl) {
+      if (!pathEl || !hitEl) {
         throw new Error(`missing DOM elements for ${edgeId}`)
       }
       const total = pathEl.getTotalLength()
@@ -2858,6 +2877,10 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
         }),
       )
       await nextFrame()
+      const actionsEl = container.querySelector<HTMLElement>(
+        `[data-edge-actions-id="${CSS.escape(edgeId)}"]`,
+      )
+      if (!actionsEl) throw new Error(`missing actions element for ${edgeId}`)
       expect(actionsEl).toHaveClass('visible')
       const actionsRect = actionsEl.getBoundingClientRect()
       for (const card of cardRects) {
@@ -2893,5 +2916,103 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       )
       await nextFrame()
     }
+  })
+
+  it('lets keyboard users Tab forward from a focused block into its lazy edge + button and open splice with Enter, and keeps edge actions interactive when FlowInspector is open', async () => {
+    await page.viewport(1280, 800)
+
+    let graph = createEmptyFlowGraph('kbd-edge-actions')
+    const trigId = Object.keys(graph.nodes)[0]
+    const cond = addNode(graph, 'condition', {
+      afterNodeId: trigId,
+      values: VALUES,
+      catalog: CATALOG,
+    })
+    if (!cond) throw new Error('expected condition')
+    const setRes = addNode(cond.graph, 'set', {
+      afterNodeId: cond.nodeId,
+      values: VALUES,
+      catalog: CATALOG,
+    })
+    if (!setRes) throw new Error('expected set action')
+    graph = setRes.graph
+
+    const layout = computeFlowLayout(graph, VALUES, CATALOG)
+    const { container } = render(FlowCanvas, {
+      props: {
+        graph,
+        layout,
+        values: VALUES,
+        catalog: CATALOG,
+        problemsByNode: {},
+        collisionNodeIds: new Set<string>(),
+        selectedNodeId: null,
+        canEdit: true,
+        onselect: vi.fn(),
+        onaddstep: vi.fn(),
+        oninsertstep: vi.fn(),
+        onconnectports: vi.fn(),
+        ondisconnectedge: vi.fn(),
+        onremovenode: vi.fn(),
+        onmovenode: vi.fn(),
+        ontidy: vi.fn(),
+      },
+    })
+    await nextFrame()
+
+    expect(container.querySelectorAll('.flow-edge-actions').length).toBe(0)
+    const setCard = container.querySelector<HTMLElement>(
+      `[data-node-id="${CSS.escape(setRes.nodeId)}"]`,
+    )
+    if (!setCard) throw new Error('expected set card')
+    setCard.focus()
+    await nextFrame()
+
+    let reachedFirstEdgeBtn: HTMLButtonElement | null = null
+    let reachedSecondEdgeBtn: HTMLButtonElement | null = null
+    for (let step = 0; step < 16; step += 1) {
+      await userEvent.tab()
+      const active = document.activeElement
+      if (
+        active instanceof HTMLButtonElement &&
+        active.classList.contains('flow-edge-insert-btn')
+      ) {
+        if (
+          active.dataset.fromNode === trigId &&
+          active.dataset.toNode === cond.nodeId
+        ) {
+          reachedFirstEdgeBtn = active
+        }
+        if (
+          active.dataset.fromNode === cond.nodeId &&
+          active.dataset.toNode === setRes.nodeId
+        ) {
+          reachedSecondEdgeBtn = active
+          break
+        }
+      }
+    }
+    expect(reachedFirstEdgeBtn).not.toBeNull()
+    expect(reachedSecondEdgeBtn).not.toBeNull()
+
+    await userEvent.keyboard('{Enter}')
+    await nextFrame()
+    expect(
+      screen.getByRole('dialog', { name: 'Insert step on wire' }),
+    ).toBeInTheDocument()
+
+    await userEvent.keyboard('{Escape}')
+    await nextFrame()
+    const surfaceEl = container.querySelector<HTMLElement>('.flow-canvas-surface')
+    if (!surfaceEl) throw new Error('expected canvas surface')
+    surfaceEl.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        bubbles: true,
+        button: 0,
+        pointerType: 'mouse',
+      }),
+    )
+    await nextFrame()
+    expect(container.querySelectorAll('.flow-edge-actions').length).toBe(0)
   })
 })

@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/svelte'
+import { render, screen, within } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import type { ComponentProps } from 'svelte'
 import { describe, expect, it, vi } from 'vitest'
@@ -219,5 +219,32 @@ describe('NotificationsView', () => {
         'Could not mark notifications as read.',
       )
     })
+  })
+
+  it('avoids All vs Unread count contradiction when paginated', () => {
+    const items = [
+      makeNotification({ id: 'n1', title: 'First unread' }),
+      makeNotification({ id: 'n2', title: 'Second unread' }),
+    ]
+    render(
+      NotificationsView,
+      props({
+        items,
+        unreadCount: 50,
+        hasMore: true,
+        isUnread: () => true,
+      }),
+    )
+
+    const filterGroup = screen.getByRole('group', {
+      name: 'Filter notifications',
+    })
+    const allChip = within(filterGroup).getByRole('button', { name: /^All/ })
+    const unreadChip = within(filterGroup).getByRole('button', {
+      name: /^Unread/,
+    })
+    expect(allChip).toHaveTextContent('All 50+')
+    expect(unreadChip).toHaveTextContent('Unread 50')
+    expect(screen.getByText('2 loaded · 50 unread')).toBeTruthy()
   })
 })
