@@ -465,6 +465,8 @@
   }
 
   .account-card {
+    display: grid;
+    grid-template-columns: 16px 32px 12px minmax(0, 1fr) auto auto 16px;
     overflow: hidden;
     border: 1px solid var(--card-border, var(--border));
     border-radius: var(--radius-card, 12px);
@@ -472,18 +474,26 @@
     box-shadow: var(--card-shadow);
   }
 
+  .account-row {
+    display: grid;
+    grid-template-columns: subgrid;
+    grid-column: 1 / -1;
+  }
+
   .account-row + .account-row {
     border-top: 1px solid var(--border);
   }
 
   .account-row-main {
-    display: flex;
+    display: grid;
+    grid-template-columns: subgrid;
+    grid-column: 1 / -1;
     align-items: center;
-    gap: 12px;
-    padding: 13px 16px;
+    padding: 13px 0;
   }
 
   .account-row-icon {
+    grid-column: 2;
     display: grid;
     flex: none;
     place-items: center;
@@ -503,8 +513,8 @@
   }
 
   .account-row-text {
+    grid-column: 4;
     display: flex;
-    flex: 1;
     flex-direction: column;
     gap: 1px;
     min-width: 0;
@@ -525,30 +535,34 @@
   }
 
   .account-row-status {
+    grid-column: 5;
     display: inline-flex;
-    flex: none;
     align-items: center;
     gap: 4px;
+    padding-inline-start: 12px;
     color: var(--good);
     font-size: 12px;
     font-weight: 500;
   }
 
   .account-row-status:empty {
-    margin-inline-start: -12px;
+    padding-inline-start: 0;
   }
 
-  .account-row-main > button {
-    flex: none;
+  .account-row-main > button,
+  .account-row-main > .account-group-chips {
+    grid-column: 6;
+    justify-self: end;
+    margin-inline-start: 12px;
   }
 
   .account-form {
+    grid-column: 4 / 7;
     display: flex;
     flex-direction: column;
     gap: 10px;
     max-width: 460px;
-
-    padding: 2px 16px 16px 60px;
+    padding: 2px 0 16px;
     animation: account-form-in 160ms ease-out;
   }
 
@@ -666,6 +680,7 @@
   }
 
   .account-offline {
+    grid-column: 1 / -1;
     display: flex;
     align-items: center;
     gap: 8px;
@@ -679,23 +694,19 @@
 
   @media (max-width: 640px) {
     .account-form {
+      grid-column: 2 / 7;
       max-width: none;
-      padding-left: 16px;
+      padding-left: 0;
     }
 
     .account-row-value {
       white-space: normal;
     }
 
-    .account-row-main {
-      flex-wrap: wrap;
-      row-gap: 0;
-    }
-
     .account-row-status {
-      order: 1;
-      flex-basis: 100%;
-      padding-inline-start: 44px;
+      grid-column: 4 / 7;
+      grid-row: 2;
+      padding-inline-start: 0;
     }
 
     .account-row-status:not(:empty) {
@@ -703,7 +714,7 @@
     }
 
     .account-row-status:empty {
-      margin: 0;
+      padding-block-start: 0;
     }
   }
 

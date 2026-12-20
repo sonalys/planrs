@@ -322,9 +322,10 @@
 
   @media (hover: hover) {
     .column-filter-trigger:hover {
-      background: var(--hover);
+      background: transparent;
       color: var(--text);
       opacity: 1;
+      filter: none;
     }
 
     .column-filter-trigger.is-active:hover {

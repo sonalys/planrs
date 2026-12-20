@@ -390,20 +390,20 @@
   }
 
   .repo-list {
-    display: flex;
-    flex-direction: column;
-    gap: 0.6rem;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 1rem;
+    row-gap: 0.6rem;
     margin: 0;
     padding: 0;
     list-style: none;
   }
 
   .repo-row {
-    display: flex;
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: subgrid;
+    grid-column: 1 / -1;
     align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem 1rem;
     padding-block-start: 0.65rem;
     border-block-start: 1px solid var(--border);
   }
@@ -414,11 +414,16 @@
   }
 
   .repo-row-info {
+    grid-column: 1;
     display: flex;
     flex-direction: column;
     gap: 0.15rem;
     min-inline-size: 0;
-    flex: 1;
+  }
+
+  .repo-row > button {
+    grid-column: 2;
+    justify-self: end;
   }
 
   .repo-row-title {

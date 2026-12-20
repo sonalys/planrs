@@ -172,6 +172,7 @@
       })}
     onblockend={() => focusBlockEnd(section.id, 1)}
     {linkForm}
+    addPageOpen={Boolean(editor && editor.objectId === null)}
     {blockContent}
     selectRequest={canvasState.selectRequest?.sectionId === section.id
       ? canvasState.selectRequest

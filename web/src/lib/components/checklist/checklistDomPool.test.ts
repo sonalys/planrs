@@ -64,6 +64,7 @@ function makePool() {
   const onIndent = vi.fn()
   const onRemove = vi.fn()
   const onReorderKeydown = vi.fn()
+  const onDraftBackspace = vi.fn()
   const pool = createChecklistDomPool({
     rowConfig: {
       labelName: 'Task',
@@ -88,7 +89,7 @@ function makePool() {
     onDraftNavigate: vi.fn(),
     onDraftIndent: vi.fn(),
     onBackspaceEmptyItem: vi.fn(),
-    onDraftBackspace: vi.fn(),
+    onDraftBackspace,
     onReferencesChange: vi.fn(),
     onPasteEntries: vi.fn(),
     onFocusAdjacent: vi.fn(),
@@ -99,7 +100,7 @@ function makePool() {
     onReorderKeydown,
     onRegisterSelectionHandle: vi.fn(),
   })
-  return { pool, onToggle, onIndent, onRemove, onReorderKeydown }
+  return { pool, onToggle, onIndent, onRemove, onReorderKeydown, onDraftBackspace }
 }
 
 function snapshotOf(
@@ -263,6 +264,54 @@ describe('checklistDomPool', () => {
     pool.handleChecklistKeydown(tabWithoutPicker)
     expect(onIndent).toHaveBeenCalledWith(expect.objectContaining({ key: 'row-1' }), 1)
     expect(tabWithoutPicker.defaultPrevented).toBe(true)
+
+    pool.destroyRows()
+    root.remove()
+  })
+
+  it('undoes creating an empty draft on Ctrl+Z and leaves non-empty drafts to the editor', () => {
+    const root = document.createElement('div')
+    document.body.append(root)
+    const { pool, onDraftBackspace } = makePool()
+    const first = makeItem(0)
+    const emptyDraft: ChecklistDraft = {
+      key: 'draft-empty',
+      afterTargetId: first.targetId,
+      indent: 0,
+      label: '',
+      creating: false,
+      sectionId: 'checklist-1',
+    }
+    pool.reconcile(root, snapshotOf([first], emptyDraft))
+    const draftRow = pool.getDraftElement()
+    const editor = draftRow?.querySelector<HTMLElement>('.check-label-editor')
+    if (!draftRow || !editor) throw new Error('draft missing')
+
+    const undoEmpty = new KeyboardEvent('keydown', {
+      key: 'z',
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    Object.defineProperty(undoEmpty, 'target', { value: editor })
+    pool.handleChecklistKeydown(undoEmpty)
+    expect(onDraftBackspace).toHaveBeenCalledTimes(1)
+    expect(undoEmpty.defaultPrevented).toBe(true)
+
+    pool.reconcile(
+      root,
+      snapshotOf([first], { ...emptyDraft, label: '<p>typed</p>' }),
+    )
+    const undoTyped = new KeyboardEvent('keydown', {
+      key: 'z',
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    Object.defineProperty(undoTyped, 'target', { value: editor })
+    pool.handleChecklistKeydown(undoTyped)
+    expect(onDraftBackspace).toHaveBeenCalledTimes(1)
+    expect(undoTyped.defaultPrevented).toBe(false)
 
     pool.destroyRows()
     root.remove()

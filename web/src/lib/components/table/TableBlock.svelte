@@ -36,6 +36,7 @@
   import { columnLayout } from "@/lib/table/columnWidths";
   import type { TableSortState } from "@/lib/table/tableSort";
   import { bindTableSortCommand } from "@/lib/table/tableSort.svelte";
+  import { syncTableHeaderWrap } from "@/lib/table/tableHeaderWrap";
   import { watchLongPress } from "@/lib/utils/longPress";
   import {
     getTableBodyEventHandlers,
@@ -208,6 +209,12 @@
   let observedShellWidth = 0;
   let observedTableWidth = 0;
   let hasObservedSize = false;
+
+  $effect(() => {
+    const tableNode = tableEl;
+    if (!tableNode) return;
+    return syncTableHeaderWrap(tableNode);
+  });
 
   function updateScrollIndicators(): void {
     const shell = shellEl;
@@ -776,23 +783,25 @@
                     <div class="table-column-content" id={headerLabelId}>
                       <FlexRender {header} />
                     </div>
-                    {#if onToggleSort}
-                      <ColumnSortButton
-                        columnId={header.column.id}
-                        name={columnNames[header.column.id] ?? ""}
-                        {tableElementId}
-                        onToggle={onToggleSort}
+                    <span class="table-column-actions">
+                      {#if onToggleSort}
+                        <ColumnSortButton
+                          columnId={header.column.id}
+                          name={columnNames[header.column.id] ?? ""}
+                          {tableElementId}
+                          onToggle={onToggleSort}
+                        />
+                      {/if}
+                      <ColumnFilterMenu
+                        propertyKey={header.column.id}
+                        label={columnNames[header.column.id] ?? "Column"}
+                        kind="string"
+                        rules={filterRules}
+                        onUpdateRules={(next) => {
+                          filterRules = next;
+                        }}
                       />
-                    {/if}
-                    <ColumnFilterMenu
-                      propertyKey={header.column.id}
-                      label={columnNames[header.column.id] ?? "Column"}
-                      kind="string"
-                      rules={filterRules}
-                      onUpdateRules={(next) => {
-                        filterRules = next;
-                      }}
-                    />
+                    </span>
                   </div>
                   <ColumnResizer
                     {resize}

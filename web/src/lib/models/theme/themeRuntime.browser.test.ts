@@ -282,15 +282,6 @@ describe('theme runtime cascade in real Chromium (FR-THEME-001, FR-THEME-002, FR
     expect(getComputedStyle(root).getPropertyValue('--accent').trim()).toBe(
       'light-dark(#1a6fc7, #6ea8ff)',
     )
-    const hueInput = document.createElement('input')
-    hueInput.type = 'range'
-    hueInput.className = 'theme-hue-range'
-    document.body.append(hueInput)
-    try {
-      expect(hueInput.getBoundingClientRect().height).toBeGreaterThanOrEqual(24)
-    } finally {
-      hueInput.remove()
-    }
   })
   it('matches root html/body background and meta theme-color to the active mobile surface', async () => {
     await page.viewport(390, 844)

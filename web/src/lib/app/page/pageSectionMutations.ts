@@ -317,7 +317,7 @@ export function forgetSectionState(section: PageSectionEntry): void {
   }
 }
 
-function captureBlockTreeChildren(
+export function captureBlockTreeChildren(
   document: WasmCrdtDocument | null,
   parentId: string,
 ): NewPageBlock[] {

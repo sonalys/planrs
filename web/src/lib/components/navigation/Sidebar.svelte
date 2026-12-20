@@ -3,6 +3,7 @@
   import Chip from '@/lib/components/common/Chip.svelte'
   import FloatingMenu from '@/lib/components/common/FloatingMenu.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
+  import SortIndicator from '@/lib/components/common/SortIndicator.svelte'
   import InlineForm from '@/lib/components/forms/InlineForm.svelte'
   import NotificationBell from './NotificationBell.svelte'
   import SidebarAccount from './SidebarAccount.svelte'
@@ -387,6 +388,28 @@
     }
     return Number.isFinite(minDepth) ? minDepth : null
   })
+  const showTreeToggle = $derived(
+    expandableFolderRows.length > 0 &&
+      Boolean(onExpandNextFolderLevel || onCollapseAllFolders),
+  )
+  const shouldExpandNext = $derived(
+    Boolean(onExpandNextFolderLevel) && nextExpandFolderDepth !== null,
+  )
+  const treeToggleLabel = $derived(
+    shouldExpandNext
+      ? `Expand level ${(nextExpandFolderDepth ?? 0) + 1}`
+      : 'Collapse all',
+  )
+  const treeToggleTitle = $derived(
+    shouldExpandNext
+      ? treeToggleLabel
+      : canCollapseAllFolders
+        ? 'Collapse all'
+        : 'All folders collapsed',
+  )
+  const treeToggleDisabled = $derived(
+    shouldExpandNext ? false : !onCollapseAllFolders || !canCollapseAllFolders,
+  )
 
   function toggleConnectionMenu(): void {
     handleConnectionToggle(!connectionMenuOpen)
@@ -549,98 +572,6 @@
     {/if}
   </div>
 
-  {#snippet treeToolbarActions()}
-    {#if expandableFolderRows.length > 0 && onExpandNextFolderLevel}
-      <button
-        type="button"
-        class="sidebar-icon-action"
-        title={nextExpandFolderDepth !== null
-          ? `Expand level ${nextExpandFolderDepth + 1}`
-          : 'All folders expanded'}
-        aria-label="Expand next level"
-        disabled={nextExpandFolderDepth === null}
-        onclick={onExpandNextFolderLevel}
-      >
-        <Icon name="expand-level" size={13} />
-      </button>
-    {/if}
-    {#if expandableFolderRows.length > 0 && onCollapseAllFolders}
-      <button
-        type="button"
-        class="sidebar-icon-action"
-        title={canCollapseAllFolders ? 'Collapse all' : 'All folders collapsed'}
-        aria-label="Collapse all"
-        disabled={!canCollapseAllFolders}
-        onclick={onCollapseAllFolders}
-      >
-        <Icon name="collapse-all" size={13} />
-      </button>
-    {/if}
-    {#if onChangeWorkspaceSort}
-      <button
-        bind:this={sortTrigger}
-        type="button"
-        class="sidebar-icon-action"
-        class:active={workspaceSortBy !== 'manual'}
-        title={sortButtonLabel}
-        aria-label={sortButtonLabel}
-        aria-haspopup="menu"
-        aria-expanded={sortMenuOpen}
-        onclick={() => {
-          createMenuOpen = false
-          sortMenuOpen = !sortMenuOpen
-        }}
-      >
-        <Icon name="arrow-up-down" size={13} />
-      </button>
-      {#if sortMenuOpen}
-        <FloatingMenu
-          anchor={sortTrigger}
-          placement="bottom-end"
-          mode="menu"
-          title="Sort workspace"
-          ariaLabel="Sort workspace"
-          onclose={() => (sortMenuOpen = false)}
-        >
-          {#each ['manual', 'type', 'name', 'activity'] as const as mode (mode)}
-            <button
-              type="button"
-              role="menuitemradio"
-              aria-checked={workspaceSortBy === mode}
-              class="menu-radio"
-              onclick={() => onChangeWorkspaceSort(mode)}
-            >
-              <span class="context-menu-label">
-                {WORKSPACE_SORT_LABELS[mode]}
-              </span>
-              {#if workspaceSortBy === mode}
-                <span class="menu-check" aria-hidden="true">✓</span>
-              {/if}
-            </button>
-          {/each}
-          {#if workspaceSortBy !== 'manual'}
-            <hr />
-            {#each sortDirectionOptions as option (option.value)}
-              <button
-                type="button"
-                role="menuitemradio"
-                aria-checked={workspaceSortDir === option.value}
-                class="menu-radio"
-                onclick={() =>
-                  onChangeWorkspaceSort(workspaceSortBy, option.value)}
-              >
-                <span class="context-menu-label">{option.label}</span>
-                {#if workspaceSortDir === option.value}
-                  <span class="menu-check" aria-hidden="true">✓</span>
-                {/if}
-              </button>
-            {/each}
-          {/if}
-        </FloatingMenu>
-      {/if}
-    {/if}
-  {/snippet}
-
   {#if session || publicMode}
     <SidebarAccount
       {session}
@@ -702,34 +633,127 @@
           oncancel={cancelFolderEdit}
         />
       {:else}
-        {#if workspaceRootFolder}
-          <button
-            type="button"
-            class="sidebar-workspace-trigger"
-            aria-current={workspaceRootSelected ? 'page' : undefined}
-            title={canDropOnWorkspaceRoot
-              ? `Drop here to move into ${workspaceRootName}`
-              : `Open ${workspaceRootName}`}
-            onclick={(event) => handleFolderClick(event, workspaceRootFolder)}
-            ondblclick={() => {
-              if (isAdmin) startFolderRename(workspaceRootFolder)
-            }}
-          >
+        <div class="sidebar-workspace-title-group">
+          {#if workspaceRootFolder}
+            <button
+              type="button"
+              class="sidebar-workspace-trigger"
+              aria-current={workspaceRootSelected ? 'page' : undefined}
+              title={canDropOnWorkspaceRoot
+                ? `Drop here to move into ${workspaceRootName}`
+                : `Open ${workspaceRootName}`}
+              onclick={(event) => handleFolderClick(event, workspaceRootFolder)}
+              ondblclick={() => {
+                if (isAdmin) startFolderRename(workspaceRootFolder)
+              }}
+            >
+              <span class="sidebar-section-label">
+                {canDropOnWorkspaceRoot
+                  ? `Drop into ${workspaceRootName}`
+                  : workspaceRootName}
+              </span>
+            </button>
+          {:else}
             <span class="sidebar-section-label">
               {canDropOnWorkspaceRoot
                 ? `Drop into ${workspaceRootName}`
                 : workspaceRootName}
             </span>
-          </button>
-        {:else}
-          <span class="sidebar-section-label">
-            {canDropOnWorkspaceRoot
-              ? `Drop into ${workspaceRootName}`
-              : workspaceRootName}
-          </span>
-        {/if}
+          {/if}
+          {#if onChangeWorkspaceSort}
+            <button
+              bind:this={sortTrigger}
+              type="button"
+              class="sidebar-icon-action sidebar-workspace-sort"
+              class:active={workspaceSortBy !== 'manual'}
+              data-sort={workspaceSortBy === 'manual'
+                ? 'none'
+                : workspaceSortDir === 'desc'
+                  ? 'descending'
+                  : 'ascending'}
+              title={sortButtonLabel}
+              aria-label={sortButtonLabel}
+              aria-haspopup="menu"
+              aria-expanded={sortMenuOpen}
+              onclick={() => {
+                createMenuOpen = false
+                sortMenuOpen = !sortMenuOpen
+              }}
+            >
+              <SortIndicator size={13} />
+            </button>
+            {#if sortMenuOpen}
+              <FloatingMenu
+                anchor={sortTrigger}
+                placement="bottom-start"
+                mode="menu"
+                title="Sort workspace"
+                ariaLabel="Sort workspace"
+                onclose={() => (sortMenuOpen = false)}
+              >
+                {#each ['manual', 'type', 'name', 'activity'] as const as mode (mode)}
+                  <button
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={workspaceSortBy === mode}
+                    class="menu-radio"
+                    onclick={() => onChangeWorkspaceSort(mode)}
+                  >
+                    <span class="context-menu-label">
+                      {WORKSPACE_SORT_LABELS[mode]}
+                    </span>
+                    {#if workspaceSortBy === mode}
+                      <span class="menu-check" aria-hidden="true">✓</span>
+                    {/if}
+                  </button>
+                {/each}
+                {#if workspaceSortBy !== 'manual'}
+                  <hr />
+                  {#each sortDirectionOptions as option (option.value)}
+                    <button
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={workspaceSortDir === option.value}
+                      class="menu-radio"
+                      onclick={() =>
+                        onChangeWorkspaceSort(workspaceSortBy, option.value)}
+                    >
+                      <span class="context-menu-label">{option.label}</span>
+                      {#if workspaceSortDir === option.value}
+                        <span class="menu-check" aria-hidden="true">✓</span>
+                      {/if}
+                    </button>
+                  {/each}
+                {/if}
+              </FloatingMenu>
+            {/if}
+          {/if}
+        </div>
         <div class="sidebar-section-actions">
-        {@render treeToolbarActions()}
+        {#if showTreeToggle}
+          <button
+            type="button"
+            class="sidebar-icon-action sidebar-tree-toggle"
+            title={treeToggleTitle}
+            aria-label={treeToggleLabel}
+            disabled={treeToggleDisabled}
+            onclick={() => {
+              if (shouldExpandNext) {
+                onExpandNextFolderLevel?.()
+              } else {
+                onCollapseAllFolders?.()
+              }
+            }}
+          >
+            <Icon
+              name="expand-level"
+              size={13}
+              class={shouldExpandNext
+                ? 'sidebar-tree-toggle-icon'
+                : 'sidebar-tree-toggle-icon collapse'}
+            />
+          </button>
+        {/if}
         {#if showCreateButton}
           <button
             bind:this={createTrigger}

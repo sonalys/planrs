@@ -1,16 +1,25 @@
 import { errorText } from '@/lib/api/wasm'
+import { isRichTextEmpty } from '@/lib/editor/richText'
 import {
   type ChecklistItemState,
   checklistValueMatches,
 } from '@/lib/models/page/checklist'
 import { isChecklistView } from '@/lib/models/types'
-import { checklistItemCanWrite } from '@/lib/app/core/access.svelte'
+import {
+  accessState,
+  checklistItemCanWrite,
+} from '@/lib/app/core/access.svelte'
+import { isCanvasSection } from '@/lib/app/canvas/canvasSections.svelte'
 import {
   checklistListFor,
   setChecklistEntryFields,
   setChecklistList,
 } from './blockChecklists.svelte'
-import { beginChecklistDraft } from './checklistEntries.svelte'
+import {
+  beginChecklistDraft,
+  checklistEntriesState,
+  removeEmptyChecklistBlock,
+} from './checklistEntries.svelte'
 import { checklistPasteState } from './checklistPaste'
 import { noticesState, showWarning } from '@/lib/app/core/notices.svelte'
 import { pageDocumentState } from './pageDocument.svelte'
@@ -21,7 +30,11 @@ import {
   pushPageHistoryBatched,
   stepPageHistory,
 } from './pageHistory'
-import { isReadOnlyView, pageSectionsState } from './pageSections.svelte'
+import {
+  findPageSection,
+  isReadOnlyView,
+  pageSectionsState,
+} from './pageSections.svelte'
 import { removeRichTextReferences } from './references.svelte'
 import { sectionCommandsState } from './sectionCommands.svelte'
 import { viewSourceBlock } from './viewSources.svelte'
@@ -110,6 +123,28 @@ export async function removeChecklistItem(
   const removed = current[removedAt]
   if (!removed) return
   const next = current.filter((annotation) => annotation.$ref !== item.targetId)
+  if (
+    sectionId &&
+    next.length === 0 &&
+    !isCanvasSection(sectionId) &&
+    accessState.pageCanWrite &&
+    findPageSection(sectionId)?.type === 'checklist'
+  ) {
+    const draft = checklistEntriesState.checklistDraft
+    const hasLiveDraft =
+      draft?.sectionId === sectionId &&
+      (draft.creating || !isRichTextEmpty(draft.label))
+    if (!hasLiveDraft) {
+      if (draft?.sectionId === sectionId) {
+        checklistEntriesState.checklistDraft = null
+      }
+      await removeEmptyChecklistBlock(sectionId, {
+        focusNeighbor: true,
+        recordHistory: true,
+      })
+      return
+    }
+  }
   if (!(await setChecklistList(sectionId, next))) return
   removeRichTextReferences(`checklist:${item.targetId}`)
   if (!pageHistoryState.replayingPageHistory) {

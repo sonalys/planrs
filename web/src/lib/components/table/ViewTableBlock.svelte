@@ -22,6 +22,7 @@
   import { columnLayout } from "@/lib/table/columnWidths";
   import type { TableSortState } from "@/lib/table/tableSort";
   import { bindTableSortCommand } from "@/lib/table/tableSort.svelte";
+  import { syncTableHeaderWrap } from "@/lib/table/tableHeaderWrap";
   import {
     REVEAL_TABLE_ROW_EVENT,
     type RevealTableRowDetail,
@@ -91,6 +92,12 @@
   );
   let tableEl = $state<HTMLTableElement | null>(null);
   let tbodyEl = $state<HTMLTableSectionElement | null>(null);
+
+  $effect(() => {
+    const tableNode = tableEl;
+    if (!tableNode) return;
+    return syncTableHeaderWrap(tableNode);
+  });
   let rawRows = $derived(table ? table.getRowModel().rows : []);
   let allRows = $derived(
     activeFilterRules.length === 0
@@ -300,23 +307,25 @@
                     <div class="table-column-content" id={headerLabelId}>
                       <FlexRender {header} />
                     </div>
-                    {#if onToggleSort}
-                      <ColumnSortButton
-                        columnId={header.column.id}
-                        name={columnName}
-                        {tableElementId}
-                        onToggle={onToggleSort}
+                    <span class="table-column-actions">
+                      {#if onToggleSort}
+                        <ColumnSortButton
+                          columnId={header.column.id}
+                          name={columnName}
+                          {tableElementId}
+                          onToggle={onToggleSort}
+                        />
+                      {/if}
+                      <ColumnFilterMenu
+                        propertyKey={header.column.id}
+                        label={columnName || "Column"}
+                        kind="string"
+                        rules={filterRules}
+                        onUpdateRules={(next) => {
+                          filterRules = next;
+                        }}
                       />
-                    {/if}
-                    <ColumnFilterMenu
-                      propertyKey={header.column.id}
-                      label={columnName || "Column"}
-                      kind="string"
-                      rules={filterRules}
-                      onUpdateRules={(next) => {
-                        filterRules = next;
-                      }}
-                    />
+                    </span>
                   </div>
                   <ColumnResizer
                     {resize}

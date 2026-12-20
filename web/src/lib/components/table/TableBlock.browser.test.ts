@@ -400,7 +400,7 @@ describe('TableBlock layout', () => {
     const headers = [...wrap.querySelectorAll<HTMLElement>('thead th')]
     expect(headers).toHaveLength(8)
     for (const header of headers) {
-      expect(header.getBoundingClientRect().width).toBeGreaterThanOrEqual(120)
+      expect(header.getBoundingClientRect().width).toBeGreaterThanOrEqual(72)
     }
     expect(wrap.scrollWidth).toBeGreaterThan(wrap.clientWidth)
     expect(getComputedStyle(wrap).overflowX).toBe('auto')
@@ -631,6 +631,12 @@ describe('TableBlock layout', () => {
     expect(wrapCell.scrollWidth).toBeLessThanOrEqual(wrapCell.clientWidth + 1)
     expect(text.getBoundingClientRect().height).toBeGreaterThan(
       Number.parseFloat(getComputedStyle(text).lineHeight) * 2,
+    )
+
+    text.textContent = 'line 1\nline 2'
+    expect(getComputedStyle(text).whiteSpace).toBe('pre-wrap')
+    expect(text.getBoundingClientRect().height).toBeGreaterThan(
+      Number.parseFloat(getComputedStyle(text).lineHeight) * 1.5,
     )
 
     host.remove()

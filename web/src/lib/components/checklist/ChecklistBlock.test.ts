@@ -984,36 +984,14 @@ describe('ChecklistBlock', () => {
     expect(onIndent).toHaveBeenNthCalledWith(2, deep, -1)
     expect(onIndent).toHaveBeenNthCalledWith(3, deep, -1)
   })
-  it('shows + Add item on a writable populated checklist when no draft is open', async () => {
+  it('never renders an + Add item button on writable or read-only checklists', () => {
     const first = item({ label: 'First', index: 0, indent: 0 })
     const nested = item({ label: 'Nested', index: 1, indent: 2 })
-    const { onEnterItem } = setup({ items: [first, nested] })
-
-    const addButton = screen.getByRole('button', { name: 'Add item' })
-    await fireEvent.click(addButton)
-    expect(onEnterItem).toHaveBeenCalledWith({ ...nested, indent: 0 })
-  })
-  it('hides + Add item when read-only, non-reorderable, or a draft is open', () => {
-    const only = item({ label: 'Only' })
-    setup({ items: [only], canWriteSource: false })
+    setup({ items: [first, nested] })
     expect(screen.queryByRole('button', { name: 'Add item' })).toBeNull()
     cleanup()
 
-    setup({ items: [only], reorderable: false })
-    expect(screen.queryByRole('button', { name: 'Add item' })).toBeNull()
-    cleanup()
-
-    setup({
-      items: [only],
-      draft: {
-        key: 'draft:1',
-        label: '',
-        creating: false,
-        indent: 0,
-        afterTargetId: only.targetId,
-        sectionId: 'section-one',
-      },
-    })
+    setup({ items: [] })
     expect(screen.queryByRole('button', { name: 'Add item' })).toBeNull()
   })
   it('avoids mounting idle toolbars across a 30-item writable or read-only checklist', async () => {

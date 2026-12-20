@@ -782,3 +782,65 @@ describe('sidebar highlight width under horizontal scroll', () => {
     expect(list.scrollWidth).toBeLessThanOrEqual(list.clientWidth + 1)
   })
 })
+
+describe('mobile sidebar edge-to-edge rows', () => {
+  it('stretches row backgrounds and the menu button flush to the right edge with no horizontal drawer padding', async () => {
+    await page.viewport(414, 896)
+    const { container } = show({
+      mobileSidebarOpen: true,
+      selectedId: PAGE,
+      pageMenuVisible: () => true,
+      sidebarRows: [
+        pageRow(PAGE, 0),
+        {
+          kind: 'folder',
+          id: 'projects',
+          depth: 0,
+          folder: folder({ id: 'projects', blockId: 'projects', name: 'Projects' }),
+        },
+      ],
+    })
+
+    const sidebar = container.querySelector<HTMLElement>('.sidebar')
+    const row = container.querySelector<HTMLElement>('.page-row.selected')
+    const menu = row?.querySelector<HTMLElement>('.page-list-menu')
+    expect(sidebar).not.toBeNull()
+    expect(row).not.toBeNull()
+    expect(menu).not.toBeNull()
+
+    const sidebarStyle = getComputedStyle(sidebar as HTMLElement)
+    expect(sidebarStyle.paddingLeft).toBe('0px')
+    expect(sidebarStyle.paddingRight).toBe('0px')
+
+    const sidebarRect = (sidebar as HTMLElement).getBoundingClientRect()
+    const borderRight = Number.parseFloat(sidebarStyle.borderRightWidth) || 0
+    const innerRight = sidebarRect.right - borderRight
+    const rowRect = (row as HTMLElement).getBoundingClientRect()
+    const menuRect = (menu as HTMLElement).getBoundingClientRect()
+
+    expect(Math.abs(rowRect.left - sidebarRect.left)).toBeLessThanOrEqual(1)
+    expect(Math.abs(rowRect.right - innerRight)).toBeLessThanOrEqual(1)
+    expect(getComputedStyle(menu as HTMLElement).display).toBe('grid')
+    expect(Math.abs(menuRect.right - innerRight)).toBeLessThanOrEqual(1)
+
+    const settingsBtn = container.querySelector<HTMLElement>(
+      '.sidebar-settings-action',
+    )
+    const sectionActions = container.querySelectorAll<HTMLElement>(
+      '.sidebar-section-actions .sidebar-icon-action',
+    )
+    const lastSectionAction = sectionActions[sectionActions.length - 1]
+    expect(settingsBtn).not.toBeNull()
+    expect(lastSectionAction).not.toBeNull()
+
+    const menuCenter = menuRect.left + menuRect.width / 2
+    const settingsRect = (settingsBtn as HTMLElement).getBoundingClientRect()
+    const actionRect = (lastSectionAction as HTMLElement).getBoundingClientRect()
+    expect(
+      Math.abs(settingsRect.left + settingsRect.width / 2 - menuCenter),
+    ).toBeLessThanOrEqual(1)
+    expect(
+      Math.abs(actionRect.left + actionRect.width / 2 - menuCenter),
+    ).toBeLessThanOrEqual(1)
+  })
+})

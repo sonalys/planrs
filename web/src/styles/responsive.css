@@ -58,15 +58,16 @@
   }
 
   .sidebar {
+    --sidebar-action-center: 14px;
     position: fixed;
     inset: 0 auto 0 0;
     z-index: var(--z-drawer);
     width: min(86vw, 340px);
     max-height: none;
     margin: 0;
-    padding: calc(12px + env(safe-area-inset-top, 0px)) 10px
+    padding: calc(12px + env(safe-area-inset-top, 0px)) 0
       calc(12px + env(safe-area-inset-bottom, 0px))
-      calc(10px + env(safe-area-inset-left, 0px));
+      env(safe-area-inset-left, 0px);
     border-top: 0;
     border-left: 0;
     border-right: 1px solid var(--sidebar-border);

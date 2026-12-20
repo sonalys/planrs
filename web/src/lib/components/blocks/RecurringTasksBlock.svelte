@@ -6,7 +6,8 @@
   import ColumnFilterMenu from "@/lib/components/common/ColumnFilterMenu.svelte";
   import Icon from "@/lib/components/common/Icon.svelte";
   import MemberAvatar from "@/lib/components/common/MemberAvatar.svelte";
-  import SortableHeaderButton from "@/lib/components/common/SortableHeaderButton.svelte";
+  import SortIndicator from "@/lib/components/common/SortIndicator.svelte";
+  import { syncTableHeaderWrap } from "@/lib/table/tableHeaderWrap";
   import type { CollectionFilterRule } from "@/lib/models/types";
   import {
     isCompleteFilterRule,
@@ -90,10 +91,20 @@
 
   const uid = $props.id();
   const MAX_LEDGER_ENTRIES = 10;
+  const sortButtonAttrs: Record<string, string> = {
+    "aria-description": "Sortable",
+  };
 
   let now = $state(Date.now());
   let rootEl = $state<HTMLElement | null>(null);
+  let tableEl = $state<HTMLTableElement | null>(null);
   let addBtnEl = $state<HTMLButtonElement | null>(null);
+
+  $effect(() => {
+    const tableNode = tableEl;
+    if (!tableNode) return;
+    return syncTableHeaderWrap(tableNode);
+  });
 
   let addingTask = $state(false);
   let editingTaskId = $state<SectionId | null>(null);
@@ -297,7 +308,7 @@
       : null,
   );
 
-  const columnCount = $derived(canWrite ? 6 : 5);
+  const columnCount = $derived(canWrite ? 5 : 4);
 
   $effect(() => {
     if (!canWrite) {
@@ -610,107 +621,58 @@
     role="region"
     aria-label="Recurring tasks"
   >
-    <table class="recurring-table">
+    <table class="recurring-table" bind:this={tableEl}>
       <caption class="visually-hidden">Recurring tasks</caption>
       <thead>
         <tr>
-          <th scope="col" class="recurring-col-check">
-            <span class="visually-hidden">Complete</span>
-          </th>
-          <th
-            scope="col"
-            class="recurring-col-task"
-            aria-sort={ariaSortFor("task")}
-          >
-            <span class="recurring-th-inner">
-              <SortableHeaderButton
-                label="Task"
-                class="recurring-sort-btn"
-                onclick={() => toggleSort("task")}
-              />
-              <ColumnFilterMenu
-                propertyKey="task"
-                label="Task"
-                kind="string"
-                rules={filterRules}
-                onUpdateRules={(next) => {
-                  filterRules = next;
-                }}
-              />
-            </span>
-          </th>
-          <th
-            scope="col"
-            class="recurring-col-schedule"
-            aria-sort={ariaSortFor("schedule")}
-          >
-            <span class="recurring-th-inner">
-              <SortableHeaderButton
-                label="Schedule"
-                class="recurring-sort-btn"
-                onclick={() => toggleSort("schedule")}
-              />
-              <ColumnFilterMenu
-                propertyKey="schedule"
-                label="Schedule"
-                kind="string"
-                rules={filterRules}
-                onUpdateRules={(next) => {
-                  filterRules = next;
-                }}
-              />
-            </span>
-          </th>
-          <th
-            scope="col"
-            class="recurring-col-assignee"
-            aria-sort={ariaSortFor("assignee")}
-          >
-            <span class="recurring-th-inner">
-              <SortableHeaderButton
-                label="Assignee"
-                class="recurring-sort-btn"
-                onclick={() => toggleSort("assignee")}
-              />
-              <ColumnFilterMenu
-                propertyKey="assignee"
-                label="Assignee"
-                kind="user"
-                rules={filterRules}
-                userOptions={filterUserOptions}
-                onUpdateRules={(next) => {
-                  filterRules = next;
-                }}
-              />
-            </span>
-          </th>
-          <th
-            scope="col"
-            class="recurring-col-status"
-            aria-sort={ariaSortFor("status")}
-          >
-            <span class="recurring-th-inner">
-              <SortableHeaderButton
-                label="Next due"
-                class="recurring-sort-btn"
-                onclick={() => toggleSort("status")}
-              />
-              <ColumnFilterMenu
-                propertyKey="status"
-                label="Next due"
-                kind="date"
-                rules={filterRules}
-                onUpdateRules={(next) => {
-                  filterRules = next;
-                }}
-              />
-            </span>
-          </th>
-          {#if canWrite}
-            <th scope="col" class="recurring-col-tools">
-              <span class="visually-hidden">Actions</span>
+          {#each [
+            { id: "task", label: "Task", className: "recurring-col-task", kind: "string" },
+            { id: "schedule", label: "Schedule", className: "recurring-col-schedule", kind: "string" },
+            { id: "assignee", label: "Assignee", className: "recurring-col-assignee", kind: "user" },
+            { id: "status", label: "Next due", className: "recurring-col-status", kind: "date" },
+          ] as const as col (col.id)}
+            {@const headerLabelId = `${uid}-col-${col.id}`}
+            <th
+              scope="col"
+              class={col.className}
+              colspan={col.id === "status" && canWrite ? 2 : undefined}
+              aria-labelledby={headerLabelId}
+              aria-sort={ariaSortFor(col.id)}
+            >
+              <div class="table-column-cell">
+                <div class="table-column-content" id={headerLabelId}>
+                  <button
+                    type="button"
+                    class="table-column-button"
+                    onclick={() => toggleSort(col.id)}
+                  >
+                    <span class="table-column-name">{col.label}</span>
+                  </button>
+                </div>
+                <span class="table-column-actions">
+                  <button
+                    type="button"
+                    class="table-column-sort"
+                    aria-label={`Sort by ${col.label}`}
+                    {...sortButtonAttrs}
+                    onclick={() => toggleSort(col.id)}
+                  >
+                    <SortIndicator />
+                  </button>
+                  <ColumnFilterMenu
+                    propertyKey={col.id}
+                    label={col.label}
+                    kind={col.kind}
+                    rules={filterRules}
+                    userOptions={col.id === "assignee" ? filterUserOptions : undefined}
+                    onUpdateRules={(next) => {
+                      filterRules = next;
+                    }}
+                  />
+                </span>
+              </div>
             </th>
-          {/if}
+          {/each}
         </tr>
       </thead>
       <tbody>
@@ -756,43 +718,40 @@
               data-status={ev.status}
               data-task-id={task.id}
             >
-              <td class="recurring-check-cell">
-                <button
-                  type="button"
-                  role="checkbox"
-                  aria-checked={isDoneCycle}
-                  class="recurring-check-btn recurring-nav-stop"
-                  class:is-done={isDoneCycle}
-                  data-status={ev.status}
-                  disabled={!canWrite ||
-                    (isDoneCycle ? !ev.lastCompletion : !currentUserId)}
-                  aria-label={isDoneCycle && ev.lastCompletion
-                    ? `Uncheck ${task.title} (undo #${ev.lastCompletion.count})`
-                    : `Complete ${task.title} (#${ev.nextCount})`}
-                  title={!canWrite
-                    ? "Read-only"
-                    : isDoneCycle && ev.lastCompletion
-                      ? `Uncheck to undo #${ev.lastCompletion.count}`
-                      : `Complete #${ev.nextCount}`}
-                  onclick={() => {
-                    if (isDoneCycle && ev.lastCompletion) {
-                      void handleUndo(
-                        task,
-                        ev.lastCompletion.id,
-                        ev.lastCompletion.count,
-                      );
-                    } else {
-                      void handleComplete(row);
-                    }
-                  }}
-                  onkeydown={handleStopKeydown}
-                >
-                  <Icon name="check" size={13} />
-                </button>
-              </td>
-
               <th scope="row" class="recurring-task-cell">
                 <div class="recurring-task-main">
+                  <button
+                    type="button"
+                    role="checkbox"
+                    aria-checked={isDoneCycle}
+                    class="recurring-check-btn recurring-nav-stop"
+                    class:is-done={isDoneCycle}
+                    data-status={ev.status}
+                    disabled={!canWrite ||
+                      (isDoneCycle ? !ev.lastCompletion : !currentUserId)}
+                    aria-label={isDoneCycle && ev.lastCompletion
+                      ? `Uncheck ${task.title} (undo #${ev.lastCompletion.count})`
+                      : `Complete ${task.title} (#${ev.nextCount})`}
+                    title={!canWrite
+                      ? "Read-only"
+                      : isDoneCycle && ev.lastCompletion
+                        ? `Uncheck to undo #${ev.lastCompletion.count}`
+                        : `Complete #${ev.nextCount}`}
+                    onclick={() => {
+                      if (isDoneCycle && ev.lastCompletion) {
+                        void handleUndo(
+                          task,
+                          ev.lastCompletion.id,
+                          ev.lastCompletion.count,
+                        );
+                      } else {
+                        void handleComplete(row);
+                      }
+                    }}
+                    onkeydown={handleStopKeydown}
+                  >
+                    <Icon name="check" size={13} />
+                  </button>
                   <button
                     type="button"
                     class="recurring-expand-trigger recurring-nav-stop"

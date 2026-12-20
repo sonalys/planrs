@@ -179,6 +179,8 @@
     onblockend?: () => boolean;
     linkForm?: Snippet;
 
+    addPageOpen?: boolean;
+
     values?: CanvasValueContext;
 
     onvalue?: (objectId: CanvasObjectId, value: unknown) => void;
@@ -256,6 +258,7 @@
     onexit,
     onblockend,
     linkForm,
+    addPageOpen = false,
     values = { documents: [] },
     onvalue,
     onrename,
@@ -2376,8 +2379,10 @@
       arrowStyle={style.arrow_style}
       nextPanelOpen={canWrite &&
         !menuOpen &&
+        !addPageOpen &&
         isPresetTool(tool) &&
         !nextPanelCollapsed}
+      {addPageOpen}
       hasInsert={Boolean(oninsert)}
       onChooseTool={chooseTool}
       onAddFromPage={addFromPage}

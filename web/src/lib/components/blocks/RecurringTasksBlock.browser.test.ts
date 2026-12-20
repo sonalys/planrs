@@ -6,6 +6,7 @@ import type { RecurringTaskState } from '@/lib/models/page/recurring'
 import type { UserDirectoryEntry } from '@/lib/models/types'
 import '@/styles/editor.css'
 import '@/styles/blocks.css'
+import '@/styles/table.css'
 import RecurringTasksBlock from './RecurringTasksBlock.svelte'
 
 const ALICE_ID = userId('0190a000-0000-7000-8000-0000000000a1')
@@ -80,7 +81,7 @@ describe('RecurringTasksBlock (browser)', () => {
     cleanup()
   })
 
-  it('fits a 664px desktop page column without horizontal scroll in view and edit modes, and stacks cleanly on narrow widths', async () => {
+  it('fits a 664px desktop page column without horizontal scroll in view and edit modes, and remains a scrollable table on narrow widths', async () => {
     const host = document.createElement('div')
     host.style.width = '664px'
     document.body.append(host)
@@ -137,17 +138,18 @@ describe('RecurringTasksBlock (browser)', () => {
 
       host.style.width = '420px'
       await waitFor(() => {
-        expect(getComputedStyle(thead).display).toBe('none')
+        expect(getComputedStyle(thead).display).toBe('table-header-group')
       })
 
       const card = host.querySelector('.recurring-card') as HTMLElement
       expect(card.scrollWidth).toBeLessThanOrEqual(card.clientWidth + 2)
+      expect(wrap.scrollWidth).toBeGreaterThan(wrap.clientWidth)
     } finally {
       host.remove()
     }
   })
 
-  it('right-aligns edit/delete actions, keeps the status line close below the title, and vertically aligns checkbox, name, and chevron', async () => {
+  it('joins checkbox and task in one column, keeps table layout on narrow widths, right-aligns actions, and vertically aligns checkbox, name, and chevron', async () => {
     const now = Date.now()
     const longNameUsers: UserDirectoryEntry[] = [
       {
@@ -191,13 +193,20 @@ describe('RecurringTasksBlock (browser)', () => {
       })
 
       const row = host.querySelector('tr.recurring-row') as HTMLElement
-      const checkBtn = row.querySelector('.recurring-check-btn') as HTMLElement
-      const nameEl = row.querySelector('.recurring-task-name') as HTMLElement
-      const chevronEl = row.querySelector(
+      const taskCell = row.querySelector(
+        'th.recurring-task-cell',
+      ) as HTMLElement
+      const checkBtn = taskCell.querySelector(
+        '.recurring-check-btn',
+      ) as HTMLElement
+      const nameEl = taskCell.querySelector(
+        '.recurring-task-name',
+      ) as HTMLElement
+      const chevronEl = taskCell.querySelector(
         '.recurring-expand-chevron',
       ) as HTMLElement
-      const statusCell = row.querySelector(
-        'td.recurring-status-cell',
+      const actionsCell = row.querySelector(
+        'td.recurring-tools-cell',
       ) as HTMLElement
       const actionsEl = row.querySelector(
         '.recurring-row-actions',
@@ -207,20 +216,25 @@ describe('RecurringTasksBlock (browser)', () => {
       ) as HTMLElement
 
       await waitFor(() => {
-        expect(getComputedStyle(row).display).toBe('grid')
+        expect(getComputedStyle(row).display).toBe('table-row')
       })
+      expect(host.querySelector('.recurring-col-check')).toBeNull()
+      expect(host.querySelector('.recurring-check-cell')).toBeNull()
+      expect(host.querySelector('.recurring-card')?.scrollWidth).toBeLessThanOrEqual(
+        (host.querySelector('.recurring-card') as HTMLElement).clientWidth + 2,
+      )
 
-      const rowRect = row.getBoundingClientRect()
-      const rowPaddingRight = Number.parseFloat(
-        getComputedStyle(row).paddingRight,
+      const cellRect = actionsCell.getBoundingClientRect()
+      const cellPaddingRight = Number.parseFloat(
+        getComputedStyle(actionsCell).paddingRight,
       )
       const actionsRect = actionsEl.getBoundingClientRect()
       const deleteRect = deleteBtn.getBoundingClientRect()
       expect(
-        Math.abs(rowRect.right - rowPaddingRight - actionsRect.right),
+        Math.abs(cellRect.right - cellPaddingRight - actionsRect.right),
       ).toBeLessThanOrEqual(1.5)
       expect(
-        Math.abs(rowRect.right - rowPaddingRight - deleteRect.right),
+        Math.abs(cellRect.right - cellPaddingRight - deleteRect.right),
       ).toBeLessThanOrEqual(1.5)
 
       const checkRect = checkBtn.getBoundingClientRect()
@@ -231,10 +245,6 @@ describe('RecurringTasksBlock (browser)', () => {
       const chevronCenterY = (chevronRect.top + chevronRect.bottom) / 2
       expect(Math.abs(checkCenterY - nameCenterY)).toBeLessThanOrEqual(1.5)
       expect(Math.abs(checkCenterY - chevronCenterY)).toBeLessThanOrEqual(1.5)
-
-      const statusRect = statusCell.getBoundingClientRect()
-      expect(statusRect.top - nameRect.bottom).toBeLessThanOrEqual(7)
-      expect(statusRect.top - nameRect.bottom).toBeGreaterThanOrEqual(0)
     } finally {
       host.remove()
     }
@@ -390,7 +400,6 @@ describe('RecurringTasksBlock (browser)', () => {
         'Schedule',
         'Assignee',
         'Next due',
-        'Actions',
       ])
 
       const firstRow = container.querySelector(
@@ -417,7 +426,7 @@ describe('RecurringTasksBlock (browser)', () => {
     }
   })
 
-  it('avoids a focus bar before the checkbox on narrow widths, softens checked colors, and caps the ledger to 10 most recent entries', async () => {
+  it('softens checked colors, highlights the task cell on focus/edit/flash, and caps the ledger to 10 most recent entries', async () => {
     const now = Date.now()
     const completions = Array.from({ length: 13 }, (_, index) => {
       const count = index + 1
@@ -495,19 +504,20 @@ describe('RecurringTasksBlock (browser)', () => {
       } finally {
         document.documentElement.style.removeProperty('--radius-sm')
       }
-      expect(getComputedStyle(row).display).toBe('grid')
-      expect(row.getBoundingClientRect().height).toBeLessThan(130)
+      expect(getComputedStyle(row).display).toBe('table-row')
 
       row.classList.add('section-target-flash')
       try {
         const statusCell = row.querySelector(
           'td.recurring-status-cell',
         ) as HTMLElement
-        expect(getComputedStyle(row).animationName).toBe(
-          'recurring-row-target-flash',
+        expect(getComputedStyle(row).animationName).toBe('none')
+        expect(getComputedStyle(taskCell).animationName).toBe(
+          'section-target-flash',
         )
-        expect(getComputedStyle(taskCell).animationName).toBe('none')
-        expect(getComputedStyle(statusCell).animationName).toBe('none')
+        expect(getComputedStyle(statusCell).animationName).toBe(
+          'section-target-flash',
+        )
       } finally {
         row.classList.remove('section-target-flash')
       }
@@ -527,8 +537,7 @@ describe('RecurringTasksBlock (browser)', () => {
       await waitFor(() => {
         expect(row.classList.contains('is-editing-task')).toBe(true)
       })
-      expect(getComputedStyle(taskCell).boxShadow).toBe('none')
-      expect(getComputedStyle(row).boxShadow).not.toBe('none')
+      expect(getComputedStyle(taskCell).boxShadow).not.toBe('none')
     } finally {
       host.remove()
     }
