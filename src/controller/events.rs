@@ -65,6 +65,7 @@ impl PublishedUpdate {
                 update: restored.state,
                 section_changes: restored.section_changes,
                 detected_notifications: Vec::new(),
+                removed_recurring_task_ids: Vec::new(),
             },
             reset_epoch: Some(restored.snapshot_epoch),
             stream: OnceLock::new(),
@@ -525,6 +526,7 @@ mod tests {
                 update: vec![1, 2, 3],
                 section_changes: Vec::new(),
                 detected_notifications: Vec::new(),
+                removed_recurring_task_ids: Vec::new(),
             },
         );
         for frames in [

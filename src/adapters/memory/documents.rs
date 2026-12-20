@@ -35,7 +35,8 @@ use crate::{
     },
     services::{
         planning::{
-            apply_crdt_property_overrides, claim_clients, clone_properties, commented_members,
+            apply_crdt_property_overrides, apply_crdt_property_updates_with_seed, claim_clients,
+            clone_properties, commented_members, has_applicable_crdt_property_overrides,
             learnt_schedule, next_scheduled_run, plan_batch_document_with_schemas,
             projected_triggers, reread_schedule, scheduled_automations, tagged_members,
         },
@@ -502,6 +503,8 @@ pub struct InMemoryDocumentRepository {
     remove_block_before_command: std::sync::Mutex<Option<String>>,
     #[cfg(test)]
     apply_command_barrier: std::sync::Mutex<Option<std::sync::Arc<tokio::sync::Barrier>>>,
+    #[cfg(test)]
+    fail_next_apply_command: std::sync::Mutex<Option<RepositoryError>>,
     pages_by_id: bool,
     permission_generation: std::sync::OnceLock<std::sync::Arc<std::sync::atomic::AtomicI64>>,
 }
@@ -520,6 +523,8 @@ impl Default for InMemoryDocumentRepository {
             remove_block_before_command: std::sync::Mutex::default(),
             #[cfg(test)]
             apply_command_barrier: std::sync::Mutex::default(),
+            #[cfg(test)]
+            fail_next_apply_command: std::sync::Mutex::default(),
             pages_by_id: PAGES_BY_ID,
             permission_generation: std::sync::OnceLock::new(),
         }
@@ -615,6 +620,11 @@ impl InMemoryDocumentRepository {
     #[cfg(test)]
     pub fn set_apply_command_barrier(&self, barrier: Option<std::sync::Arc<tokio::sync::Barrier>>) {
         *self.apply_command_barrier.lock().unwrap() = barrier;
+    }
+
+    #[cfg(test)]
+    pub fn fail_next_apply_command_with(&self, error: RepositoryError) {
+        *self.fail_next_apply_command.lock().unwrap() = Some(error);
     }
 
     fn is_workspace_page(document: &MemoryDocument) -> bool {
@@ -751,11 +761,18 @@ impl InMemoryDocumentRepository {
             update: delta,
             section_changes,
             detected_notifications,
+            removed_recurring_task_ids: Vec::new(),
         };
         document.mentions = mentions_since(crdt, &document.mentions, event.created_at);
         document.commenters = commenters_since(crdt, &document.commenters, event.created_at);
         document.automations =
             automations_since(crdt, &document.automations, actor_id, event.created_at);
+        let before_recurring_tasks: Vec<String> = document
+            .triggers
+            .keys()
+            .filter(|key| key.trigger_kind == RECURRING_TASK_DUE_KIND)
+            .map(|key| key.owner_id.clone())
+            .collect();
         let mut props_with_self = source_props.clone();
         props_with_self.insert(id, document.properties.clone());
         let doc_id_str = id.to_string();
@@ -768,6 +785,23 @@ impl InMemoryDocumentRepository {
             event.created_at,
             true,
         );
+        let mut removed_recurring_task_ids = Vec::new();
+        if !before_recurring_tasks.is_empty() {
+            let after_present: HashSet<&str> = document
+                .triggers
+                .keys()
+                .filter(|key| key.trigger_kind == RECURRING_TASK_DUE_KIND)
+                .map(|key| key.owner_id.as_str())
+                .collect();
+            let mut seen = HashSet::new();
+            for task_id in before_recurring_tasks {
+                if !after_present.contains(task_id.as_str()) && seen.insert(task_id.clone()) {
+                    removed_recurring_task_ids.push(task_id);
+                }
+            }
+        }
+        let mut event = event;
+        event.removed_recurring_task_ids = removed_recurring_task_ids;
         document.events.push(event.clone());
         document.author_id.get_or_insert(actor_id);
         document.updated_at = event.created_at;
@@ -845,6 +879,9 @@ impl DocumentRepository for InMemoryDocumentRepository {
             let Some(document) = documents.get(&source) else {
                 return Ok(None);
             };
+            if document.deleted_at.is_some() {
+                return Ok(None);
+            }
             (
                 document.snapshot.clone(),
                 document.author_id,
@@ -895,6 +932,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 update: state.clone(),
                 section_changes: Vec::new(),
                 detected_notifications: Vec::new(),
+                removed_recurring_task_ids: Vec::new(),
             })
         } else {
             None
@@ -1379,6 +1417,10 @@ impl DocumentRepository for InMemoryDocumentRepository {
         if let Some(barrier) = barrier {
             barrier.wait().await;
         }
+        #[cfg(test)]
+        if let Some(error) = self.fail_next_apply_command.lock().unwrap().take() {
+            return Err(error);
+        }
         let mut documents = self.documents.lock().await;
         let Some(document) = documents.get_mut(&id) else {
             return Ok(None);
@@ -1404,7 +1446,9 @@ impl DocumentRepository for InMemoryDocumentRepository {
         }
         let before_index_folders = is_workspace_index.then(|| index_folder_snapshot(&crdt));
         let before_notifications = (!skip_notifications).then(|| crdt.notification_snapshot());
-        let delta = match crdt.edit_and_encode_delta(|crdt| command.edit(crdt)) {
+        let delta = match crdt
+            .edit_and_encode_delta(|crdt| command.edit_with_seed(crdt, Some(&document.properties)))
+        {
             (Ok(()), Some(delta)) => delta,
             (Ok(()), None) => {
                 document.live = Some(crdt);
@@ -1810,6 +1854,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
             update: state.clone(),
             section_changes: section_changes.clone(),
             detected_notifications: Vec::new(),
+            removed_recurring_task_ids: Vec::new(),
         });
         document.mentions = mentions_since(&crdt, &document.mentions, now);
         document.commenters = commenters_since(&crdt, &document.commenters, now);
@@ -2069,6 +2114,36 @@ impl DocumentRepository for InMemoryDocumentRepository {
         let Value::Object(updates) = properties else {
             return Err(rejected("Document properties must be a JSON object"));
         };
+        let previous_properties = document.properties.clone();
+        let current_content_type = previous_properties
+            .get("content_type")
+            .and_then(Value::as_str);
+        let next_content_type = updates
+            .get("content_type")
+            .and_then(Value::as_str)
+            .or(current_content_type);
+        let is_blob = current_content_type == Some(crate::auth::BLOB_CONTENT_TYPE)
+            || next_content_type == Some(crate::auth::BLOB_CONTENT_TYPE);
+        let has_crdt_updates = has_applicable_crdt_property_overrides(properties, &HashSet::new());
+        let now = Utc::now();
+        if has_crdt_updates && !is_blob {
+            let mut crdt = CrdtDocument::restore(&document.snapshot, &[])
+                .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
+            let doc_id_str = id.to_string();
+            let _ = crdt.declare_from_row(self.pages_by_id, &doc_id_str, next_content_type);
+            apply_crdt_property_updates_with_seed(
+                &mut crdt,
+                &doc_id_str,
+                Some(&previous_properties),
+                properties,
+                now.timestamp_millis(),
+            )
+            .map_err(|error| RepositoryError::InvalidUpdate(error.to_string()))?;
+            document.snapshot = crdt.encode_state();
+            document.snapshot_epoch += 1;
+            document.search_chunks = crdt.extract_search_chunks();
+            document.live = None;
+        }
         let mut merged = match &document.properties {
             Value::Object(current) => current.clone(),
             _ => serde_json::Map::new(),
@@ -2077,7 +2152,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
             merged.insert(key.clone(), value.clone());
         }
         document.properties = Value::Object(merged);
-        document.updated_at = Utc::now();
+        document.updated_at = now;
         if updates.contains_key("content_type") {
             document.live = None;
         }
@@ -2103,6 +2178,62 @@ impl DocumentRepository for InMemoryDocumentRepository {
             summary.updated_at,
         );
         Ok(Some(summary))
+    }
+
+    async fn revert_document_properties_if_matching(
+        &self,
+        id: DocumentId,
+        expected: &serde_json::Map<String, Value>,
+        revert: &BTreeMap<String, Option<Value>>,
+    ) -> RepositoryResult<bool> {
+        if expected.is_empty() {
+            return Ok(false);
+        }
+        let mut documents = self.documents.lock().await;
+        let Some(document) = documents.get_mut(&id) else {
+            return Ok(false);
+        };
+        if document.deleted_at.is_some() {
+            return Ok(false);
+        }
+        let Some(current_map) = document.properties.as_object_mut() else {
+            return Ok(false);
+        };
+        let matches = expected.iter().all(|(key, expected_val)| {
+            if expected_val.is_null() {
+                current_map.get(key).is_none_or(Value::is_null)
+            } else {
+                current_map.get(key) == Some(expected_val)
+            }
+        });
+        if !matches {
+            return Ok(false);
+        }
+        for (key, previous) in revert {
+            match previous {
+                Some(value) => {
+                    current_map.insert(key.clone(), value.clone());
+                }
+                None => {
+                    current_map.remove(key);
+                }
+            }
+        }
+        let now = Utc::now();
+        document.updated_at = now;
+        if expected.contains_key("content_type") {
+            document.live = None;
+        }
+        if expected.contains_key("folder")
+            || expected.contains_key("parent")
+            || expected.contains_key("content_type")
+            || expected.contains_key("owner_user_id")
+        {
+            self.bump_permission_generation();
+        }
+        let updated_props = document.properties.clone();
+        refresh_memory_dependent_triggers_for_source(&mut documents, id, Some(&updated_props), now);
+        Ok(true)
     }
 
     async fn delete_document_returning_ids(
@@ -3321,7 +3452,9 @@ impl DocumentBatchWriter for InMemoryDocumentBatchWriter {
                             self.documents.pages_by_id,
                             &folder_schemas,
                         )?
-                    } else if let Some(stored) = documents.get(&source) {
+                    } else if let Some(stored) = documents.get(&source)
+                        && stored.deleted_at.is_none()
+                    {
                         plan_batch_document_with_schemas(
                             index,
                             entry,
@@ -3366,6 +3499,7 @@ impl DocumentBatchWriter for InMemoryDocumentBatchWriter {
                         update,
                         section_changes: Vec::new(),
                         detected_notifications: Vec::new(),
+                        removed_recurring_task_ids: Vec::new(),
                     }
                 })
                 .collect::<Vec<_>>();

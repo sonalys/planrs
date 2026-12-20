@@ -761,6 +761,7 @@ async fn websocket_get_section_write_revalidation_and_resync_evict_revoked_subsc
                 update: Vec::new(),
                 section_changes: Vec::new(),
                 detected_notifications: Vec::new(),
+                removed_recurring_task_ids: Vec::new(),
             },
         );
     }

@@ -83,6 +83,7 @@ fn websocket_event_spans_skip_cheap_relay_events() {
                 update: Vec::new(),
                 section_changes: Vec::new(),
                 detected_notifications: Vec::new(),
+                removed_recurring_task_ids: Vec::new(),
             },
         )),
     };

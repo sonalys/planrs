@@ -122,6 +122,94 @@ pub(crate) fn spawn_document_notifications(
     );
 }
 
+pub(crate) async fn dismiss_removed_recurring_task_notifications(
+    state: &AppState,
+    document_id: DocumentId,
+    task_ids: &[String],
+    dismissed_at: chrono::DateTime<chrono::Utc>,
+) {
+    if task_ids.is_empty() {
+        return;
+    }
+    match state
+        .dependencies
+        .user_repository
+        .mark_recurring_task_notifications_read(document_id, task_ids, dismissed_at)
+        .await
+    {
+        Ok(dismissed) => {
+            for record in dismissed {
+                publish_notification_event(
+                    state,
+                    record.user_id,
+                    NotificationEvent::Created(Box::new(record)),
+                );
+            }
+        }
+        Err(error) => {
+            tracing::error!(
+                error = &error as &dyn std::error::Error,
+                document_id = %document_id,
+                "Failed to dismiss notifications for removed recurring tasks"
+            );
+        }
+    }
+}
+
+pub(crate) fn spawn_dismiss_removed_recurring_task_notifications(
+    state: Arc<AppState>,
+    document_id: DocumentId,
+    task_ids: Vec<String>,
+    dismissed_at: chrono::DateTime<chrono::Utc>,
+) {
+    if task_ids.is_empty() {
+        return;
+    }
+    let key = state_key(&state);
+    let tracker = {
+        let mut map = trackers().lock().unwrap_or_else(PoisonError::into_inner);
+        let tracker = Arc::clone(
+            map.entry(key)
+                .or_insert_with(|| Arc::new(NotificationTracker::new())),
+        );
+        let reserved = tracker
+            .in_flight
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                (current < MAX_PENDING_NOTIFICATION_DISPATCHES).then_some(current + 1)
+            })
+            .is_ok();
+        if !reserved {
+            tracing::warn!(
+                document_id = %document_id,
+                "Dropped recurring notification dismissal due to pending queue limit"
+            );
+            return;
+        }
+        TOTAL_IN_FLIGHT.fetch_add(1, Ordering::AcqRel);
+        tracker
+    };
+    let guard = InFlightGuard {
+        key,
+        tracker: Arc::clone(&tracker),
+    };
+    tokio::spawn(
+        async move {
+            let _guard = guard;
+            let Ok(_permit) = tracker.semaphore.clone().acquire_owned().await else {
+                return;
+            };
+            dismiss_removed_recurring_task_notifications(
+                &state,
+                document_id,
+                &task_ids,
+                dismissed_at,
+            )
+            .await;
+        }
+        .in_current_span(),
+    );
+}
+
 pub(super) async fn drain_pending_notifications(state: &AppState) {
     if TOTAL_IN_FLIGHT.load(Ordering::Acquire) == 0 {
         return;
@@ -703,7 +791,7 @@ async fn dispatch_spec_trigger_notification(state: &AppState, item: &ClaimedTrig
     let Some(spec) = item.notification.as_ref() else {
         return;
     };
-    let recipients: Vec<UserId> = if spec.recipient_user_ids.is_empty() {
+    let mut recipients: Vec<UserId> = if spec.recipient_user_ids.is_empty() {
         let Ok(Some(summary)) = state
             .dependencies
             .document_repository
@@ -712,6 +800,9 @@ async fn dispatch_spec_trigger_notification(state: &AppState, item: &ClaimedTrig
         else {
             return;
         };
+        if summary.deleted_at.is_some() {
+            return;
+        }
         document_writers_for_summary(state, &summary)
             .await
             .unwrap_or_default()
@@ -737,6 +828,20 @@ async fn dispatch_spec_trigger_notification(state: &AppState, item: &ClaimedTrig
         }
         ordered
     };
+    if !item.dependencies.is_empty() && !recipients.is_empty() {
+        let mut checked_deps = HashSet::from([item.document_id]);
+        for dep in &item.dependencies {
+            if !checked_deps.insert(dep.source_document_id) {
+                continue;
+            }
+            let readable =
+                filter_readable_recipients(state, dep.source_document_id, recipients.clone()).await;
+            recipients.retain(|uid| readable.contains(uid));
+            if recipients.is_empty() {
+                return;
+            }
+        }
+    }
     if recipients.is_empty() {
         return;
     }

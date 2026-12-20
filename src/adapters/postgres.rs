@@ -187,6 +187,24 @@ fn user_write_error(context: &'static str) -> impl FnOnce(sqlx::Error) -> Reposi
         _ => RepositoryError::storage(context)(error),
     }
 }
+fn is_program_limit_exceeded(error: &sqlx::Error) -> bool {
+    error
+        .as_database_error()
+        .and_then(sqlx::error::DatabaseError::code)
+        .as_deref()
+        == Some("54000")
+}
+fn document_write_error(context: &'static str) -> impl FnOnce(sqlx::Error) -> RepositoryError {
+    move |error| {
+        if is_program_limit_exceeded(&error) {
+            RepositoryError::InvalidUpdate(
+                "A document property or value exceeds the database storage limit".to_string(),
+            )
+        } else {
+            RepositoryError::storage(context)(error)
+        }
+    }
+}
 fn document_insert_error(
     id: DocumentId,
     context: &'static str,
@@ -195,7 +213,7 @@ fn document_insert_error(
         if violated_unique_constraint(&error) == Some(DOCUMENTS_PRIMARY_KEY) {
             RepositoryError::DocumentIdTaken(id)
         } else {
-            RepositoryError::storage(context)(error)
+            document_write_error(context)(error)
         }
     }
 }

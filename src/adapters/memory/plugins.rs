@@ -51,15 +51,33 @@ impl Tables {
     }
 }
 
+#[cfg(test)]
+pub(crate) enum NextStorageConflict {
+    WriteThenConflict(String, Vec<u8>),
+    ApplyChangeThenConflict,
+}
+
 #[derive(Default)]
 pub struct InMemoryPluginRepository {
     tables: Mutex<Tables>,
     panicking_secrets: Mutex<Vec<Uuid>>,
+    #[cfg(test)]
+    next_storage_conflict: Mutex<Option<NextStorageConflict>>,
 }
 
 impl InMemoryPluginRepository {
     pub fn new() -> Self {
         Self::default()
+    }
+    #[cfg(test)]
+    pub(crate) fn clear_background_lease_until(&self, id: Uuid) {
+        if let Some(record) = self.tables.lock().unwrap().background.get_mut(&id) {
+            record.lease_until = None;
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn inject_next_storage_conflict(&self, conflict: NextStorageConflict) {
+        *self.next_storage_conflict.lock().unwrap() = Some(conflict);
     }
     pub fn panic_reading_secrets_of(&self, id: Uuid) {
         self.panicking_secrets.lock().unwrap().push(id);
@@ -82,6 +100,63 @@ impl InMemoryPluginRepository {
     }
     pub fn artifact_count(&self) -> usize {
         self.tables.lock().unwrap().artifacts.len()
+    }
+    fn commit_storage_inner(
+        &self,
+        id: Uuid,
+        lease_owner: Option<(Uuid, DateTime<Utc>)>,
+        change: &StorageChange,
+        quota: u64,
+    ) -> RepositoryResult<()> {
+        if change.is_empty() {
+            return Ok(());
+        }
+        let mut tables = self.tables.lock().unwrap();
+        if let Some((owner_id, now)) = lease_owner {
+            let valid = tables.background.get(&id).is_some_and(|record| {
+                record.owner_id == Some(owner_id)
+                    && record.lease_until.is_some_and(|until| until > now)
+            });
+            if !valid {
+                return Err(RepositoryError::PluginLeaseLost);
+            }
+        }
+        let mut store = tables.storage.get(&id).cloned().unwrap_or_default();
+        #[cfg(test)]
+        if let Some(conflict) = self.next_storage_conflict.lock().unwrap().take() {
+            match conflict {
+                NextStorageConflict::WriteThenConflict(key, value) => {
+                    store.insert(key, value);
+                    tables.storage.insert(id, store);
+                }
+                NextStorageConflict::ApplyChangeThenConflict => {
+                    for key in &change.removed {
+                        store.remove(key);
+                    }
+                    for (key, value) in &change.set {
+                        store.insert(key.clone(), value.clone());
+                    }
+                    tables.storage.insert(id, store);
+                }
+            }
+            return Err(RepositoryError::PluginStorageConflict);
+        }
+        for (key, expected) in &change.expected {
+            if store.get(key) != expected.as_ref() {
+                return Err(RepositoryError::PluginStorageConflict);
+            }
+        }
+        for key in &change.removed {
+            store.remove(key);
+        }
+        for (key, value) in &change.set {
+            store.insert(key.clone(), value.clone());
+        }
+        if !change.set.is_empty() && storage_bytes(&store) > quota {
+            return Err(RepositoryError::PluginStorageFull);
+        }
+        tables.storage.insert(id, store);
+        Ok(())
     }
 }
 
@@ -549,27 +624,18 @@ impl PluginRepository for InMemoryPluginRepository {
         change: &StorageChange,
         quota: u64,
     ) -> RepositoryResult<()> {
-        if change.is_empty() {
-            return Ok(());
-        }
-        let mut tables = self.tables.lock().unwrap();
-        let mut store = tables.storage.get(&id).cloned().unwrap_or_default();
-        for (key, expected) in &change.expected {
-            if store.get(key) != expected.as_ref() {
-                return Err(RepositoryError::PluginStorageConflict);
-            }
-        }
-        for key in &change.removed {
-            store.remove(key);
-        }
-        for (key, value) in &change.set {
-            store.insert(key.clone(), value.clone());
-        }
-        if !change.set.is_empty() && storage_bytes(&store) > quota {
-            return Err(RepositoryError::PluginStorageFull);
-        }
-        tables.storage.insert(id, store);
-        Ok(())
+        self.commit_storage_inner(id, None, change, quota)
+    }
+
+    async fn commit_background_storage(
+        &self,
+        id: Uuid,
+        owner_id: Uuid,
+        now: DateTime<Utc>,
+        change: &StorageChange,
+        quota: u64,
+    ) -> RepositoryResult<()> {
+        self.commit_storage_inner(id, Some((owner_id, now)), change, quota)
     }
 
     async fn clear_storage(&self, id: Uuid) -> RepositoryResult<()> {

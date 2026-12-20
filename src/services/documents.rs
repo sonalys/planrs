@@ -14,7 +14,7 @@ use self::placement::{
 use super::planning::{clone_properties, normalize_folder_property, normalize_property_keys};
 use super::property_schemas::{reconcile_document_with_folder_schema, resolve_folder_schema};
 use crate::{
-    auth::{DocumentMeta, USER_PROFILE_CONTENT_TYPE},
+    auth::{BLOB_CONTENT_TYPE, DocumentMeta, USER_PROFILE_CONTENT_TYPE},
     controller::{
         access::{
             AccessPrincipal, can_create_in_folder, can_write_folder, document_access,
@@ -22,12 +22,15 @@ use crate::{
             normalize_folder_key,
         },
         error::{ServiceError, service_backend},
-        events::{publish_document_access_change, publish_subject_relations},
+        events::{
+            broadcast_document_update, publish_document_access_change, publish_subject_relations,
+        },
         router::AppState,
     },
     crdt::{CrdtDocument, SectionType},
     ports::repository::{
-        DocumentBatchEntry, DocumentBatchError, DocumentId, DocumentSummary, UserId,
+        DocumentBatchEntry, DocumentBatchError, DocumentCommand, DocumentId, DocumentSummary,
+        ReconcileSchemaArgs, UpdateOutcome, UserId,
     },
 };
 use serde_json::{Value, json};
@@ -108,7 +111,7 @@ pub(crate) async fn create_document_with_id_service(
         validate_document_properties(requested_object)?;
     }
     let properties = normalize_property_keys(properties);
-    validate_document_placement(state, principal, &properties).await?;
+    validate_document_placement(state, principal, &properties, false).await?;
     let properties = stored_creation_properties(properties);
     let content_type = properties
         .get("content_type")
@@ -222,13 +225,18 @@ pub(crate) async fn clone_document_with_id_service(
     if !access.can_read() {
         return Err(ServiceError::NotFound);
     }
+    if source.deleted_at.is_some() {
+        return Err(ServiceError::BadRequest(
+            "Trashed documents cannot be cloned".to_string(),
+        ));
+    }
     refuse_blob_source(&source.properties)?;
     if let Some(requested_object) = properties.as_object() {
         validate_document_properties(requested_object)?;
     }
     let properties = normalize_property_keys(properties);
     let merged = clone_properties(&source.properties, &properties);
-    validate_document_placement(state, principal, &merged).await?;
+    validate_document_placement(state, principal, &merged, true).await?;
     let properties = normalize_folder_property(properties);
     let relations = state
         .dependencies
@@ -399,39 +407,202 @@ pub(crate) async fn update_document_properties_service(
     } else {
         None
     };
+    let is_blob = current
+        .properties
+        .get("content_type")
+        .and_then(Value::as_str)
+        == Some(BLOB_CONTENT_TYPE)
+        || next_content_type == Some(BLOB_CONTENT_TYPE);
     let structural_change = object.contains_key("folder")
         || object.contains_key("parent")
         || object.contains_key("content_type");
     let changed_fields = object.keys().cloned().collect::<Vec<_>>().join(",");
-    let mut document = state
-        .dependencies
-        .document_repository
-        .update_document_properties(document_id, &properties)
-        .await
-        .map_err(service_backend)?
-        .ok_or(ServiceError::NotFound)?;
-    if structural_change
-        && let Some((resolved, custom_entries)) = target_schema
-        && !custom_entries.is_empty()
-        && let Some(actor_id) = principal.subject_id.user_id()
-        && reconcile_document_with_folder_schema(
-            state,
-            document_id,
-            actor_id,
-            &resolved.folder_key,
-            resolved.effective_version,
-            custom_entries,
-        )
-        .await?
-        && let Some(refreshed) = state
+    let document = if is_blob {
+        state
             .dependencies
             .document_repository
-            .get_document_summary(document_id)
+            .update_document_properties(document_id, &properties)
             .await
             .map_err(service_backend)?
-    {
-        document = refreshed;
-    }
+            .ok_or(ServiceError::NotFound)?
+    } else {
+        let mut structural_patch = serde_json::Map::new();
+        let mut crdt_patch = serde_json::Map::new();
+        for (key, value) in object.iter() {
+            let trimmed = crate::crdt::trim_property_name(key);
+            if matches!(trimmed, "created_at" | "updated_at") {
+                continue;
+            }
+            if crate::crdt::STRUCTURAL_PROPERTY_KEYS.contains(&trimmed) {
+                structural_patch.insert(trimmed.to_owned(), value.clone());
+            } else if !trimmed.is_empty() {
+                crdt_patch.insert(trimmed.to_owned(), value.clone());
+            }
+        }
+        let reconcile = target_schema
+            .filter(|(_, custom_entries)| {
+                !custom_entries.is_empty() && (structural_change || !crdt_patch.is_empty())
+            })
+            .map(|(resolved, custom_entries)| ReconcileSchemaArgs {
+                folder_key: resolved.folder_key,
+                schema_version: resolved.effective_version,
+                schema: custom_entries,
+            });
+        if !structural_patch.is_empty() && !crdt_patch.is_empty() {
+            let loaded = state
+                .dependencies
+                .document_repository
+                .load_document(document_id)
+                .await
+                .map_err(service_backend)?
+                .ok_or(ServiceError::NotFound)?;
+            let mut preview = loaded.into_document();
+            let page_id = document_id.to_string();
+            let _ = preview.declare_from_row(true, &page_id, next_content_type);
+            let preview_patch = Value::Object(crdt_patch.clone());
+            let preview_now = chrono::Utc::now().timestamp_millis();
+            crate::services::planning::apply_crdt_property_updates_with_seed(
+                &mut preview,
+                &page_id,
+                Some(&current.properties),
+                &preview_patch,
+                preview_now,
+            )
+            .map_err(|error| ServiceError::BadRequest(error.to_string()))?;
+            if let Some(ref rec) = reconcile {
+                preview
+                    .reconcile_properties_with_schema(
+                        &page_id,
+                        &rec.folder_key,
+                        rec.schema_version,
+                        &rec.schema,
+                        preview_now,
+                    )
+                    .map_err(|error| ServiceError::BadRequest(error.to_string()))?;
+            }
+            if preview.encode_state().len() > crate::ports::repository::MAX_DOCUMENT_STATE_BYTES {
+                return Err(service_backend(
+                    crate::ports::repository::RepositoryError::DocumentTooLarge,
+                ));
+            }
+        }
+        let rollback_structural = (!structural_patch.is_empty()).then(|| {
+            let expected = structural_patch.clone();
+            let mut revert = BTreeMap::new();
+            for key in structural_patch.keys() {
+                revert.insert(key.clone(), current.properties.get(key).cloned());
+            }
+            (expected, revert)
+        });
+        let mut document = if structural_patch.is_empty() {
+            current.clone()
+        } else {
+            state
+                .dependencies
+                .document_repository
+                .update_document_properties(document_id, &Value::Object(structural_patch))
+                .await
+                .map_err(service_backend)?
+                .ok_or(ServiceError::NotFound)?
+        };
+        if !crdt_patch.is_empty() {
+            let crdt_result: Result<DocumentSummary, ServiceError> =
+                if let Some(actor_id) = principal.subject_id.user_id() {
+                    let command = DocumentCommand::ApplyPropertyUpdates {
+                        page_id: document_id.to_string(),
+                        updates: Value::Object(crdt_patch),
+                        now_ms: chrono::Utc::now().timestamp_millis(),
+                        reconcile,
+                    };
+                    match state
+                        .dependencies
+                        .document_repository
+                        .apply_command(document_id, actor_id, command)
+                        .await
+                        .map_err(service_backend)
+                    {
+                        Ok(Some(outcome)) => {
+                            if let UpdateOutcome::Stored(event) = outcome {
+                                broadcast_document_update(state, document_id, event);
+                            }
+                            state
+                                .dependencies
+                                .document_repository
+                                .get_document_summary(document_id)
+                                .await
+                                .map_err(service_backend)
+                                .and_then(|summary| summary.ok_or(ServiceError::NotFound))
+                        }
+                        Ok(None) => Err(ServiceError::NotFound),
+                        Err(error) => Err(error),
+                    }
+                } else {
+                    state
+                        .dependencies
+                        .document_repository
+                        .update_document_properties(document_id, &Value::Object(crdt_patch))
+                        .await
+                        .map_err(service_backend)
+                        .and_then(|summary| summary.ok_or(ServiceError::NotFound))
+                };
+            match crdt_result {
+                Ok(updated) => document = updated,
+                Err(error) => {
+                    if let Some((expected, revert)) = rollback_structural
+                        && state
+                            .dependencies
+                            .document_repository
+                            .revert_document_properties_if_matching(document_id, &expected, &revert)
+                            .await
+                            .unwrap_or(false)
+                    {
+                        if structural_change {
+                            let mut affected = vec![document_id];
+                            match state
+                                .dependencies
+                                .document_repository
+                                .list_descendant_ids(document_id)
+                                .await
+                            {
+                                Ok(descendants) => affected.extend(descendants),
+                                Err(desc_error) => {
+                                    tracing::error!(
+                                        error = &desc_error as &dyn std::error::Error,
+                                        document_id = %document_id,
+                                        "Failed to list descendants for access change notification"
+                                    );
+                                }
+                            }
+                            publish_affected_access_changes(state, affected).await;
+                        } else {
+                            publish_document_access_change(state, document_id);
+                        }
+                    }
+                    return Err(error);
+                }
+            }
+        } else if let Some(rec) = reconcile
+            && let Some(actor_id) = principal.subject_id.user_id()
+            && reconcile_document_with_folder_schema(
+                state,
+                document_id,
+                actor_id,
+                &rec.folder_key,
+                rec.schema_version,
+                rec.schema,
+            )
+            .await?
+            && let Some(refreshed) = state
+                .dependencies
+                .document_repository
+                .get_document_summary(document_id)
+                .await
+                .map_err(service_backend)?
+        {
+            document = refreshed;
+        }
+        document
+    };
     tracing::info!(
         target: "audit",
         event = "document.updated",

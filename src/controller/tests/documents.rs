@@ -140,7 +140,7 @@ async fn graphql_documents_can_be_created_updated_trashed_and_restored() {
             .as_array()
             .unwrap()
             .len(),
-        0
+        1
     );
 
     let response = execute_graphql(
@@ -3588,5 +3588,327 @@ async fn clone_with_padded_parent_or_folder_enforces_placement_and_prevents_dual
         moved_to_folder.properties.get("parent").is_none(),
         "cloning parent-placed doc with padded folder must strip parent: {}",
         moved_to_folder.properties
+    );
+}
+
+#[tokio::test]
+async fn update_document_properties_syncs_crdt_and_survives_subsequent_ws_edit() {
+    let state = test_state();
+    grant_admin_relations(&state).await;
+    let admin_id = UserId::new();
+    let admin = admin_principal(admin_id);
+    let page = create_document_service(
+        &state,
+        &admin,
+        json!({
+            "content_type": "page",
+            "folder": PROJECTS_FOLDER,
+            "title": "Initial Title"
+        }),
+    )
+    .await
+    .unwrap();
+
+    let updated = update_document_properties_service(
+        &state,
+        &admin,
+        page.id,
+        json!({
+            "title": "Synced Title",
+            "Summary": { "type": "string", "value": "Must survive WS edit" }
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(updated.properties["title"], json!("Synced Title"));
+    assert_eq!(
+        updated.properties["Summary"],
+        json!({ "type": "string", "value": "Must survive WS edit" })
+    );
+
+    let loaded = state
+        .dependencies
+        .document_repository
+        .load_document(page.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut crdt = loaded.into_document();
+    let crdt_props = crdt.get_properties().unwrap();
+    assert_eq!(crdt_props.get("title"), Some(&json!("Synced Title")));
+    assert_eq!(
+        crdt_props.get("Summary"),
+        Some(&json!({ "type": "string", "value": "Must survive WS edit" }))
+    );
+
+    let sv = crdt.state_vector();
+    crdt.add_block(
+        &json!({ "id": "b1", "type": "paragraph", "text": "Hello" }),
+        None,
+        None,
+    )
+    .unwrap();
+    let delta = crdt.encode_state_since(&sv);
+    state
+        .dependencies
+        .document_repository
+        .append_update(page.id, admin_id, &delta)
+        .await
+        .unwrap();
+
+    let after_edit = state
+        .dependencies
+        .document_repository
+        .get_document_summary(page.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(after_edit.properties["title"], json!("Synced Title"));
+    assert_eq!(
+        after_edit.properties["Summary"],
+        json!({ "type": "string", "value": "Must survive WS edit" })
+    );
+
+    let cleared = update_document_properties_service(
+        &state,
+        &admin,
+        page.id,
+        json!({ "Summary": Value::Null }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(cleared.properties["Summary"], Value::Null);
+    assert_eq!(cleared.properties["title"], json!("Synced Title"));
+}
+
+#[tokio::test]
+async fn structural_property_json_types_are_validated() {
+    let state = test_state();
+    grant_admin_relations(&state).await;
+    let admin = admin_principal(UserId::new());
+    let page = create_document_service(
+        &state,
+        &admin,
+        json!({ "content_type": "page", "folder": PROJECTS_FOLDER, "title": "Valid" }),
+    )
+    .await
+    .unwrap();
+
+    for bad in [
+        json!({ "content_type": 123, "folder": PROJECTS_FOLDER }),
+        json!({ "content_type": "", "folder": PROJECTS_FOLDER }),
+        json!({ "content_type": null, "folder": PROJECTS_FOLDER }),
+        json!({ "content_type": "page", "parent": 123 }),
+        json!({ "content_type": "page", "parent": "not-a-uuid" }),
+        json!({ "content_type": "page", "folder": PROJECTS_FOLDER, "referrers": "not-array" }),
+        json!({ "content_type": "page", "folder": PROJECTS_FOLDER, "referrers": [123] }),
+        json!({ "content_type": "page", "folder": PROJECTS_FOLDER, "referrers": ["not-a-uuid"] }),
+        json!({ "content_type": "workspace-index", "folder": 123 }),
+    ] {
+        assert!(
+            matches!(
+                create_document_service(&state, &admin, bad.clone()).await,
+                Err(ServiceError::BadRequest(_))
+            ),
+            "createDocument must reject malformed structural property: {bad}"
+        );
+    }
+
+    for bad_patch in [
+        json!({ "content_type": 42 }),
+        json!({ "content_type": "" }),
+        json!({ "content_type": null }),
+        json!({ "parent": 42 }),
+        json!({ "parent": [] }),
+        json!({ "referrers": "bad" }),
+        json!({ "referrers": ["bad-uuid"] }),
+    ] {
+        assert!(
+            matches!(
+                update_document_properties_service(&state, &admin, page.id, bad_patch.clone())
+                    .await,
+                Err(ServiceError::BadRequest(_))
+            ),
+            "updateDocumentProperties must reject malformed structural property: {bad_patch}"
+        );
+    }
+
+    assert!(
+        update_document_properties_service(&state, &admin, page.id, json!({ "parent": null }))
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn update_document_properties_does_not_resurrect_deleted_crdt_property_and_is_atomic_on_failure()
+ {
+    let state = test_state();
+    grant_admin_relations(&state).await;
+    let actor = UserId::new();
+    let admin = admin_principal(actor);
+    let page = create_document_service(
+        &state,
+        &admin,
+        json!({
+            "content_type": "page",
+            "folder": PROJECTS_FOLDER,
+            "title": "Start",
+            "Temp": { "type": "string", "value": "ephemeral" },
+        }),
+    )
+    .await
+    .unwrap();
+
+    let mut crdt = state
+        .dependencies
+        .document_repository
+        .load_document(page.id)
+        .await
+        .unwrap()
+        .unwrap()
+        .into_document();
+    let sv = crdt.state_vector();
+    let temp_id = crate::crdt::derived_property_id(&page.id.to_string(), "Temp").unwrap();
+    crdt.remove_property_by_id(&temp_id).unwrap();
+    state
+        .dependencies
+        .document_repository
+        .append_update(page.id, actor, &crdt.encode_state_since(&sv))
+        .await
+        .unwrap()
+        .unwrap();
+
+    let updated = update_document_properties_service(
+        &state,
+        &admin,
+        page.id,
+        json!({ "Status": { "type": "string", "value": "active" } }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        updated.properties.get("Status"),
+        Some(&json!({ "type": "string", "value": "active" }))
+    );
+    assert!(
+        updated.properties.get("Temp").is_none(),
+        "deleted CRDT property must not be resurrected by updateDocumentProperties"
+    );
+
+    let failed = update_document_properties_service(
+        &state,
+        &admin,
+        page.id,
+        json!({
+            "folder": RESOURCES_FOLDER,
+            "BadInt": { "type": "number", "value": 9_007_199_254_740_993_i64 },
+        }),
+    )
+    .await;
+    assert!(matches!(failed, Err(ServiceError::BadRequest(_))));
+    let after_fail = state
+        .dependencies
+        .document_repository
+        .get_document_summary(page.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        after_fail.properties.get("folder"),
+        Some(&json!(PROJECTS_FOLDER)),
+        "failed CRDT property patch must not leave a partial folder move"
+    );
+}
+
+#[tokio::test]
+async fn failed_crdt_rollback_reverts_matching_structural_move_and_does_not_clobber_concurrent_move()
+ {
+    use tokio::sync::Barrier;
+
+    let docs = Arc::new(InMemoryDocumentRepository::default());
+    let state = test_state_with(Arc::clone(&docs));
+    grant_admin_relations(&state).await;
+    let actor = UserId::new();
+    let admin = admin_principal(actor);
+    let page = create_document_service(
+        &state,
+        &admin,
+        json!({
+            "content_type": "page",
+            "folder": PROJECTS_FOLDER,
+            "title": "Race Doc",
+        }),
+    )
+    .await
+    .unwrap();
+
+    let archive_folder =
+        "0190a000-0000-7000-8000-000000000001/0190a000-0000-7000-8000-000000000004";
+    let barrier = Arc::new(Barrier::new(2));
+    docs.set_apply_command_barrier(Some(Arc::clone(&barrier)));
+
+    let state_task = Arc::clone(&state);
+    let admin_task = admin.clone();
+    let page_id = page.id;
+    let update_handle = tokio::spawn(async move {
+        update_document_properties_service(
+            &state_task,
+            &admin_task,
+            page_id,
+            json!({
+                "folder": RESOURCES_FOLDER,
+                "Note": { "type": "string", "value": "should fail" },
+            }),
+        )
+        .await
+    });
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        let current = docs.get_document_summary(page.id).await.unwrap().unwrap();
+        if current.properties.get("folder") == Some(&json!(RESOURCES_FOLDER)) {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for structural_patch to commit before barrier"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+
+    docs.update_document_properties(page.id, &json!({ "folder": archive_folder }))
+        .await
+        .unwrap()
+        .unwrap();
+    docs.fail_next_apply_command_with(crate::ports::repository::RepositoryError::DocumentTooLarge);
+    barrier.wait().await;
+    docs.set_apply_command_barrier(None);
+
+    assert!(update_handle.await.unwrap().is_err());
+    let after_race = docs.get_document_summary(page.id).await.unwrap().unwrap();
+    assert_eq!(
+        after_race.properties.get("folder"),
+        Some(&json!(archive_folder)),
+        "CAS rollback must not clobber a concurrent structural move to archive"
+    );
+
+    docs.fail_next_apply_command_with(crate::ports::repository::RepositoryError::DocumentTooLarge);
+    let failed_uncontested = update_document_properties_service(
+        &state,
+        &admin,
+        page.id,
+        json!({
+            "folder": RESOURCES_FOLDER,
+            "Note": { "type": "string", "value": "also fails" },
+        }),
+    )
+    .await;
+    assert!(failed_uncontested.is_err());
+    let after_reverted = docs.get_document_summary(page.id).await.unwrap().unwrap();
+    assert_eq!(
+        after_reverted.properties.get("folder"),
+        Some(&json!(archive_folder)),
+        "uncontested structural move must revert cleanly when CRDT apply fails"
     );
 }

@@ -1334,3 +1334,142 @@ async fn caller_errors_are_typed_and_other_violations_stay_storage_failures() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn concurrent_apply_document_batch_and_append_update_do_not_deadlock() {
+    with_database(|database| async move {
+        let author = UserId::new();
+        let caller = UserId::new();
+        database.ensure_user(author).await;
+        database.ensure_user(caller).await;
+        let caller_subject = SubjectId::user(caller);
+
+        let doc_x = database
+            .seed(
+                author,
+                json!({ "content_type": "page", "folder": FOLDER }),
+                "Shared Source",
+            )
+            .await;
+        {
+            let page = doc_x.to_string();
+            let mut crdt = CrdtDocument::restore(&database.state(doc_x).await, &[]).unwrap();
+            crdt.declare_page(&page).unwrap();
+            let sv = crdt.state_vector();
+            crdt.create_property(
+                &page,
+                "cutoff",
+                &json!({ "type": "date", "value": "2030-07-10" }),
+                1,
+            )
+            .unwrap();
+            database
+                .repository
+                .append_update(doc_x, author, &crdt.encode_state_since(&sv))
+                .await
+                .unwrap()
+                .unwrap();
+        }
+
+        let repo_writer = database.repository.clone();
+        let writer = tokio::spawn(async move {
+            let mut crdt = repo_writer
+                .load_document(doc_x)
+                .await
+                .unwrap()
+                .unwrap()
+                .into_document();
+            for step in 0..20usize {
+                let sv = crdt.state_vector();
+                crdt.add_block(
+                    &json!({
+                        "id": format!("blk-{step}"),
+                        "type": "paragraph",
+                        "content": [{ "type": "text", "text": format!("step {step}") }]
+                    }),
+                    None,
+                    None,
+                )
+                .unwrap();
+                let delta = crdt.encode_state_since(&sv);
+                loop {
+                    let perm_gen = repo_writer.permission_generation().await.unwrap();
+                    match repo_writer
+                        .append_update_fenced(doc_x, author, &delta, Some(perm_gen), None)
+                        .await
+                    {
+                        Ok(Some(_)) => break,
+                        Err(RepositoryError::PermissionGenerationChanged) => {}
+                        other => panic!("unexpected fenced append outcome: {other:?}"),
+                    }
+                }
+            }
+        });
+
+        let mut batch_tasks = Vec::new();
+        for _worker in 0..2usize {
+            let repo_batch = database.repository.clone();
+            let subject = caller_subject.clone();
+            batch_tasks.push(tokio::spawn(async move {
+                for _idx in 0..10usize {
+                    let new_id = DocumentId::new();
+                    let page = new_id.to_string();
+                    let poll_id = Uuid::now_v7().to_string();
+                    let mut doc = CrdtDocument::new();
+                    doc.declare_page(&page).unwrap();
+                    doc.set_page_id(&page);
+                    let prop_id = doc
+                        .create_property(&page, "Log", &json!({ "type": "string", "value": "" }), 1)
+                        .unwrap();
+                    doc.add_block(
+                        &json!({
+                            "id": poll_id,
+                            "type": "poll",
+                            "poll": {
+                                "question": "Ship?",
+                                "deadlineRef": { "$ref": doc_x.to_string(), "property": "cutoff" }
+                            }
+                        }),
+                        None,
+                        None,
+                    )
+                    .unwrap();
+                    let chip = format!(r#"<value block="{poll_id}" doc="{page}"/>"#);
+                    doc.set_automation(
+                        "dl_concurrent",
+                        &json!({
+                            "name": "Concurrent Deadline",
+                            "enabled": true,
+                            "rules": [{
+                                "on": format!(r#"<expression v="1">{chip}.deadline</expression>"#),
+                                "then": [{
+                                    "kind": "set",
+                                    "target": { "value": { "doc": page, "property": prop_id } },
+                                    "value": r#"<expression v="1">trigger.deadline</expression>"#
+                                }]
+                            }]
+                        }),
+                    )
+                    .unwrap();
+                    let batch = vec![entry(
+                        new_id,
+                        None,
+                        json!({ "content_type": "page", "folder": FOLDER }),
+                        Some(doc.encode_state()),
+                        &[(subject.clone(), "owner")],
+                    )];
+                    repo_batch
+                        .apply_document_batch(caller, &batch)
+                        .await
+                        .unwrap();
+                }
+            }));
+        }
+
+        writer.await.unwrap();
+        for task in batch_tasks {
+            task.await.unwrap();
+        }
+    })
+    .await;
+}

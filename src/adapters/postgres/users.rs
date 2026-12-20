@@ -1066,6 +1066,71 @@ impl UserRepository for PostgresRepository {
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn list_user_notifications_by_dedup_keys(
+        &self,
+        user_id: UserId,
+        dedup_keys: &[String],
+    ) -> RepositoryResult<Vec<UserNotificationRecord>> {
+        if dedup_keys.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows = sqlx::query(
+            "SELECT id, user_id, kind, title, body, actor_id, document_id, action_json, dedup_key, created_at, read_at \
+             FROM user_notifications \
+             WHERE user_id = $1 AND dedup_key = ANY($2::text[])",
+        )
+        .bind(user_id.as_uuid())
+        .bind(dedup_keys)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to query user notifications by dedup key",
+        ))?;
+        rows.iter().map(notification_from_row).collect()
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn mark_recurring_task_notifications_read(
+        &self,
+        document_id: DocumentId,
+        task_ids: &[String],
+        dismissed_at: DateTime<Utc>,
+    ) -> RepositoryResult<Vec<UserNotificationRecord>> {
+        if task_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows = sqlx::query(
+            "WITH updated AS ( \
+                 UPDATE user_notifications \
+                 SET read_at = COALESCE(read_at, $3) \
+                 WHERE document_id = $1 \
+                   AND kind = 'recurring_task_due' \
+                   AND read_at IS NULL \
+                   AND action_json->>'block_id' = ANY($2::text[]) \
+                 RETURNING id, user_id, kind, title, body, actor_id, document_id, action_json, dedup_key, created_at, read_at \
+             ) \
+             SELECT id, user_id, kind, title, body, actor_id, document_id, action_json, dedup_key, created_at, read_at \
+             FROM updated \
+             UNION ALL \
+             SELECT id, user_id, kind, title, body, actor_id, document_id, action_json, dedup_key, created_at, read_at \
+             FROM user_notifications \
+             WHERE document_id = $1 \
+               AND kind = 'recurring_task_due' \
+               AND action_json->>'block_id' = ANY($2::text[]) \
+               AND read_at = $3",
+        )
+        .bind(document_id.as_uuid())
+        .bind(task_ids)
+        .bind(dismissed_at)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to dismiss recurring task notifications",
+        ))?;
+        rows.iter().map(notification_from_row).collect()
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn get_vapid_key(&self) -> RepositoryResult<Option<VapidKeyRecord>> {
         let row = sqlx::query(
             "SELECT private_key_pkcs8, public_key \

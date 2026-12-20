@@ -601,7 +601,7 @@ async fn run_background_task(ctx: BackgroundTaskContext) {
                             }
                         }
                         Ok(false) => {
-                            hb_lost.store(true, std::sync::atomic::Ordering::Relaxed);
+                            hb_lost.store(true, std::sync::atomic::Ordering::Release);
                             let _ = hb_stop_tx.send(true);
                             return;
                         }
@@ -620,11 +620,16 @@ async fn run_background_task(ctx: BackgroundTaskContext) {
         }
     });
 
+    let storage_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let host = Arc::new(ServerBackgroundHost {
         installation_id: ctx.installation_id,
+        owner_id: ctx.owner_id,
         plugin_name: ctx.plugin_name.clone(),
         repository: repository.clone(),
         dispatcher: ctx.dispatcher,
+        lost_lease: Arc::clone(&lost_lease),
+        runner_stop_tx: runner_stop_tx.clone(),
+        storage_error: Arc::clone(&storage_error),
     });
 
     let exit = ctx
@@ -639,9 +644,17 @@ async fn run_background_task(ctx: BackgroundTaskContext) {
     let _ = heartbeat.await;
 
     let runtime = started.elapsed();
-    let was_lost_lease = lost_lease.load(std::sync::atomic::Ordering::Relaxed);
+    let was_lost_lease = lost_lease.load(std::sync::atomic::Ordering::Acquire);
+    let recorded_storage_error = storage_error.lock().ok().and_then(|mut guard| guard.take());
     let stop_requested = *ctx.stop_rx.borrow();
     let now = Utc::now();
+
+    let exit = match (exit, recorded_storage_error) {
+        (BackgroundExit::Failed(message), _) | (_, Some(message)) => {
+            BackgroundExit::Failed(message)
+        }
+        (other, None) => other,
+    };
 
     let outcome = if was_lost_lease {
         append_host_log(
@@ -653,6 +666,56 @@ async fn run_background_task(ctx: BackgroundTaskContext) {
         )
         .await;
         TaskOutcome::LostLease
+    } else if matches!(exit, BackgroundExit::Failed(_)) {
+        let BackgroundExit::Failed(message) = exit else {
+            unreachable!()
+        };
+        let next_failures = if runtime >= ctx.config.healthy_reset_after {
+            1
+        } else {
+            ctx.current_failures.saturating_add(1)
+        };
+        let tripped = next_failures >= ctx.config.max_consecutive_failures;
+        let status = if tripped {
+            BackgroundStatus::Failed
+        } else {
+            BackgroundStatus::Restarting
+        };
+        let _ = repository
+            .release_background_lease(
+                ctx.installation_id,
+                ctx.owner_id,
+                status,
+                Some(next_failures),
+                Some(&message),
+                now,
+            )
+            .await;
+        append_host_log(
+            &repository,
+            ctx.installation_id,
+            &ctx.plugin_name,
+            LogLevel::Error,
+            format!("Background activity failed: {message}"),
+        )
+        .await;
+        if tripped {
+            append_host_log(
+                &repository,
+                ctx.installation_id,
+                &ctx.plugin_name,
+                LogLevel::Error,
+                format!(
+                    "Background activity stopped after {next_failures} consecutive \
+                     failures. Update settings or click Restart to resume."
+                ),
+            )
+            .await;
+        }
+        TaskOutcome::Failed {
+            next_failures,
+            tripped,
+        }
     } else if stop_requested || matches!(exit, BackgroundExit::Stopped) {
         let status = ctx
             .stop_status
@@ -673,78 +736,25 @@ async fn run_background_task(ctx: BackgroundTaskContext) {
         .await;
         TaskOutcome::Stopped
     } else {
-        match exit {
-            BackgroundExit::Stopped => TaskOutcome::Stopped,
-            BackgroundExit::Completed => {
-                let _ = repository
-                    .release_background_lease(
-                        ctx.installation_id,
-                        ctx.owner_id,
-                        BackgroundStatus::Stopped,
-                        None,
-                        None,
-                        now,
-                    )
-                    .await;
-                append_host_log(
-                    &repository,
-                    ctx.installation_id,
-                    &ctx.plugin_name,
-                    LogLevel::Info,
-                    "Background activity exited cleanly.".to_owned(),
-                )
-                .await;
-                TaskOutcome::Completed
-            }
-            BackgroundExit::Failed(message) => {
-                let next_failures = if runtime >= ctx.config.healthy_reset_after {
-                    1
-                } else {
-                    ctx.current_failures.saturating_add(1)
-                };
-                let tripped = next_failures >= ctx.config.max_consecutive_failures;
-                let status = if tripped {
-                    BackgroundStatus::Failed
-                } else {
-                    BackgroundStatus::Restarting
-                };
-                let _ = repository
-                    .release_background_lease(
-                        ctx.installation_id,
-                        ctx.owner_id,
-                        status,
-                        Some(next_failures),
-                        Some(&message),
-                        now,
-                    )
-                    .await;
-                append_host_log(
-                    &repository,
-                    ctx.installation_id,
-                    &ctx.plugin_name,
-                    LogLevel::Error,
-                    format!("Background activity failed: {message}"),
-                )
-                .await;
-                if tripped {
-                    append_host_log(
-                        &repository,
-                        ctx.installation_id,
-                        &ctx.plugin_name,
-                        LogLevel::Error,
-                        format!(
-                            "Background activity stopped after {next_failures} consecutive \
-                             failures. Update settings or click Restart to resume."
-                        ),
-                    )
-                    .await;
-                }
-                TaskOutcome::Failed {
-                    next_failures,
-                    tripped,
-                }
-            }
-        }
+        let _ = repository
+            .release_background_lease(
+                ctx.installation_id,
+                ctx.owner_id,
+                BackgroundStatus::Stopped,
+                None,
+                None,
+                now,
+            )
+            .await;
+        append_host_log(
+            &repository,
+            ctx.installation_id,
+            &ctx.plugin_name,
+            LogLevel::Info,
+            "Background activity exited cleanly.".to_owned(),
+        )
+        .await;
+        TaskOutcome::Completed
     };
 
     let _ = ctx.finished_tx.send(TaskFinished {
@@ -757,14 +767,43 @@ async fn run_background_task(ctx: BackgroundTaskContext) {
 
 struct ServerBackgroundHost {
     installation_id: Uuid,
+    owner_id: Uuid,
     plugin_name: String,
     repository: Arc<dyn PluginRepository>,
     dispatcher: Arc<dyn TriggerDispatcher>,
+    lost_lease: Arc<std::sync::atomic::AtomicBool>,
+    runner_stop_tx: watch::Sender<bool>,
+    storage_error: Arc<Mutex<Option<String>>>,
+}
+
+impl ServerBackgroundHost {
+    fn is_fenced(&self) -> bool {
+        self.lost_lease.load(std::sync::atomic::Ordering::Acquire)
+            || self.storage_error.lock().is_ok_and(|guard| guard.is_some())
+    }
+
+    fn note_lease_lost(&self) {
+        self.lost_lease
+            .store(true, std::sync::atomic::Ordering::Release);
+        let _ = self.runner_stop_tx.send(true);
+    }
+
+    fn note_storage_error(&self, message: String) {
+        if let Ok(mut guard) = self.storage_error.lock()
+            && guard.is_none()
+        {
+            *guard = Some(message);
+        }
+        let _ = self.runner_stop_tx.send(true);
+    }
 }
 
 #[async_trait::async_trait]
 impl BackgroundHost for ServerBackgroundHost {
     async fn storage_get(&self, key: &str) -> Option<Vec<u8>> {
+        if self.is_fenced() {
+            return None;
+        }
         match self.repository.storage_get(self.installation_id, key).await {
             Ok(value) => value,
             Err(error) => {
@@ -781,11 +820,20 @@ impl BackgroundHost for ServerBackgroundHost {
     }
 
     async fn storage_set(&self, key: String, value: Vec<u8>, quota: u64) -> Result<(), (u64, u64)> {
+        if self.is_fenced() {
+            return Ok(());
+        }
         let mut change = StorageChange::default();
         change.set.insert(key, value);
         match self
             .repository
-            .commit_storage(self.installation_id, &change, quota)
+            .commit_background_storage(
+                self.installation_id,
+                self.owner_id,
+                Utc::now(),
+                &change,
+                quota,
+            )
             .await
         {
             Ok(()) => Ok(()),
@@ -797,6 +845,10 @@ impl BackgroundHost for ServerBackgroundHost {
                     .unwrap_or(quota);
                 Err((used, quota))
             }
+            Err(RepositoryError::PluginLeaseLost) => {
+                self.note_lease_lost();
+                Ok(())
+            }
             Err(error) => {
                 tracing::error!(
                     target: LOG_TARGET,
@@ -805,32 +857,54 @@ impl BackgroundHost for ServerBackgroundHost {
                     error = &error as &dyn std::error::Error,
                     "Failed to write plugin background storage"
                 );
-                Err((quota, quota))
+                self.note_storage_error(format!("Plugin background storage write failed: {error}"));
+                Ok(())
             }
         }
     }
 
     async fn storage_remove(&self, key: &str) {
+        if self.is_fenced() {
+            return;
+        }
         let change = StorageChange {
             removed: vec![key.to_owned()],
             ..Default::default()
         };
-        if let Err(error) = self
+        match self
             .repository
-            .commit_storage(self.installation_id, &change, u64::MAX)
+            .commit_background_storage(
+                self.installation_id,
+                self.owner_id,
+                Utc::now(),
+                &change,
+                u64::MAX,
+            )
             .await
         {
-            tracing::error!(
-                target: LOG_TARGET,
-                installation_id = %self.installation_id,
-                plugin = self.plugin_name,
-                error = &error as &dyn std::error::Error,
-                "Failed to remove key from plugin background storage"
-            );
+            Ok(()) => {}
+            Err(RepositoryError::PluginLeaseLost) => {
+                self.note_lease_lost();
+            }
+            Err(error) => {
+                tracing::error!(
+                    target: LOG_TARGET,
+                    installation_id = %self.installation_id,
+                    plugin = self.plugin_name,
+                    error = &error as &dyn std::error::Error,
+                    "Failed to remove key from plugin background storage"
+                );
+                self.note_storage_error(format!(
+                    "Plugin background storage remove failed: {error}"
+                ));
+            }
         }
     }
 
     async fn storage_keys(&self) -> Vec<String> {
+        if self.is_fenced() {
+            return Vec::new();
+        }
         match self.repository.storage_keys(self.installation_id).await {
             Ok(keys) => keys,
             Err(error) => {
@@ -872,6 +946,9 @@ impl BackgroundHost for ServerBackgroundHost {
     }
 
     async fn emit_trigger(&self, event: EmittedTrigger) {
+        if self.is_fenced() {
+            return;
+        }
         if let Err(error) = self
             .repository
             .record_background_event(self.installation_id, Utc::now())

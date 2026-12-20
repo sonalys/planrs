@@ -1264,6 +1264,169 @@ pub(crate) async fn document_writers_for_summary_with_users(
     document_writers_with_users(state, &principal, summary, users).await
 }
 
+pub(crate) async fn document_writers_for_summaries_with_users(
+    state: &AppState,
+    summaries: &[DocumentSummary],
+    users: &[crate::ports::repository::UserSummary],
+) -> RepositoryResult<HashMap<DocumentId, Vec<crate::ports::repository::UserId>>> {
+    let live: Vec<&DocumentSummary> = summaries
+        .iter()
+        .filter(|summary| summary.deleted_at.is_none())
+        .collect();
+    if live.is_empty() || users.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let principal = AccessPrincipal::authenticated(SubjectId::user(users[0].id), Vec::new());
+    let live_owned: Vec<DocumentSummary> = live.iter().copied().cloned().collect();
+    let metas: Vec<DocumentMeta> = live_owned
+        .iter()
+        .map(|summary| DocumentMeta::from_properties(summary.id, &summary.properties))
+        .collect();
+    let known = KnownDocuments::prefetch(state, &principal, &live_owned, &metas).await?;
+    let mut chains: Vec<(DocumentMeta, Vec<DocumentMeta>)> = Vec::with_capacity(metas.len());
+    let mut doc_ids = Vec::new();
+    let mut seen_docs = HashSet::new();
+    let mut folder_keys = Vec::new();
+    let mut seen_folders = HashSet::new();
+    for meta in metas {
+        let chain = known.chain(meta.clone());
+        for doc in &chain {
+            if seen_docs.insert(doc.id) {
+                doc_ids.push(doc.id.to_string());
+            }
+            if let Some(folder) = doc
+                .folder
+                .as_deref()
+                .and_then(crate::auth::valid_folder_key)
+            {
+                for segment in AccessControl::folder_chain(&folder) {
+                    if seen_folders.insert(segment.clone()) {
+                        folder_keys.push(segment);
+                    }
+                }
+            }
+        }
+        chains.push((meta, chain));
+    }
+    let (doc_relations, folder_relations, system_relations) = tokio::try_join!(
+        state
+            .dependencies
+            .access_repository
+            .list_object_relations_for("document", &doc_ids),
+        async {
+            if folder_keys.is_empty() {
+                Ok(Vec::new())
+            } else {
+                state
+                    .dependencies
+                    .access_repository
+                    .list_object_relations_for("folder", &folder_keys)
+                    .await
+            }
+        },
+        state
+            .dependencies
+            .access_repository
+            .list_object_relations("system", crate::auth::WORKSPACE_SYSTEM),
+    )?;
+    let all_relations: Vec<crate::auth::AccessRelation> = doc_relations
+        .into_iter()
+        .chain(folder_relations)
+        .chain(system_relations)
+        .collect();
+    let mut shared_relations: Vec<&crate::auth::AccessRelation> = Vec::new();
+    let mut by_user: HashMap<crate::ports::repository::UserId, Vec<&crate::auth::AccessRelation>> =
+        HashMap::new();
+    for relation in &all_relations {
+        if relation.subject_id.is_inherit() || relation.subject_id.is_group() {
+            shared_relations.push(relation);
+        } else if let Some(uid) = relation.subject_id.user_id() {
+            by_user.entry(uid).or_default().push(relation);
+        }
+    }
+    let mut all_chain_metas: Vec<DocumentMeta> = Vec::new();
+    let mut seen_chain_ids = HashSet::new();
+    for (_, chain) in &chains {
+        for doc in chain {
+            if seen_chain_ids.insert(doc.id) {
+                all_chain_metas.push(doc.clone());
+            }
+        }
+    }
+    let mut group_controls: HashMap<Vec<String>, AccessControl> = HashMap::new();
+    let mut result: HashMap<DocumentId, Vec<crate::ports::repository::UserId>> =
+        HashMap::with_capacity(chains.len());
+    for (meta, _) in &chains {
+        result.insert(meta.id, Vec::new());
+    }
+    for user in users {
+        let user_principal = if user.groups.is_empty() {
+            Principal::authenticated([crate::auth::MEMBER_GROUP])
+        } else {
+            Principal::authenticated(user.groups.clone())
+        };
+        if let Some(direct_rels) = by_user.get(&user.id) {
+            let mut user_relations: Vec<crate::auth::AccessRelation> = shared_relations
+                .iter()
+                .filter(|relation| {
+                    relation.subject_id.is_inherit()
+                        || relation
+                            .subject_id
+                            .group_name()
+                            .is_some_and(|group| user_principal.has_group(group))
+                })
+                .copied()
+                .cloned()
+                .collect();
+            user_relations.extend(direct_rels.iter().copied().cloned());
+            let control = AccessControl::for_principal(
+                user_principal,
+                user_relations,
+                all_chain_metas.clone(),
+            );
+            for (meta, _) in &chains {
+                if control.can_write_document(meta)
+                    && let Some(writers) = result.get_mut(&meta.id)
+                {
+                    writers.push(user.id);
+                }
+            }
+        } else {
+            let groups_key = user_principal.groups().to_vec();
+            let control = group_controls.entry(groups_key).or_insert_with(|| {
+                let user_relations: Vec<crate::auth::AccessRelation> = shared_relations
+                    .iter()
+                    .filter(|relation| {
+                        relation.subject_id.is_inherit()
+                            || relation
+                                .subject_id
+                                .group_name()
+                                .is_some_and(|group| user_principal.has_group(group))
+                    })
+                    .copied()
+                    .cloned()
+                    .collect();
+                AccessControl::for_principal(
+                    user_principal,
+                    user_relations,
+                    all_chain_metas.clone(),
+                )
+            });
+            for (meta, _) in &chains {
+                if control.can_write_document(meta)
+                    && let Some(writers) = result.get_mut(&meta.id)
+                {
+                    writers.push(user.id);
+                }
+            }
+        }
+    }
+    for writers in result.values_mut() {
+        writers.sort();
+    }
+    Ok(result)
+}
+
 async fn document_writers_with_principal(
     state: &AppState,
     principal: &AccessPrincipal,

@@ -31,6 +31,10 @@ const HEALTHCHECK: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/plugins/index/healthcheck-0.1.0.wasm"
 ));
+const WEATHER: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/plugins/index/weather-0.1.0.wasm"
+));
 pub(crate) const INDEX_URL: &str = "https://plugins.test/index.json";
 const FIXTURE_URL: &str = "https://plugins.test/fixture.wasm";
 pub(crate) const DEV_SIGNING_KEY: &str = "2qKWUbcrZ53+bsxmVuIj9x22K30JwjAqzJibR9UC588=";
@@ -1365,7 +1369,7 @@ impl RecordingDispatcher {
         self.events.lock().unwrap().len()
     }
 
-    async fn wait_for(&self, min: usize, timeout: std::time::Duration) {
+    async fn wait_for(&self, min: usize, timeout: Duration) {
         let deadline = std::time::Instant::now() + timeout;
         loop {
             if self.count() >= min {
@@ -1792,4 +1796,313 @@ async fn plugin_validation_hook_blocks_invalid_settings_on_install_and_update() 
         .unwrap();
     assert_eq!(updated.revision, 2);
     assert_eq!(updated.settings["expected_status"], json!("200, 201, 204"));
+}
+
+#[tokio::test]
+async fn background_storage_writes_are_fenced_and_store_update_sets_accurate_background_status() {
+    use crate::ports::plugins::BackgroundStatus;
+
+    let world = World::new(true, false);
+    let bg_sha = sha256_hex(FIXTURE_BACKGROUND);
+    let bg_sig = sign_artifact(FIXTURE_BACKGROUND, DEV_SIGNING_KEY).unwrap();
+    world.transport.put(
+        "https://plugins.test/bg-fixture-0.1.0.wasm",
+        FIXTURE_BACKGROUND,
+    );
+    world.serve_index(|idx| {
+        idx.plugins.push(IndexPlugin {
+            id: "planrs-test.fixture-background".to_owned(),
+            name: "BG Fixture".to_owned(),
+            summary: "Background fixture".to_owned(),
+            publisher: "planrs test".to_owned(),
+            homepage: String::new(),
+            license: "MIT".to_owned(),
+            public_key: EXAMPLE_KEY.to_owned(),
+            icon: None,
+            capabilities: vec!["background".to_owned(), "triggers".to_owned()],
+            versions: vec![IndexVersion {
+                version: "0.1.0".to_owned(),
+                url: "bg-fixture-0.1.0.wasm".to_owned(),
+                sha256: bg_sha.clone(),
+                size: FIXTURE_BACKGROUND.len() as u64,
+                host: "planrs:plugin@0.1.0".to_owned(),
+                signature: bg_sig.clone(),
+            }],
+        });
+    });
+    let index = world.add_repository().await;
+    let installed = world
+        .plugins
+        .install(
+            InstallRequest {
+                repository_id: index.id,
+                plugin_id: "planrs-test.fixture-background".to_owned(),
+                version: "0.1.0".to_owned(),
+                name: Some("BG Fixture".to_owned()),
+                expected_public_key: None,
+                settings: json!({ "mode": "normal", "sleep_ms": 5 })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                secrets: BTreeMap::new(),
+                grants: None,
+                limits: Some(LimitsRequest {
+                    background_allowed: Some(true),
+                    ..LimitsRequest::default()
+                }),
+                enabled: true,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+
+    let owner_a = Uuid::now_v7();
+    let owner_b = Uuid::now_v7();
+    let now = Utc::now();
+    let lease_until = now + chrono::Duration::seconds(30);
+    assert!(
+        world
+            .repository
+            .claim_background_lease(installed.id, owner_a, now, lease_until)
+            .await
+            .unwrap()
+    );
+    let mut write = StorageChange::default();
+    write.set.insert("cursor".to_owned(), b"v1".to_vec());
+    world
+        .repository
+        .commit_background_storage(installed.id, owner_a, now, &write, 1024)
+        .await
+        .unwrap();
+    assert!(matches!(
+        world
+            .repository
+            .commit_background_storage(installed.id, owner_b, now, &write, 1024)
+            .await,
+        Err(RepositoryError::PluginLeaseLost)
+    ));
+    assert!(matches!(
+        world
+            .repository
+            .commit_background_storage(
+                installed.id,
+                owner_a,
+                lease_until + chrono::Duration::seconds(1),
+                &write,
+                1024,
+            )
+            .await,
+        Err(RepositoryError::PluginLeaseLost)
+    ));
+    world.repository.clear_background_lease_until(installed.id);
+    assert!(matches!(
+        world
+            .repository
+            .commit_background_storage(installed.id, owner_a, now, &write, 1024)
+            .await,
+        Err(RepositoryError::PluginLeaseLost)
+    ));
+    assert!(
+        world
+            .repository
+            .claim_background_lease(installed.id, owner_a, now, lease_until)
+            .await
+            .unwrap()
+    );
+
+    world
+        .repository
+        .release_background_lease(
+            installed.id,
+            owner_a,
+            BackgroundStatus::Failed,
+            Some(5),
+            Some("crashed"),
+            now,
+        )
+        .await
+        .unwrap();
+
+    world
+        .plugins
+        .update(
+            installed.id,
+            UpdateRequest {
+                limits: Some(LimitsRequest {
+                    background_allowed: Some(false),
+                    ..LimitsRequest::default()
+                }),
+                ..UpdateRequest::default()
+            },
+        )
+        .await
+        .unwrap();
+    let state_not_granted = world
+        .repository
+        .get_background_state(installed.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(state_not_granted.status, BackgroundStatus::NotGranted);
+
+    world
+        .plugins
+        .update(
+            installed.id,
+            UpdateRequest {
+                enabled: Some(false),
+                ..UpdateRequest::default()
+            },
+        )
+        .await
+        .unwrap();
+    let state_disabled = world
+        .repository
+        .get_background_state(installed.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(state_disabled.status, BackgroundStatus::Disabled);
+}
+
+#[tokio::test]
+async fn call_timed_retries_cas_conflict_without_http_and_never_replays_http_requests() {
+    use crate::adapters::memory::plugins::NextStorageConflict;
+
+    let world = World::new(true, false);
+    let weather_sha = sha256_hex(WEATHER);
+    let weather_sig = sign_artifact(WEATHER, DEV_SIGNING_KEY).unwrap();
+    world
+        .transport
+        .put("https://plugins.test/weather-0.1.0.wasm", WEATHER);
+    world.serve_index(|idx| {
+        idx.plugins.push(IndexPlugin {
+            id: "planrs-examples.weather".to_owned(),
+            name: "Weather".to_owned(),
+            summary: "Weather".to_owned(),
+            publisher: "planrs examples".to_owned(),
+            homepage: String::new(),
+            license: "MIT".to_owned(),
+            public_key: EXAMPLE_KEY.to_owned(),
+            icon: None,
+            capabilities: vec!["automations".to_owned()],
+            versions: vec![IndexVersion {
+                version: "0.1.0".to_owned(),
+                url: "weather-0.1.0.wasm".to_owned(),
+                sha256: weather_sha.clone(),
+                size: WEATHER.len() as u64,
+                host: "planrs:plugin@0.1.0".to_owned(),
+                signature: weather_sig.clone(),
+            }],
+        });
+    });
+    let index = world.add_repository().await;
+
+    let fixture = world.install(&index, "Fixture", json!({})).await.unwrap();
+    world
+        .repository
+        .inject_next_storage_conflict(NextStorageConflict::WriteThenConflict(
+            "count".to_owned(),
+            b"10".to_vec(),
+        ));
+    let retried = world
+        .plugins
+        .call(fixture.id, "count", Vec::new(), &none())
+        .await
+        .unwrap();
+    assert_eq!(retried, json!(11));
+    assert_eq!(
+        world
+            .repository
+            .storage_get(fixture.id, "count")
+            .await
+            .unwrap(),
+        Some(b"11".to_vec())
+    );
+
+    let weather = world
+        .plugins
+        .install(
+            InstallRequest {
+                repository_id: index.id,
+                plugin_id: "planrs-examples.weather".to_owned(),
+                version: "0.1.0".to_owned(),
+                name: Some("Weather".to_owned()),
+                expected_public_key: None,
+                settings: serde_json::Map::new(),
+                secrets: BTreeMap::new(),
+                grants: Some(vec![Grant {
+                    scheme: "https".to_owned(),
+                    host: "geocoding-api.open-meteo.com".to_owned(),
+                    port: None,
+                    allow_private: false,
+                }]),
+                limits: None,
+                enabled: true,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+
+    world.transport.put(
+        "https://geocoding-api.open-meteo.com/v1/search?name=Lisbon&count=1&format=json",
+        br#"{"results":[{"latitude":38.72,"longitude":-9.14}]}"#.to_vec(),
+    );
+    world.transport.put(
+        "https://geocoding-api.open-meteo.com/v1/search?name=Porto&count=1&format=json",
+        br#"{"results":[{"latitude":41.15,"longitude":-8.61}]}"#.to_vec(),
+    );
+
+    world
+        .repository
+        .inject_next_storage_conflict(NextStorageConflict::WriteThenConflict(
+            "location:lisbon".to_owned(),
+            b"concurrent-other".to_vec(),
+        ));
+    let conflict_err = world
+        .plugins
+        .call(weather.id, "location", vec![json!("Lisbon")], &none())
+        .await
+        .unwrap_err();
+    assert!(conflict_err.contains("store changed"), "{conflict_err}");
+    let lisbon_calls = world
+        .transport
+        .asked()
+        .into_iter()
+        .filter(|url| url.contains("name=Lisbon"))
+        .count();
+    assert_eq!(
+        lisbon_calls, 1,
+        "CAS conflict after HTTP side effect must never replay HTTP"
+    );
+    assert_eq!(
+        world
+            .repository
+            .storage_get(weather.id, "location:lisbon")
+            .await
+            .unwrap(),
+        Some(b"concurrent-other".to_vec())
+    );
+
+    world
+        .repository
+        .inject_next_storage_conflict(NextStorageConflict::ApplyChangeThenConflict);
+    let converged = world
+        .plugins
+        .call(weather.id, "location", vec![json!("Porto")], &none())
+        .await
+        .unwrap();
+    assert_eq!(converged["lat"], json!(41.15));
+    let porto_calls = world
+        .transport
+        .asked()
+        .into_iter()
+        .filter(|url| url.contains("name=Porto"))
+        .count();
+    assert_eq!(
+        porto_calls, 1,
+        "converged CAS conflict after HTTP must succeed without replaying HTTP"
+    );
 }

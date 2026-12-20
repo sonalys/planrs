@@ -564,3 +564,65 @@ async fn postgres_plugin_clear_storage_locks_installation_row_for_update() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn postgres_commit_background_storage_fences_lost_and_expired_leases() {
+    with_database(|database| async move {
+        use planrs::ports::plugins::PluginRepository;
+
+        let installation = plugin_installation(&database, "bg-fence-fixture", 1024).await;
+        let id = installation.id;
+        let repository = &database.repository;
+        let owner_a = uuid::Uuid::now_v7();
+        let owner_b = uuid::Uuid::now_v7();
+        let now = Utc::now();
+        let lease_until = now + chrono::Duration::seconds(30);
+
+        assert!(
+            repository
+                .claim_background_lease(id, owner_a, now, lease_until)
+                .await
+                .unwrap()
+        );
+        repository
+            .commit_background_storage(id, owner_a, now, &stored_bytes("cursor", 4), 1024)
+            .await
+            .unwrap();
+        assert!(matches!(
+            repository
+                .commit_background_storage(id, owner_b, now, &stored_bytes("cursor", 5), 1024)
+                .await,
+            Err(RepositoryError::PluginLeaseLost)
+        ));
+        assert!(matches!(
+            repository
+                .commit_background_storage(
+                    id,
+                    owner_a,
+                    lease_until + chrono::Duration::seconds(1),
+                    &stored_bytes("cursor", 6),
+                    1024,
+                )
+                .await,
+            Err(RepositoryError::PluginLeaseLost)
+        ));
+        sqlx::query(
+            "UPDATE plugin_background_state SET lease_until = NULL WHERE installation_id = $1",
+        )
+        .bind(id)
+        .execute(&database.pool)
+        .await
+        .unwrap();
+        assert!(matches!(
+            repository
+                .commit_background_storage(id, owner_a, now, &stored_bytes("cursor", 7), 1024)
+                .await,
+            Err(RepositoryError::PluginLeaseLost)
+        ));
+        assert_eq!(
+            repository.storage_get(id, "cursor").await.unwrap(),
+            Some(vec![7; 4])
+        );
+    })
+    .await;
+}

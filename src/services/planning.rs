@@ -201,6 +201,8 @@ pub fn clone_properties(source: &Value, requested: &Value) -> Value {
             target.remove("folder");
             target.remove("parent");
         }
+        target.remove("created_at");
+        target.remove("updated_at");
         if let Some(overrides) = requested.as_object() {
             for (key, value) in overrides {
                 let normalized = crate::crdt::trim_property_name(key);
@@ -209,6 +211,9 @@ pub fn clone_properties(source: &Value, requested: &Value) -> Value {
                 } else {
                     normalized
                 };
+                if matches!(target_key, "created_at" | "updated_at") {
+                    continue;
+                }
                 target.insert(target_key.to_string(), value.clone());
             }
         }
@@ -238,16 +243,69 @@ pub fn apply_crdt_property_overrides(
     apply_crdt_property_overrides_excluding(doc, page_id, overrides, now_ms, &HashSet::new())
 }
 
-fn has_applicable_crdt_property_overrides(overrides: &Value, skip_keys: &HashSet<String>) -> bool {
+pub(crate) fn has_applicable_crdt_property_overrides(
+    overrides: &Value,
+    skip_keys: &HashSet<String>,
+) -> bool {
     let Some(object) = overrides.as_object() else {
         return false;
     };
     object.keys().any(|key| {
         let trimmed = crate::crdt::trim_property_name(key);
-        !crate::crdt::STRUCTURAL_PROPERTY_KEYS.contains(&trimmed)
+        !trimmed.is_empty()
+            && !crate::crdt::STRUCTURAL_PROPERTY_KEYS.contains(&trimmed)
             && !matches!(trimmed, "created_at" | "updated_at")
             && !skip_keys.contains(trimmed)
     })
+}
+
+pub(crate) fn crdt_properties_uninitialized(doc: &CrdtDocument) -> bool {
+    use yrs::{Map as _, ReadTxn as _, Transact as _};
+    let txn = doc.yrs_doc().transact();
+    let props_empty = txn
+        .get_map(crate::crdt::PROPERTIES_ROOT)
+        .is_none_or(|map| map.len(&txn) == 0);
+    let names_empty = txn
+        .get_map(crate::crdt::PROPERTY_NAMES_ROOT)
+        .is_none_or(|map| map.len(&txn) == 0);
+    props_empty && names_empty && doc.property_schema_versions().is_empty()
+}
+
+pub(crate) fn apply_crdt_property_updates_with_seed(
+    doc: &mut CrdtDocument,
+    page_id: &str,
+    seed: Option<&Value>,
+    updates: &Value,
+    now_ms: i64,
+) -> Result<bool, crate::crdt::CrdtError> {
+    let mut changed = false;
+    if let Some(seed_map) = seed.and_then(Value::as_object)
+        && crdt_properties_uninitialized(doc)
+    {
+        let update_keys: HashSet<&str> = updates.as_object().map_or_default(|map| {
+            map.keys()
+                .map(|key| crate::crdt::trim_property_name(key))
+                .collect()
+        });
+        let mut missing = serde_json::Map::new();
+        for (key, value) in seed_map {
+            let trimmed = crate::crdt::trim_property_name(key);
+            if trimmed.is_empty()
+                || crate::crdt::STRUCTURAL_PROPERTY_KEYS.contains(&trimmed)
+                || matches!(trimmed, "created_at" | "updated_at")
+                || update_keys.contains(trimmed)
+            {
+                continue;
+            }
+            missing.insert(trimmed.to_owned(), value.clone());
+        }
+        if !missing.is_empty() {
+            changed |=
+                apply_crdt_property_overrides(doc, page_id, &Value::Object(missing), now_ms)?;
+        }
+    }
+    changed |= apply_crdt_property_overrides(doc, page_id, updates, now_ms)?;
+    Ok(changed)
 }
 
 fn apply_crdt_property_overrides_excluding(
@@ -280,6 +338,7 @@ fn apply_crdt_property_overrides_excluding(
         let trimmed = crate::crdt::trim_property_name(key);
         if crate::crdt::STRUCTURAL_PROPERTY_KEYS.contains(&trimmed)
             || INTERNAL_NON_CUSTOM_PROPERTY_KEYS.contains(&trimmed)
+            || matches!(trimmed, "created_at" | "updated_at")
             || skip_keys.contains(trimmed)
         {
             continue;

@@ -22,6 +22,7 @@ pub use self::dto::{
 use std::collections::{BTreeMap, HashMap};
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, PoisonError, RwLock};
+use std::time::Duration;
 
 use chrono::Utc;
 use futures_util::{FutureExt as _, StreamExt as _, stream};
@@ -46,6 +47,7 @@ pub const LOAD_CONCURRENCY: usize = 4;
 pub const MAX_LOG_PAGE: usize = 500;
 pub const MAX_NAME_CHARS: usize = 80;
 pub const MAX_PLUGIN_BYTES: usize = 32 * 1024 * 1024;
+const MAX_STORAGE_CAS_ATTEMPTS: usize = 3;
 enum LoadFailure {
     Load(LoadError),
     Storage(RepositoryError),
@@ -424,7 +426,7 @@ impl Plugins {
         function: &str,
         args: Vec<Value>,
         context: &CallContext,
-    ) -> (PluginAnswer, std::time::Duration) {
+    ) -> (PluginAnswer, Duration) {
         let started = std::time::Instant::now();
         let unreachable = |label: &str, error: &RepositoryError| {
             tracing::error!(
@@ -490,21 +492,6 @@ impl Plugins {
                 }
             }
         };
-        let before = match self.repository.storage(state.id).await {
-            Ok(storage) => storage,
-            Err(error) => return (Err(unreachable(&label, &error)), started.elapsed()),
-        };
-        let outcome = loaded
-            .call(
-                function,
-                args,
-                planrs_plugins::CallContext {
-                    storage: before.clone(),
-                    transport: self.transport.clone(),
-                },
-            )
-            .await;
-
         let call_id = Uuid::now_v7();
         let line = |line: LogLine| NewLogLine {
             level: line.level,
@@ -514,18 +501,44 @@ impl Plugins {
             automation_id: context.automation_id.clone(),
             document_id: context.document_id,
         };
-        let mut lines: Vec<NewLogLine> = outcome.logs.into_iter().map(line).collect();
-        let mut answer = outcome.answer;
-        if answer.is_ok()
-            && let Some(after) = outcome.storage
-        {
+        let mut lines: Vec<NewLogLine> = Vec::new();
+        let mut total_duration = Duration::ZERO;
+        let mut answer = Err(
+            "The plugin's store changed while the call was running: its writes were not kept."
+                .to_owned(),
+        );
+
+        for attempt in 0..MAX_STORAGE_CAS_ATTEMPTS {
+            let before = match self.repository.storage(state.id).await {
+                Ok(storage) => storage,
+                Err(error) => return (Err(unreachable(&label, &error)), started.elapsed()),
+            };
+            let outcome = loaded
+                .call(
+                    function,
+                    args.clone(),
+                    planrs_plugins::CallContext {
+                        storage: before.clone(),
+                        transport: self.transport.clone(),
+                    },
+                )
+                .await;
+            total_duration += outcome.duration;
+            lines = outcome.logs.into_iter().map(line).collect();
+            answer = outcome.answer;
+            let Some(after) = outcome.storage else {
+                break;
+            };
+            if answer.is_err() {
+                break;
+            }
             let change = StorageChange::between(&before, &after);
             match self
                 .repository
                 .commit_storage(state.id, &change, loaded.limits().storage_bytes)
                 .await
             {
-                Ok(()) => {}
+                Ok(()) => break,
                 Err(RepositoryError::PluginStorageFull) => {
                     let why =
                         "The plugin's store is full (quota-exceeded): its writes were not kept.";
@@ -535,8 +548,24 @@ impl Plugins {
                         message: why.to_owned(),
                     }));
                     answer = Err(why.to_owned());
+                    break;
                 }
                 Err(RepositoryError::PluginStorageConflict) => {
+                    if outcome.requests == 0 && attempt + 1 < MAX_STORAGE_CAS_ATTEMPTS {
+                        continue;
+                    }
+                    if outcome.requests > 0
+                        && let Ok(current) = self.repository.storage(state.id).await
+                    {
+                        let already_converged = change
+                            .set
+                            .iter()
+                            .all(|(key, value)| current.get(key) == Some(value))
+                            && change.removed.iter().all(|key| !current.contains_key(key));
+                        if already_converged {
+                            break;
+                        }
+                    }
                     let why = "The plugin's store changed while the call was running: its writes were not kept.";
                     lines.push(line(LogLine {
                         level: LogLevel::Warn,
@@ -544,6 +573,7 @@ impl Plugins {
                         message: why.to_owned(),
                     }));
                     answer = Err(why.to_owned());
+                    break;
                 }
                 Err(error) => {
                     tracing::error!(
@@ -554,6 +584,7 @@ impl Plugins {
                         "Failed to write a plugin's store"
                     );
                     answer = Err("The plugin's store cannot be written now.".to_owned());
+                    break;
                 }
             }
         }
@@ -574,11 +605,11 @@ impl Plugins {
             source: LogSource::Host,
             message: format!(
                 "{function} called{caller} took {} ms and {ended}",
-                outcome.duration.as_millis()
+                total_duration.as_millis()
             ),
         }));
         self.append(state.id, &label, &lines).await;
-        (answer, outcome.duration)
+        (answer, total_duration)
     }
 }
 fn trace_line(installation_id: Uuid, plugin_name: &str, line: &NewLogLine) {

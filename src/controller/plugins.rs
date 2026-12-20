@@ -18,10 +18,10 @@ async fn administered<'a>(
     state: &AppState,
     user: Option<&'a AuthenticatedUser>,
 ) -> Result<(Arc<Plugins>, &'a AuthenticatedUser), ApiOpError> {
+    let user = require_admin(state, user).await?;
     let Some(plugins) = state.dependencies.plugins.clone() else {
         return Err(ApiOpError::PluginsOff);
     };
-    let user = require_admin(state, user).await?;
     Ok((plugins, user))
 }
 

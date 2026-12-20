@@ -4686,3 +4686,632 @@ async fn push_unread_notifications_filter_unreadable_and_sanitize_cross_doc_redi
         );
     }
 }
+
+#[tokio::test]
+async fn undo_recurring_task_rejects_zero_count_and_mid_history_and_deduplicates_concurrent_bare_undo()
+ {
+    use crate::controller::router::app_with_state;
+    use axum::{body::to_bytes, http::StatusCode};
+
+    let server = TestServer::start().await;
+    let (alice_id, alice_token) = server.session("alice", "member").await;
+    let doc = server
+        .document(json!({ "title": "Chores", "folder": PROJECTS_FOLDER }))
+        .await;
+    server
+        .grant(
+            &SubjectId::user(alice_id),
+            "document",
+            &doc.id.to_string(),
+            "editor",
+        )
+        .await;
+
+    let task_id = "0190a000-0000-7000-8000-000000004401";
+    let comp_1 = "0190a000-0000-7000-8000-000000004411";
+    let comp_2 = "0190a000-0000-7000-8000-000000004412";
+    let comp_3 = "0190a000-0000-7000-8000-000000004413";
+    let now = Utc::now();
+    let created_at = (now - chrono::Duration::days(10)).to_rfc3339();
+    {
+        let mut crdt = server
+            .documents
+            .load_document(doc.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .into_document();
+        let sv = crdt.state_vector();
+        crdt.add_blocks(&[
+            crate::crdt::NewBlock {
+                block: json!({ "id": "rec-undo-1", "type": "recurring" }),
+                parent: None,
+                before: None,
+                label: None,
+            },
+            crate::crdt::NewBlock {
+                block: json!({
+                    "id": task_id,
+                    "type": "recurring_task",
+                    "title": "Water plants",
+                    "schedule": { "every_minutes": 1440 },
+                    "scheduleMode": "after_completion",
+                    "rotationMode": "unassigned",
+                    "assignees": [],
+                    "createdAt": created_at,
+                }),
+                parent: Some("rec-undo-1".to_string()),
+                before: None,
+                label: None,
+            },
+            crate::crdt::NewBlock {
+                block: json!({
+                    "id": comp_1,
+                    "type": "recurring_completion",
+                    "count": 1,
+                    "completedBy": alice_id.to_string(),
+                    "completedAt": (now - chrono::Duration::minutes(30)).to_rfc3339(),
+                }),
+                parent: Some(task_id.to_string()),
+                before: None,
+                label: None,
+            },
+            crate::crdt::NewBlock {
+                block: json!({
+                    "id": comp_2,
+                    "type": "recurring_completion",
+                    "count": 2,
+                    "completedBy": alice_id.to_string(),
+                    "completedAt": (now - chrono::Duration::minutes(20)).to_rfc3339(),
+                }),
+                parent: Some(task_id.to_string()),
+                before: None,
+                label: None,
+            },
+            crate::crdt::NewBlock {
+                block: json!({
+                    "id": comp_3,
+                    "type": "recurring_completion",
+                    "count": 3,
+                    "completedBy": alice_id.to_string(),
+                    "completedAt": (now - chrono::Duration::minutes(10)).to_rfc3339(),
+                }),
+                parent: Some(task_id.to_string()),
+                before: None,
+                label: None,
+            },
+        ])
+        .unwrap();
+        server
+            .documents
+            .append_update(doc.id, alice_id, &crdt.encode_state_since(&sv))
+            .await
+            .unwrap();
+    }
+
+    let app = app_with_state(server.state.clone());
+
+    for noop_body in [
+        json!({ "document_id": doc.id.to_string(), "task_id": task_id, "completed_count": 0 }),
+        json!({ "document_id": doc.id.to_string(), "task_id": task_id, "completion_id": comp_1 }),
+        json!({ "document_id": doc.id.to_string(), "task_id": task_id, "completed_count": 1 }),
+    ] {
+        let res = tower::ServiceExt::oneshot(
+            app.clone(),
+            axum::http::Request::builder()
+                .method("POST")
+                .uri("/api/push/undo-recurring")
+                .header("cookie", format!("session={alice_token}"))
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(noop_body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(res.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(body["already_undone"], json!(true), "{noop_body}");
+        assert_eq!(body["completed_count"], json!(3), "{noop_body}");
+    }
+
+    let bare_body = json!({
+        "document_id": doc.id.to_string(),
+        "task_id": task_id,
+    })
+    .to_string();
+    server
+        .documents
+        .set_apply_command_barrier(Some(Arc::new(tokio::sync::Barrier::new(5))));
+    let mut handles = Vec::new();
+    for _ in 0..5 {
+        let app_clone = app.clone();
+        let token = alice_token.clone();
+        let body = bare_body.clone();
+        handles.push(tokio::spawn(async move {
+            let res = tower::ServiceExt::oneshot(
+                app_clone,
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/api/push/undo-recurring")
+                    .header("cookie", format!("session={token}"))
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+            let parsed: serde_json::Value =
+                serde_json::from_slice(&to_bytes(res.into_body(), usize::MAX).await.unwrap())
+                    .unwrap();
+            parsed["already_undone"].as_bool().unwrap()
+        }));
+    }
+    let mut winners = 0usize;
+    let mut noops = 0usize;
+    for handle in handles {
+        if handle.await.unwrap() {
+            noops += 1;
+        } else {
+            winners += 1;
+        }
+    }
+    server.documents.set_apply_command_barrier(None);
+    assert_eq!(winners, 1);
+    assert_eq!(noops, 4);
+
+    let remaining_ids: Vec<String> = server
+        .documents
+        .load_document(doc.id)
+        .await
+        .unwrap()
+        .unwrap()
+        .document()
+        .snapshot()
+        .unwrap()
+        .inside
+        .get(task_id)
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|block| block.get("id").and_then(Value::as_str).map(str::to_owned))
+        .collect();
+    assert_eq!(remaining_ids.len(), 2);
+    assert!(remaining_ids.contains(&comp_1.to_string()));
+    assert!(remaining_ids.contains(&comp_2.to_string()));
+    assert!(!remaining_ids.contains(&comp_3.to_string()));
+}
+
+#[tokio::test]
+async fn recurring_tasks_and_verify_due_acknowledge_past_100_notifications() {
+    use crate::controller::router::app_with_state;
+    use crate::ports::repository::{NewUserNotification, NotificationAction, NotificationKind};
+    use axum::{body::to_bytes, http::StatusCode};
+
+    let server = TestServer::start().await;
+    let (alice_id, alice_token) = server.session("alice", "member").await;
+    let doc = server
+        .document(json!({ "title": "Chores", "folder": PROJECTS_FOLDER }))
+        .await;
+    server
+        .grant(
+            &SubjectId::user(alice_id),
+            "document",
+            &doc.id.to_string(),
+            "editor",
+        )
+        .await;
+
+    let task_id = "0190a000-0000-7000-8000-000000005501";
+    let created_at = (Utc::now() - chrono::Duration::hours(3)).to_rfc3339();
+    {
+        let mut crdt = server
+            .documents
+            .load_document(doc.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .into_document();
+        let sv = crdt.state_vector();
+        crdt.add_blocks(&[
+            crate::crdt::NewBlock {
+                block: json!({ "id": "rec-cap-1", "type": "recurring" }),
+                parent: None,
+                before: None,
+                label: None,
+            },
+            crate::crdt::NewBlock {
+                block: json!({
+                    "id": task_id,
+                    "type": "recurring_task",
+                    "title": "Deep clean",
+                    "schedule": { "every_minutes": 60 },
+                    "scheduleMode": "fixed",
+                    "rotationMode": "unassigned",
+                    "assignees": [],
+                    "createdAt": created_at,
+                }),
+                parent: Some("rec-cap-1".to_string()),
+                before: None,
+                label: None,
+            },
+        ])
+        .unwrap();
+        server
+            .documents
+            .append_update(doc.id, alice_id, &crdt.encode_state_since(&sv))
+            .await
+            .unwrap();
+    }
+
+    let app = app_with_state(server.state.clone());
+    let first_res = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("GET")
+            .uri("/api/push/recurring-tasks")
+            .header("cookie", format!("session={alice_token}"))
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    let first_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(first_res.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    let task = &first_json["tasks"][0];
+    assert_eq!(task["due"], json!(true));
+    let dedup_key = task["dedup_key"].as_str().unwrap().to_owned();
+
+    let base = Utc::now() - chrono::Duration::hours(2);
+    server
+        .state
+        .dependencies
+        .user_repository
+        .insert_user_notifications(&[NewUserNotification {
+            user_id: alice_id,
+            kind: NotificationKind::RecurringTaskDue,
+            title: "Task Reminder".to_owned(),
+            body: "Deep clean task is due".to_owned(),
+            actor_id: None,
+            document_id: Some(doc.id),
+            action: NotificationAction::Redirect {
+                document_id: doc.id.to_string(),
+                block_id: Some(task_id.to_owned()),
+                property: None,
+                label: None,
+            },
+            dedup_key: Some(dedup_key.clone()),
+            created_at: Some(base),
+        }])
+        .await
+        .unwrap();
+    server
+        .state
+        .dependencies
+        .user_repository
+        .mark_user_notification_read_by_dedup_key(alice_id, &dedup_key)
+        .await
+        .unwrap();
+
+    let mut filler = Vec::with_capacity(115);
+    for idx in 0..115 {
+        filler.push(NewUserNotification {
+            user_id: alice_id,
+            kind: NotificationKind::Mention,
+            title: format!("Noise {idx}"),
+            body: "Filler".to_owned(),
+            actor_id: Some(alice_id),
+            document_id: Some(doc.id),
+            action: NotificationAction::Redirect {
+                document_id: doc.id.to_string(),
+                block_id: None,
+                property: None,
+                label: None,
+            },
+            dedup_key: Some(format!("noise:{idx}")),
+            created_at: Some(base + chrono::Duration::seconds(idx + 1)),
+        });
+    }
+    server
+        .state
+        .dependencies
+        .user_repository
+        .insert_user_notifications(&filler)
+        .await
+        .unwrap();
+
+    let recurring_res = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("GET")
+            .uri("/api/push/recurring-tasks")
+            .header("cookie", format!("session={alice_token}"))
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(recurring_res.status(), StatusCode::OK);
+    let recurring_json: serde_json::Value = serde_json::from_slice(
+        &to_bytes(recurring_res.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        recurring_json["tasks"][0]["due"],
+        json!(false),
+        "acknowledged recurring notification older than 100 rows must remain acknowledged"
+    );
+
+    let verify_res = tower::ServiceExt::oneshot(
+        app,
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/push/verify-due")
+            .header("cookie", format!("session={alice_token}"))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                json!({
+                    "candidates": [{
+                        "document_id": doc.id.to_string(),
+                        "task_id": task_id,
+                    }]
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(verify_res.status(), StatusCode::OK);
+    let verify_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(verify_res.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert_eq!(
+        verify_json["results"][0]["due"],
+        json!(false),
+        "verify-due must also recognize acknowledged notifications beyond the 100-row cap"
+    );
+}
+
+#[tokio::test]
+async fn deleting_recurring_task_block_dismisses_unread_due_notification_and_skips_trashed_spec_dispatch()
+ {
+    use crate::controller::automations::run_due_automations;
+    use crate::controller::notifications::{
+        dispatch_trigger_notification, drain_pending_notifications,
+    };
+    use crate::controller::ws_session::persist_update;
+
+    let server = TestServer::start().await;
+    let (alice_id, _alice_token) = server.session("alice", "member").await;
+    let doc = server
+        .document(json!({ "title": "Chores", "folder": PROJECTS_FOLDER }))
+        .await;
+    server
+        .grant(
+            &SubjectId::user(alice_id),
+            "document",
+            &doc.id.to_string(),
+            "editor",
+        )
+        .await;
+
+    let task_id = "0190a000-0000-7000-8000-000000006601";
+    let base_time = Utc::now();
+    {
+        let mut crdt = server
+            .documents
+            .load_document(doc.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .into_document();
+        let sv = crdt.state_vector();
+        crdt.add_blocks(&[
+            crate::crdt::NewBlock {
+                block: json!({ "id": "rec-rm-1", "type": "recurring" }),
+                parent: None,
+                before: None,
+                label: None,
+            },
+            crate::crdt::NewBlock {
+                block: json!({
+                    "id": task_id,
+                    "type": "recurring_task",
+                    "title": "Delete me",
+                    "schedule": { "every_minutes": 10 },
+                    "scheduleMode": "fixed",
+                    "rotationMode": "unassigned",
+                    "assignees": [],
+                    "createdAt": base_time.to_rfc3339(),
+                }),
+                parent: Some("rec-rm-1".to_string()),
+                before: None,
+                label: None,
+            },
+        ])
+        .unwrap();
+        server
+            .documents
+            .append_update(doc.id, alice_id, &crdt.encode_state_since(&sv))
+            .await
+            .unwrap();
+    }
+
+    run_due_automations(&server.state, base_time + chrono::Duration::minutes(12)).await;
+    let before_delete = server
+        .state
+        .dependencies
+        .user_repository
+        .list_user_notifications(alice_id, None, 10)
+        .await
+        .unwrap();
+    assert_eq!(before_delete.len(), 1);
+    assert!(before_delete[0].read_at.is_none());
+
+    let delete_delta = {
+        let mut crdt = server
+            .documents
+            .load_document(doc.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .into_document();
+        let sv = crdt.state_vector();
+        crdt.remove_block_trees(&[task_id.to_string()]).unwrap();
+        crdt.encode_state_since(&sv)
+    };
+    persist_update(&server.state, doc.id, alice_id, &delete_delta)
+        .await
+        .unwrap();
+    drain_pending_notifications(&server.state).await;
+
+    let after_delete = server
+        .state
+        .dependencies
+        .user_repository
+        .list_user_notifications(alice_id, None, 10)
+        .await
+        .unwrap();
+    assert_eq!(after_delete.len(), 1);
+    assert!(
+        after_delete[0].read_at.is_some(),
+        "deleting a recurring task block must dismiss its unread due notification"
+    );
+
+    let trashed = server
+        .document(json!({ "title": "Trashed", "folder": PROJECTS_FOLDER }))
+        .await;
+    server
+        .grant(
+            &SubjectId::user(alice_id),
+            "document",
+            &trashed.id.to_string(),
+            "editor",
+        )
+        .await;
+    server
+        .documents
+        .delete_document(trashed.id, alice_id)
+        .await
+        .unwrap();
+    let claimed = ClaimedTrigger {
+        document_id: trashed.id,
+        owner_kind: TriggerOwnerKind::Block,
+        owner_id: "blk-trashed".to_string(),
+        trigger_kind: "custom.alert".to_string(),
+        slot_key: String::new(),
+        parent_block_id: None,
+        fire_at: Utc::now(),
+        occurrence_key: Some("once".to_string()),
+        dependencies: Vec::new(),
+        notification: Some(TriggerNotificationSpec {
+            title: "Trashed Alert".to_string(),
+            body: "Should not send".to_string(),
+            recipient_user_ids: Vec::new(),
+            urgency: None,
+            tag: None,
+            sound: None,
+        }),
+        automations: Vec::new(),
+    };
+    dispatch_trigger_notification(&server.state, &claimed).await;
+    let after_trashed = server
+        .state
+        .dependencies
+        .user_repository
+        .list_user_notifications(alice_id, None, 10)
+        .await
+        .unwrap();
+    assert_eq!(after_trashed.len(), 1);
+}
+
+#[tokio::test]
+async fn dispatch_spec_trigger_notification_filters_unreadable_cross_doc_dependency_recipients() {
+    use crate::controller::notifications::dispatch_trigger_notification;
+    use crate::ports::repository::ClaimedTriggerDependency;
+
+    let server = TestServer::start().await;
+    let (alice_id, _) = server.session("alice", "member").await;
+    let (bob_id, _) = server.session("bob", "member").await;
+
+    let shared_doc = server
+        .document(json!({ "title": "Shared", "folder": PROJECTS_FOLDER }))
+        .await;
+    let secret_doc = server
+        .document(json!({ "title": "Secret", "folder": PROJECTS_FOLDER }))
+        .await;
+    server
+        .grant(
+            &SubjectId::user(alice_id),
+            "document",
+            &shared_doc.id.to_string(),
+            "editor",
+        )
+        .await;
+    server
+        .grant(
+            &SubjectId::user(bob_id),
+            "document",
+            &shared_doc.id.to_string(),
+            "editor",
+        )
+        .await;
+    server
+        .grant(
+            &SubjectId::user(alice_id),
+            "document",
+            &secret_doc.id.to_string(),
+            "viewer",
+        )
+        .await;
+
+    let claimed = ClaimedTrigger {
+        document_id: shared_doc.id,
+        owner_kind: TriggerOwnerKind::Block,
+        owner_id: "poll-cross-doc".to_string(),
+        trigger_kind: "poll.deadline".to_string(),
+        slot_key: String::new(),
+        parent_block_id: None,
+        fire_at: Utc::now(),
+        occurrence_key: Some("once-explicit".to_string()),
+        dependencies: vec![ClaimedTriggerDependency {
+            source_document_id: secret_doc.id,
+            source_property: "cutoff".to_string(),
+        }],
+        notification: Some(TriggerNotificationSpec {
+            title: "Deadline".to_string(),
+            body: "Secret deadline reached".to_string(),
+            recipient_user_ids: vec![alice_id.to_string(), bob_id.to_string()],
+            urgency: None,
+            tag: None,
+            sound: None,
+        }),
+        automations: Vec::new(),
+    };
+    dispatch_trigger_notification(&server.state, &claimed).await;
+
+    let alice_notifs = server
+        .state
+        .dependencies
+        .user_repository
+        .list_user_notifications(alice_id, None, 10)
+        .await
+        .unwrap();
+    let bob_notifs = server
+        .state
+        .dependencies
+        .user_repository
+        .list_user_notifications(bob_id, None, 10)
+        .await
+        .unwrap();
+    assert_eq!(alice_notifs.len(), 1);
+    assert!(
+        bob_notifs.is_empty(),
+        "recipient without read access to cross-doc trigger dependency must be filtered out"
+    );
+}

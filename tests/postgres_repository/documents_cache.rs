@@ -1993,3 +1993,67 @@ async fn postgres_document_search_index_supports_fuzzy_content_directory_and_bac
     })
     .await;
 }
+
+#[tokio::test]
+async fn unfenced_append_from_stale_cached_epoch_reloads_and_preserves_direct_property_update() {
+    with_database(|database| async move {
+        let author = UserId::new();
+        let id = database
+            .seed(
+                author,
+                json!({ "content_type": "page", "folder": "work", "title": "Old" }),
+            )
+            .await;
+
+        let peer = database.restarted().await;
+        let peer_initial = peer.load_document(id).await.unwrap().unwrap();
+        assert_eq!(peer_initial.snapshot_epoch, 0);
+
+        database
+            .repository
+            .update_document_properties(
+                id,
+                &json!({ "content_type": "page", "folder": "work", "title": "New" }),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+
+        let mut client = peer_initial.into_document();
+        let sv = client.state_vector();
+        client
+            .add_block(
+                &json!({
+                    "id": "blk-stale-epoch",
+                    "type": "paragraph",
+                    "content": [{ "type": "text", "text": "Edited from stale epoch peer" }]
+                }),
+                None,
+                None,
+            )
+            .unwrap();
+        let delta = client.encode_state_since(&sv);
+
+        peer.append_update(id, author, &delta)
+            .await
+            .unwrap()
+            .unwrap();
+        peer.flush_documents().await;
+
+        let fresh = database.restarted().await;
+        let loaded = fresh.load_document(id).await.unwrap().unwrap();
+        assert_eq!(loaded.snapshot_epoch, 1);
+        let props = loaded.document().get_properties().unwrap();
+        assert_eq!(props.get("title"), Some(&json!("New")));
+        let summary = fresh.get_document_summary(id).await.unwrap().unwrap();
+        assert_eq!(summary.properties.get("title"), Some(&json!("New")));
+        let snap = loaded.document().snapshot().unwrap();
+        assert!(
+            snap.blocks
+                .iter()
+                .any(|block| block.get("id").and_then(|v| v.as_str()) == Some("blk-stale-epoch")),
+            "unfenced append from stale epoch peer must preserve its block edit alongside direct property update"
+        );
+    })
+    .await;
+}

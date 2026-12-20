@@ -50,6 +50,7 @@ pub(crate) struct StoredDocument {
     pub(crate) clients: ClientOwners,
     pub(crate) is_workspace_index: bool,
     pub(crate) skip_notifications: bool,
+    pub(crate) initial_sql_properties: Option<Value>,
 }
 pub(crate) struct Append<'a> {
     pub(crate) id: DocumentId,
@@ -68,6 +69,7 @@ pub(crate) struct Append<'a> {
     pub(crate) removed_index_folders: &'a [String],
     pub(crate) expected_permission_generation: Option<i64>,
     pub(crate) expected_snapshot_epoch: Option<i64>,
+    pub(crate) cached_snapshot_epoch: i64,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Appended {
@@ -109,6 +111,7 @@ pub(crate) struct WriteBack<'a> {
     pub(crate) created_at: DateTime<Utc>,
     pub(crate) document: &'a mut CrdtDocument,
     pub(crate) snapshot_event_id: i64,
+    pub(crate) snapshot_epoch: i64,
     pub(crate) tail: &'a [i64],
     pub(crate) newest_update_at: Option<DateTime<Utc>>,
 }
@@ -175,6 +178,8 @@ struct Entry {
     state_bytes: Option<usize>,
     is_workspace_index: bool,
     skip_notifications: bool,
+    initial_sql_properties: Option<Value>,
+    recurring_task_owner_ids: Option<Vec<String>>,
     notification_snapshot: Option<crate::crdt::NotificationSnapshot>,
     seen_notification_keys: HashSet<String>,
 }
@@ -206,8 +211,23 @@ impl From<StoredDocument> for Entry {
             clients: stored.clients,
             is_workspace_index: stored.is_workspace_index,
             skip_notifications: stored.skip_notifications,
+            initial_sql_properties: stored.initial_sql_properties,
+            recurring_task_owner_ids: None,
             notification_snapshot: None,
             seen_notification_keys: HashSet::new(),
+        }
+    }
+}
+struct SlotFinishGuard<'a, S: DocumentStore> {
+    cache: &'a DocumentCache<S>,
+    id: DocumentId,
+    slot: Option<Arc<Slot>>,
+}
+
+impl<S: DocumentStore> Drop for SlotFinishGuard<'_, S> {
+    fn drop(&mut self) {
+        if let Some(slot) = self.slot.take() {
+            self.cache.finish(self.id, slot);
         }
     }
 }
@@ -273,6 +293,7 @@ struct Applied {
     moved_index_folders: Vec<MovedIndexFolder>,
     removed_index_folders: Vec<String>,
     detected_notifications: Vec<crate::crdt::DetectedDocumentNotification>,
+    removed_recurring_task_ids: Vec<String>,
     page_blocks_changed: bool,
 }
 #[derive(Clone, Copy)]
@@ -514,6 +535,54 @@ fn finish_notifications(
     detected
 }
 
+fn recurring_task_owner_ids(document: &CrdtDocument) -> Vec<String> {
+    if !document.has_trigger_relevant_blocks() {
+        return Vec::new();
+    }
+    projected_triggers(document, document.declared_page())
+        .triggers
+        .into_iter()
+        .filter(|trig| trig.trigger_kind == planrs_automation::RECURRING_TASK_DUE_KIND)
+        .map(|trig| trig.owner.id)
+        .collect()
+}
+
+fn ensure_recurring_task_owner_ids(entry: &mut Entry) {
+    entry
+        .recurring_task_owner_ids
+        .get_or_insert_with(|| recurring_task_owner_ids(&entry.document));
+}
+
+fn update_recurring_task_owner_ids(
+    entry: &mut Entry,
+    after_triggers: Option<&DocumentTriggerProjection>,
+) -> Vec<String> {
+    let Some(after) = after_triggers else {
+        return Vec::new();
+    };
+    let after_ids: Vec<String> = after
+        .triggers
+        .iter()
+        .filter(|trig| trig.trigger_kind == planrs_automation::RECURRING_TASK_DUE_KIND)
+        .map(|trig| trig.owner.id.clone())
+        .collect();
+    let Some(before) = entry.recurring_task_owner_ids.replace(after_ids.clone()) else {
+        return Vec::new();
+    };
+    if before.is_empty() {
+        return Vec::new();
+    }
+    let present: HashSet<&str> = after_ids.iter().map(String::as_str).collect();
+    let mut removed = Vec::new();
+    let mut seen = HashSet::new();
+    for id in before {
+        if !present.contains(id.as_str()) && seen.insert(id.clone()) {
+            removed.push(id);
+        }
+    }
+    removed
+}
+
 fn apply_client_update_on_entry(
     id: DocumentId,
     mut entry: Entry,
@@ -552,6 +621,7 @@ fn apply_client_update_on_entry(
     let before_index_folders = entry
         .is_workspace_index
         .then(|| index_folder_snapshot(&entry.document));
+    ensure_recurring_task_owner_ids(&mut entry);
     prepare_notifications(&mut entry, id);
     let applied = match apply_checked(&mut entry.document, decoded) {
         Ok(Some(applied)) => applied,
@@ -559,6 +629,11 @@ fn apply_client_update_on_entry(
         Err(error) => return (None, Err(error)),
     };
     let mut applied = applied;
+    if applied.properties.is_some() {
+        entry.initial_sql_properties = None;
+    }
+    applied.removed_recurring_task_ids =
+        update_recurring_task_owner_ids(&mut entry, applied.triggers.as_ref());
     if let Some(before_folders) = before_index_folders
         && applied.page_blocks_changed
     {
@@ -586,6 +661,7 @@ fn apply_local_change_on_entry(
     let before_index_folders = entry
         .is_workspace_index
         .then(|| index_folder_snapshot(&entry.document));
+    ensure_recurring_task_owner_ids(&mut entry);
     let detect_notifications = matches!(change, OwnedChange::Command(_));
     let force_section_invalidation = matches!(
         change,
@@ -598,8 +674,9 @@ fn apply_local_change_on_entry(
         prepare_notifications(&mut entry, id);
     }
     let mut run = None;
+    let seed = entry.initial_sql_properties.clone();
     let made = match change {
-        OwnedChange::Command(command) => edit(&mut entry.document, command),
+        OwnedChange::Command(command) => edit(&mut entry.document, command, seed.as_ref()),
         OwnedChange::Automation {
             id: automation_id,
             trigger,
@@ -634,6 +711,11 @@ fn apply_local_change_on_entry(
     };
     match made {
         Made::Changed(mut applied) => {
+            if applied.properties.is_some() {
+                entry.initial_sql_properties = None;
+            }
+            applied.removed_recurring_task_ids =
+                update_recurring_task_owner_ids(&mut entry, applied.triggers.as_ref());
             if let Some(before_folders) = before_index_folders
                 && applied.page_blocks_changed
             {
@@ -675,8 +757,12 @@ fn apply_checked(
     };
     applied(document, delta).map(Some)
 }
-fn edit(document: &mut CrdtDocument, command: &DocumentCommand) -> RepositoryResult<Made> {
-    match document.edit_and_encode_delta(|document| command.edit(document)) {
+fn edit(
+    document: &mut CrdtDocument,
+    command: &DocumentCommand,
+    seed: Option<&Value>,
+) -> RepositoryResult<Made> {
+    match document.edit_and_encode_delta(|document| command.edit_with_seed(document, seed)) {
         (Ok(()), Some(delta)) => applied(document, delta).map(Box::new).map(Made::Changed),
         (Ok(()), None) => Ok(Made::Unchanged),
         (Err(error), None) => Ok(Made::Refused(RepositoryError::InvalidCommand(
@@ -818,6 +904,7 @@ fn applied(document: &CrdtDocument, delta: Vec<u8>) -> RepositoryResult<Applied>
         moved_index_folders: Vec::new(),
         removed_index_folders: Vec::new(),
         detected_notifications: Vec::new(),
+        removed_recurring_task_ids: Vec::new(),
         page_blocks_changed,
     })
 }
@@ -1202,19 +1289,6 @@ impl<S: DocumentStore> DocumentCache<S> {
         expected_permission_generation: Option<i64>,
         expected_snapshot_epoch: Option<i64>,
     ) -> RepositoryResult<Option<AppendOutcome>> {
-        struct SlotFinishGuard<'a, S: DocumentStore> {
-            cache: &'a DocumentCache<S>,
-            id: DocumentId,
-            slot: Option<Arc<Slot>>,
-        }
-        impl<S: DocumentStore> Drop for SlotFinishGuard<'_, S> {
-            fn drop(&mut self) {
-                if let Some(slot) = self.slot.take() {
-                    self.cache.finish(self.id, slot);
-                }
-            }
-        }
-
         let finish_guard = SlotFinishGuard {
             cache: self,
             id,
@@ -1389,6 +1463,7 @@ impl<S: DocumentStore> DocumentCache<S> {
                 removed_index_folders: &applied.removed_index_folders,
                 expected_permission_generation,
                 expected_snapshot_epoch,
+                cached_snapshot_epoch: entry.snapshot_epoch,
             })
             .await?;
         let Appended::Stored {
@@ -1412,6 +1487,7 @@ impl<S: DocumentStore> DocumentCache<S> {
                 update: applied.delta,
                 section_changes: applied.section_changes,
                 detected_notifications: applied.detected_notifications,
+                removed_recurring_task_ids: applied.removed_recurring_task_ids,
             }),
             run,
         ))))
@@ -1560,6 +1636,8 @@ impl<S: DocumentStore> DocumentCache<S> {
                             Some(sections) => SectionsCache::Ready(Arc::new(sections)),
                             None => SectionsCache::Uncacheable,
                         };
+                        entry.initial_sql_properties = None;
+                        entry.recurring_task_owner_ids = None;
                         entry.notification_snapshot = None;
                         entry.seen_notification_keys.clear();
                     }
@@ -1595,6 +1673,7 @@ impl<S: DocumentStore> DocumentCache<S> {
         entry.encoded = None;
         entry.cached_sections = SectionsCache::Stale;
         entry.state_bytes = None;
+        let prev_last_event_id = entry.last_event_id;
         let _ = entry.document.take_notifications_dirty();
         let wrote = self
             .inner
@@ -1604,6 +1683,7 @@ impl<S: DocumentStore> DocumentCache<S> {
                 created_at: entry.created_at,
                 document: &mut entry.document,
                 snapshot_event_id: entry.snapshot_event_id,
+                snapshot_epoch: entry.snapshot_epoch,
                 tail: &entry.tail,
                 newest_update_at: entry.newest_update_at,
             })
@@ -1612,11 +1692,19 @@ impl<S: DocumentStore> DocumentCache<S> {
         if notifications_dirty || wrote.is_err() {
             entry.notification_snapshot = None;
         }
+        if wrote.is_err() {
+            entry.recurring_task_owner_ids = None;
+            entry.initial_sql_properties = None;
+        }
         match wrote? {
             WroteBack::Stored {
                 event_id,
                 state_bytes,
             } => {
+                if event_id > prev_last_event_id {
+                    entry.recurring_task_owner_ids = None;
+                    entry.initial_sql_properties = None;
+                }
                 entry.state_bytes = Some(state_bytes);
                 entry.snapshot_event_id = event_id;
                 entry.last_event_id = entry.last_event_id.max(event_id);
@@ -1749,6 +1837,26 @@ impl<S: DocumentStore> DocumentCache<S> {
             }
         }
     }
+    pub(crate) async fn run_exclusive_evicted<F, Fut, T>(&self, id: DocumentId, op: F) -> T
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = T>,
+    {
+        let finish_guard = SlotFinishGuard {
+            cache: self,
+            id,
+            slot: Some(self.touch(id)),
+        };
+        let result = if let Some(slot) = finish_guard.slot.as_deref() {
+            let mut guard = slot.entry.lock().await;
+            *guard = None;
+            op().await
+        } else {
+            op().await
+        };
+        drop(finish_guard);
+        result
+    }
     pub(crate) async fn maintain(&self, idle_after: Duration, now: Instant) -> Flushed {
         let flushed = self.flush().await;
         let released = self.release_idle(idle_after, now);
@@ -1848,6 +1956,7 @@ mod section_cache_tests {
                 clients: HashMap::new(),
                 is_workspace_index: false,
                 skip_notifications: false,
+                initial_sql_properties: None,
             }))
         }
 

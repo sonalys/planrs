@@ -327,6 +327,14 @@ pub trait PluginRepository: Send + Sync {
         change: &StorageChange,
         quota: u64,
     ) -> RepositoryResult<()>;
+    async fn commit_background_storage(
+        &self,
+        id: Uuid,
+        owner_id: Uuid,
+        now: DateTime<Utc>,
+        change: &StorageChange,
+        quota: u64,
+    ) -> RepositoryResult<()>;
     async fn clear_storage(&self, id: Uuid) -> RepositoryResult<()>;
     async fn storage_used(&self, id: Uuid) -> RepositoryResult<u64>;
 
