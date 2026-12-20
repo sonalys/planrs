@@ -26,6 +26,7 @@
     values,
     disabled = false,
     onchange,
+    onreset,
   }: Props = $props()
 
   const uid = $props.id()

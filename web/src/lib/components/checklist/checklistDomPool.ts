@@ -1018,6 +1018,7 @@ export function createChecklistDomPool(
         draft &&
         !draft.creating &&
         latest.canWriteSource &&
+        target instanceof Element &&
         isRichTextEmpty(draft.label) &&
         (target.textContent?.trim() ?? '') === '' &&
         !draftRow.querySelector('.mention-picker, .reference-picker')

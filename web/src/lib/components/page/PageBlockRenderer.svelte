@@ -440,7 +440,6 @@
     handleChecklistReorderKeydown,
     removeChecklistItem,
     cutChecklistSelection,
-    beginChecklistDraft,
     toggleChecklist,
     tableConfigFor,
     tableHeaderSnippet,

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/svelte'
+import { render, screen } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -439,40 +439,22 @@ describe('AppearanceTab (FR-THEME-030–033)', () => {
       }),
     )
   })
-  it('renders inline Default options with accent presets, continuous hue slider, surface tint, corners, and layout, and resets cleanly', async () => {
+  it('renders inline Default options with accent presets, surface tint, corners, and layout, and resets cleanly', async () => {
     const user = userEvent.setup()
     render(AppearanceTab, { isAdmin: false, online: true })
     expect(
       screen.getByRole('heading', { name: 'Default options' }),
     ).toBeVisible()
     expect(screen.getByRole('button', { name: 'Emerald' })).toBeVisible()
-    const hueSlider = screen.getByLabelText(
-      'Accent color hue',
-    ) as HTMLInputElement
-    expect(hueSlider).toHaveAttribute('min', '0')
-    expect(hueSlider).toHaveAttribute('max', '360')
+    expect(screen.queryByLabelText('Accent color hue')).toBeNull()
     await user.click(screen.getByRole('button', { name: 'Emerald' }))
     expect(updateAppearanceSpy).toHaveBeenLastCalledWith({
       theme_options: { default: { accent: 'emerald' } },
     })
-    await fireEvent.input(hueSlider, { target: { value: '285' } })
-    expect(themeState.previewing).toBe(true)
-    expect(themeState.previewBanner).toBe(false)
-    expect(screen.queryByText(/Live preview is active/i)).toBeNull()
-    await fireEvent.change(hueSlider, { target: { value: '285' } })
-    expect(themeState.previewing).toBe(false)
-    expect(updateAppearanceSpy).toHaveBeenLastCalledWith({
-      theme_options: { default: { accent: 'hue:285' } },
-    })
-    await fireEvent.input(hueSlider, { target: { value: '120' } })
-    expect(themeState.previewing).toBe(true)
-    await fireEvent.input(hueSlider, { target: { value: '285' } })
-    await fireEvent.pointerUp(hueSlider)
-    expect(themeState.previewing).toBe(false)
     await user.click(screen.getByRole('button', { name: 'Subtle tint' }))
     expect(updateAppearanceSpy).toHaveBeenLastCalledWith({
       theme_options: {
-        default: { accent: 'hue:285', surface_tint: 'subtle' },
+        default: { accent: 'emerald', surface_tint: 'subtle' },
       },
     })
     await user.click(
