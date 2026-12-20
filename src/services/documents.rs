@@ -9,9 +9,9 @@ pub(crate) use self::batch::{
 
 use self::placement::{
     refuse_blob_source, stored_creation_properties, validate_document_placement,
-    validate_requested_document_id, validate_structural_update,
+    validate_document_properties, validate_requested_document_id, validate_structural_update,
 };
-use super::planning::{clone_properties, normalize_folder_property};
+use super::planning::{clone_properties, normalize_folder_property, normalize_property_keys};
 use super::property_schemas::{reconcile_document_with_folder_schema, resolve_folder_schema};
 use crate::{
     auth::{DocumentMeta, USER_PROFILE_CONTENT_TYPE},
@@ -104,6 +104,10 @@ pub(crate) async fn create_document_with_id_service(
             };
         }
     }
+    if let Some(requested_object) = properties.as_object() {
+        validate_document_properties(requested_object)?;
+    }
+    let properties = normalize_property_keys(properties);
     validate_document_placement(state, principal, &properties).await?;
     let properties = stored_creation_properties(properties);
     let content_type = properties
@@ -219,6 +223,10 @@ pub(crate) async fn clone_document_with_id_service(
         return Err(ServiceError::NotFound);
     }
     refuse_blob_source(&source.properties)?;
+    if let Some(requested_object) = properties.as_object() {
+        validate_document_properties(requested_object)?;
+    }
+    let properties = normalize_property_keys(properties);
     let merged = clone_properties(&source.properties, &properties);
     validate_document_placement(state, principal, &merged).await?;
     let properties = normalize_folder_property(properties);
@@ -289,7 +297,7 @@ pub(crate) async fn update_document_properties_service(
     document_id: DocumentId,
     mut properties: Value,
 ) -> Result<DocumentSummary, ServiceError> {
-    let Some(object) = properties.as_object_mut() else {
+    let Some(object) = properties.as_object() else {
         return Err(ServiceError::BadRequest(
             "Properties must be an object".to_string(),
         ));
@@ -299,11 +307,13 @@ pub(crate) async fn update_document_properties_service(
             "At least one property is required".to_string(),
         ));
     }
-    if object.keys().any(|key| key.trim().is_empty()) {
+    validate_document_properties(object)?;
+    properties = normalize_property_keys(properties);
+    let Some(object) = properties.as_object_mut() else {
         return Err(ServiceError::BadRequest(
-            "Property names must not be empty".to_string(),
+            "Properties must be an object".to_string(),
         ));
-    }
+    };
     let current = match document_with_access(state, principal, document_id).await {
         Ok(Some((summary, access))) if access.can_write() => summary,
         Ok(Some((_, access))) if access.can_read() => return Err(ServiceError::Forbidden),

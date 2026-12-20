@@ -1428,7 +1428,12 @@ async fn server_concurrency_abort_previous_cancels_in_flight_run_and_prevents_st
     assert_eq!(r2.failed, 0);
     let r1 = h1.await.unwrap();
     assert_eq!(r1.stored, 0);
-    assert_eq!(r1.failed, 1);
+    assert_eq!(r1.failed, 0);
+    let schedule = workspace.schedule("w").await;
+    let last_result = schedule
+        .last_result
+        .expect("newer run recorded last_result");
+    assert_ne!(last_result["result"], json!("failed"));
     assert_eq!(
         workspace.property("Temperature").await.unwrap()["value"],
         json!(33.5)
@@ -3849,10 +3854,11 @@ async fn abort_previous_superseded_while_waiting_for_semaphore_cancels_cleanly()
         .await
         .expect("superseded run waiting on semaphore must cancel immediately")
         .unwrap();
-    assert_eq!(first_result, Some((false, true)));
-    let recorded_after_abort = workspace.schedule("ab").await.last_result.unwrap();
-    assert_eq!(recorded_after_abort["result"], json!("failed"));
-    assert_eq!(recorded_after_abort["message"], json!(ABORTED_BY_NEWER_RUN));
+    assert_eq!(first_result, Some((false, false)));
+    assert!(
+        workspace.schedule("ab").await.last_result.is_none(),
+        "superseded run must not write aborted failure into last_result"
+    );
     assert_eq!(semaphore.available_permits(), 0);
 
     drop(held_permit);
@@ -4171,6 +4177,489 @@ async fn cloning_rewrites_self_references_preserves_cross_page_refs_and_executes
         assert_eq!(
             clone_doc.get_properties().unwrap().get("Summary"),
             Some(&json!({ "type": "string", "value": "Score 88" }))
+        );
+    }
+}
+
+#[tokio::test]
+async fn trashed_document_automations_omit_next_run_at_until_restored() {
+    let workspace = Workspace::new().await;
+    let author = workspace.member("ann", Some("editor")).await;
+    workspace.save_automation(author, "tick", &stamp(60)).await;
+    let before = workspace.schedules().await;
+    assert_eq!(before.len(), 1);
+    assert!(before[0].next_run_at.is_some());
+    let (status_before, body_before) = workspace.status(Some(author)).await;
+    assert_eq!(status_before, StatusCode::OK);
+    assert!(!body_before[0]["next_run_at"].is_null());
+
+    workspace
+        .state
+        .dependencies
+        .document_repository
+        .delete_document(workspace.document, author)
+        .await
+        .unwrap();
+    let trashed_repo = workspace.schedules().await;
+    assert_eq!(trashed_repo.len(), 1);
+    assert_eq!(trashed_repo[0].next_run_at, None);
+    let (status_trashed, body_trashed) = workspace.status(Some(author)).await;
+    assert_eq!(status_trashed, StatusCode::OK);
+    assert_eq!(body_trashed[0]["next_run_at"], Value::Null);
+
+    workspace
+        .state
+        .dependencies
+        .document_repository
+        .restore_document(workspace.document)
+        .await
+        .unwrap();
+    let restored_repo = workspace.schedules().await;
+    assert!(restored_repo[0].next_run_at.is_some());
+    let (status_restored, body_restored) = workspace.status(Some(author)).await;
+    assert_eq!(status_restored, StatusCode::OK);
+    assert!(!body_restored[0]["next_run_at"].is_null());
+}
+
+#[tokio::test]
+async fn semaphore_queued_run_reuses_valid_tick_cache_when_permissions_unchanged() {
+    use crate::adapters::memory::{
+        InMemoryAccessRepository, InMemoryDocumentBatchWriter, InMemoryInvitationRepository,
+        InMemoryOnboardingRepository, InMemorySessionRepository, InMemoryUserRepository,
+    };
+    use crate::controller::router::Dependencies;
+
+    let (plugins, _repositories, gate, weather_id) =
+        installed_with_gate(vec![OPEN_METEO.to_owned()]).await;
+    let users = Arc::new(InMemoryUserRepository::new());
+    let access = Arc::new(InMemoryAccessRepository::sharing(&users));
+    let documents = Arc::new(
+        InMemoryDocumentRepository::default()
+            .with_permission_generation(access.generation_counter()),
+    );
+    let state = Arc::new(AppState::new(Dependencies {
+        user_repository: users.clone(),
+        document_repository: documents.clone(),
+        session_repository: Arc::new(InMemorySessionRepository::with_users(users.clone())),
+        access_repository: access.clone(),
+        onboarding_repository: Arc::new(InMemoryOnboardingRepository::with_users(users)),
+        invitation_repository: Arc::new(InMemoryInvitationRepository::default()),
+        document_batch_writer: Arc::new(InMemoryDocumentBatchWriter::new(
+            documents.clone(),
+            access.clone(),
+        )),
+        oidc: None,
+        blob_store: super::tests::test_blob_store(),
+        link_previews: None,
+        repositories: None,
+        plugins: Some(plugins.clone()),
+        themes: None,
+        pool_demand: None,
+    }));
+    let doc_a = state
+        .dependencies
+        .document_repository
+        .create_document(&json!({ "content_type": "page" }))
+        .await
+        .unwrap()
+        .id;
+    let doc_b = state
+        .dependencies
+        .document_repository
+        .create_document(&json!({ "content_type": "page" }))
+        .await
+        .unwrap()
+        .id;
+    let doc_c = state
+        .dependencies
+        .document_repository
+        .create_document(&json!({ "content_type": "page" }))
+        .await
+        .unwrap()
+        .id;
+    let author = UserId::new();
+    state
+        .dependencies
+        .user_repository
+        .create_user(&User {
+            id: author,
+            username: "ann".to_string(),
+            password_hash: "hash".to_string(),
+            groups: vec!["member".to_string()],
+            profile: crate::ports::repository::UserProfile::default(),
+        })
+        .await
+        .unwrap();
+    for doc_id in [doc_a, doc_b, doc_c] {
+        state
+            .dependencies
+            .access_repository
+            .set_relation(
+                &SubjectId::user(author),
+                "document",
+                &doc_id.to_string(),
+                "editor",
+            )
+            .await
+            .unwrap();
+    }
+    let slow_def = weather_with_concurrency(weather_id, "single");
+    let mut crdt_a = state
+        .dependencies
+        .document_repository
+        .load_document(doc_a)
+        .await
+        .unwrap()
+        .unwrap()
+        .into_document();
+    let sv_a = crdt_a.state_vector();
+    crdt_a
+        .create_property(
+            &doc_a.to_string(),
+            "Home",
+            &json!({ "type": "coordinates", "value": { "lat": 1.5, "lng": 2.5 } }),
+            1,
+        )
+        .unwrap();
+    crdt_a
+        .set_automation_with("slow_a", &slow_def, &plugins.catalog())
+        .unwrap();
+    persist_update(&state, doc_a, author, &crdt_a.encode_state_since(&sv_a))
+        .await
+        .unwrap();
+
+    let fast_def = stamp(60);
+    for (doc_id, auto_id) in [(doc_b, "fast_b"), (doc_c, "fast_c")] {
+        let mut crdt = state
+            .dependencies
+            .document_repository
+            .load_document(doc_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .into_document();
+        let sv = crdt.state_vector();
+        crdt.set_automation(auto_id, &fast_def).unwrap();
+        persist_update(&state, doc_id, author, &crdt.encode_state_since(&sv))
+            .await
+            .unwrap();
+    }
+
+    let due_items = vec![
+        DueAutomation {
+            document_id: doc_a,
+            automation_id: "slow_a".to_owned(),
+            author_id: author,
+            name: "Weather".to_owned(),
+            concurrency: planrs_automation::ConcurrencyPolicy::Single,
+            definition: slow_def,
+        },
+        DueAutomation {
+            document_id: doc_b,
+            automation_id: "fast_b".to_owned(),
+            author_id: author,
+            name: "Stamp".to_owned(),
+            concurrency: planrs_automation::ConcurrencyPolicy::Single,
+            definition: fast_def.clone(),
+        },
+        DueAutomation {
+            document_id: doc_c,
+            automation_id: "fast_c".to_owned(),
+            author_id: author,
+            name: "Stamp".to_owned(),
+            concurrency: planrs_automation::ConcurrencyPolicy::Single,
+            definition: fast_def,
+        },
+    ];
+    let catalog = plugins.catalog();
+    let semaphore = tokio::sync::Semaphore::new(1);
+    let entered = gate.entered.notified();
+    let state_clone = state.clone();
+    let now = Utc::now();
+    let reads_before = access.subject_reads();
+    let batch = tokio::spawn(async move {
+        run_scheduled_with_shared_tick_cache(&state_clone, due_items, now, &catalog, &semaphore)
+            .await
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), entered)
+        .await
+        .expect("slow_a should enter plugin gate");
+    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    gate.release.notify_waiters();
+
+    let results = batch.await.unwrap();
+    assert_eq!(
+        results,
+        vec![
+            Some((true, false)),
+            Some((true, false)),
+            Some((true, false))
+        ]
+    );
+    let reads_delta = access.subject_reads() - reads_before;
+    assert_eq!(
+        reads_delta, 2,
+        "semaphore-queued runs with unchanged permission_generation must reuse TickCache (only slow_a initial + post-plugin recheck)"
+    );
+}
+
+#[tokio::test]
+async fn tick_cache_invalidates_across_semaphore_wait_for_document_and_user_mutations() {
+    use crate::adapters::memory::{
+        InMemoryAccessRepository, InMemoryDocumentBatchWriter, InMemoryInvitationRepository,
+        InMemoryOnboardingRepository, InMemorySessionRepository, InMemoryUserRepository,
+    };
+    use crate::controller::router::Dependencies;
+
+    #[derive(Clone, Copy)]
+    enum MutationKind {
+        FolderMove,
+        ParentChange,
+        DocumentTrash,
+        ContentTypeChange,
+        CreateUserWithIdentityEmptyGroups,
+        PurgeTrashed,
+    }
+
+    for kind in [
+        MutationKind::FolderMove,
+        MutationKind::ParentChange,
+        MutationKind::DocumentTrash,
+        MutationKind::ContentTypeChange,
+        MutationKind::CreateUserWithIdentityEmptyGroups,
+        MutationKind::PurgeTrashed,
+    ] {
+        let (plugins, _repositories, gate, weather_id) =
+            installed_with_gate(vec![OPEN_METEO.to_owned()]).await;
+        let users = Arc::new(InMemoryUserRepository::new());
+        let access = Arc::new(InMemoryAccessRepository::sharing(&users));
+        let documents = Arc::new(
+            InMemoryDocumentRepository::default()
+                .with_permission_generation(access.generation_counter()),
+        );
+        let state = Arc::new(AppState::new(Dependencies {
+            user_repository: users.clone(),
+            document_repository: documents.clone(),
+            session_repository: Arc::new(InMemorySessionRepository::with_users(users.clone())),
+            access_repository: access.clone(),
+            onboarding_repository: Arc::new(InMemoryOnboardingRepository::with_users(users)),
+            invitation_repository: Arc::new(InMemoryInvitationRepository::default()),
+            document_batch_writer: Arc::new(InMemoryDocumentBatchWriter::new(
+                documents.clone(),
+                access.clone(),
+            )),
+            oidc: None,
+            blob_store: super::tests::test_blob_store(),
+            link_previews: None,
+            repositories: None,
+            plugins: Some(plugins.clone()),
+            themes: None,
+            pool_demand: None,
+        }));
+        let author = UserId::new();
+        state
+            .dependencies
+            .user_repository
+            .create_user(&User {
+                id: author,
+                username: "ann".to_string(),
+                password_hash: "hash".to_string(),
+                groups: vec!["member".to_string()],
+                profile: crate::ports::repository::UserProfile::default(),
+            })
+            .await
+            .unwrap();
+        let doc_a = state
+            .dependencies
+            .document_repository
+            .create_document(&json!({ "content_type": "page" }))
+            .await
+            .unwrap()
+            .id;
+        let doc_b = state
+            .dependencies
+            .document_repository
+            .create_document(&json!({ "content_type": "page" }))
+            .await
+            .unwrap()
+            .id;
+        let target_doc = state
+            .dependencies
+            .document_repository
+            .create_document(&json!({ "content_type": "page", "folder": "f1" }))
+            .await
+            .unwrap()
+            .id;
+        let trashed_for_purge = state
+            .dependencies
+            .document_repository
+            .create_document(&json!({ "content_type": "page" }))
+            .await
+            .unwrap()
+            .id;
+        if matches!(kind, MutationKind::PurgeTrashed) {
+            state
+                .dependencies
+                .document_repository
+                .delete_document(trashed_for_purge, author)
+                .await
+                .unwrap();
+        }
+        for doc_id in [doc_a, doc_b] {
+            state
+                .dependencies
+                .access_repository
+                .set_relation(
+                    &SubjectId::user(author),
+                    "document",
+                    &doc_id.to_string(),
+                    "editor",
+                )
+                .await
+                .unwrap();
+        }
+        let slow_def = weather_with_concurrency(weather_id, "single");
+        let mut crdt_a = state
+            .dependencies
+            .document_repository
+            .load_document(doc_a)
+            .await
+            .unwrap()
+            .unwrap()
+            .into_document();
+        let sv_a = crdt_a.state_vector();
+        crdt_a
+            .create_property(
+                &doc_a.to_string(),
+                "Home",
+                &json!({ "type": "coordinates", "value": { "lat": 1.5, "lng": 2.5 } }),
+                1,
+            )
+            .unwrap();
+        crdt_a
+            .set_automation_with("slow_a", &slow_def, &plugins.catalog())
+            .unwrap();
+        persist_update(&state, doc_a, author, &crdt_a.encode_state_since(&sv_a))
+            .await
+            .unwrap();
+
+        let fast_def = stamp(60);
+        let mut crdt_b = state
+            .dependencies
+            .document_repository
+            .load_document(doc_b)
+            .await
+            .unwrap()
+            .unwrap()
+            .into_document();
+        let sv_b = crdt_b.state_vector();
+        crdt_b.set_automation("fast_b", &fast_def).unwrap();
+        persist_update(&state, doc_b, author, &crdt_b.encode_state_since(&sv_b))
+            .await
+            .unwrap();
+
+        let due_items = vec![
+            DueAutomation {
+                document_id: doc_a,
+                automation_id: "slow_a".to_owned(),
+                author_id: author,
+                name: "Weather".to_owned(),
+                concurrency: planrs_automation::ConcurrencyPolicy::Single,
+                definition: slow_def,
+            },
+            DueAutomation {
+                document_id: doc_b,
+                automation_id: "fast_b".to_owned(),
+                author_id: author,
+                name: "Stamp".to_owned(),
+                concurrency: planrs_automation::ConcurrencyPolicy::Single,
+                definition: fast_def,
+            },
+        ];
+        let catalog = plugins.catalog();
+        let semaphore = tokio::sync::Semaphore::new(1);
+        let entered = gate.entered.notified();
+        let state_clone = state.clone();
+        let now = Utc::now();
+        let reads_before = access.subject_reads();
+        let batch = tokio::spawn(async move {
+            run_scheduled_with_shared_tick_cache(&state_clone, due_items, now, &catalog, &semaphore)
+                .await
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), entered)
+            .await
+            .expect("slow_a should enter plugin gate");
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+
+        match kind {
+            MutationKind::FolderMove => {
+                state
+                    .dependencies
+                    .document_repository
+                    .update_document_properties(target_doc, &json!({ "folder": "f2" }))
+                    .await
+                    .unwrap();
+            }
+            MutationKind::ParentChange => {
+                state
+                    .dependencies
+                    .document_repository
+                    .update_document_properties(target_doc, &json!({ "parent": doc_a.to_string() }))
+                    .await
+                    .unwrap();
+            }
+            MutationKind::DocumentTrash => {
+                state
+                    .dependencies
+                    .document_repository
+                    .delete_document(target_doc, author)
+                    .await
+                    .unwrap();
+            }
+            MutationKind::ContentTypeChange => {
+                state
+                    .dependencies
+                    .document_repository
+                    .update_document_properties(target_doc, &json!({ "content_type": "note" }))
+                    .await
+                    .unwrap();
+            }
+            MutationKind::CreateUserWithIdentityEmptyGroups => {
+                state
+                    .dependencies
+                    .user_repository
+                    .create_user_with_identity(
+                        &User {
+                            id: UserId::new(),
+                            username: "oidc_empty".to_string(),
+                            password_hash: String::new(),
+                            groups: Vec::new(),
+                            profile: crate::ports::repository::UserProfile::default(),
+                        },
+                        "https://issuer.example",
+                        "sub-empty",
+                    )
+                    .await
+                    .unwrap();
+            }
+            MutationKind::PurgeTrashed => {
+                let purged = state
+                    .dependencies
+                    .document_repository
+                    .purge_trashed_before(Utc::now() + Duration::days(1))
+                    .await
+                    .unwrap();
+                assert_eq!(purged, 1);
+            }
+        }
+        gate.release.notify_waiters();
+
+        let results = batch.await.unwrap();
+        assert_eq!(results, vec![Some((true, false)), Some((true, false))]);
+        let reads_delta = access.subject_reads() - reads_before;
+        assert_eq!(
+            reads_delta, 3,
+            "mutation during semaphore wait must invalidate TickCache so fast_b performs a fresh relation read"
         );
     }
 }

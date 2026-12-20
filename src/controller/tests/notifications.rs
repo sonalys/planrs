@@ -266,6 +266,100 @@ async fn notification_read_cursor_advances_monotonically_and_pushes() {
 }
 
 #[tokio::test]
+async fn notification_read_cursor_rejects_far_future_and_clamps_small_clock_skew() {
+    let server = TestServer::start().await;
+    let (alice_id, _alice_token) = server.session("alice", "member").await;
+
+    let far_future = graphql_call(
+        &server.state,
+        authenticated(alice_id, "alice", "member"),
+        "mutation { setMyNotificationReadCursor(readAt: \"2099-12-31T23:59:59Z\") { readAt notificationId } }".to_string(),
+    )
+    .await;
+    assert_eq!(
+        far_future["errors"][0]["extensions"]["code"],
+        json!("BAD_REQUEST"),
+        "{far_future}"
+    );
+    assert!(
+        server
+            .state
+            .dependencies
+            .user_repository
+            .get_notification_read_cursor(alice_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let slight_skew = (Utc::now() + chrono::Duration::seconds(30)).to_rfc3339();
+    let clamped = graphql_call(
+        &server.state,
+        authenticated(alice_id, "alice", "member"),
+        format!(
+            "mutation {{ setMyNotificationReadCursor(readAt: \"{slight_skew}\", notificationId: \"n-skew\") {{ readAt notificationId }} }}"
+        ),
+    )
+    .await;
+    assert!(
+        clamped["errors"].as_array().is_none_or(Vec::is_empty),
+        "{clamped}"
+    );
+    let after = Utc::now();
+    let stored_at = chrono::DateTime::parse_from_rfc3339(
+        clamped["data"]["setMyNotificationReadCursor"]["readAt"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap()
+    .with_timezone(&Utc);
+    assert!(
+        stored_at <= after,
+        "clamped readAt {stored_at} must not exceed server now {after}"
+    );
+    assert_eq!(
+        clamped["data"]["setMyNotificationReadCursor"]["notificationId"],
+        Value::Null
+    );
+
+    let (bob_id, _) = server.session("bob", "member").await;
+    let non_utc_valid = graphql_call(
+        &server.state,
+        authenticated(bob_id, "bob", "member"),
+        "mutation { setMyNotificationReadCursor(readAt: \"2026-12-15T17:00:00+05:00\", notificationId: \"n-tz\") { readAt notificationId } }".to_string(),
+    )
+    .await;
+    assert!(
+        non_utc_valid["errors"].as_array().is_none_or(Vec::is_empty),
+        "{non_utc_valid}"
+    );
+    assert_eq!(
+        non_utc_valid["data"]["setMyNotificationReadCursor"]["readAt"],
+        json!("2026-12-15T12:00:00+00:00")
+    );
+    assert_eq!(
+        non_utc_valid["data"]["setMyNotificationReadCursor"]["notificationId"],
+        json!("n-tz")
+    );
+
+    for bad_read_at in ["2099-12-31T23:59:59+05:00", "not-a-timestamp", ""] {
+        let rejected = graphql_call(
+            &server.state,
+            authenticated(bob_id, "bob", "member"),
+            format!(
+                "mutation {{ setMyNotificationReadCursor(readAt: \"{bad_read_at}\") {{ readAt }} }}"
+            ),
+        )
+        .await;
+        assert_eq!(
+            rejected["errors"][0]["extensions"]["code"],
+            json!("BAD_REQUEST"),
+            "expected BAD_REQUEST for readAt={bad_read_at:?}: {rejected}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn trigger_and_automation_notifications_dispatch_with_dedup() {
     let server = TestServer::start().await;
     let (alice_id, _alice_token) = server.session("alice", "member").await;

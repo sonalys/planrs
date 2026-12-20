@@ -2356,3 +2356,209 @@ async fn postgres_cloning_rewrites_self_refs_reprojects_subscriptions_and_execut
     })
     .await;
 }
+
+#[tokio::test]
+async fn postgres_trashed_document_list_automations_clears_next_run_at_until_restored() {
+    with_database(|database| async move {
+        let ann = UserId::new();
+        database.ensure_user(ann).await;
+        let doc = database
+            .repository
+            .create_document(&json!({ "content_type": "page" }))
+            .await
+            .unwrap();
+        let def = json!({
+            "name": "Stamp",
+            "context": { "stamp": { "kind": "property", "name": "Stamp" } },
+            "when": [{ "kind": "schedule", "every_minutes": 60 }],
+            "then": [{ "kind": "set", "handle": "stamp", "value": "now.unix_milli()" }]
+        });
+        database
+            .repository
+            .append_update(
+                doc.id,
+                ann,
+                &automation_of(&database.state(doc.id).await, "tick", Some(&def)),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+
+        let before = database
+            .repository
+            .list_document_automations(doc.id)
+            .await
+            .unwrap();
+        assert_eq!(before.len(), 1);
+        assert!(before[0].next_run_at.is_some());
+
+        database
+            .repository
+            .delete_document(doc.id, ann)
+            .await
+            .unwrap();
+        let while_trashed = database
+            .repository
+            .list_document_automations(doc.id)
+            .await
+            .unwrap();
+        assert_eq!(while_trashed.len(), 1);
+        assert_eq!(while_trashed[0].next_run_at, None);
+        assert!(while_trashed[0].scheduled_triggers.is_empty());
+
+        database.repository.restore_document(doc.id).await.unwrap();
+        let after_restore = database
+            .repository
+            .list_document_automations(doc.id)
+            .await
+            .unwrap();
+        assert_eq!(after_restore.len(), 1);
+        assert!(after_restore[0].next_run_at.is_some());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn postgres_permission_generation_bumps_on_document_metadata_and_empty_group_user_inserts() {
+    with_database(|database| async move {
+        use planrs::ports::repository::{
+            AccessRepository as _, User, UserProfile, UserRepository as _,
+        };
+
+        let doc = database
+            .repository
+            .create_document(&json!({ "content_type": "page", "folder": "f1" }))
+            .await
+            .unwrap();
+
+        let g0 = database.repository.permission_generation().await.unwrap();
+        database
+            .repository
+            .update_document_properties(doc.id, &json!({ "content_type": "note" }))
+            .await
+            .unwrap();
+        let g1 = database.repository.permission_generation().await.unwrap();
+        assert!(
+            g1 > g0,
+            "content_type change must bump permission_generation"
+        );
+
+        database
+            .repository
+            .update_document_properties(
+                doc.id,
+                &json!({ "owner_user_id": UserId::new().to_string() }),
+            )
+            .await
+            .unwrap();
+        let g2 = database.repository.permission_generation().await.unwrap();
+        assert!(
+            g2 > g1,
+            "owner_user_id change must bump permission_generation"
+        );
+
+        database
+            .repository
+            .create_user(&User {
+                id: UserId::new(),
+                username: "empty_groups_local".to_string(),
+                password_hash: "hash".to_string(),
+                groups: Vec::new(),
+                profile: UserProfile::default(),
+            })
+            .await
+            .unwrap();
+        let g3 = database.repository.permission_generation().await.unwrap();
+        assert!(
+            g3 > g2,
+            "create_user with empty groups must bump permission_generation"
+        );
+
+        database
+            .repository
+            .create_user_with_identity(
+                &User {
+                    id: UserId::new(),
+                    username: "empty_groups_oidc".to_string(),
+                    password_hash: String::new(),
+                    groups: Vec::new(),
+                    profile: UserProfile::default(),
+                },
+                "https://issuer.example",
+                "sub-pg-empty",
+            )
+            .await
+            .unwrap();
+        let g4 = database.repository.permission_generation().await.unwrap();
+        assert!(
+            g4 > g3,
+            "create_user_with_identity with empty groups must bump permission_generation"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn postgres_batch_clone_with_padded_folder_loads_folder_schema() {
+    with_database(|database| async move {
+        use planrs::ports::repository::DocumentBatchEntry;
+        use planrs_api::{PropertySchemaEntry, PropertyType};
+
+        let ann = UserId::new();
+        database.ensure_user(ann).await;
+        let schema_folder = "schema_target";
+        database
+            .repository
+            .upsert_folder_property_schema(
+                schema_folder,
+                &[PropertySchemaEntry {
+                    name: "Stage".to_string(),
+                    property_type: PropertyType::String,
+                    item_type: None,
+                    options: None,
+                    default_value: Some(json!({ "type": "string", "value": "triage" })),
+                }],
+                &[],
+            )
+            .await
+            .unwrap();
+
+        let source = database
+            .repository
+            .create_document(&json!({
+                "content_type": "page",
+                "folder": "plain_source",
+                "title": "Source Page"
+            }))
+            .await
+            .unwrap();
+
+        let copy_id = DocumentId::new();
+        let cloned = database
+            .repository
+            .apply_document_batch(
+                ann,
+                &[DocumentBatchEntry {
+                    id: copy_id,
+                    source: Some(source.id),
+                    properties: json!({
+                        "  folder  ": schema_folder,
+                        "  title  ": "Schema Copy"
+                    }),
+                    update: None,
+                    relations: Vec::new(),
+                    uploaded_blob: None,
+                }],
+            )
+            .await
+            .unwrap();
+        assert_eq!(cloned.len(), 1);
+        assert_eq!(cloned[0].properties["folder"], json!(schema_folder));
+        assert_eq!(cloned[0].properties["title"], json!("Schema Copy"));
+        assert_eq!(
+            cloned[0].properties.get("Stage"),
+            Some(&json!({ "type": "string", "value": "triage" }))
+        );
+    })
+    .await;
+}

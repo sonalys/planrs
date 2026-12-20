@@ -117,6 +117,7 @@ pub(crate) async fn crud_clone_and_fenced_append_contract(backend: &dyn Contract
                 "content_type": "page",
                 "folder": "work",
                 "title": "Cloned Spec",
+                "status": "cloned",
             }),
         )
         .await
@@ -126,6 +127,50 @@ pub(crate) async fn crud_clone_and_fenced_append_contract(backend: &dyn Contract
     assert_eq!(cloned.properties["title"], json!("Cloned Spec"));
     let cloned_loaded = docs.load_document(cloned_id).await.unwrap().unwrap();
     assert!(!cloned_loaded.state().is_empty());
+    let cloned_crdt_props = cloned_loaded.document().get_properties().unwrap();
+    assert_eq!(cloned_crdt_props.get("title"), Some(&json!("Cloned Spec")));
+    assert_eq!(cloned_crdt_props.get("status"), Some(&json!("cloned")));
+
+    let search_query = parse_document_search_query(Some("Cloned Spec"))
+        .unwrap()
+        .unwrap();
+    let search_hits = docs
+        .search_documents(&RepoDocumentSearchQuery {
+            query: search_query,
+            folder: Some("work".to_string()),
+            include_subfolders: false,
+            exclude_ids: Vec::new(),
+            limit: 10,
+        })
+        .await
+        .unwrap();
+    assert!(
+        search_hits.iter().any(|hit| hit.document.id == cloned_id),
+        "cloned override title must be indexed for search"
+    );
+
+    let mut cloned_crdt = CrdtDocument::rebuild(cloned_loaded.state());
+    let cloned_page_id = cloned_id.to_string();
+    cloned_crdt.declare_page(&cloned_page_id).unwrap();
+    let sv_before_edit = cloned_crdt.state_vector();
+    cloned_crdt
+        .create_property(&cloned_page_id, "AfterClone", &json!("edited"), 100)
+        .unwrap();
+    let follow_up = cloned_crdt.encode_state_since(&sv_before_edit);
+    assert!(matches!(
+        docs.append_update(cloned_id, actor.id, &follow_up)
+            .await
+            .unwrap(),
+        Some(UpdateOutcome::Stored(_))
+    ));
+    let cloned_after_edit = docs.get_document_summary(cloned_id).await.unwrap().unwrap();
+    assert_eq!(cloned_after_edit.properties["title"], json!("Cloned Spec"));
+    let cloned_activity = docs
+        .get_document_activity(cloned_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(cloned_activity.author_id, Some(actor.id));
 
     assert!(
         docs.clone_document_with_id(
@@ -983,6 +1028,136 @@ pub(crate) async fn document_snapshots_contract(backend: &dyn ContractBackend) {
     let purged_after_delete = docs.purge_unreferenced_blobs(future).await.unwrap();
     assert_eq!(purged_after_delete, 1);
     assert!(docs.get_document_summary(blob_id).await.unwrap().is_none());
+
+    let untyped = docs
+        .create_document(&json!({
+            "folder": "work",
+            "title": "Untyped Snapshot Doc",
+        }))
+        .await
+        .unwrap();
+    let untyped_snap = docs
+        .create_document_snapshot(untyped.id, alice.id)
+        .await
+        .unwrap()
+        .unwrap();
+    docs.restore_document_snapshot(untyped.id, untyped_snap.id, bob.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let untyped_after = docs
+        .get_document_summary(untyped.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        untyped_after.properties.get("title"),
+        Some(&json!("Untyped Snapshot Doc"))
+    );
+    let untyped_activity = docs
+        .get_document_activity(untyped.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(untyped_activity.author_id, Some(alice.id));
+    assert_eq!(untyped_activity.last_editor_id, Some(bob.id));
+
+    let reverse_doc = docs
+        .create_document(&json!({
+            "content_type": "page",
+            "folder": "work",
+        }))
+        .await
+        .unwrap();
+    let reverse_snap = docs
+        .create_document_snapshot(reverse_doc.id, alice.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut reverse_crdt = CrdtDocument::new();
+    reverse_crdt
+        .declare_page(&reverse_doc.id.to_string())
+        .unwrap();
+    reverse_crdt.set_property("title", &json!("New")).unwrap();
+    docs.append_update(reverse_doc.id, alice.id, &reverse_crdt.encode_state())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        docs.get_document_summary(reverse_doc.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .properties
+            .get("title"),
+        Some(&json!("New"))
+    );
+    docs.restore_document_snapshot(reverse_doc.id, reverse_snap.id, bob.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        docs.get_document_summary(reverse_doc.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .properties
+            .get("title"),
+        None,
+        "restoring earlier no-title snapshot must clear CRDT-set title"
+    );
+
+    let custom_doc = docs
+        .create_document(&json!({
+            "folder": "work",
+            "title": "SQL Only Title",
+        }))
+        .await
+        .unwrap();
+    let mut custom_crdt = CrdtDocument::new();
+    custom_crdt.set_property("note", &json!("v1")).unwrap();
+    docs.append_update(custom_doc.id, alice.id, &custom_crdt.encode_state())
+        .await
+        .unwrap()
+        .unwrap();
+    docs.update_document_properties(custom_doc.id, &json!({ "title": "SQL Only Title" }))
+        .await
+        .unwrap()
+        .unwrap();
+    let custom_snap = docs
+        .create_document_snapshot(custom_doc.id, alice.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut custom_crdt_bob = CrdtDocument::rebuild(&custom_crdt.encode_state());
+    let sv_custom = custom_crdt_bob.state_vector();
+    custom_crdt_bob.set_property("note", &json!("v2")).unwrap();
+    docs.append_update(
+        custom_doc.id,
+        bob.id,
+        &custom_crdt_bob.encode_state_since(&sv_custom),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    docs.update_document_properties(custom_doc.id, &json!({ "title": "SQL Only Title" }))
+        .await
+        .unwrap()
+        .unwrap();
+    docs.restore_document_snapshot(custom_doc.id, custom_snap.id, bob.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let custom_after = docs
+        .get_document_summary(custom_doc.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(custom_after.properties.get("note"), Some(&json!("v1")));
+    assert_eq!(
+        custom_after.properties.get("title"),
+        Some(&json!("SQL Only Title"))
+    );
 }
 
 #[allow(clippy::too_many_lines)]

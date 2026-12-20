@@ -1,6 +1,7 @@
 use super::placement::{
     PendingParent, PlacementCache, refuse_blob_source, stored_creation_properties,
-    validate_document_placement_among, validate_requested_document_id,
+    validate_document_placement_among, validate_document_properties,
+    validate_requested_document_id,
 };
 use crate::{
     auth::{BLOB_CONTENT_TYPE, DocumentMeta, MAX_ANCESTORS, blob_referrers},
@@ -14,7 +15,7 @@ use crate::{
         self,
         repository::{DocumentId, DocumentSummary, SubjectId},
     },
-    services::planning::{clone_properties, normalize_folder_property},
+    services::planning::{clone_properties, normalize_folder_property, normalize_property_keys},
 };
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -107,7 +108,7 @@ async fn replayed_document_batch(
 pub(crate) async fn apply_document_batch_service(
     state: &AppState,
     principal: &AccessPrincipal,
-    operations: Vec<DocumentBatchOperation>,
+    mut operations: Vec<DocumentBatchOperation>,
 ) -> Result<Vec<DocumentSummary>, ServiceError> {
     let Some(actor_id) = principal.subject_id.user_id() else {
         return Err(ServiceError::Forbidden);
@@ -134,6 +135,14 @@ pub(crate) async fn apply_document_batch_service(
         .is_some()
     {
         return replayed_document_batch(state, principal, &operations).await;
+    }
+    for operation in &mut operations {
+        let object = operation
+            .properties
+            .as_object()
+            .ok_or_else(|| ServiceError::BadRequest("Properties must be an object".to_string()))?;
+        validate_document_properties(object)?;
+        operation.properties = normalize_property_keys(std::mem::take(&mut operation.properties));
     }
     let mut seen_earlier = HashSet::with_capacity(operations.len());
     let mut external_ids = Vec::new();

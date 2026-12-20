@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use chrono::{DateTime, Utc};
 use planrs_api::{
@@ -161,6 +161,23 @@ pub fn reread_schedule(
     }
 }
 #[must_use]
+pub(crate) fn normalize_property_keys(properties: Value) -> Value {
+    let Value::Object(object) = properties else {
+        return properties;
+    };
+    let mut normalized = serde_json::Map::with_capacity(object.len());
+    for (key, value) in object {
+        let trimmed = crate::crdt::trim_property_name(&key);
+        let target_key = if trimmed.is_empty() {
+            key
+        } else {
+            trimmed.to_owned()
+        };
+        normalized.insert(target_key, value);
+    }
+    Value::Object(normalized)
+}
+#[must_use]
 pub(crate) fn normalize_folder_property(mut properties: Value) -> Value {
     if let Some(object) = properties.as_object_mut()
         && let Some(normalized) = object
@@ -174,8 +191,11 @@ pub(crate) fn normalize_folder_property(mut properties: Value) -> Value {
 }
 pub fn clone_properties(source: &Value, requested: &Value) -> Value {
     let mut merged = source.clone();
-    let requested_placement =
-        requested.get("folder").is_some() || requested.get("parent").is_some();
+    let requested_placement = requested.as_object().is_some_and(|overrides| {
+        overrides
+            .keys()
+            .any(|key| matches!(crate::crdt::trim_property_name(key), "folder" | "parent"))
+    });
     if let Some(target) = merged.as_object_mut() {
         if requested_placement {
             target.remove("folder");
@@ -183,7 +203,13 @@ pub fn clone_properties(source: &Value, requested: &Value) -> Value {
         }
         if let Some(overrides) = requested.as_object() {
             for (key, value) in overrides {
-                target.insert(key.clone(), value.clone());
+                let normalized = crate::crdt::trim_property_name(key);
+                let target_key = if normalized.is_empty() {
+                    key.as_str()
+                } else {
+                    normalized
+                };
+                target.insert(target_key.to_string(), value.clone());
             }
         }
         let content_type = target
@@ -202,6 +228,85 @@ pub fn clone_properties(source: &Value, requested: &Value) -> Value {
         }
     }
     normalize_folder_property(merged)
+}
+pub fn apply_crdt_property_overrides(
+    doc: &mut CrdtDocument,
+    page_id: &str,
+    overrides: &Value,
+    now_ms: i64,
+) -> Result<bool, crate::crdt::CrdtError> {
+    apply_crdt_property_overrides_excluding(doc, page_id, overrides, now_ms, &HashSet::new())
+}
+
+fn has_applicable_crdt_property_overrides(overrides: &Value, skip_keys: &HashSet<String>) -> bool {
+    let Some(object) = overrides.as_object() else {
+        return false;
+    };
+    object.keys().any(|key| {
+        let trimmed = crate::crdt::trim_property_name(key);
+        !crate::crdt::STRUCTURAL_PROPERTY_KEYS.contains(&trimmed)
+            && !matches!(trimmed, "created_at" | "updated_at")
+            && !skip_keys.contains(trimmed)
+    })
+}
+
+fn apply_crdt_property_overrides_excluding(
+    doc: &mut CrdtDocument,
+    page_id: &str,
+    overrides: &Value,
+    now_ms: i64,
+    skip_keys: &HashSet<String>,
+) -> Result<bool, crate::crdt::CrdtError> {
+    let Some(object) = overrides.as_object() else {
+        return Ok(false);
+    };
+    let mut changed = false;
+    for (key, value) in object {
+        let trimmed = crate::crdt::trim_property_name(key);
+        if crate::crdt::STRUCTURAL_PROPERTY_KEYS.contains(&trimmed)
+            || matches!(trimmed, "created_at" | "updated_at")
+            || skip_keys.contains(trimmed)
+        {
+            continue;
+        }
+        if INTERNAL_NON_CUSTOM_PROPERTY_KEYS.contains(&trimmed) {
+            doc.set_property(trimmed, value)?;
+            changed = true;
+        }
+    }
+    let by_id = doc.reads_properties_by_id();
+    let mut existing_by_name: Option<std::collections::HashMap<String, String>> = None;
+    for (key, value) in object {
+        let trimmed = crate::crdt::trim_property_name(key);
+        if crate::crdt::STRUCTURAL_PROPERTY_KEYS.contains(&trimmed)
+            || INTERNAL_NON_CUSTOM_PROPERTY_KEYS.contains(&trimmed)
+            || skip_keys.contains(trimmed)
+        {
+            continue;
+        }
+        if by_id {
+            let map = if let Some(map) = existing_by_name.as_mut() {
+                map
+            } else {
+                let mut map = std::collections::HashMap::new();
+                for prop in doc.properties_by_id()? {
+                    map.entry(crate::crdt::trim_property_name(&prop.name).to_owned())
+                        .or_insert(prop.id);
+                }
+                existing_by_name.insert(map)
+            };
+            if let Some(prop_id) = map.get(trimmed) {
+                doc.set_property_value(prop_id, value)?;
+            } else {
+                let id = doc.create_property(page_id, trimmed, value, now_ms)?;
+                map.insert(trimmed.to_owned(), id);
+            }
+        } else {
+            doc.set_property(trimmed, value)?;
+        }
+        changed = true;
+    }
+    Ok(changed)
 }
 pub fn plan_batch_document(
     index: usize,
@@ -227,7 +332,7 @@ pub fn plan_batch_document_with_schemas(
             PlannedDocument {
                 state: CrdtDocument::new().encode_state(),
                 properties: entry.properties.clone(),
-                author_id: None,
+                author_id: Some(actor_id),
                 events: Vec::new(),
                 updated: false,
                 clients: ClientOwners::new(),
@@ -242,13 +347,36 @@ pub fn plan_batch_document_with_schemas(
         Some(source) => {
             let mut doc = CrdtDocument::restore(source.state, &[])
                 .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
+            let page_id = entry.id.to_string();
+            let merged = clone_properties(source.properties, &entry.properties);
+            let is_blob = merged.get("content_type").and_then(Value::as_str)
+                == Some(crate::auth::BLOB_CONTENT_TYPE);
             let prepared = match entry.source {
                 Some(source_id) => doc
-                    .prepare_for_clone(&source_id.to_string(), &entry.id.to_string())
+                    .prepare_for_clone(&source_id.to_string(), &page_id)
                     .map_err(RepositoryError::corrupt("Stored document is invalid"))?,
                 None => doc.clear_automation_traces(),
             };
-            let state = if prepared {
+            let _ = doc.declare_from_row(
+                pages_by_id,
+                &page_id,
+                merged.get("content_type").and_then(Value::as_str),
+            );
+            let overridden = if entry.update.is_none() && !is_blob {
+                apply_crdt_property_overrides(
+                    &mut doc,
+                    &page_id,
+                    &entry.properties,
+                    Utc::now().timestamp_millis(),
+                )
+                .map_err(|error| DocumentBatchError::InvalidUpdate {
+                    index,
+                    message: error.to_string(),
+                })?
+            } else {
+                false
+            };
+            let state = if prepared || overridden {
                 doc.encode_state()
             } else {
                 source.state.to_vec()
@@ -256,7 +384,7 @@ pub fn plan_batch_document_with_schemas(
             (
                 PlannedDocument {
                     state: state.clone(),
-                    properties: clone_properties(source.properties, &entry.properties),
+                    properties: merged,
                     author_id: source.first_author,
                     events: source
                         .first_author
@@ -359,8 +487,19 @@ pub fn plan_batch_document_with_schemas(
         )
         .map_err(|error| invalid(error.to_string()))?;
 
+    let is_blob = planned
+        .properties
+        .get("content_type")
+        .and_then(Value::as_str)
+        == Some(crate::auth::BLOB_CONTENT_TYPE);
     let mut changed = false;
+    let mut touched_by_update: HashSet<String> = HashSet::new();
     if let Some(update) = &entry.update {
+        let props_before_update = if copied && !is_blob {
+            document.get_properties().ok()
+        } else {
+            None
+        };
         let decoded =
             crate::crdt::decode_update(update).map_err(|error| invalid(error.to_string()))?;
         let known = document.state_vector();
@@ -385,9 +524,27 @@ pub fn plan_batch_document_with_schemas(
                 .extend(claims.into_iter().map(|client| (client, Some(actor_id))));
             changed = true;
         }
+        if let Some(before) = props_before_update
+            && let Ok(after) = document.get_properties()
+        {
+            for (key, value) in &after {
+                if before.get(key) != Some(value) {
+                    touched_by_update.insert(crate::crdt::trim_property_name(key).to_owned());
+                }
+            }
+            for key in before.keys() {
+                if !after.contains_key(key) {
+                    touched_by_update.insert(crate::crdt::trim_property_name(key).to_owned());
+                }
+            }
+        }
     }
 
-    if resolved_schema.is_some() || has_initial_custom_props {
+    let has_copied_update_overrides = copied
+        && has_update
+        && !is_blob
+        && has_applicable_crdt_property_overrides(&entry.properties, &touched_by_update);
+    if resolved_schema.is_some() || has_initial_custom_props || has_copied_update_overrides {
         let now_ms = Utc::now().timestamp_millis();
         let page_id = entry.id.to_string();
         let (result, schema_delta) = document.edit_and_encode_delta(|doc| {
@@ -412,11 +569,14 @@ pub fn plan_batch_document_with_schemas(
                     }
                 }
             }
-            if copied
-                && !has_update
-                && let Some(title) = entry.properties.get("title")
-            {
-                doc.set_property("title", title)?;
+            if has_copied_update_overrides {
+                apply_crdt_property_overrides_excluding(
+                    doc,
+                    &page_id,
+                    &entry.properties,
+                    now_ms,
+                    &touched_by_update,
+                )?;
             }
             if let Some(resolved) = &resolved_schema {
                 doc.reconcile_properties_with_schema(

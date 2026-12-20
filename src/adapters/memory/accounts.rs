@@ -113,6 +113,7 @@ impl UserRepository for InMemoryUserRepository {
         self.groups.lock().unwrap().insert(name.to_string());
         if name == ADMIN_GROUP {
             relations.insert(admin_grant_key(), "admin".to_string());
+            self.bump_permission_generation();
         }
         Ok(())
     }
@@ -170,6 +171,7 @@ impl UserRepository for InMemoryUserRepository {
         let mut stored = user.clone();
         stored.groups = normalize_groups(&stored.groups);
         users.push(stored);
+        self.bump_permission_generation();
         Ok(())
     }
 
@@ -336,6 +338,7 @@ impl UserRepository for InMemoryUserRepository {
         stored.groups = normalize_groups(&stored.groups);
         users.push(stored);
         identities.insert(key, user.id);
+        self.bump_permission_generation();
         Ok(())
     }
 
