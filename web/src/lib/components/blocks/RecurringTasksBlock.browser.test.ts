@@ -371,7 +371,7 @@ describe('RecurringTasksBlock (browser)', () => {
     }
   })
 
-  it('retains the table header and renders an add button in the first row when empty', async () => {
+  it('retains the table header and renders an empty state with a footer add button when empty', async () => {
     const onAddTask = vi.fn()
     const onNavigate = vi.fn()
     const host = document.createElement('div')
@@ -402,11 +402,13 @@ describe('RecurringTasksBlock (browser)', () => {
         'Next due',
       ])
 
-      const firstRow = container.querySelector(
-        '.recurring-table > tbody > tr:first-child',
+      const emptyRow = container.querySelector(
+        '.recurring-table > tbody > tr.recurring-empty-row',
       )
-      const addButton = firstRow?.querySelector(
-        '.recurring-empty-add-btn',
+      expect(emptyRow?.textContent?.trim()).toBe('No recurring tasks yet')
+
+      const addButton = container.querySelector(
+        '.recurring-footer-actions .recurring-ghost-add',
       ) as HTMLButtonElement | null
       expect(addButton).not.toBeNull()
       expect(addButton?.textContent?.trim()).toBe('Add task')

@@ -54,6 +54,7 @@
     atNodeLimit: boolean;
     prefersReducedMotion: boolean;
     wireMotionPaused: boolean;
+    wireAnimationAvailable?: boolean;
     canUndo?: boolean;
     canRedo?: boolean;
     isMacPlatform?: boolean;
@@ -79,6 +80,7 @@
     atNodeLimit,
     prefersReducedMotion,
     wireMotionPaused,
+    wireAnimationAvailable = true,
     canUndo = false,
     canRedo = false,
     isMacPlatform = false,
@@ -300,7 +302,7 @@
           </button>
         {/if}
       </div>
-      {#if !prefersReducedMotion}
+      {#if !prefersReducedMotion && wireAnimationAvailable}
         <span
           class="flow-controls-separator"
           role="separator"

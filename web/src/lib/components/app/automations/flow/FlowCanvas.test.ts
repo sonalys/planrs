@@ -742,6 +742,11 @@ describe('FlowCanvas', () => {
       (e) => e.kind === 'data' && e.toNodeId === setRes.nodeId,
     )
     if (!dataEdge) throw new Error('expected data edge to Set')
+    const dataEdgeHit = container.querySelector<SVGPathElement>(
+      `[data-edge-hit-id="${CSS.escape(dataEdge.id)}"]`,
+    )
+    if (!dataEdgeHit) throw new Error('expected data edge hit path')
+    await fireEvent.pointerDown(dataEdgeHit, { button: 0, pointerType: 'mouse' })
     const spliceBtn = container.querySelector<HTMLButtonElement>(
       `.flow-edge-insert-btn[data-edge-id="${CSS.escape(dataEdge.id)}"]`,
     )
@@ -766,6 +771,7 @@ describe('FlowCanvas', () => {
       dataEdge.id,
       expect.objectContaining({ id: 'str:trim', kind: 'string_op' }),
     )
+    await fireEvent.pointerDown(dataEdgeHit, { button: 0, pointerType: 'mouse' })
     const disconnectBtn = container.querySelector<HTMLButtonElement>(
       `[data-disconnect-edge-id="${CSS.escape(dataEdge.id)}"]`,
     )
@@ -1210,32 +1216,33 @@ describe('FlowCanvas', () => {
       for (const pathEl of edgePaths) {
         expect(pathEl.style.stroke).toMatch(/^url\("?#.*-edge-grad-\d+"?\)$/)
       }
-      const repeatingGradients =
+      const staticGradients =
         container.querySelectorAll<SVGLinearGradientElement>(
-          'svg.flow-edges-svg defs linearGradient[gradientUnits="userSpaceOnUse"][spreadMethod="repeat"]',
+          'svg.flow-edges-svg defs linearGradient[gradientUnits="userSpaceOnUse"]',
         )
-      expect(repeatingGradients.length).toBe(edgePaths.length)
-      const animators = container.querySelectorAll(
-        'svg.flow-edges-svg defs linearGradient animateTransform[attributeName="gradientTransform"][type="translate"][repeatCount="indefinite"]',
-      )
-      expect(animators.length).toBe(edgePaths.length)
-      for (const anim of animators) {
-        expect(anim.getAttribute('from')).toBe('0 0')
-        const [toX, toY] = (anim.getAttribute('to') ?? '')
-          .split(' ')
-          .map(Number)
-        expect(Math.hypot(toX, toY)).toBeCloseTo(160, 0)
-      }
+      expect(staticGradients.length).toBe(edgePaths.length)
+      expect(
+        container.querySelectorAll(
+          'svg.flow-edges-svg defs linearGradient animateTransform',
+        ).length,
+      ).toBe(0)
+      expect(
+        container.querySelectorAll('path.flow-edge-path.flow-edge-animated')
+          .length,
+      ).toBe(edgePaths.length)
+      expect(
+        container.querySelectorAll('path.flow-edge-pulse').length,
+      ).toBeGreaterThan(0)
       const pauseBtn = screen.getByRole('button', {
         name: 'Pause wire flow animation',
       })
       expect(pauseBtn).not.toHaveAttribute('aria-pressed')
       await fireEvent.click(pauseBtn)
       expect(
-        container.querySelectorAll(
-          'svg.flow-edges-svg defs linearGradient animateTransform',
-        ).length,
+        container.querySelectorAll('path.flow-edge-path.flow-edge-animated')
+          .length,
       ).toBe(0)
+      expect(container.querySelectorAll('path.flow-edge-pulse').length).toBe(0)
       expect(
         container.querySelectorAll(
           'svg.flow-edges-svg defs linearGradient[gradientUnits="userSpaceOnUse"]',
@@ -1247,10 +1254,12 @@ describe('FlowCanvas', () => {
       expect(playBtn).not.toHaveAttribute('aria-pressed')
       await fireEvent.click(playBtn)
       expect(
-        container.querySelectorAll(
-          'svg.flow-edges-svg defs linearGradient animateTransform',
-        ).length,
+        container.querySelectorAll('path.flow-edge-path.flow-edge-animated')
+          .length,
       ).toBe(edgePaths.length)
+      expect(
+        container.querySelectorAll('path.flow-edge-pulse').length,
+      ).toBeGreaterThan(0)
 
       expect(
         container.querySelectorAll('.flow-port.flow-port-bool').length,
@@ -1328,6 +1337,11 @@ describe('FlowCanvas', () => {
           'svg.flow-edges-svg defs linearGradient animateTransform',
         ).length,
       ).toBe(0)
+      expect(
+        container.querySelectorAll('path.flow-edge-path.flow-edge-animated')
+          .length,
+      ).toBe(0)
+      expect(container.querySelectorAll('path.flow-edge-pulse').length).toBe(0)
       expect(
         screen.queryByRole('button', { name: /wire flow animation/i }),
       ).not.toBeInTheDocument()
@@ -2333,8 +2347,11 @@ describe('FlowCanvas', () => {
     expect(takenEdge).toHaveClass('trace-taken')
     expect(errorEdge).toHaveClass('trace-error')
     expect(dimmedEdge).toHaveClass('trace-dimmed')
+    expect(
+      container.querySelectorAll('linearGradient animateTransform').length,
+    ).toBe(0)
     const animCount = container.querySelectorAll(
-      'linearGradient animateTransform',
+      'path.flow-edge-path.flow-edge-animated',
     ).length
     expect(animCount).toBe(2)
   })
@@ -2437,5 +2454,70 @@ describe('FlowCanvas', () => {
       expect(btn?.getAttribute('aria-keyshortcuts')).toBe(key)
       expect(btn?.getAttribute('title') ?? '').not.toMatch(/\([A-Z0-9]\)$/)
     }
+  })
+
+  it('lazily mounts edge action pills only on hover/selection and disables wire animations above 32 edges', async () => {
+    let graph = createEmptyFlowGraph('dense-edges')
+    const trigId = Object.keys(graph.nodes)[0]
+    for (let i = 0; i < 34; i += 1) {
+      const added = addNode(graph, 'set', {
+        afterNodeId: trigId,
+        values: VALUES,
+      })
+      if (!added) throw new Error(`expected set node ${i}`)
+      graph = added.graph
+    }
+    expect(graph.edges.length).toBeGreaterThan(32)
+    const layout = computeFlowLayout(graph, VALUES, CATALOG)
+    const { container } = render(FlowCanvas, {
+      props: {
+        graph,
+        layout,
+        values: VALUES,
+        catalog: CATALOG,
+        problemsByNode: {},
+        collisionNodeIds: new Set<string>(),
+        selectedNodeId: null,
+        canEdit: true,
+        onselect: vi.fn(),
+        onaddstep: vi.fn(),
+        oninsertstep: vi.fn(),
+        onconnectports: vi.fn(),
+        ondisconnectedge: vi.fn(),
+        onremovenode: vi.fn(),
+        onmovenode: vi.fn(),
+        ontidy: vi.fn(),
+      },
+    })
+
+    expect(
+      container.querySelectorAll('linearGradient animateTransform').length,
+    ).toBe(0)
+    expect(
+      container.querySelectorAll('path.flow-edge-path.flow-edge-animated')
+        .length,
+    ).toBe(0)
+    expect(container.querySelectorAll('path.flow-edge-pulse').length).toBe(0)
+    expect(container.querySelectorAll('.flow-edge-actions').length).toBe(0)
+    expect(
+      screen.queryByRole('button', { name: /wire flow animation/i }),
+    ).not.toBeInTheDocument()
+
+    const firstEdgeId = graph.edges[0].id
+    const hitPath = container.querySelector<SVGPathElement>(
+      `[data-edge-hit-id="${CSS.escape(firstEdgeId)}"]`,
+    )
+    const edgeGroup = hitPath?.parentElement
+    if (!hitPath || !edgeGroup) throw new Error('expected first edge hit path')
+    await fireEvent.pointerEnter(edgeGroup, { pointerType: 'mouse' })
+    const hoveredActions = container.querySelector<HTMLElement>(
+      `[data-edge-actions-id="${CSS.escape(firstEdgeId)}"]`,
+    )
+    expect(hoveredActions).not.toBeNull()
+    expect(hoveredActions).not.toHaveClass('visible')
+    expect(container.querySelectorAll('.flow-edge-actions').length).toBe(1)
+
+    await fireEvent.pointerDown(hitPath, { button: 0, pointerType: 'mouse' })
+    expect(hoveredActions).toHaveClass('visible')
   })
 })

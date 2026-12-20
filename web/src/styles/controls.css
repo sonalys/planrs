@@ -141,3 +141,11 @@ button[aria-disabled="true"] {
   opacity: 0.45;
   cursor: not-allowed;
 }
+
+:where(select):disabled {
+  opacity: 0.72;
+  color: var(--muted);
+  background: var(--surface);
+  border-color: var(--border);
+  cursor: not-allowed;
+}

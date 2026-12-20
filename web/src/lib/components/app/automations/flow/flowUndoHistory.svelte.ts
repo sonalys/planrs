@@ -1,6 +1,7 @@
 import type { FlowGraph } from '@/lib/models/automations/flowGraph'
 
 const MAX_FLOW_HISTORY = 100
+const DEFAULT_COALESCE_WINDOW_MS = 500
 
 export function isEditableFocusTarget(target: EventTarget | null): boolean {
   if (
@@ -18,18 +19,24 @@ export function isEditableFocusTarget(target: EventTarget | null): boolean {
   )
 }
 
+export interface FlowUndoCommitOptions {
+  coalesceKey?: string
+  coalesceWindowMs?: number
+}
+
 export interface FlowUndoHistoryOptions {
   getGraph: () => FlowGraph
   setGraph: (next: FlowGraph) => void
   canEdit: () => boolean
   onRestore?: (restored: FlowGraph) => void
   onAnnounce?: (message: string) => void
+  now?: () => number
 }
 
 export interface FlowUndoHistory {
   readonly canUndo: boolean
   readonly canRedo: boolean
-  commit(next: FlowGraph): boolean
+  commit(next: FlowGraph, commitOptions?: FlowUndoCommitOptions): boolean
   beginDrag(): void
   moveDuringDrag(next: FlowGraph): void
   endDrag(nodeId: string): void
@@ -40,12 +47,20 @@ export interface FlowUndoHistory {
 export function createFlowUndoHistory(
   options: FlowUndoHistoryOptions,
 ): FlowUndoHistory {
+  const getNow = options.now ?? Date.now
   let undoStack = $state.raw<FlowGraph[]>([])
   let redoStack = $state.raw<FlowGraph[]>([])
   let dragOriginGraph: FlowGraph | null = null
+  let lastCoalesceKey: string | null = null
+  let lastCoalesceAt = 0
 
   const canUndo = $derived(options.canEdit() && undoStack.length > 0)
   const canRedo = $derived(options.canEdit() && redoStack.length > 0)
+
+  function clearCoalesce(): void {
+    lastCoalesceKey = null
+    lastCoalesceAt = 0
+  }
 
   function pushUndoSnapshot(snapshot: FlowGraph): void {
     undoStack =
@@ -58,17 +73,42 @@ export function createFlowUndoHistory(
     redoStack = []
   }
 
-  function commit(next: FlowGraph): boolean {
+  function commit(
+    next: FlowGraph,
+    commitOptions?: FlowUndoCommitOptions,
+  ): boolean {
     const current = options.getGraph()
     if (next === current) return false
     dragOriginGraph = null
+    const coalesceKey = commitOptions?.coalesceKey ?? null
+    const windowMs =
+      commitOptions?.coalesceWindowMs ?? DEFAULT_COALESCE_WINDOW_MS
+    const timestamp = coalesceKey ? getNow() : 0
+    if (
+      coalesceKey &&
+      lastCoalesceKey === coalesceKey &&
+      undoStack.length > 0 &&
+      timestamp - lastCoalesceAt <= windowMs
+    ) {
+      redoStack = []
+      lastCoalesceAt = timestamp
+      options.setGraph(next)
+      return true
+    }
     pushUndoSnapshot(structuredClone($state.snapshot(current)))
+    if (coalesceKey) {
+      lastCoalesceKey = coalesceKey
+      lastCoalesceAt = timestamp
+    } else {
+      clearCoalesce()
+    }
     options.setGraph(next)
     return true
   }
 
   function beginDrag(): void {
     if (!options.canEdit()) return
+    clearCoalesce()
     dragOriginGraph = structuredClone($state.snapshot(options.getGraph()))
   }
 
@@ -84,6 +124,7 @@ export function createFlowUndoHistory(
 
   function endDrag(nodeId: string): void {
     if (dragOriginGraph === null) return
+    clearCoalesce()
     const origin = dragOriginGraph
     dragOriginGraph = null
     const prevNode = origin.nodes[nodeId]
@@ -101,6 +142,7 @@ export function createFlowUndoHistory(
     if (!canUndo) return
     const prev = undoStack[undoStack.length - 1]
     if (!prev) return
+    clearCoalesce()
     dragOriginGraph = null
     const current = structuredClone($state.snapshot(options.getGraph()))
     redoStack =
@@ -118,6 +160,7 @@ export function createFlowUndoHistory(
     if (!canRedo) return
     const next = redoStack[redoStack.length - 1]
     if (!next) return
+    clearCoalesce()
     dragOriginGraph = null
     const current = structuredClone($state.snapshot(options.getGraph()))
     undoStack =

@@ -81,6 +81,8 @@
     return items.filter((item) => item.kind === activeFilter)
   })
 
+  const paginated = $derived(hasMore || unreadCount > items.length)
+
   const filterCounts = $derived.by(() => {
     const counts: Record<NotificationFilter, number> = {
       all: items.length,
@@ -96,8 +98,24 @@
     return counts
   })
 
+  function filterCountLabel(id: NotificationFilter): string | null {
+    if (id === 'all') {
+      const floor = Math.max(items.length, unreadCount)
+      if (floor === 0) return null
+      return paginated ? `${floor}+` : String(floor)
+    }
+    const count = filterCounts[id]
+    return count > 0 ? String(count) : null
+  }
+
   const subtitleText = $derived.by(() => {
     const total = items.length
+    if (paginated) {
+      if (total === 0 && unreadCount > 0) return `${unreadCount} unread`
+      return unreadCount > 0
+        ? `${total} loaded · ${unreadCount} unread`
+        : `${total} loaded · All caught up`
+    }
     const noun = total === 1 ? 'notification' : 'notifications'
     return unreadCount > 0
       ? `${total} ${noun} · ${unreadCount} unread`
@@ -241,7 +259,7 @@
     aria-label="Filter notifications"
   >
     {#each FILTER_OPTIONS as option (option.id)}
-      {@const count = filterCounts[option.id]}
+      {@const countLabel = filterCountLabel(option.id)}
       <button
         type="button"
         class="notifications-filter-chip"
@@ -250,8 +268,8 @@
         onclick={() => selectFilter(option.id)}
       >
         <span>{option.label}</span>
-        {#if count > 0}
-          <span class="notifications-filter-count">{count}</span>
+        {#if countLabel !== null}
+          <span class="notifications-filter-count">{countLabel}</span>
         {/if}
       </button>
     {/each}

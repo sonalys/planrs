@@ -1428,6 +1428,18 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
         oncancel: vi.fn(),
       },
     })
+    const boolEdgePath = container.querySelector<SVGPathElement>(
+      'path.flow-edge-path[data-edge-kind="bool"]',
+    )
+    const boolEdgeHit = boolEdgePath?.dataset.edgeId
+      ? container.querySelector<SVGPathElement>(
+          `[data-edge-hit-id="${CSS.escape(boolEdgePath.dataset.edgeId)}"]`,
+        )
+      : null
+    if (!boolEdgeHit) {
+      throw new Error('expected Condition -> Set:gate wire hit path')
+    }
+    await fireEvent.pointerDown(boolEdgeHit, { button: 0, pointerType: 'mouse' })
     const boolPlus = container.querySelector<HTMLButtonElement>(
       '.flow-edge-insert-btn[data-edge-kind="bool"]',
     )

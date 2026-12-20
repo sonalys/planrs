@@ -1,3 +1,4 @@
+import '@/styles/controls.css'
 import { render, screen } from '@testing-library/svelte'
 import { userEvent } from 'vitest/browser'
 import { describe, expect, it, vi } from 'vitest'
@@ -117,5 +118,24 @@ describe('native select chevrons', () => {
     await userEvent.keyboard('{Escape}')
     expect(select.matches(':open')).toBe(false)
     await expectRotated(chevron, 0)
+  })
+
+  it('renders disabled select with reduced opacity and not-allowed cursor', () => {
+    render(Select, {
+      value: 'single',
+      disabled: true,
+      options: [
+        { value: 'single', label: 'Parallelism: One at a time' },
+        { value: 'parallel', label: 'Parallelism: Allow overlap' },
+      ],
+      ariaLabel: 'Parallelism',
+      onchange: vi.fn(),
+    })
+
+    const select = screen.getByLabelText('Parallelism') as HTMLSelectElement
+    expect(select.disabled).toBe(true)
+    const style = getComputedStyle(select)
+    expect(style.cursor).toBe('not-allowed')
+    expect(Number.parseFloat(style.opacity)).toBeLessThan(0.8)
   })
 })

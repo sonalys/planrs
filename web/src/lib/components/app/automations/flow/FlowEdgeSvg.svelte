@@ -1,3 +1,7 @@
+<script module lang="ts">
+  export const MAX_ANIMATED_WIRE_EDGES = 32;
+</script>
+
 <script lang="ts">
   import Icon from "@/lib/components/common/Icon.svelte";
   import type { PortKind } from "@/lib/models/automations/flowGraph";
@@ -50,6 +54,7 @@
     canEdit: boolean;
 
     animateFlow?: boolean;
+    mountAllActions?: boolean;
     oninsert?: (edge: FlowEdgeRenderItem, anchor: HTMLElement) => void;
     ondisconnect?: (edge: FlowEdgeRenderItem) => void;
   }
@@ -62,6 +67,7 @@
     highlightedNodeId,
     canEdit,
     animateFlow = true,
+    mountAllActions = false,
     oninsert,
     ondisconnect,
   }: Props = $props();
@@ -83,7 +89,11 @@
     return () => mq.removeEventListener("change", onChange);
   });
 
-  const showAnimatedGradient = $derived(animateFlow && !prefersReducedMotion);
+  const showAnimatedWires = $derived(
+    animateFlow &&
+      !prefersReducedMotion &&
+      edges.length <= MAX_ANIMATED_WIRE_EDGES,
+  );
 
   let hoveredEdgeId = $state<string | null>(null);
   let selectedEdgeId = $state<string | null>(null);
@@ -178,6 +188,17 @@
   function isActionsVisible(edge: FlowEdgeRenderItem): boolean {
     if (draftWire || !hasEdgeControls(edge)) return false;
     return (
+      selectedEdgeId === edge.id ||
+      focusedEdgeId === edge.id ||
+      isSelectedOrFocusedNodeEdge(edge)
+    );
+  }
+
+  function shouldMountActions(edge: FlowEdgeRenderItem): boolean {
+    if (draftWire || !hasEdgeControls(edge)) return false;
+    return (
+      mountAllActions ||
+      hoveredEdgeId === edge.id ||
       selectedEdgeId === edge.id ||
       focusedEdgeId === edge.id ||
       isSelectedOrFocusedNodeEdge(edge)
@@ -327,36 +348,8 @@
     return dataColorVar(edge.valueTypeName);
   }
 
-  const EDGE_GRADIENT_WAVE_PX = 160;
-  const EDGE_GRADIENT_DURATION = "2.2s";
-
   function edgeGradientId(index: number): string {
     return `${uid}-edge-grad-${index}`;
-  }
-
-  function edgeGradientGeometry(edge: FlowEdgeRenderItem): {
-    x1: number;
-    y1: number;
-    x2: number;
-    y2: number;
-    shiftX: number;
-    shiftY: number;
-  } {
-    const dx = edge.toX - edge.fromX;
-    const dy = edge.toY - edge.fromY;
-    const dist = Math.hypot(dx, dy);
-    const ux = dist > 0.5 ? dx / dist : 1;
-    const uy = dist > 0.5 ? dy / dist : 0;
-    const shiftX = Math.round(ux * EDGE_GRADIENT_WAVE_PX * 100) / 100;
-    const shiftY = Math.round(uy * EDGE_GRADIENT_WAVE_PX * 100) / 100;
-    return {
-      x1: edge.fromX,
-      y1: edge.fromY,
-      x2: edge.fromX + shiftX,
-      y2: edge.fromY + shiftY,
-      shiftX,
-      shiftY,
-    };
   }
 
   function edgeGradientTroughColor(
@@ -446,54 +439,25 @@
       {@const active = isHighlighted(edge)}
       {@const baseColor = edgeBaseColor(edge, active)}
       {@const troughColor = edgeGradientTroughColor(edge, active)}
-      {@const animateThisEdge =
-        showAnimatedGradient && edge.traceState !== "dimmed"}
-      {#if animateThisEdge}
-        {@const geom = edgeGradientGeometry(edge)}
-        {@const crestColor = edgeGradientCrestColor(edge, active)}
-        <linearGradient
-          id={edgeGradientId(idx)}
-          gradientUnits="userSpaceOnUse"
-          spreadMethod="repeat"
-          x1={geom.x1}
-          y1={geom.y1}
-          x2={geom.x2}
-          y2={geom.y2}
-        >
-          <stop offset="0%" style:stop-color={troughColor} />
-          <stop offset="22%" style:stop-color={troughColor} />
-          <stop offset="55%" style:stop-color={baseColor} />
-          <stop offset="72%" style:stop-color={crestColor} />
-          <stop offset="88%" style:stop-color={baseColor} />
-          <stop offset="100%" style:stop-color={troughColor} />
-          <animateTransform
-            attributeName="gradientTransform"
-            type="translate"
-            from="0 0"
-            to={`${geom.shiftX} ${geom.shiftY}`}
-            dur={EDGE_GRADIENT_DURATION}
-            repeatCount="indefinite"
-          />
-        </linearGradient>
-      {:else}
-        {@const degenerate = edge.fromX === edge.toX && edge.fromY === edge.toY}
-        <linearGradient
-          id={edgeGradientId(idx)}
-          gradientUnits="userSpaceOnUse"
-          x1={edge.fromX}
-          y1={edge.fromY}
-          x2={degenerate ? edge.toX + 1 : edge.toX}
-          y2={edge.toY}
-        >
-          <stop offset="0%" style:stop-color={troughColor} />
-          <stop offset="100%" style:stop-color={baseColor} />
-        </linearGradient>
-      {/if}
+      {@const degenerate = edge.fromX === edge.toX && edge.fromY === edge.toY}
+      <linearGradient
+        id={edgeGradientId(idx)}
+        gradientUnits="userSpaceOnUse"
+        x1={edge.fromX}
+        y1={edge.fromY}
+        x2={degenerate ? edge.toX + 1 : edge.toX}
+        y2={edge.toY}
+      >
+        <stop offset="0%" style:stop-color={troughColor} />
+        <stop offset="100%" style:stop-color={baseColor} />
+      </linearGradient>
     {/each}
   </defs>
 
   {#each orderedEdges as { edge, idx } (edge.id)}
     {@const active = isHighlighted(edge)}
+    {@const animateThisEdge =
+      showAnimatedWires && edge.traceState !== "dimmed"}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <g
       onpointerenter={(event) => {
@@ -514,6 +478,7 @@
         class="flow-edge-path"
         class:flow-edge-bool={edge.kind === "bool"}
         class:flow-edge-data={edge.kind === "data"}
+        class:flow-edge-animated={animateThisEdge}
         class:highlighted={active}
         class:has-error={Boolean(edge.error)}
         class:error-focused={Boolean(edge.errorFocused)}
@@ -532,6 +497,14 @@
         style:stroke={`url(#${edgeGradientId(idx)})`}
         marker-end={markerFor(edge, active)}
       />
+      {#if animateThisEdge && edge.kind === "bool"}
+        <path
+          class="flow-edge-pulse"
+          class:highlighted={active}
+          d={edge.path}
+          style:stroke={edgeGradientCrestColor(edge, active)}
+        />
+      {/if}
     </g>
   {/each}
 
@@ -584,7 +557,7 @@
   {#each edges as edge (edge.id)}
     {@const showInsert = Boolean(edge.insertable && oninsert)}
     {@const showDisconnect = Boolean(edge.disconnectable && ondisconnect)}
-    {#if showInsert || showDisconnect}
+    {#if (showInsert || showDisconnect) && shouldMountActions(edge)}
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div
         class="flow-edge-actions"

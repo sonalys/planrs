@@ -162,7 +162,7 @@
       draft.rules[0].actions.length === 0
     );
   });
-  let graph = $state<FlowGraph>(
+  let graph = $state.raw<FlowGraph>(
     untrack(() => {
       const initialDraft = structuredClone($state.snapshot(draft));
       const initialReport = analyze(initialDraft);
@@ -180,6 +180,12 @@
       );
     }),
   );
+  let draftName = $state<string>(untrack(() => graph.name));
+
+  function commitDraftName(): void {
+    if (graph.name === draftName) return;
+    graph = { ...graph, name: draftName };
+  }
 
   const SAVE_FEEDBACK_MS = 2400;
   const isMacPlatform =
@@ -310,7 +316,7 @@
     getGraph: () => graph,
     setGraph: (next) => {
       userMutated = true;
-      preRestoreSnapshot = $state.snapshot(graph);
+      preRestoreSnapshot = graph;
       graph = next;
     },
     canEdit: () => canEdit,
@@ -319,6 +325,9 @@
         selectedNodeId = null;
       }
       if (preRestoreSnapshot) {
+        if (restored.name !== preRestoreSnapshot.name) {
+          draftName = restored.name;
+        }
         const mutated = detectMutatedScope(preRestoreSnapshot, restored);
         preRestoreSnapshot = null;
         if (mutated !== undefined) {
@@ -409,27 +418,71 @@
   let inspectorRef = $state<FlowInspector | null>(null);
   let workspaceEl = $state<HTMLDivElement | null>(null);
 
-  const compiled = $derived(
-    compileFlowWithMap($state.snapshot(graph), baseValues, catalog),
+  let cachedStructuralGraph: FlowGraph | null = null;
+  const structuralGraph = $derived.by<FlowGraph>(() => {
+    const g = graph;
+    if (
+      cachedStructuralGraph &&
+      cachedStructuralGraph.id === g.id &&
+      cachedStructuralGraph.mode === g.mode &&
+      cachedStructuralGraph.nodes === g.nodes &&
+      cachedStructuralGraph.edges === g.edges
+    ) {
+      return cachedStructuralGraph;
+    }
+    cachedStructuralGraph = g;
+    return g;
+  });
+
+  const ANALYSIS_PLACEHOLDER_NAME = "draft";
+  const MAX_NAME_BYTES = 200;
+  const nameEncoder = new TextEncoder();
+  const analysisName = $derived(
+    draftName.includes("\0") ||
+      nameEncoder.encode(draftName.trim()).length > MAX_NAME_BYTES
+      ? draftName
+      : ANALYSIS_PLACEHOLDER_NAME,
   );
-  const compiledDraft = $derived(compiled.draft);
-  const report = $derived(analyze(compiledDraft));
+  const graphEnabled = $derived(graph.enabled);
+  const graphConcurrency = $derived(
+    normalizeConcurrencyPolicy(graph.concurrency),
+  );
+  const compiled = $derived(
+    compileFlowWithMap(structuralGraph, baseValues, catalog),
+  );
+  const compiledBaseDraft = $derived.by<RulesDraft>(() => {
+    const { concurrency: _ignored, ...rest } = compiled.draft;
+    return {
+      ...rest,
+      name: analysisName,
+      enabled: graphEnabled,
+      ...(graphConcurrency !== "single"
+        ? { concurrency: graphConcurrency }
+        : {}),
+    };
+  });
+  const compiledDraft = $derived<RulesDraft>({
+    ...compiledBaseDraft,
+    name: draftName,
+  });
+  const report = $derived(analyze(compiledBaseDraft));
   const displayGraph = $derived.by<FlowGraph>(() => {
-    if (graph.mode !== "formula") return graph;
-    const formulaNode = Object.values(graph.nodes).find(
+    const base = structuralGraph;
+    if (base.mode !== "formula") return base;
+    const formulaNode = Object.values(base.nodes).find(
       (n) => n.kind === "formula_source",
     );
-    if (formulaNode?.kind !== "formula_source") return graph;
+    if (formulaNode?.kind !== "formula_source") return base;
     const liveWatches = report.analysis?.watches
       ? locationLabels(
-          automationFromRulesDraft(compiledDraft),
+          automationFromRulesDraft(compiledBaseDraft),
           report.analysis.watches,
         )
       : [];
     return {
-      ...graph,
+      ...base,
       nodes: {
-        ...graph.nodes,
+        ...base.nodes,
         [formulaNode.id]: { ...formulaNode, watches: liveWatches },
       },
     };
@@ -501,6 +554,15 @@
     selectedStepIndex = null;
     dockOpen = false;
   }
+
+  $effect(() => {
+    const root = workspaceEl?.ownerDocument?.documentElement;
+    if (!root || !dockOpen) return;
+    root.style.setProperty("--flow-dock-notice-offset", `${dockHeight + 56}px`);
+    return () => {
+      root.style.removeProperty("--flow-dock-notice-offset");
+    };
+  });
 
   $effect(() => {
     return () => {
@@ -668,7 +730,7 @@
     });
   });
   $effect(() => {
-    const title = displayGraph.name;
+    const title = draftName;
     const scopes = activeMapStack.map((id) => {
       const node = displayGraph.nodes[id];
       return {
@@ -931,7 +993,7 @@
   });
 
   const collisionNodeIds = $derived(
-    detectCollisionNodeIds(graph, compiled.ruleNodeMap, baseValues),
+    detectCollisionNodeIds(structuralGraph, compiled.ruleNodeMap, baseValues),
   );
 
   const selectedNode = $derived<FlowNode | null>(
@@ -955,7 +1017,7 @@
 
   const actions = createFlowGraphActions({
     getGraph: () => graph,
-    getGraphSnapshot: () => $state.snapshot(graph),
+    getGraphSnapshot: () => graph,
     getValues: () => baseValues,
     getCatalog: () => catalog,
     canEdit: () => canEdit,
@@ -995,24 +1057,31 @@
     return JSON.stringify(automationFromRulesDraft(d));
   }
 
+  function namedSignature(name: string, baseSig: string): string {
+    return `${JSON.stringify(name)}\u0000${baseSig}`;
+  }
+
+  const baseSignature = $derived(draftSignature(compiledBaseDraft));
   let baselineSignature = $state(
-    untrack(() => (isRestored ? "" : draftSignature(compiledDraft))),
+    untrack(() =>
+      isRestored ? "" : namedSignature(draftName, baseSignature),
+    ),
   );
   let hasReportedDirty = untrack(() => isRestored);
 
-  const currentSignature = $derived(draftSignature(compiledDraft));
+  const currentSignature = $derived(namedSignature(draftName, baseSignature));
   const isDirty = $derived(
     canEdit &&
       (userMutated || isRestored) &&
       currentSignature !== baselineSignature,
   );
   $effect(() => {
+    const sig = currentSignature;
     const held = compiledDraft;
     const mutated = userMutated;
     const restoredFlag = isRestored;
     if (!canEdit) return;
     untrack(() => {
-      const sig = draftSignature(held);
       if (!mutated && !restoredFlag) {
         baselineSignature = sig;
         return;
@@ -1143,6 +1212,7 @@
   }
 
   function handleCancel(): void {
+    commitDraftName();
     following = null;
     clearFlowAwareness(automationId);
     oncancel();
@@ -1186,10 +1256,10 @@
     }
   }
 
-  function handleInspectorClose(): void {
+  function handleInspectorClose(opts?: { restoreFocus?: boolean }): void {
     const prevId = selectedNodeId;
     selectedNodeId = null;
-    if (prevId && displayGraph.nodes[prevId]) {
+    if (opts?.restoreFocus !== false && prevId && displayGraph.nodes[prevId]) {
       void tick().then(() => canvasRef?.focusNode(prevId, { pan: false }));
     }
   }
@@ -1262,10 +1332,10 @@
   function setTemporarySaveFeedback(
     state: "saved" | "error",
     durationMs: number,
-    snapshot: RulesDraft,
+    signature: string,
   ): void {
     saveFeedback = state;
-    saveFeedbackSignature = JSON.stringify(snapshot);
+    saveFeedbackSignature = signature;
     if (saveFeedbackTimer) clearTimeout(saveFeedbackTimer);
     saveFeedbackTimer = setTimeout(() => {
       saveFeedbackTimer = null;
@@ -1274,10 +1344,10 @@
     }, durationMs);
   }
   $effect(() => {
-    const current = compiledDraft;
+    const sig = currentSignature;
     untrack(() => {
       if (saveFeedback === "idle" || saveFeedbackSignature === null) return;
-      if (JSON.stringify(current) !== saveFeedbackSignature) {
+      if (sig !== saveFeedbackSignature) {
         saveFeedback = "idle";
         saveFeedbackSignature = null;
         if (saveFeedbackTimer) {
@@ -1292,7 +1362,9 @@
     event.preventDefault();
     if (!canEdit) return;
     triedSave = true;
-    const graphSnapshot = $state.snapshot(graph);
+    commitDraftName();
+    const graphSnapshot: FlowGraph =
+      graph.name === draftName ? graph : { ...graph, name: draftName };
     const {
       draft: snapshot,
       ruleNodeMap: snapshotMap,
@@ -1305,6 +1377,10 @@
       graphProblems(graphSnapshot, baseValues, catalog),
       analyze(snapshot).problems,
     );
+    const snapshotSig = namedSignature(
+      snapshot.name,
+      draftSignature({ ...snapshot, name: analysisName }),
+    );
     if (
       snapshot.name.trim() !== "" &&
       snapshotProblems.length === 0 &&
@@ -1312,22 +1388,24 @@
     ) {
       triedSave = false;
       draftNodeIds = new Set();
-      baselineSignature = draftSignature(snapshot);
+      baselineSignature = snapshotSig;
       userMutated = false;
       isRestored = false;
       hasReportedDirty = false;
       onchange?.(null);
-      setTemporarySaveFeedback("saved", SAVE_FEEDBACK_MS, snapshot);
+      setTemporarySaveFeedback("saved", SAVE_FEEDBACK_MS, snapshotSig);
       announceStatus("Automation saved");
       return;
     }
-    setTemporarySaveFeedback("error", SAVE_FEEDBACK_MS, snapshot);
+    setTemporarySaveFeedback("error", SAVE_FEEDBACK_MS, snapshotSig);
     const issueCount =
       snapshotProblems.length + (snapshot.name.trim() === "" ? 1 : 0);
     announceStatus(
-      issueCount === 1
-        ? "1 issue keeps this automation from being saved"
-        : `${issueCount} issues keep this automation from being saved`,
+      issueCount === 0
+        ? "Could not save this automation"
+        : issueCount === 1
+          ? "1 issue keeps this automation from being saved"
+          : `${issueCount} issues keep this automation from being saved`,
     );
     await focusFirstIssue(
       snapshotProblems,
@@ -1341,6 +1419,7 @@
     if (event.key !== "Enter") return;
     event.preventDefault();
     if (event.isComposing || event.keyCode === 229) return;
+    commitDraftName();
     if (event.currentTarget instanceof HTMLInputElement) {
       event.currentTarget.blur();
     }
@@ -1358,10 +1437,10 @@
     }
   }
 
-  const missingNameError = $derived(triedSave && graph.name.trim() === "");
+  const missingNameError = $derived(triedSave && draftName.trim() === "");
   const activeSaveProblems = $derived(triedSave ? displayedProblems : []);
   const totalSaveIssues = $derived(
-    activeSaveProblems.length + (graph.name.trim() === "" ? 1 : 0),
+    activeSaveProblems.length + (draftName.trim() === "" ? 1 : 0),
   );
 </script>
 
@@ -1384,7 +1463,7 @@
     {#if creating}
       New automation
     {:else}
-      {graph.name.trim() || "Unnamed automation"}
+      {draftName.trim() || "Unnamed automation"}
     {/if}
     {#if pageTitle}
       — {pageTitle}
@@ -1407,10 +1486,11 @@
           aria-invalid={missingNameError ? "true" : "false"}
           aria-describedby={missingNameError ? `${uid}-name-error` : undefined}
           bind:this={nameInput}
-          bind:value={graph.name}
+          bind:value={draftName}
           oninput={() => {
             userMutated = true;
           }}
+          onblur={commitDraftName}
           onkeydown={handleNameKeyDown}
         />
         {#if missingNameError}
@@ -1474,9 +1554,11 @@
                   {:else if saveFeedback === "error"}
                     <Icon name="alert-circle" size={13} />
                     <span>
-                      {totalSaveIssues === 1
-                        ? "Fix 1 issue"
-                        : `Fix ${totalSaveIssues} issues`}
+                      {totalSaveIssues === 0
+                        ? "Could not save"
+                        : totalSaveIssues === 1
+                          ? "Fix 1 issue"
+                          : `Fix ${totalSaveIssues} issues`}
                     </span>
                   {:else}
                     <span>Save</span>
@@ -1586,6 +1668,7 @@
     <FlowCanvas
       bind:this={canvasRef}
       graph={displayGraph}
+      flowName={draftName}
       {layout}
       values={baseValues}
       {catalog}
