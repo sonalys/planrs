@@ -124,6 +124,8 @@ impl CrdtDocument {
         self.forget_tracked();
         self.local_changes = LocalChanges::default();
         self.structure_changed.store(false, Ordering::Relaxed);
+        self.automation_storage_changed
+            .store(false, Ordering::Relaxed);
         if recorder.len() == 0 {
             return (result, None);
         }
@@ -331,6 +333,8 @@ impl CrdtDocument {
         self.traces_changed.store(false, Ordering::Relaxed);
         let before_shape = self.shape_snapshot_arc()?;
         self.structure_changed.store(false, Ordering::Relaxed);
+        self.automation_storage_changed
+            .store(false, Ordering::Relaxed);
         lock(&self.structure_dirty).clear();
         let track_dirty = TrackDirtyGuard::begin(&self.track_structure_dirty);
         let roots_before = update.names_root.then(|| self.root_count());
@@ -385,7 +389,11 @@ impl CrdtDocument {
                 )));
             }
         }
-        if self.structure_changed.swap(false, Ordering::Relaxed) {
+        let structure_changed = self.structure_changed.swap(false, Ordering::Relaxed);
+        let storage_changed = self
+            .automation_storage_changed
+            .swap(false, Ordering::Relaxed);
+        if structure_changed || storage_changed {
             let dirty = std::mem::take(&mut *lock(&self.structure_dirty));
             self.validate_after_update(&dirty, before_shape.as_deref())?;
         }
@@ -409,6 +417,8 @@ impl CrdtDocument {
         #[cfg(not(feature = "server"))]
         let edit_recorded_count: Option<usize> = None;
         self.structure_changed.store(false, Ordering::Relaxed);
+        self.automation_storage_changed
+            .store(false, Ordering::Relaxed);
         lock(&self.structure_dirty).clear();
         let track_dirty = TrackDirtyGuard::begin(&self.track_structure_dirty);
         let result = (|| {
@@ -417,7 +427,11 @@ impl CrdtDocument {
                 .apply_update(decoded)
                 .map_err(|error| CrdtError::InvalidUpdate(error.to_string()))?;
             drop(track_dirty);
-            if self.structure_changed.swap(false, Ordering::Relaxed) {
+            let structure_changed = self.structure_changed.swap(false, Ordering::Relaxed);
+            let storage_changed = self
+                .automation_storage_changed
+                .swap(false, Ordering::Relaxed);
+            if structure_changed || storage_changed {
                 let dirty = std::mem::take(&mut *lock(&self.structure_dirty));
                 self.validate_after_update(&dirty, before_shape.as_deref())?;
             }

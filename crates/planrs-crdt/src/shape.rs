@@ -11,8 +11,9 @@ use yrs::{Map, ReadTxn, Transact, types::ToJson};
 use crate::blocks::{ShownBlocks, page_block_id, validate_page_blocks, whole_block};
 use crate::labels::root_labels;
 use crate::{
-    CrdtDocument, CrdtError, PropertyById, StructureDirty, any_to_json, check_js_integers,
-    json_to_any, lock,
+    CrdtDocument, CrdtError, MAX_AUTOMATION_ENTRY_BYTES, MAX_AUTOMATION_KEY_BYTES,
+    MAX_AUTOMATION_TRACE_ENTRY_BYTES, PropertyById, StructureDirty, any_to_json, check_bounded_any,
+    check_js_integers, json_to_any, lock,
 };
 
 pub(crate) const SHAPE_DEFINITION: &str = "definition";
@@ -582,6 +583,55 @@ impl CrdtDocument {
         Ok(())
     }
 
+    fn check_bounded_plain_entry(
+        key: &str,
+        value: yrs::Out,
+        what: &str,
+        max_bytes: usize,
+        check_integers: bool,
+    ) -> Result<(), CrdtError> {
+        let yrs::Out::Any(any) = value else {
+            return Err(CrdtError::InvalidSnapshot(format!(
+                "{what} must be a plain value, not a shared type"
+            )));
+        };
+        if key.len() > MAX_AUTOMATION_KEY_BYTES {
+            return Err(CrdtError::InvalidSnapshot(format!(
+                "{what}'s key holds at most {MAX_AUTOMATION_KEY_BYTES} bytes"
+            )));
+        }
+        check_bounded_any(&any, what, max_bytes, check_integers)
+    }
+
+    fn check_bounded_plain_map<T: ReadTxn>(
+        map: &yrs::MapRef,
+        txn: &T,
+        what: &str,
+        max_bytes: usize,
+        check_integers: bool,
+    ) -> Result<(), CrdtError> {
+        for (key, value) in map.iter(txn) {
+            Self::check_bounded_plain_entry(key, value, what, max_bytes, check_integers)?;
+        }
+        Ok(())
+    }
+
+    fn check_dirty_bounded_plain_map<T: ReadTxn>(
+        map: &yrs::MapRef,
+        txn: &T,
+        keys: &[String],
+        what: &str,
+        max_bytes: usize,
+    ) -> Result<(), CrdtError> {
+        for key in keys {
+            let Some(value) = map.get(txn, key) else {
+                continue;
+            };
+            Self::check_bounded_plain_entry(key, value, what, max_bytes, true)?;
+        }
+        Ok(())
+    }
+
     fn validate_sections_against_shape<T: ReadTxn>(
         &self,
         txn: &T,
@@ -649,6 +699,20 @@ impl CrdtDocument {
         Self::check_plain_map(&self.page_blocks, &txn, "a page block", false)?;
         Self::check_plain_map(&self.block_parents, &txn, "a block's parent", false)?;
         Self::check_plain_map(&self.fields, &txn, "a block's field", false)?;
+        Self::check_bounded_plain_map(
+            &self.automations,
+            &txn,
+            "an automation",
+            MAX_AUTOMATION_ENTRY_BYTES,
+            check_integers,
+        )?;
+        Self::check_bounded_plain_map(
+            &self.automation_traces,
+            &txn,
+            "an automation trace",
+            MAX_AUTOMATION_TRACE_ENTRY_BYTES,
+            check_integers,
+        )?;
         if check_integers {
             self.check_blocks_and_fields(&txn)?;
         }
@@ -699,6 +763,40 @@ impl CrdtDocument {
             self.check_fields(&txn)?;
         } else if !dirty.fields_updated.is_empty() || !dirty.fields_inserted.is_empty() {
             self.check_dirty_fields(&txn, &dirty.fields_updated, &dirty.fields_inserted)?;
+        }
+        if dirty.has(StructureDirty::AUTOMATIONS_FULL) {
+            Self::check_bounded_plain_map(
+                &self.automations,
+                &txn,
+                "an automation",
+                MAX_AUTOMATION_ENTRY_BYTES,
+                true,
+            )?;
+        } else if !dirty.automations_touched.is_empty() {
+            Self::check_dirty_bounded_plain_map(
+                &self.automations,
+                &txn,
+                &dirty.automations_touched,
+                "an automation",
+                MAX_AUTOMATION_ENTRY_BYTES,
+            )?;
+        }
+        if dirty.has(StructureDirty::AUTOMATION_TRACES_FULL) {
+            Self::check_bounded_plain_map(
+                &self.automation_traces,
+                &txn,
+                "an automation trace",
+                MAX_AUTOMATION_TRACE_ENTRY_BYTES,
+                true,
+            )?;
+        } else if !dirty.traces_touched.is_empty() {
+            Self::check_dirty_bounded_plain_map(
+                &self.automation_traces,
+                &txn,
+                &dirty.traces_touched,
+                "an automation trace",
+                MAX_AUTOMATION_TRACE_ENTRY_BYTES,
+            )?;
         }
         if dirty.has(StructureDirty::PROPERTIES) {
             self.validate_structural_properties(&txn)?;

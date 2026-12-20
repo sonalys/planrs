@@ -3457,3 +3457,443 @@ fn triggers_dirty_tracks_only_trigger_relevant_changes_and_lists_capable_blocks(
     doc.remove_block(POLL).unwrap();
     assert!(doc.take_triggers_dirty());
 }
+#[test]
+fn crdt_enforces_automation_and_trace_entry_size_bounds_and_rolls_back() {
+    const FLOW_PAGE: &str = "11111111-1111-4111-8111-111111111199";
+    let mut doc = CrdtDocument::with_client_id(1);
+    doc.set_property("X", &json!({ "type": "integer", "value": 1 }))
+        .unwrap();
+    doc.set_property("Y", &json!({ "type": "integer", "value": 0 }))
+        .unwrap();
+    let valid_auto = json!({
+        "name": "Copy X",
+        "context": {
+            "x": { "kind": "property", "name": "X", "type": "integer" },
+            "y": { "kind": "property", "name": "Y", "type": "integer" }
+        },
+        "when": [{ "kind": "changed", "handle": "x" }],
+        "then": [{ "kind": "set", "handle": "y", "value": "x" }]
+    });
+    doc.set_automation("a1", &valid_auto).unwrap();
+    #[cfg(feature = "server")]
+    let baseline = doc.encode_state();
+    let baseline_sv = doc.state_vector();
+    let assert_unchanged = |d: &CrdtDocument| {
+        assert_eq!(d.state_vector(), baseline_sv);
+        assert_eq!(d.automations(), vec![("a1".to_owned(), valid_auto.clone())]);
+        assert_eq!(d.automation_traces.len(&d.doc.transact()), 0);
+    };
+
+    let spam_auto = peer_writes(
+        &doc,
+        AUTOMATIONS_ROOT,
+        &[(
+            "spam",
+            Any::String("x".repeat(MAX_AUTOMATION_ENTRY_BYTES + 1).into()),
+        )],
+    );
+    assert!(doc.apply_update(&spam_auto).is_err());
+    assert_unchanged(&doc);
+
+    let spam_1mb = peer_writes(
+        &doc,
+        AUTOMATIONS_ROOT,
+        &[("spam_1mb", Any::String("x".repeat(1024 * 1024).into()))],
+    );
+    assert!(doc.apply_update(&spam_1mb).is_err());
+    assert_unchanged(&doc);
+
+    let spam_trace = peer_writes(
+        &doc,
+        AUTOMATION_TRACES_ROOT,
+        &[(
+            "a1|spam",
+            Any::String("t".repeat(MAX_AUTOMATION_TRACE_ENTRY_BYTES + 1).into()),
+        )],
+    );
+    assert!(doc.apply_update(&spam_trace).is_err());
+    assert_unchanged(&doc);
+
+    let spam_trace_1mb = peer_writes(
+        &doc,
+        AUTOMATION_TRACES_ROOT,
+        &[("a1|1mb", Any::String("t".repeat(1024 * 1024).into()))],
+    );
+    assert!(doc.apply_update(&spam_trace_1mb).is_err());
+    assert_unchanged(&doc);
+
+    let long_key = "k".repeat(MAX_AUTOMATION_KEY_BYTES + 1);
+    let bad_auto_key = peer_writes(
+        &doc,
+        AUTOMATIONS_ROOT,
+        &[(long_key.as_str(), Any::String("ok".into()))],
+    );
+    assert!(doc.apply_update(&bad_auto_key).is_err());
+    assert_unchanged(&doc);
+
+    let bad_trace_key = peer_writes(
+        &doc,
+        AUTOMATION_TRACES_ROOT,
+        &[(long_key.as_str(), Any::String("ok".into()))],
+    );
+    assert!(doc.apply_update(&bad_trace_key).is_err());
+    assert_unchanged(&doc);
+
+    let bigint_auto = peer_writes(
+        &doc,
+        AUTOMATIONS_ROOT,
+        &[("big", Any::Number(Number::Int(9_007_199_254_740_993)))],
+    );
+    assert!(doc.apply_update(&bigint_auto).is_err());
+    assert_unchanged(&doc);
+
+    let bigint_trace = peer_writes(
+        &doc,
+        AUTOMATION_TRACES_ROOT,
+        &[("a1|big", Any::Number(Number::Int(9_007_199_254_740_993)))],
+    );
+    assert!(doc.apply_update(&bigint_trace).is_err());
+    assert_unchanged(&doc);
+
+    let rogue_snapshot = CrdtDocument::with_client_id(9);
+    rogue_snapshot.automations.insert(
+        &mut rogue_snapshot.doc.transact_mut(),
+        "spam",
+        Any::String("x".repeat(MAX_AUTOMATION_ENTRY_BYTES + 1).into()),
+    );
+    assert!(CrdtDocument::restore(&rogue_snapshot.encode_state(), &[]).is_err());
+
+    let rogue_trace_snapshot = CrdtDocument::with_client_id(10);
+    rogue_trace_snapshot.automation_traces.insert(
+        &mut rogue_trace_snapshot.doc.transact_mut(),
+        "a1|spam",
+        Any::String("t".repeat(MAX_AUTOMATION_TRACE_ENTRY_BYTES + 1).into()),
+    );
+    assert!(CrdtDocument::restore(&rogue_trace_snapshot.encode_state(), &[]).is_err());
+
+    let mut deep_any = Any::Number(Number::Int(1));
+    for _ in 0..=update_skim::MAX_VALUE_DEPTH {
+        deep_any = Any::Array(vec![deep_any].into());
+    }
+    let deep_auto_update = peer_writes(&doc, AUTOMATIONS_ROOT, &[("deep", deep_any.clone())]);
+    assert!(doc.apply_update(&deep_auto_update).is_err());
+    assert_unchanged(&doc);
+
+    let deep_trace_update = peer_writes(
+        &doc,
+        AUTOMATION_TRACES_ROOT,
+        &[("a1|deep", deep_any.clone())],
+    );
+    assert!(doc.apply_update(&deep_trace_update).is_err());
+    assert_unchanged(&doc);
+
+    let deep_auto_snapshot = CrdtDocument::with_client_id(14);
+    deep_auto_snapshot.automations.insert(
+        &mut deep_auto_snapshot.doc.transact_mut(),
+        "deep",
+        deep_any.clone(),
+    );
+    assert!(CrdtDocument::restore(&deep_auto_snapshot.encode_state(), &[]).is_err());
+
+    let deep_trace_snapshot = CrdtDocument::with_client_id(15);
+    deep_trace_snapshot.automation_traces.insert(
+        &mut deep_trace_snapshot.doc.transact_mut(),
+        "a1|deep",
+        deep_any,
+    );
+    assert!(CrdtDocument::restore(&deep_trace_snapshot.encode_state(), &[]).is_err());
+
+    let mut deep_json = json!(1);
+    for _ in 0..=update_skim::MAX_VALUE_DEPTH {
+        deep_json = json!([deep_json]);
+    }
+    let deep_local_auto = json!({
+        "name": "Deep local",
+        "context": {
+            "x": { "kind": "property", "name": "X", "type": "integer", "source": { "nest": deep_json } },
+            "y": { "kind": "property", "name": "Y", "type": "integer" }
+        },
+        "when": [{ "kind": "changed", "handle": "x" }],
+        "then": [{ "kind": "set", "handle": "y", "value": "x" }]
+    });
+    assert!(doc.set_automation("deep_local", &deep_local_auto).is_err());
+
+    assert!(doc.set_automation(&long_key, &valid_auto).is_err());
+
+    #[cfg(feature = "server")]
+    {
+        let mut server = CrdtDocument::restore(&baseline, &[]).unwrap();
+        let bad_auto_cu = decode_update(&spam_1mb).unwrap();
+        assert!(server.apply_update_and_encode_delta(bad_auto_cu).is_err());
+
+        let mut server2 = CrdtDocument::restore(&baseline, &[]).unwrap();
+        let bad_trace_cu = decode_update(&spam_trace_1mb).unwrap();
+        assert!(server2.apply_update_and_encode_delta(bad_trace_cu).is_err());
+    }
+
+    let mut flow_doc = CrdtDocument::with_client_id(11);
+    flow_doc.declare_page(FLOW_PAGE).unwrap();
+    flow_doc.set_page_id(FLOW_PAGE);
+    let x_id = flow_doc
+        .create_property(
+            FLOW_PAGE,
+            "X",
+            &json!({ "type": "integer", "value": 1 }),
+            NOW,
+        )
+        .unwrap();
+    let y_id = flow_doc
+        .create_property(
+            FLOW_PAGE,
+            "Y",
+            &json!({ "type": "integer", "value": 0 }),
+            NOW,
+        )
+        .unwrap();
+    let pad = "p".repeat(600);
+    let flow_nodes: Vec<Value> = (0..planrs_automation::MAX_FLOW_NODES)
+        .map(|i| {
+            json!({
+                "id": format!("n{i}"),
+                "kind": if i == 0 { "trigger" } else { "value_source" },
+                "pos": { "x": f64::from(u32::try_from(i).unwrap()) * 10.0, "y": 0.0 },
+                "data": { "pad": pad }
+            })
+        })
+        .collect();
+    let flow_edges: Vec<Value> = (0..planrs_automation::MAX_FLOW_EDGES)
+        .map(|i| {
+            let from = i % (planrs_automation::MAX_FLOW_NODES - 1);
+            let to = (from + 1 + (i / (planrs_automation::MAX_FLOW_NODES - 1)))
+                .min(planrs_automation::MAX_FLOW_NODES - 1);
+            json!({
+                "id": format!("e{i}"),
+                "kind": "data",
+                "fromNodeId": format!("n{from}"),
+                "fromPortId": "out",
+                "toNodeId": format!("n{to}"),
+                "toPortId": "in"
+            })
+        })
+        .collect();
+    let large_flow = json!({
+        "name": "Large legitimate flow",
+        "rules": [{
+            "on": format!("<expression v=\"1\"><value doc=\"{FLOW_PAGE}\" property=\"{x_id}\"/>.changed</expression>"),
+            "if": [],
+            "then": [{
+                "kind": "set",
+                "target": { "value": { "doc": FLOW_PAGE, "property": y_id } },
+                "value": format!("<expression v=\"1\"><value doc=\"{FLOW_PAGE}\" property=\"{x_id}\"/> + 1</expression>")
+            }]
+        }],
+        "flow": {
+            "v": 1,
+            "mode": "rules",
+            "nodes": flow_nodes,
+            "edges": flow_edges
+        }
+    });
+    assert!(serde_json::to_vec(&large_flow).unwrap().len() > 200 * 1024);
+    flow_doc.set_automation("big_valid", &large_flow).unwrap();
+    let large_state = flow_doc.encode_state();
+    let mut peer = CrdtDocument::with_client_id(12);
+    peer.apply_update(&large_state).unwrap();
+    assert_eq!(peer.automations().len(), 1);
+    assert!(CrdtDocument::restore(&large_state, &[]).is_ok());
+
+    let auto_only_update = peer_writes(&doc, AUTOMATIONS_ROOT, &[("a2", any(&valid_auto))]);
+    let mut trusted = CrdtDocument::with_client_id(13);
+    assert!(
+        !trusted.merge_trusted_update(&auto_only_update).unwrap(),
+        "automation-only update must not set structure_changed"
+    );
+
+    let mut left = CrdtDocument::with_client_id(21);
+    let mut right = CrdtDocument::with_client_id(22);
+    for i in 0..40 {
+        left.set_automation(&format!("left-{i}"), &valid_auto)
+            .unwrap();
+        right
+            .set_automation(&format!("right-{i}"), &valid_auto)
+            .unwrap();
+    }
+    let left_state = left.encode_state();
+    let right_state = right.encode_state();
+    left.apply_update(&right_state).unwrap();
+    right.apply_update(&left_state).unwrap();
+    assert_eq!(left.automations().len(), 80);
+    assert_eq!(left.automations(), right.automations());
+}
+#[test]
+fn prepare_for_clone_rewrites_self_references_clears_traces_and_runs_cloned_automations() {
+    const SRC_PAGE: &str = "0190a000-0000-7000-8000-00000000aa01";
+    const CLONE_PAGE: &str = "0190a000-0000-7000-8000-00000000bb02";
+    const OTHER_PAGE: &str = "0190a000-0000-7000-8000-00000000cc03";
+
+    let mut src = CrdtDocument::with_client_id(1);
+    src.declare_page(SRC_PAGE).unwrap();
+    src.set_page_id(SRC_PAGE);
+    src.enable_update_recording();
+    let score_id = src
+        .create_property(
+            SRC_PAGE,
+            "Score",
+            &json!({ "type": "integer", "value": 10 }),
+            NOW,
+        )
+        .unwrap();
+    let summary_id = src
+        .create_property(
+            SRC_PAGE,
+            "Summary",
+            &json!({ "type": "string", "value": "" }),
+            NOW,
+        )
+        .unwrap();
+    let status_id = src
+        .create_property(
+            SRC_PAGE,
+            "Status",
+            &json!({ "type": "string", "value": "Open" }),
+            NOW,
+        )
+        .unwrap();
+    let prop_xml = |doc: &str, id: &str| format!("<value doc=\"{doc}\" property=\"{id}\"/>");
+    let auto_trigger = json!({
+        "name": "All features · Score Summary",
+        "rules": [{
+            "on": format!("<expression v=\"1\">{}.changed</expression>", prop_xml(SRC_PAGE, &score_id)),
+            "if": [{
+                "op": "leaf",
+                "node_id": "c1",
+                "expr": format!("<expression v=\"1\">{} &gt;= 80</expression>", prop_xml(SRC_PAGE, &score_id))
+            }],
+            "then": [
+                {
+                    "kind": "set",
+                    "target": { "value": { "doc": SRC_PAGE, "property": summary_id } },
+                    "value": format!("<expression v=\"1\">`Score ${{{}}}`</expression>", prop_xml(SRC_PAGE, &score_id))
+                },
+                {
+                    "kind": "notify",
+                    "title": "<expression v=\"1\">&quot;High score&quot;</expression>",
+                    "link": { "$ref": SRC_PAGE, "property": summary_id }
+                }
+            ]
+        }],
+        "flow": {
+            "v": 1,
+            "mode": "rules",
+            "nodes": [
+                {
+                    "id": "n1",
+                    "kind": "trigger",
+                    "pos": { "x": 0.0, "y": 0.0 },
+                    "data": {
+                        "events": [{
+                            "kind": "value_change",
+                            "attrs": { "doc": SRC_PAGE, "property": score_id },
+                            "event": "changed"
+                        }]
+                    }
+                },
+                {
+                    "id": "n2",
+                    "kind": "value_source",
+                    "pos": { "x": 160.0, "y": 0.0 },
+                    "data": {
+                        "ref": { "kind": "page_value", "attrs": { "doc": SRC_PAGE, "property": summary_id } }
+                    }
+                }
+            ],
+            "edges": [{
+                "id": "e1",
+                "kind": "exec",
+                "fromNodeId": "n1",
+                "fromPortId": "out",
+                "toNodeId": "n2",
+                "toPortId": "in"
+            }]
+        }
+    });
+    let auto_cross = json!({
+        "name": "All features · Cross Link",
+        "rules": [{
+            "on": format!("<expression v=\"1\">{}.changed</expression>", prop_xml(SRC_PAGE, &status_id)),
+            "if": [],
+            "then": [{
+                "kind": "notify",
+                "title": "<expression v=\"1\">&quot;Ping&quot;</expression>",
+                "link": { "$ref": OTHER_PAGE, "property": status_id }
+            }]
+        }]
+    });
+    src.set_automation("a1", &auto_trigger).unwrap();
+    src.set_automation("a2", &auto_cross).unwrap();
+    let _ = src.take_local_changes();
+    src.set_property_value(&score_id, &json!({ "type": "integer", "value": 90 }))
+        .unwrap();
+    let src_runs = src.run_triggered_automations(NOW);
+    assert_eq!(src_runs.len(), 1);
+    assert_eq!(src.automation_trace_summary("a1").traces.len(), 1);
+
+    let cloned_state = src.encode_state();
+
+    let mut unrewritten = CrdtDocument::restore(&cloned_state, &[]).unwrap();
+    unrewritten.declare_page(CLONE_PAGE).unwrap();
+    unrewritten.set_page_id(CLONE_PAGE);
+    let (_, raw_auto) = &unrewritten.automations()[0];
+    let parsed_bad = unrewritten.parse_automation(raw_auto).unwrap();
+    let bad_problems = planrs_automation::analyze(&parsed_bad).unwrap_err();
+    assert!(
+        bad_problems
+            .iter()
+            .any(|p| p.message.contains("another page's")),
+        "{bad_problems:?}"
+    );
+
+    let mut cloned = CrdtDocument::restore(&cloned_state, &[]).unwrap();
+    assert!(cloned.prepare_for_clone(SRC_PAGE, CLONE_PAGE).unwrap());
+    assert!(!cloned.prepare_for_clone(SRC_PAGE, CLONE_PAGE).unwrap());
+    cloned.declare_page(CLONE_PAGE).unwrap();
+    cloned.set_page_id(CLONE_PAGE);
+    assert!(cloned.automation_traces().is_empty());
+
+    let cloned_autos = cloned.automations();
+    assert_eq!(cloned_autos.len(), 2);
+    for (_, val) in &cloned_autos {
+        let serialized = val.to_string();
+        assert!(
+            !serialized.contains(SRC_PAGE),
+            "source page id leaked into cloned automation: {serialized}"
+        );
+        assert!(serialized.contains(CLONE_PAGE));
+        let parsed = cloned.parse_automation(val).unwrap();
+        assert!(
+            planrs_automation::analyze(&parsed).is_ok(),
+            "cloned automation failed analysis: {:?}",
+            planrs_automation::analyze(&parsed)
+        );
+    }
+    assert!(
+        cloned_autos[1].1.to_string().contains(OTHER_PAGE),
+        "cross-page reference must be preserved on clone"
+    );
+
+    cloned.enable_update_recording();
+    let _ = cloned.take_local_changes();
+    cloned
+        .set_property_value(&score_id, &json!({ "type": "integer", "value": 95 }))
+        .unwrap();
+    let cloned_runs = cloned.run_triggered_automations(NOW + 1_000);
+    assert_eq!(cloned_runs.len(), 1);
+    assert!(matches!(
+        cloned_runs[0].result,
+        AutomationResult::Rules { .. }
+    ));
+    assert_eq!(
+        cloned.get_properties().unwrap().get("Summary"),
+        Some(&json!({ "type": "string", "value": "Score 95" }))
+    );
+}

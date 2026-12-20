@@ -114,41 +114,101 @@ pub fn labels_of(automation: &Automation) -> BTreeMap<String, String> {
     }
     labels
 }
-fn moved(value: &mut ValueNode, ids: &BTreeMap<String, String>) {
-    if let Some(to) = ids.get(&value.doc) {
+fn mapped<'a>(ids: &'a BTreeMap<String, String>, id: &str) -> Option<&'a str> {
+    if let Some(to) = ids.get(id) {
+        return Some(to.as_str());
+    }
+    let lower = id.to_ascii_lowercase();
+    if lower != id
+        && let Some(to) = ids.get(&lower)
+    {
+        return Some(to.as_str());
+    }
+    ids.iter()
+        .find(|(from, _)| from.eq_ignore_ascii_case(id))
+        .map(|(_, to)| to.as_str())
+}
+
+fn moved(value: &mut ValueNode, ids: &BTreeMap<String, String>) -> bool {
+    let mut changed = false;
+    if let Some(to) = mapped(ids, &value.doc)
+        && value.doc != to
+    {
         to.clone_into(&mut value.doc);
+        changed = true;
     }
     if let ValueAt::Row { row, .. } | ValueAt::Cell { row, .. } = &mut value.at
-        && let Some(to) = ids.get(row.as_str())
+        && let Some(to) = mapped(ids, row.as_str())
+        && row.as_str() != to
     {
         to.clone_into(row);
+        changed = true;
     }
+    changed
 }
 fn moved_document(text: &str, ids: &BTreeMap<String, String>) -> String {
     let Ok(mut document) = read(text) else {
         return text.to_owned();
     };
-    let pieces = |pieces: &mut Vec<Piece>| {
+    let pieces = |pieces: &mut Vec<Piece>| -> bool {
+        let mut changed = false;
         for piece in pieces {
             if let Piece::Value(value) = piece {
-                moved(value, ids);
+                changed |= moved(value, ids);
             }
         }
+        changed
     };
-    match &mut document {
+    let changed = match &mut document {
         Expression::Code(code) => pieces(code),
         Expression::Template(parts) => {
+            let mut changed = false;
             for part in parts {
                 match part {
-                    TemplatePart::Value(value) => moved(value, ids),
-                    TemplatePart::Code(code) => pieces(code),
+                    TemplatePart::Value(value) => changed |= moved(value, ids),
+                    TemplatePart::Code(code) => changed |= pieces(code),
                     TemplatePart::Text(_) | TemplatePart::Item(_) => {}
                 }
             }
+            changed
+        }
+    };
+    if changed {
+        write(&document)
+    } else {
+        text.to_owned()
+    }
+}
+
+fn rewrite_handle(handle: &mut Value, ids: &BTreeMap<String, String>) {
+    let Some(map) = handle.as_object_mut() else {
+        return;
+    };
+    if let Some(Value::String(doc)) = map.get_mut("document")
+        && let Some(to) = mapped(ids, doc)
+    {
+        to.clone_into(doc);
+    }
+    if let Some(Value::Object(fields)) = map.get_mut("fields") {
+        for slot in fields.values_mut() {
+            if let Some(Value::String(doc)) = slot.get_mut("document")
+                && let Some(to) = mapped(ids, doc)
+            {
+                to.clone_into(doc);
+            }
         }
     }
-    write(&document)
 }
+
+#[must_use]
+pub fn rewrite_document_id(stored: &Value, old_doc_id: &str, new_doc_id: &str) -> Value {
+    if old_doc_id == new_doc_id || old_doc_id.is_empty() || new_doc_id.is_empty() {
+        return stored.clone();
+    }
+    let ids = BTreeMap::from([(old_doc_id.to_owned(), new_doc_id.to_owned())]);
+    rewrite_ids(stored, &ids)
+}
+
 #[must_use]
 pub fn rewrite_ids(stored: &Value, ids: &BTreeMap<String, String>) -> Value {
     fn rewrite_condition(condition: &mut Value, ids: &BTreeMap<String, String>) {
@@ -193,7 +253,7 @@ pub fn rewrite_ids(stored: &Value, ids: &BTreeMap<String, String>) -> Value {
             if let Some(Value::Object(link)) = action.get_mut("link") {
                 for key in ["$ref", "section"] {
                     if let Some(Value::String(id)) = link.get_mut(key)
-                        && let Some(to) = ids.get(id.as_str())
+                        && let Some(to) = mapped(ids, id.trim())
                     {
                         to.clone_into(id);
                     }
@@ -208,7 +268,7 @@ pub fn rewrite_ids(stored: &Value, ids: &BTreeMap<String, String>) -> Value {
             {
                 for key in ["doc", "row"] {
                     if let Some(Value::String(id)) = target.get_mut(key)
-                        && let Some(to) = ids.get(id.as_str())
+                        && let Some(to) = mapped(ids, id)
                     {
                         to.clone_into(id);
                     }
@@ -225,7 +285,7 @@ pub fn rewrite_ids(stored: &Value, ids: &BTreeMap<String, String>) -> Value {
     fn rewrite_flow_value(val: &mut Value, ids: &BTreeMap<String, String>) {
         match val {
             Value::String(text) => {
-                if text.starts_with("<expression ") {
+                if text.trim_start().starts_with("<expression") {
                     *text = moved_document(text, ids);
                 }
             }
@@ -235,11 +295,21 @@ pub fn rewrite_ids(stored: &Value, ids: &BTreeMap<String, String>) -> Value {
                 }
             }
             Value::Object(map) => {
-                for key in ["doc", "row", "$ref"] {
+                let has_ref = map.contains_key("$ref");
+                for key in ["doc", "row"] {
                     if let Some(Value::String(id)) = map.get_mut(key)
-                        && let Some(to) = ids.get(id.as_str())
+                        && let Some(to) = mapped(ids, id)
                     {
                         to.clone_into(id);
+                    }
+                }
+                if has_ref {
+                    for key in ["$ref", "section"] {
+                        if let Some(Value::String(id)) = map.get_mut(key)
+                            && let Some(to) = mapped(ids, id.trim())
+                        {
+                            to.clone_into(id);
+                        }
                     }
                 }
                 for child in map.values_mut() {
@@ -250,7 +320,15 @@ pub fn rewrite_ids(stored: &Value, ids: &BTreeMap<String, String>) -> Value {
         }
     }
     let mut stored = stored.clone();
-    if !has_rules(&stored) || crate::parse(&stored).is_err() {
+    if ids.is_empty() || crate::parse(&stored).is_err() {
+        return stored;
+    }
+    if !has_rules(&stored) {
+        if let Some(context) = stored.get_mut("context").and_then(Value::as_object_mut) {
+            for handle in context.values_mut() {
+                rewrite_handle(handle, ids);
+            }
+        }
         return stored;
     }
     if let Some(rules) = stored.get_mut(RULES_FIELD).and_then(Value::as_array_mut) {

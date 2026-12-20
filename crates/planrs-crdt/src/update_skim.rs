@@ -180,7 +180,7 @@ impl<'a> Reader<'a> {
             bytes += 1;
             len += 7;
             if byte < 0b1000_0000 {
-                return Ok(bytes <= 4);
+                return Ok(bytes <= 7);
             }
             if len > 70 {
                 return Err(SkimError::Malformed);
@@ -735,6 +735,8 @@ fn analyze_created_types(
 enum SafeRoot {
     Fields,
     Properties,
+    Automations,
+    AutomationTraces,
     OtherPlainMap,
     Text,
 }
@@ -744,6 +746,10 @@ fn classify_safe_root(name: &str) -> Option<SafeRoot> {
         Some(SafeRoot::Fields)
     } else if name == crate::PROPERTIES_ROOT {
         Some(SafeRoot::Properties)
+    } else if name == crate::AUTOMATIONS_ROOT {
+        Some(SafeRoot::Automations)
+    } else if name == crate::AUTOMATION_TRACES_ROOT {
+        Some(SafeRoot::AutomationTraces)
     } else if matches!(
         name,
         crate::BLOCK_PARENTS_ROOT
@@ -752,8 +758,6 @@ fn classify_safe_root(name: &str) -> Option<SafeRoot> {
             | crate::REFERENCES_ROOT
             | crate::MENTIONS_ROOT
             | crate::COMMENTERS_ROOT
-            | crate::AUTOMATIONS_ROOT
-            | crate::AUTOMATION_TRACES_ROOT
     ) {
         Some(SafeRoot::OtherPlainMap)
     } else if is_text_root(name) {
@@ -922,6 +926,42 @@ pub(crate) fn can_apply_without_backup(
                                         return false;
                                     }
                                     match reader.plain_any_value_ok(None) {
+                                        Ok(true) => count,
+                                        _ => return false,
+                                    }
+                                }
+                                _ => return false,
+                            }
+                        }
+                        SafeRoot::Automations | SafeRoot::AutomationTraces => {
+                            if is_new_root_key {
+                                let Some(key) = sub_key else {
+                                    return false;
+                                };
+                                if key.len() > crate::MAX_AUTOMATION_KEY_BYTES {
+                                    return false;
+                                }
+                            }
+                            let max_bytes = if safe_root == SafeRoot::Automations {
+                                crate::MAX_AUTOMATION_ENTRY_BYTES
+                            } else {
+                                crate::MAX_AUTOMATION_TRACE_ENTRY_BYTES
+                            };
+                            match content_kind {
+                                CONTENT_DELETED => {
+                                    let Ok(len) = reader.var_u32() else {
+                                        return false;
+                                    };
+                                    len
+                                }
+                                CONTENT_ANY => {
+                                    let Ok(count) = reader.var_u32() else {
+                                        return false;
+                                    };
+                                    if count != 1 {
+                                        return false;
+                                    }
+                                    match reader.plain_any_value_ok(Some(max_bytes)) {
                                         Ok(true) => count,
                                         _ => return false,
                                     }
@@ -1422,5 +1462,65 @@ mod tests {
         bytes.extend_from_slice(&[1, b'k', 1, 126]);
         bytes.extend_from_slice(&[CONTENT_TYPE | HAS_ORIGIN, 1, 0, TYPE_XML_TEXT, 0]);
         assert_eq!(skim(&bytes), Err(SkimError::Malformed));
+    }
+    #[test]
+    fn trace_fast_path_accepts_long_durations_and_rejects_bigints() {
+        let mut peer = crate::CrdtDocument::with_client_id(1);
+        let trace = planrs_automation::AutomationTrace {
+            v: planrs_automation::TRACE_SCHEMA_VERSION,
+            run_id: "r1".to_owned(),
+            automation_id: "a1".to_owned(),
+            origin: planrs_automation::TraceOrigin::Client,
+            trigger_kind: planrs_automation::TraceTriggerKind::Change,
+            status: planrs_automation::TraceStatus::Ran,
+            started_at: 1_700_000_000_000,
+            duration_us: 200_000_000,
+            error: None,
+            truncated: false,
+            steps: Vec::new(),
+        };
+        peer.record_automation_trace("a1", &trace).unwrap();
+        let trace_bytes = peer.encode_state();
+        let trace_decoded = Update::decode_v1(&trace_bytes).unwrap();
+        let doc = crate::CrdtDocument::with_client_id(2);
+        assert!(can_apply_without_backup(
+            &doc.doc,
+            &doc.fields,
+            &trace_bytes,
+            &trace_decoded
+        ));
+
+        let bigint_peer = Doc::with_client_id(3);
+        bigint_peer
+            .get_or_insert_map(crate::AUTOMATION_TRACES_ROOT)
+            .insert(
+                &mut bigint_peer.transact_mut(),
+                "a1|big",
+                Any::Number(yrs::Number::Int(9_007_199_254_740_993)),
+            );
+        let bigint_bytes = bigint_peer
+            .transact()
+            .encode_state_as_update_v1(&StateVector::default());
+        let bigint_decoded = Update::decode_v1(&bigint_bytes).unwrap();
+        assert!(!can_apply_without_backup(
+            &doc.doc,
+            &doc.fields,
+            &bigint_bytes,
+            &bigint_decoded
+        ));
+
+        let eight_byte_varint = item(
+            CONTENT_ANY,
+            crate::AUTOMATION_TRACES_ROOT.as_bytes(),
+            Some(b"a1|v8"),
+            &[1, 125, 0x81, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01],
+        );
+        let eight_decoded = Update::decode_v1(&eight_byte_varint).unwrap();
+        assert!(!can_apply_without_backup(
+            &doc.doc,
+            &doc.fields,
+            &eight_byte_varint,
+            &eight_decoded
+        ));
     }
 }

@@ -14,9 +14,10 @@ use crate::dsl::scope::{Rule as ScopeRule, origin_of};
 use crate::dsl::{Env, PluginUse, Plugins, Severity, Type};
 use crate::engine;
 use crate::model::{
-    Automation, COMMENT_WRITABLE_FIELDS, ConditionExpr, ENTRY_FIELDS, Handle, Location,
-    MAX_ACTION_DEPTH, MAX_EXPANDED_ACTIONS, MAX_FUNCTIONS, Part, RECURRING_TASK_WRITABLE_FIELDS,
-    Rule, RuleAction, RuleFunction, Slot, Target, Trigger,
+    Automation, COMMENT_WRITABLE_FIELDS, ConditionBoundError, ConditionExpr, ENTRY_FIELDS, Handle,
+    Location, MAX_ACTION_DEPTH, MAX_AUTOMATION_CONDITION_NODES, MAX_CONDITION_DEPTH,
+    MAX_CONDITION_NODES, MAX_EXPANDED_ACTIONS, MAX_FUNCTIONS, MAX_RULE_CONDITION_NODES, Part,
+    RECURRING_TASK_WRITABLE_FIELDS, Rule, RuleAction, RuleFunction, Slot, Target, Trigger,
 };
 
 use super::{action_documents, documents, env_of, targets, trigger};
@@ -49,6 +50,8 @@ struct Checking<'a> {
     plugins: Plugins<'a>,
     problems: Vec<Problem>,
     calls: Vec<PluginUse>,
+    owner_condition_nodes: usize,
+    total_condition_nodes: usize,
 }
 #[derive(Clone)]
 struct Written {
@@ -301,6 +304,44 @@ impl Checking<'_> {
         condition: &ConditionExpr,
         (scope, item, env): (&ScopeRule, Option<&str>, &Env),
     ) {
+        match condition.check_bounds(MAX_CONDITION_DEPTH, MAX_CONDITION_NODES) {
+            Ok(nodes) => {
+                self.owner_condition_nodes = self.owner_condition_nodes.saturating_add(nodes);
+                self.total_condition_nodes = self.total_condition_nodes.saturating_add(nodes);
+                if self.owner_condition_nodes > MAX_RULE_CONDITION_NODES {
+                    self.problems.push(owner.problem(
+                        part,
+                        format!(
+                            "exceeds maximum of {MAX_RULE_CONDITION_NODES} total condition nodes"
+                        ),
+                    ));
+                    return;
+                }
+                if self.total_condition_nodes > MAX_AUTOMATION_CONDITION_NODES {
+                    self.problems.push(owner.problem(
+                        part,
+                        format!(
+                            "exceeds maximum of {MAX_AUTOMATION_CONDITION_NODES} condition nodes in one automation"
+                        ),
+                    ));
+                    return;
+                }
+            }
+            Err(ConditionBoundError::Depth) => {
+                self.problems.push(owner.problem(
+                    part,
+                    format!("exceeds maximum depth of {MAX_CONDITION_DEPTH}"),
+                ));
+                return;
+            }
+            Err(ConditionBoundError::Nodes) => {
+                self.problems.push(owner.problem(
+                    part,
+                    format!("exceeds maximum of {MAX_CONDITION_NODES} condition nodes"),
+                ));
+                return;
+            }
+        }
         let mut docs = Vec::new();
         condition.expressions(&mut docs);
         for doc in docs {
@@ -1353,6 +1394,8 @@ pub(crate) fn check_rules(
         plugins,
         problems: Vec::new(),
         calls: Vec::new(),
+        owner_condition_nodes: 0,
+        total_condition_nodes: 0,
     };
     let mut fn_map: BTreeMap<&str, &RuleFunction> = BTreeMap::new();
     for func in functions {
@@ -1527,6 +1570,7 @@ pub(crate) fn check_rules(
         let Some(func) = fn_map.get(name) else {
             continue;
         };
+        checking.owner_condition_nodes = 0;
         if func.then.is_empty() {
             checking.problems.push(Problem::in_function(
                 name,
@@ -1561,6 +1605,7 @@ pub(crate) fn check_rules(
             analysis.rule_writes.push(BTreeSet::new());
             continue;
         };
+        checking.owner_condition_nodes = 0;
         let mut env = checking.env.clone();
         let calls_start = checking.calls.len();
         for (number, condition) in rule.conditions.iter().enumerate() {

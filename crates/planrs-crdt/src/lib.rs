@@ -31,8 +31,8 @@ pub mod update_skim;
 mod tests;
 
 pub use automations::{
-    AUTOMATIONS_ROOT, AutomationResult, AutomationRun, EntryBlock, LocalChanges, MAX_AUTOMATIONS,
-    TriggerInvocation,
+    AUTOMATIONS_ROOT, AutomationResult, AutomationRun, EntryBlock, LocalChanges,
+    MAX_AUTOMATION_ENTRY_BYTES, MAX_AUTOMATION_KEY_BYTES, MAX_AUTOMATIONS, TriggerInvocation,
 };
 pub use blocks::{
     BLOCK_PARENTS_ROOT, EditorBlockOp, FIELDS_ROOT, MAX_BLOCK_FIELDS, MAX_FIELD_BYTES, NewBlock,
@@ -68,7 +68,10 @@ pub use shape::{
 #[cfg(feature = "server")]
 pub use sync::{ClientUpdate, decode_state_vector, decode_update};
 pub use sync::{MAX_ROOTS, update_hash_id, update_id};
-pub use traces::{AUTOMATION_TRACES_ROOT, PreparedAutomationTrace, generate_trace_run_id};
+pub use traces::{
+    AUTOMATION_TRACES_ROOT, MAX_AUTOMATION_TRACE_ENTRY_BYTES, PreparedAutomationTrace,
+    generate_trace_run_id,
+};
 pub use triggers::TriggerCapableBlock;
 pub use update_skim::skim_property_schema_versions;
 
@@ -128,26 +131,30 @@ pub enum CrdtError {
 
 #[derive(Default)]
 pub(crate) struct StructureDirty {
-    roots: u8,
+    roots: u16,
     pub(crate) fields_updated: Vec<String>,
     pub(crate) fields_inserted: Vec<String>,
+    pub(crate) automations_touched: Vec<String>,
+    pub(crate) traces_touched: Vec<String>,
 }
 
 impl StructureDirty {
-    pub(crate) const SHAPE: u8 = 1 << 0;
-    pub(crate) const SECTIONS: u8 = 1 << 1;
-    pub(crate) const PROPERTIES: u8 = 1 << 2;
-    pub(crate) const PROPERTY_SCHEMA: u8 = 1 << 3;
-    pub(crate) const PAGE_BLOCKS: u8 = 1 << 4;
-    pub(crate) const PAGE_BLOCK_ORDER: u8 = 1 << 5;
-    pub(crate) const BLOCK_PARENTS: u8 = 1 << 6;
-    pub(crate) const FIELDS_FULL: u8 = 1 << 7;
+    pub(crate) const SHAPE: u16 = 1 << 0;
+    pub(crate) const SECTIONS: u16 = 1 << 1;
+    pub(crate) const PROPERTIES: u16 = 1 << 2;
+    pub(crate) const PROPERTY_SCHEMA: u16 = 1 << 3;
+    pub(crate) const PAGE_BLOCKS: u16 = 1 << 4;
+    pub(crate) const PAGE_BLOCK_ORDER: u16 = 1 << 5;
+    pub(crate) const BLOCK_PARENTS: u16 = 1 << 6;
+    pub(crate) const FIELDS_FULL: u16 = 1 << 7;
+    pub(crate) const AUTOMATIONS_FULL: u16 = 1 << 8;
+    pub(crate) const AUTOMATION_TRACES_FULL: u16 = 1 << 9;
 
-    pub(crate) fn mark(&mut self, bit: u8) {
+    pub(crate) fn mark(&mut self, bit: u16) {
         self.roots |= bit;
     }
 
-    pub(crate) fn has(&self, bit: u8) -> bool {
+    pub(crate) fn has(&self, bit: u16) -> bool {
         self.roots & bit != 0
     }
 
@@ -155,6 +162,8 @@ impl StructureDirty {
         self.roots = 0;
         self.fields_updated.clear();
         self.fields_inserted.clear();
+        self.automations_touched.clear();
+        self.traces_touched.clear();
     }
 }
 
@@ -196,6 +205,7 @@ pub struct CrdtDocument {
     document_writers: Option<Vec<String>>,
     entries_view: Option<EntriesView>,
     structure_changed: Arc<AtomicBool>,
+    automation_storage_changed: Arc<AtomicBool>,
     track_structure_dirty: Arc<AtomicBool>,
     structure_dirty: Arc<Mutex<StructureDirty>>,
     shape_cache: Mutex<Option<Arc<ObjectShape>>>,
@@ -467,8 +477,83 @@ impl CrdtDocument {
             });
         }
         let structure_changed = Arc::new(AtomicBool::new(false));
+        let automation_storage_changed = Arc::new(AtomicBool::new(false));
         let track_structure_dirty = Arc::new(AtomicBool::new(false));
         let structure_dirty = Arc::new(Mutex::new(StructureDirty::default()));
+        {
+            let observed_storage = automation_storage_changed.clone();
+            let tracking = track_structure_dirty.clone();
+            let dirty = structure_dirty.clone();
+            automations.observe_deep("automations_structure", move |txn, events| {
+                if !tracking.load(Ordering::Relaxed) {
+                    return;
+                }
+                let mut dirty = lock(&dirty);
+                if dirty.has(StructureDirty::AUTOMATIONS_FULL) {
+                    observed_storage.store(true, Ordering::Relaxed);
+                    return;
+                }
+                for event in events.iter() {
+                    let Event::Map(ev) = event else {
+                        dirty.mark(StructureDirty::AUTOMATIONS_FULL);
+                        observed_storage.store(true, Ordering::Relaxed);
+                        return;
+                    };
+                    if !ev.path().is_empty() {
+                        dirty.mark(StructureDirty::AUTOMATIONS_FULL);
+                        observed_storage.store(true, Ordering::Relaxed);
+                        return;
+                    }
+                    for (key, change) in ev.keys(txn) {
+                        if matches!(
+                            change,
+                            yrs::types::EntryChange::Inserted(_)
+                                | yrs::types::EntryChange::Updated(_, _)
+                        ) {
+                            dirty.automations_touched.push(key.to_string());
+                            observed_storage.store(true, Ordering::Relaxed);
+                        }
+                    }
+                }
+            });
+        }
+        {
+            let observed_storage = automation_storage_changed.clone();
+            let tracking = track_structure_dirty.clone();
+            let dirty = structure_dirty.clone();
+            automation_traces.observe_deep("automation_traces_structure", move |txn, events| {
+                if !tracking.load(Ordering::Relaxed) {
+                    return;
+                }
+                let mut dirty = lock(&dirty);
+                if dirty.has(StructureDirty::AUTOMATION_TRACES_FULL) {
+                    observed_storage.store(true, Ordering::Relaxed);
+                    return;
+                }
+                for event in events.iter() {
+                    let Event::Map(ev) = event else {
+                        dirty.mark(StructureDirty::AUTOMATION_TRACES_FULL);
+                        observed_storage.store(true, Ordering::Relaxed);
+                        return;
+                    };
+                    if !ev.path().is_empty() {
+                        dirty.mark(StructureDirty::AUTOMATION_TRACES_FULL);
+                        observed_storage.store(true, Ordering::Relaxed);
+                        return;
+                    }
+                    for (key, change) in ev.keys(txn) {
+                        if matches!(
+                            change,
+                            yrs::types::EntryChange::Inserted(_)
+                                | yrs::types::EntryChange::Updated(_, _)
+                        ) {
+                            dirty.traces_touched.push(key.to_string());
+                            observed_storage.store(true, Ordering::Relaxed);
+                        }
+                    }
+                }
+            });
+        }
         {
             let observed_structure = structure_changed.clone();
             let tracking = track_structure_dirty.clone();
@@ -958,6 +1043,7 @@ impl CrdtDocument {
             local_changes: LocalChanges::default(),
             entries_view: None,
             structure_changed,
+            automation_storage_changed,
             track_structure_dirty,
             structure_dirty,
             shape_cache: Mutex::new(None),
@@ -1401,12 +1487,77 @@ fn encodes_as_bigint(value: i64) -> bool {
         && (value as f64) as i64 != value
 }
 fn holds_bigint(value: &Any) -> bool {
-    match value {
-        Any::Number(Number::Int(value)) => encodes_as_bigint(*value),
-        Any::Array(values) => values.iter().any(holds_bigint),
-        Any::Map(entries) => entries.values().any(holds_bigint),
-        _ => false,
+    let mut pending = vec![value];
+    while let Some(node) = pending.pop() {
+        match node {
+            Any::Number(Number::Int(n)) if encodes_as_bigint(*n) => return true,
+            Any::Array(values) => pending.extend(values.iter()),
+            Any::Map(entries) => pending.extend(entries.values()),
+            _ => {}
+        }
     }
+    false
+}
+pub(crate) fn check_bounded_any(
+    value: &Any,
+    what: &str,
+    max_bytes: usize,
+    check_integers: bool,
+) -> Result<(), CrdtError> {
+    let mut size = 0usize;
+    let mut pending = vec![(value, 0usize)];
+    while let Some((node, container_depth)) = pending.pop() {
+        let own = match node {
+            Any::String(text) => text.len(),
+            Any::Buffer(bytes) => bytes.len(),
+            Any::Array(items) => {
+                if container_depth == update_skim::MAX_VALUE_DEPTH {
+                    return Err(CrdtError::InvalidSnapshot(format!(
+                        "{what} nests deeper than a document may hold"
+                    )));
+                }
+                let next_depth = container_depth + 1;
+                for item in items.iter() {
+                    pending.push((item, next_depth));
+                }
+                8
+            }
+            Any::Map(entries) => {
+                if container_depth == update_skim::MAX_VALUE_DEPTH {
+                    return Err(CrdtError::InvalidSnapshot(format!(
+                        "{what} nests deeper than a document may hold"
+                    )));
+                }
+                let next_depth = container_depth + 1;
+                for (key, item) in entries.iter() {
+                    size = size.saturating_add(key.len());
+                    if size > max_bytes {
+                        return Err(CrdtError::InvalidSnapshot(format!(
+                            "{what} holds at most {max_bytes} bytes"
+                        )));
+                    }
+                    pending.push((item, next_depth));
+                }
+                8
+            }
+            Any::Number(Number::Int(n)) => {
+                if check_integers && encodes_as_bigint(*n) {
+                    return Err(CrdtError::InvalidSnapshot(format!(
+                        "{what} holds an integer no JavaScript number holds exactly"
+                    )));
+                }
+                8
+            }
+            _ => 8,
+        };
+        size = size.saturating_add(own);
+        if size > max_bytes {
+            return Err(CrdtError::InvalidSnapshot(format!(
+                "{what} holds at most {max_bytes} bytes"
+            )));
+        }
+    }
+    Ok(())
 }
 fn check_js_integers(value: &Any, what: &str) -> Result<(), CrdtError> {
     if holds_bigint(value) {
