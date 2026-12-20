@@ -807,4 +807,217 @@ describe('PageSections slash-menu insert for /embed and /comments', () => {
       selection === null || selection.rangeCount === 0 || selection.isCollapsed,
     ).toBe(true)
   })
+  it('deletes the full /table query on Enter, click, and mid-word caret without leaving stray /ta or ble', async () => {
+    let blocks: PageSectionEntry[] = []
+    const { container } = render(PageStructureHarness, {
+      sections: [text('<p>Before</p>'), text('<p></p>'), text('<p>After</p>')],
+      lists: {},
+      pageCanWrite: true,
+      onBlocks: (next) => {
+        blocks = next
+      },
+      editorCommands: SECTION_COMMANDS,
+      onTextSectionCommand: applyTextSectionCommand,
+    })
+
+    const middleParagraph = await waitFor(() => {
+      const paragraphs = container.querySelectorAll<HTMLElement>(
+        '[data-flow-editor] p',
+      )
+      if (paragraphs.length < 2) throw new Error('paragraphs missing')
+      return paragraphs[1]!
+    })
+
+    await userEvent.click(middleParagraph)
+    await userEvent.keyboard('/table')
+    await waitFor(() =>
+      expect(document.querySelector('.slash-picker')).not.toBeNull(),
+    )
+    await userEvent.keyboard('{ArrowLeft}{ArrowLeft}{ArrowLeft}')
+    await waitFor(() =>
+      expect(document.querySelector('.slash-picker')).not.toBeNull(),
+    )
+    const tableOption = await waitFor(() => {
+      const buttons = [
+        ...document.querySelectorAll<HTMLButtonElement>(
+          '.slash-picker button[role="option"]',
+        ),
+      ]
+      const found = buttons.find((btn) =>
+        btn.textContent?.includes('Table'),
+      )
+      if (!found) throw new Error('Table slash option missing')
+      return found
+    })
+    await userEvent.click(tableOption)
+
+    await waitFor(() => {
+      expect(blocks.map((b) => b.type)).toEqual(['text', 'table', 'text'])
+    })
+
+    const textContents = [
+      ...container.querySelectorAll<HTMLElement>(
+        '[data-flow-editor] [data-section-kind="text"]',
+      ),
+    ].map((el) => el.textContent?.trim() ?? '')
+    expect(textContents).toEqual(['Before', 'After'])
+    expect(container.textContent).not.toContain('/ta')
+    expect(container.textContent).not.toContain('ble')
+  })
+
+  it('preserves trailing text and trailing punctuation around /table and refuses to strip /table from a URL', async () => {
+    let blocks: PageSectionEntry[] = []
+    const first = render(PageStructureHarness, {
+      sections: [text('<p>See . later</p>')],
+      lists: {},
+      pageCanWrite: true,
+      onBlocks: (next) => {
+        blocks = next
+      },
+      editorCommands: SECTION_COMMANDS,
+      onTextSectionCommand: applyTextSectionCommand,
+    })
+
+    const para = await waitFor(() => {
+      const el = first.container.querySelector<HTMLElement>(
+        '[data-flow-editor] p',
+      )
+      if (!el) throw new Error('paragraph missing')
+      return el
+    })
+    await userEvent.click(para)
+    const textNode = para.firstChild
+    if (!textNode || textNode.nodeType !== Node.TEXT_NODE) {
+      throw new Error('expected text node')
+    }
+    const range = document.createRange()
+    range.setStart(textNode, 4)
+    range.collapse(true)
+    const sel = window.getSelection()
+    sel?.removeAllRanges()
+    sel?.addRange(range)
+
+    await userEvent.keyboard('/table')
+    await waitFor(() =>
+      expect(document.querySelector('.slash-picker')).not.toBeNull(),
+    )
+    const tableBtn = await waitFor(() => {
+      const btn = [
+        ...document.querySelectorAll<HTMLButtonElement>(
+          '.slash-picker button[role="option"]',
+        ),
+      ].find((el) => el.textContent?.includes('Table'))
+      if (!btn) throw new Error('Table option missing')
+      return btn
+    })
+    await userEvent.click(tableBtn)
+
+    await waitFor(() => {
+      expect(blocks.some((b) => b.type === 'table')).toBe(true)
+    })
+    const joinedFirst = [
+      ...first.container.querySelectorAll<HTMLElement>(
+        '[data-flow-editor] [data-section-kind="text"]',
+      ),
+    ]
+      .map((el) => el.textContent ?? '')
+      .join(' ')
+    expect(joinedFirst).toContain('See')
+    expect(joinedFirst).toContain('. later')
+    expect(joinedFirst).not.toContain('/table')
+    first.unmount()
+
+    let parenBlocks: PageSectionEntry[] = []
+    const second = render(PageStructureHarness, {
+      sections: [text('<p>Note )</p>')],
+      lists: {},
+      pageCanWrite: true,
+      onBlocks: (next) => {
+        parenBlocks = next
+      },
+      editorCommands: SECTION_COMMANDS,
+      onTextSectionCommand: applyTextSectionCommand,
+    })
+    const parenPara = await waitFor(() => {
+      const el = second.container.querySelector<HTMLElement>(
+        '[data-flow-editor] p',
+      )
+      if (!el) throw new Error('paren paragraph missing')
+      return el
+    })
+    await userEvent.click(parenPara)
+    const parenText = parenPara.firstChild
+    if (!parenText || parenText.nodeType !== Node.TEXT_NODE) {
+      throw new Error('expected paren text node')
+    }
+    const parenRange = document.createRange()
+    parenRange.setStart(parenText, 5)
+    parenRange.collapse(true)
+    sel?.removeAllRanges()
+    sel?.addRange(parenRange)
+
+    await userEvent.keyboard('/table')
+    await waitFor(() =>
+      expect(document.querySelector('.slash-picker')).not.toBeNull(),
+    )
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => {
+      expect(parenBlocks.some((b) => b.type === 'table')).toBe(true)
+    })
+    const joinedParen = [
+      ...second.container.querySelectorAll<HTMLElement>(
+        '[data-flow-editor] [data-section-kind="text"]',
+      ),
+    ]
+      .map((el) => el.textContent ?? '')
+      .join(' ')
+    expect(joinedParen).toContain('Note')
+    expect(joinedParen).toContain(')')
+    expect(joinedParen).not.toContain('/table')
+    second.unmount()
+
+    let urlBlocks: PageSectionEntry[] = []
+    const third = render(PageStructureHarness, {
+      sections: [text('<p></p>')],
+      lists: {},
+      pageCanWrite: true,
+      onBlocks: (next) => {
+        urlBlocks = next
+      },
+      editorCommands: SECTION_COMMANDS,
+      onTextSectionCommand: applyTextSectionCommand,
+    })
+    const urlPara = await waitFor(() => {
+      const el = third.container.querySelector<HTMLElement>(
+        '[data-flow-editor] p',
+      )
+      if (!el) throw new Error('url paragraph missing')
+      return el
+    })
+    await userEvent.click(urlPara)
+    await userEvent.keyboard('/table')
+    await waitFor(() =>
+      expect(document.querySelector('.slash-picker')).not.toBeNull(),
+    )
+    const urlTextNode = urlPara.firstChild
+    if (!urlTextNode || urlTextNode.nodeType !== Node.TEXT_NODE) {
+      throw new Error('expected /table text node')
+    }
+    ;(urlTextNode as Text).insertData(0, 'https://a.com')
+    await new Promise((resolve) => setTimeout(resolve, 60))
+
+    const urlTableBtn = [
+      ...document.querySelectorAll<HTMLButtonElement>(
+        '.slash-picker button[role="option"]',
+      ),
+    ].find((el) => el.textContent?.includes('Table'))
+    if (urlTableBtn) {
+      await userEvent.click(urlTableBtn)
+      await new Promise((resolve) => setTimeout(resolve, 60))
+    }
+
+    expect(urlBlocks.some((b) => b.type === 'table')).toBe(false)
+    expect(urlPara.textContent).toBe('https://a.com/table')
+    third.unmount()
+  })
 })

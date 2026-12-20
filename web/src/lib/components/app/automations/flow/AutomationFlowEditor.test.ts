@@ -6,6 +6,7 @@ import {
   within,
 } from '@testing-library/svelte'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { dialogsState } from '@/lib/app/core/dialogs.svelte'
 import { noticesState } from '@/lib/app/core/notices.svelte'
 
 import type { ExpressionValues } from '@/lib/models/automations/expressionValues'
@@ -5233,5 +5234,266 @@ describe('AutomationFlowEditor', () => {
     const banner = container.querySelector('.flow-global-issues')
     expect(banner).not.toBeNull()
     expect(banner?.textContent ?? '').toContain('200 bytes')
+  })
+
+  it('marks clean Save idle, confirms Cancel when dirty, and keeps Fix N issues visible until resolved', async () => {
+    const initial: RulesDraft = {
+      id: 'flow-cancel-fix',
+      name: 'Clean flow',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${DOC}" property="${STATUS_PROP}"/>.changed</expression>`,
+          if: [],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: SUMMARY_PROP },
+              value: '<expression v="1">&quot;Updated&quot;</expression>',
+            },
+          ],
+        },
+      ],
+    }
+    const oncancel = vi.fn()
+    const onsave = vi.fn((_draft: RulesDraft) => true)
+
+    vi.useFakeTimers()
+    try {
+      const rendered = render(AutomationFlowEditor, {
+        props: {
+          draft: initial,
+          page: DOC,
+          pageTitle: 'Launch plan',
+          canEdit: true,
+          analyze: analyzeDraft,
+          context: contextFor,
+          onsave,
+          oncancel,
+        },
+      })
+
+      const saveBtn = screen.getByRole('button', { name: 'Save automation' })
+      expect(saveBtn).toHaveAttribute('data-clean', 'true')
+      expect(saveBtn).toHaveClass('clean')
+
+      const cancelBtn = screen.getByRole('button', { name: 'Cancel' })
+      await fireEvent.click(cancelBtn)
+      expect(oncancel).toHaveBeenCalledTimes(1)
+      expect(dialogsState.confirmDialog).toBeNull()
+
+      const nameInput = screen.getByLabelText('Name') as HTMLInputElement
+      await fireEvent.input(nameInput, { target: { value: 'Edited flow' } })
+      expect(saveBtn).not.toHaveAttribute('data-clean')
+      expect(saveBtn).not.toHaveClass('clean')
+
+      await fireEvent.click(cancelBtn)
+      expect(oncancel).toHaveBeenCalledTimes(1)
+      expect(dialogsState.confirmDialog?.title).toBe('Discard unsaved changes?')
+      await dialogsState.confirmDialog?.action()
+      dialogsState.confirmDialog = null
+      expect(oncancel).toHaveBeenCalledTimes(2)
+
+      await fireEvent.input(nameInput, { target: { value: '   ' } })
+      await fireEvent.click(saveBtn)
+      expect(saveBtn).toHaveClass('save-error')
+      expect(saveBtn.textContent ?? '').toContain('Fix 1 issue')
+
+      vi.advanceTimersByTime(3000)
+      expect(saveBtn).toHaveClass('save-error')
+      expect(saveBtn.textContent ?? '').toContain('Fix 1 issue')
+
+      await fireEvent.input(nameInput, { target: { value: 'Fixed flow' } })
+      await waitFor(() => {
+        expect(saveBtn).not.toHaveClass('save-error')
+        expect(saveBtn.textContent ?? '').toContain('Save')
+      })
+
+      rendered.unmount()
+    } finally {
+      dialogsState.confirmDialog = null
+      vi.useRealTimers()
+    }
+  })
+
+  it('enters Filter List sub-scope without auto-opening Inspector and keeps Undo scoped without teleporting', async () => {
+    let g = createEmptyFlowGraph('flow-subscope-undo', 'rules')
+    g = { ...g, name: 'Filter scope undo' }
+    g = updateNode(
+      g,
+      'n1',
+      (n) =>
+        n.kind === 'trigger'
+          ? {
+              ...n,
+              events: [
+                {
+                  kind: 'value_change',
+                  attrs: { doc: DOC, property: STATUS_PROP },
+                  event: 'changed',
+                },
+              ],
+            }
+          : n,
+      MOCK_EXPRESSION_VALUES,
+    )
+    const vExpenses = addNode(g, 'value_source', {
+      ref: { kind: 'page_value', attrs: { doc: DOC, block: TABLE_EXPENSES } },
+      values: MOCK_EXPRESSION_VALUES,
+    })
+    if (!vExpenses) throw new Error('expected value_source')
+    const filterRes = addNode(vExpenses.graph, 'filter_list', {
+      afterNodeId: 'n1',
+      values: MOCK_EXPRESSION_VALUES,
+    })
+    if (!filterRes) throw new Error('expected filter_list')
+    g = connectPorts(
+      filterRes.graph,
+      vExpenses.nodeId,
+      'out',
+      filterRes.nodeId,
+      'list',
+      MOCK_EXPRESSION_VALUES,
+    )
+    const countAgg = addNode(g, 'column_aggregate', {
+      transformConfig: { kind: 'column_aggregate', source: null, op: 'count' },
+      values: MOCK_EXPRESSION_VALUES,
+    })
+    if (!countAgg) throw new Error('expected count aggregate')
+    g = connectPorts(
+      countAgg.graph,
+      filterRes.nodeId,
+      'out',
+      countAgg.nodeId,
+      'source',
+      MOCK_EXPRESSION_VALUES,
+    )
+    const setAct = addNode(g, 'value_source', {
+      ref: { kind: 'page_value', attrs: { doc: DOC, property: SUMMARY_PROP } },
+      values: MOCK_EXPRESSION_VALUES,
+    })
+    if (!setAct) throw new Error('expected write ref')
+    g = connectPorts(
+      setAct.graph,
+      'n1',
+      'then',
+      setAct.nodeId,
+      'gate',
+      MOCK_EXPRESSION_VALUES,
+    )
+    g = connectPorts(
+      g,
+      countAgg.nodeId,
+      'out',
+      setAct.nodeId,
+      'set',
+      MOCK_EXPRESSION_VALUES,
+    )
+    const initial = compileFlowToRules(g, MOCK_EXPRESSION_VALUES)
+
+    const { container, unmount } = render(AutomationFlowEditor, {
+      props: {
+        draft: initial,
+        page: DOC,
+        pageTitle: 'Launch plan',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave: vi.fn(() => true),
+        oncancel: vi.fn(),
+      },
+    })
+
+    const filterCard = container.querySelector<HTMLElement>(
+      '.flow-node-map-card',
+    )
+    if (!filterCard) throw new Error('expected Filter List card')
+
+    await fireEvent.click(within(filterCard).getByRole('button', { name: /Open/ }))
+    expect(
+      screen.getByRole('navigation', { name: 'Map scope' }),
+    ).toBeInTheDocument()
+    expect(screen.queryByRole('complementary')).toBeNull()
+
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Add Condition' }),
+    )
+    expect(screen.getByRole('complementary')).toBeInTheDocument()
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    expect(
+      screen.getByRole('navigation', { name: 'Map scope' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByRole('complementary', { name: /Inspector: Filter List/i }),
+    ).toBeNull()
+
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Add Condition' }),
+    )
+    await fireEvent.click(
+      within(screen.getByRole('navigation', { name: 'Map scope' })).getByRole(
+        'button',
+        { name: 'Filter scope undo' },
+      ),
+    )
+    expect(
+      screen.queryByRole('navigation', { name: 'Map scope' }),
+    ).toBeNull()
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    expect(
+      screen.queryByRole('navigation', { name: 'Map scope' }),
+    ).toBeNull()
+
+    unmount()
+  })
+
+  it('resets saveFeedback and triedSave when draft.id changes in place', async () => {
+    const firstDraft: RulesDraft = {
+      id: 'flow-id-a',
+      name: '',
+      enabled: true,
+      rules: [],
+    }
+    const secondDraft: RulesDraft = {
+      id: 'flow-id-b',
+      name: 'Other flow',
+      enabled: true,
+      rules: [],
+    }
+    const { rerender, unmount } = render(AutomationFlowEditor, {
+      props: {
+        draft: firstDraft,
+        page: DOC,
+        pageTitle: 'Launch plan',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave: vi.fn(() => true),
+        oncancel: vi.fn(),
+      },
+    })
+
+    const saveBtn = screen.getByRole('button', { name: 'Save automation' })
+    await fireEvent.click(saveBtn)
+    expect(saveBtn).toHaveClass('save-error')
+    expect(saveBtn.textContent ?? '').toMatch(/Fix \d+ issues?/)
+
+    await rerender({
+      draft: secondDraft,
+      page: DOC,
+      pageTitle: 'Launch plan',
+      canEdit: true,
+      analyze: analyzeDraft,
+      context: contextFor,
+      onsave: vi.fn(() => true),
+      oncancel: vi.fn(),
+    })
+
+    expect(saveBtn).not.toHaveClass('save-error')
+    expect(saveBtn).toHaveAttribute('data-save-state', 'idle')
+    expect(saveBtn.textContent?.trim()).toBe('Save')
+    unmount()
   })
 })

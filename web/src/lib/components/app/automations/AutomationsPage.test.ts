@@ -1113,4 +1113,66 @@ describe('AutomationsPage', () => {
       'Delete “<script>alert(1)</script>”',
     )
   })
+
+  it('disables New automation at 64 and marks rows ranked >= 64 by ID order as Over limit · inactive', () => {
+    const makeEntry = (index: number) => {
+      const id = `auto-${String(index).padStart(3, '0')}`
+      const automation: Automation = {
+        name: `Automation ${index}`,
+        enabled: true,
+        context: {},
+        when: [],
+        if: [],
+        then: [],
+      }
+      return {
+        id,
+        automation,
+        report: { problems: [], analysis: null },
+        values: {},
+      }
+    }
+
+    const atLimit = Array.from({ length: 64 }, (_, i) => makeEntry(i + 1))
+    const first = setup({ automations: atLimit })
+    const newAtLimit = screen.getByRole('button', { name: /New automation/i })
+    expect(newAtLimit).toBeDisabled()
+    expect(newAtLimit.getAttribute('title')).toContain('64')
+    expect(screen.queryByText('Over limit · inactive')).toBeNull()
+    first.unmount()
+
+    const resuming = setup({
+      automations: atLimit,
+      unsaved: (id: string) => id === 'new',
+    })
+    const continueBtn = screen.getByRole('button', {
+      name: /Continue the new automation/i,
+    })
+    expect(continueBtn).not.toBeDisabled()
+    resuming.unmount()
+
+    const overLimit = Array.from({ length: 72 }, (_, i) =>
+      makeEntry(72 - i),
+    )
+    setup({ automations: overLimit })
+    const newOverLimit = screen.getByRole('button', { name: /New automation/i })
+    expect(newOverLimit).toBeDisabled()
+    const badges = screen.getAllByText('Over limit · inactive')
+    expect(badges).toHaveLength(8)
+
+    const items = screen.getAllByRole('listitem')
+    const markedNames = items
+      .filter((item) => item.textContent?.includes('Over limit · inactive'))
+      .map((item) => item.querySelector('strong')?.textContent?.trim())
+    expect(markedNames.sort()).toEqual([
+      'Automation 65',
+      'Automation 66',
+      'Automation 67',
+      'Automation 68',
+      'Automation 69',
+      'Automation 70',
+      'Automation 71',
+      'Automation 72',
+    ])
+  })
 })

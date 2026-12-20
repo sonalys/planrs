@@ -1,6 +1,10 @@
 <script lang="ts">
   import "@/styles/recurring-block.css";
   import { tick, untrack } from "svelte";
+  import {
+    recurringFallbackOccurrenceCount,
+    recurringWasmVersion,
+  } from "@/lib/api/recurringWasm.svelte";
   import BlockLayoutFooter from "@/lib/components/common/BlockLayoutFooter.svelte";
   import BlockResizeHandle from "@/lib/components/common/BlockResizeHandle.svelte";
   import ColumnFilterMenu from "@/lib/components/common/ColumnFilterMenu.svelte";
@@ -204,6 +208,7 @@
 
   const MAX_OCCURRENCE_CACHE = 256;
   let cachedOccurrenceSource: ScheduleNextOccurrenceFn | null = null;
+  let cachedOccurrenceWasmVersion = untrack(() => recurringWasmVersion());
   const occurrenceCache = new Map<string, number | null>();
 
   const cachedNextOccurrence: ScheduleNextOccurrenceFn = (
@@ -212,15 +217,21 @@
     afterMs,
   ) => {
     const fn = nextOccurrence;
-    if (fn !== cachedOccurrenceSource) {
+    const wasmVer = recurringWasmVersion();
+    if (fn !== cachedOccurrenceSource || wasmVer !== cachedOccurrenceWasmVersion) {
       occurrenceCache.clear();
       cachedOccurrenceSource = fn;
+      cachedOccurrenceWasmVersion = wasmVer;
     }
     const key = `${schedule.every_minutes ?? ""}|${schedule.cron ?? ""}|${schedule.time_zone ?? ""}|${anchorMs}|${afterMs}`;
     if (occurrenceCache.has(key)) {
       return occurrenceCache.get(key) ?? null;
     }
+    const beforeFallback = recurringFallbackOccurrenceCount();
     const result = fn(schedule, anchorMs, afterMs);
+    const usedFallback =
+      recurringFallbackOccurrenceCount() !== beforeFallback;
+    if (result === null || usedFallback) return result;
     if (occurrenceCache.size >= MAX_OCCURRENCE_CACHE) {
       const oldest = occurrenceCache.keys().next().value;
       if (oldest !== undefined) occurrenceCache.delete(oldest);
@@ -234,8 +245,9 @@
     evaluation: RecurringTaskEvaluation;
   }
 
-  const evaluatedRows = $derived.by<EvaluatedTaskRow[]>(() =>
-    tasks.map((task) => ({
+  const evaluatedRows = $derived.by<EvaluatedTaskRow[]>(() => {
+    void recurringWasmVersion();
+    return tasks.map((task) => ({
       task,
       evaluation: evaluateRecurringTask(
         task,
@@ -243,8 +255,8 @@
         cachedNextOccurrence,
         writableUserIds,
       ),
-    })),
-  );
+    }));
+  });
 
   function matchesRecurringFilter(
     row: EvaluatedTaskRow,
@@ -658,6 +670,9 @@
 <div
   bind:this={rootEl}
   class="recurring-card"
+  role="group"
+  aria-label="Recurring tasks"
+  contenteditable="false"
   data-align={align}
   data-full-width={blockWidth === "full" ? "" : undefined}
   data-custom-width={typeof blockWidth === "number" ? "" : undefined}

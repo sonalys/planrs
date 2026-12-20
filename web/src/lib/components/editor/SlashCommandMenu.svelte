@@ -55,7 +55,14 @@
   role="listbox"
   tabindex="-1"
   aria-label="Section commands"
-  onmousedown={(event) => event.preventDefault()}
+  onpointerdown={(event) => {
+    if (event.pointerType !== 'touch' && event.target !== event.currentTarget) {
+      event.preventDefault()
+    }
+  }}
+  onmousedown={(event) => {
+    if (event.target !== event.currentTarget) event.preventDefault()
+  }}
 >
   {#if options.length === 0}
     <div class="slash-picker-empty">No commands found</div>

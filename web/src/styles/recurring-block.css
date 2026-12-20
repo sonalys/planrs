@@ -793,6 +793,10 @@
   max-inline-size: 100%;
 }
 
+.recurring-form input[aria-invalid="true"] {
+  border-color: var(--bad);
+}
+
 .recurring-form-header {
   display: flex;
   align-items: center;

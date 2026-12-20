@@ -1,5 +1,6 @@
 import { closeHistory } from '@tiptap/pm/history'
-import { NodeSelection, TextSelection } from '@tiptap/pm/state'
+import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
+import { NodeSelection, TextSelection, type Transaction } from '@tiptap/pm/state'
 import type { PmEditor as Editor } from './pmEditor'
 import { yrsEditorSyncPluginKey } from './yrsEditorBinding'
 import type { NewPageBlock } from '@/lib/collab/pageBlocks'
@@ -310,6 +311,7 @@ export interface PickerTriggersController {
   editReference: (event: Event) => void
   detectTriggers: (current: Editor) => void
   syncOpenPickersOnSelectionUpdate: (current: Editor) => void
+  mapPositions: (transaction: Transaction) => void
   insertMention: (option: MentionOption) => void
   insertReference: (
     option: ReferenceDocumentOption,
@@ -1279,16 +1281,109 @@ export function createPickerTriggersController(
     }
   }
 
+  function resolveSlashTokenRange(
+    doc: ProseMirrorNode,
+    anchorStart: number,
+    selectionFrom: number,
+  ): { from: number; to: number } | null {
+    const size = doc.content.size
+    const clampedSel = Math.max(0, Math.min(selectionFrom, size))
+    const clampedAnchor = Math.max(0, Math.min(anchorStart, size))
+    const $anchor = doc.resolve(clampedAnchor)
+    const $probe = doc.resolve(clampedSel)
+    const $block = $anchor.parent.isTextblock
+      ? $anchor
+      : $probe.parent.isTextblock
+        ? $probe
+        : null
+    if (!$block) return null
+    const blockStart = $block.start()
+    const blockEnd = $block.end()
+    let from: number | null = null
+    if (
+      clampedAnchor >= blockStart &&
+      clampedAnchor < blockEnd &&
+      doc.textBetween(clampedAnchor, clampedAnchor + 1, '\n', '\0') === '/'
+    ) {
+      const before =
+        clampedAnchor > blockStart
+          ? doc.textBetween(clampedAnchor - 1, clampedAnchor, '\n', '\0')
+          : ''
+      if (before !== '' && !/\s/.test(before)) return null
+      from = clampedAnchor
+    } else {
+      let scan = Math.max(blockStart, Math.min(clampedSel, blockEnd))
+      while (scan > blockStart) {
+        const ch = doc.textBetween(scan - 1, scan, '\n', '\0')
+        if (/\s/.test(ch)) break
+        scan -= 1
+        if (ch === '/') {
+          const before =
+            scan > blockStart
+              ? doc.textBetween(scan - 1, scan, '\n', '\0')
+              : ''
+          if (before === '' || /\s/.test(before)) {
+            from = scan
+            break
+          }
+        }
+      }
+    }
+    if (from === null) return null
+    let to = from + 1
+    while (to < blockEnd) {
+      const ch = doc.textBetween(to, to + 1, '\n', '\0')
+      if (ch === '' || ch === '\0' || !/[A-Za-z0-9_-]/.test(ch)) break
+      to += 1
+    }
+    return { from, to }
+  }
+
+  function mapPositions(transaction: Transaction): void {
+    if (!transaction.docChanged) return
+    if (slashStart !== null) {
+      slashStart = transaction.mapping.map(slashStart, 1)
+    }
+    if (mentionStart !== null) {
+      mentionStart = transaction.mapping.map(mentionStart, 1)
+    }
+    if (referenceStart !== null) {
+      referenceStart = transaction.mapping.map(referenceStart, 1)
+    }
+    if (referenceEnd !== null) {
+      referenceEnd = transaction.mapping.map(referenceEnd, -1)
+    }
+    if (dismissedSlashAt !== null) {
+      dismissedSlashAt = transaction.mapping.map(dismissedSlashAt, 1)
+    }
+    if (dismissedMentionAt !== null) {
+      dismissedMentionAt = transaction.mapping.map(dismissedMentionAt, 1)
+    }
+    if (dismissedReferenceAt !== null) {
+      dismissedReferenceAt = transaction.mapping.map(dismissedReferenceAt, 1)
+    }
+  }
+
   function chooseSectionCommand(command: SectionCommand): void {
     const editor = host.getEditor()
     if (!editor || slashStart === null) return
-    const start = slashStart
-    const end = editor.state.selection.from
-    if (end < start) {
+    const savedStart = slashStart
+    const savedSelectionFrom = editor.state.selection.from
+    if (savedSelectionFrom < savedStart) {
       closeSlashPicker()
       return
     }
     const flowMode = host.isFlowMode()
+    const resolved = resolveSlashTokenRange(
+      editor.state.doc,
+      savedStart,
+      savedSelectionFrom,
+    )
+    if (!resolved) {
+      closeSlashPicker()
+      return
+    }
+    const { from: start, to: end } = resolved
     if (command.type === 'format') {
       closeSlashPicker()
       commandUndo = null
@@ -1302,12 +1397,39 @@ export function createPickerTriggersController(
       : undefined
     closeSlashPicker()
     commandUndo = null
-    editor.chain().focus().deleteRange({ from: start, to: end }).run()
+    editor.view.focus()
+    const afterFocus = resolveSlashTokenRange(
+      editor.state.doc,
+      start,
+      editor.state.selection.from,
+    )
+    if (!afterFocus) return
+    const deleteFrom = Math.max(
+      0,
+      Math.min(afterFocus.from, editor.state.doc.content.size),
+    )
+    const deleteTo = Math.max(
+      deleteFrom,
+      Math.min(afterFocus.to, editor.state.doc.content.size),
+    )
+    if (deleteTo > deleteFrom) {
+      const tr = editor.state.tr.delete(deleteFrom, deleteTo)
+      tr.setSelection(
+        TextSelection.near(
+          tr.doc.resolve(Math.min(deleteFrom, tr.doc.content.size)),
+        ),
+      )
+      editor.view.dispatch(tr)
+    }
     const onSectionCommand = host.getOnSectionCommand()
     if (flowMode) {
       const source = host.flowSync
         .currentFlowSections()
         .find((section) => section.id === sectionId)
+      const caretAfterDelete = Math.min(
+        deleteFrom,
+        editor.state.doc.content.size,
+      )
       const cancel = onSectionCommand?.(
         command.command,
         source?.value ?? '',
@@ -1319,7 +1441,7 @@ export function createPickerTriggersController(
                 sections,
                 blocks,
                 replaceEmpty,
-                undefined,
+                caretAfterDelete,
                 inside,
               )
           : undefined,
@@ -1328,7 +1450,7 @@ export function createPickerTriggersController(
       if (typeof cancel === 'function') {
         commandUndo = {
           sectionId: sectionId ?? null,
-          from: start,
+          from: deleteFrom,
           text,
           cancel,
         }
@@ -1337,7 +1459,7 @@ export function createPickerTriggersController(
     }
     const cancel = onSectionCommand?.(command.command, editor.getHTML())
     if (typeof cancel === 'function') {
-      commandUndo = { sectionId: null, from: start, text, cancel }
+      commandUndo = { sectionId: null, from: deleteFrom, text, cancel }
     }
   }
 
@@ -2001,6 +2123,7 @@ export function createPickerTriggersController(
     editReference,
     detectTriggers,
     syncOpenPickersOnSelectionUpdate,
+    mapPositions,
     insertMention,
     insertReference,
     chooseSectionCommand,

@@ -267,6 +267,22 @@
     mq.addEventListener("change", onChange);
     return () => mq.removeEventListener("change", onChange);
   });
+  let triggerPlace: (() => void) | null = null;
+
+  const nodePositionsKey = $derived.by(() => {
+    if (!node || narrowViewport) return "";
+    let key = "";
+    for (const [id, item] of Object.entries(graph.nodes)) {
+      key += `${id}:${item.pos.x},${item.pos.y};`;
+    }
+    return key;
+  });
+
+  $effect(() => {
+    void nodePositionsKey;
+    untrack(() => triggerPlace?.());
+  });
+
   $effect(() => {
     const activeNodeId = node?.id ?? null;
     const el = asideEl;
@@ -280,10 +296,28 @@
     if (!workspace) return;
 
     let rafId: number | null = null;
+    let pendingFullScan = true;
     let cancelled = false;
+
+    const overlapArea = (
+      ax1: number,
+      ay1: number,
+      ax2: number,
+      ay2: number,
+      bx1: number,
+      by1: number,
+      bx2: number,
+      by2: number,
+    ): number => {
+      const ox = Math.max(0, Math.min(ax2, bx2) - Math.max(ax1, bx1));
+      const oy = Math.max(0, Math.min(ay2, by2) - Math.max(ay1, by1));
+      return ox * oy;
+    };
 
     const place = (): void => {
       rafId = null;
+      const includeOthers = pendingFullScan;
+      pendingFullScan = false;
       const width = el.offsetWidth || 360;
       const height = el.offsetHeight || 320;
       const margin = 10;
@@ -294,6 +328,7 @@
       const wsHeight = hasWsLayout ? wsRect.height : window.innerHeight || 800;
       const boundLeft = margin;
       const boundRight = Math.max(boundLeft, wsWidth - margin);
+      const maxLeft = Math.max(boundLeft, boundRight - width);
       const scopeBar = workspace.querySelector<HTMLElement>(".flow-map-scope-bar");
       const minTop = scopeBar
         ? Math.ceil(scopeBar.getBoundingClientRect().height) + 8
@@ -323,32 +358,122 @@
               relRight > 0 &&
               relLeft < wsWidth);
           if (inView) {
-            const rightCandidate = relRight + gap;
-            const leftCandidate = relLeft - gap - width;
-            const rightRoom = boundRight - rightCandidate;
-            const leftRoom = relLeft - gap - boundLeft;
-            let left: number;
-            if (rightRoom >= width) {
-              left = rightCandidate;
-            } else if (leftRoom >= width) {
-              left = leftCandidate;
-            } else if (rightRoom >= leftRoom) {
-              left = rightCandidate;
-            } else {
-              left = leftCandidate;
+            const otherRects: Array<{
+              left: number;
+              top: number;
+              right: number;
+              bottom: number;
+            }> = [];
+            const surfaceEl = workspace.querySelector<HTMLElement>(
+              ".flow-canvas-surface",
+            );
+            const isPanning = Boolean(surfaceEl?.classList.contains("panning"));
+            if (!isPanning) {
+              const nodeEls = workspace.querySelectorAll<HTMLElement>(
+                "[data-node-id]",
+              );
+              if (includeOthers || nodeEls.length <= 32) {
+                for (const other of nodeEls) {
+                  if (other.dataset.nodeId === activeNodeId) continue;
+                  const oRect = other.getBoundingClientRect();
+                  if (oRect.width <= 0 && oRect.height <= 0) continue;
+                  const oLeft = hasWsLayout
+                    ? oRect.left - wsRect.left
+                    : oRect.left;
+                  const oRight = hasWsLayout
+                    ? oRect.right - wsRect.left
+                    : oRect.right;
+                  const oTop = hasWsLayout
+                    ? oRect.top - wsRect.top
+                    : oRect.top;
+                  const oBottom = hasWsLayout
+                    ? oRect.bottom - wsRect.top
+                    : oRect.bottom;
+                  if (
+                    oRight <= 0 ||
+                    oLeft >= wsWidth ||
+                    oBottom <= 0 ||
+                    oTop >= wsHeight
+                  ) {
+                    continue;
+                  }
+                  otherRects.push({
+                    left: oLeft,
+                    top: oTop,
+                    right: oRight,
+                    bottom: oBottom,
+                  });
+                }
+              }
             }
-            const maxLeft = Math.max(boundLeft, boundRight - width);
-            left = Math.max(boundLeft, Math.min(left, maxLeft));
 
             const bottomRoom =
               wsHeight - margin - bottomToolbarClearance - relTop;
             const topRoom = relBottom - minTop;
             const preferUp = bottomRoom < height && topRoom > bottomRoom;
-            const rawTop = preferUp ? relBottom - height : relTop;
-            const top = Math.max(minTop, Math.min(rawTop, maxTop));
+            const sideTop = Math.max(
+              minTop,
+              Math.min(preferUp ? relBottom - height : relTop, maxTop),
+            );
+            const clampLeft = (x: number) =>
+              Math.max(boundLeft, Math.min(x, maxLeft));
+            const clampTop = (y: number) =>
+              Math.max(minTop, Math.min(y, maxTop));
 
-            floatingLeft = Math.round(left);
-            floatingTop = Math.round(top);
+            const firstCandidate = { left: clampLeft(relRight + gap), top: sideTop };
+            const candidates: Array<{ left: number; top: number }> = [
+              firstCandidate,
+              { left: clampLeft(relLeft - gap - width), top: sideTop },
+              {
+                left: clampLeft(relLeft),
+                top: clampTop(relBottom + gap),
+              },
+              {
+                left: clampLeft(relLeft),
+                top: clampTop(relTop - gap - height),
+              },
+              { left: maxLeft, top: minTop },
+              { left: maxLeft, top: maxTop },
+            ];
+
+            let best = firstCandidate;
+            let bestScore = Number.POSITIVE_INFINITY;
+            for (const cand of candidates) {
+              const cx2 = cand.left + width;
+              const cy2 = cand.top + height;
+              const selfOverlap = overlapArea(
+                cand.left,
+                cand.top,
+                cx2,
+                cy2,
+                relLeft,
+                relTop,
+                relRight,
+                relBottom,
+              );
+              let otherOverlap = 0;
+              for (const other of otherRects) {
+                otherOverlap += overlapArea(
+                  cand.left,
+                  cand.top,
+                  cx2,
+                  cy2,
+                  other.left,
+                  other.top,
+                  other.right,
+                  other.bottom,
+                );
+              }
+              const score = selfOverlap * 100 + otherOverlap;
+              if (score < bestScore) {
+                bestScore = score;
+                best = cand;
+                if (score === 0) break;
+              }
+            }
+
+            floatingLeft = Math.round(best.left);
+            floatingTop = Math.round(best.top);
             return;
           }
         }
@@ -359,28 +484,37 @@
       floatingTop = Math.round(fallbackTop);
     };
 
-    const schedulePlace = (): void => {
-      if (cancelled || rafId !== null) return;
+    const schedulePlace = (fullScan = true): void => {
+      if (cancelled) return;
+      if (fullScan) pendingFullScan = true;
+      if (rafId !== null) return;
       rafId = requestAnimationFrame(place);
     };
+    const scheduleFullPlace = (): void => schedulePlace(true);
+    const scheduleWorldPlace = (): void => schedulePlace(false);
+    triggerPlace = scheduleFullPlace;
 
     place();
-    void tick().then(schedulePlace);
+    void tick().then(scheduleFullPlace);
 
     const resizeObserver =
       typeof ResizeObserver !== "undefined"
-        ? new ResizeObserver(schedulePlace)
+        ? new ResizeObserver(scheduleFullPlace)
         : null;
     resizeObserver?.observe(el);
     resizeObserver?.observe(workspace);
 
-    const mutationObserver =
+    const worldMutationObserver =
       typeof MutationObserver !== "undefined"
-        ? new MutationObserver(schedulePlace)
+        ? new MutationObserver(scheduleWorldPlace)
+        : null;
+    const cardMutationObserver =
+      typeof MutationObserver !== "undefined"
+        ? new MutationObserver(scheduleFullPlace)
         : null;
     const worldEl = workspace.querySelector<HTMLElement>(".flow-world");
     if (worldEl) {
-      mutationObserver?.observe(worldEl, {
+      worldMutationObserver?.observe(worldEl, {
         attributes: true,
         attributeFilter: ["style"],
       });
@@ -389,14 +523,14 @@
       `[data-node-id="${CSS.escape(activeNodeId)}"]`,
     );
     if (cardEl) {
-      mutationObserver?.observe(cardEl, {
+      cardMutationObserver?.observe(cardEl, {
         attributes: true,
         attributeFilter: ["style"],
       });
     }
 
-    window.addEventListener("resize", schedulePlace);
-    window.addEventListener("scroll", schedulePlace, true);
+    window.addEventListener("resize", scheduleFullPlace);
+    window.addEventListener("scroll", scheduleWorldPlace, true);
     const isOwnedTarget = (target: Node | null): boolean => {
       if (!target) return false;
       if (el.contains(target)) return true;
@@ -479,11 +613,13 @@
 
     return () => {
       cancelled = true;
+      if (triggerPlace === scheduleFullPlace) triggerPlace = null;
       if (rafId !== null) cancelAnimationFrame(rafId);
       resizeObserver?.disconnect();
-      mutationObserver?.disconnect();
-      window.removeEventListener("resize", schedulePlace);
-      window.removeEventListener("scroll", schedulePlace, true);
+      worldMutationObserver?.disconnect();
+      cardMutationObserver?.disconnect();
+      window.removeEventListener("resize", scheduleFullPlace);
+      window.removeEventListener("scroll", scheduleWorldPlace, true);
       window.removeEventListener("pointerdown", onWindowPointerDown, true);
       document.removeEventListener("focusin", onDocumentFocusIn, true);
       el.removeEventListener("focusout", onInspectorFocusOut);

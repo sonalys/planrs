@@ -1,4 +1,10 @@
 import {
+  markFallbackOccurrence,
+  markFallbackSchedulePreview,
+  recurringWasmVersion,
+  waitForRecurringWasm,
+} from '@/lib/api/recurringWasm.svelte'
+import {
   isWasmLoaded,
   readBlock,
   readBlocksInside,
@@ -54,38 +60,62 @@ export function nextRecurringOccurrence(
   anchorMs: number,
   afterMs: number,
 ): number | null {
+  void recurringWasmVersion()
   if (isWasmLoaded()) {
     try {
+      const normalized: RecurringSchedule =
+        typeof schedule.cron === 'string'
+          ? {
+              cron: schedule.cron.trim(),
+              time_zone: schedule.time_zone?.trim() || 'UTC',
+            }
+          : schedule
       const parsed = JSON.parse(
-        scheduleNextOccurrence(JSON.stringify(schedule), anchorMs, afterMs),
+        scheduleNextOccurrence(JSON.stringify(normalized), anchorMs, afterMs),
       ) as { next?: number | null; error?: string }
       if ('error' in parsed && parsed.error) return null
       return typeof parsed.next === 'number' && Number.isFinite(parsed.next)
         ? parsed.next
         : null
     } catch {
+      markFallbackOccurrence()
       return fallbackNextOccurrence(schedule, anchorMs, afterMs)
     }
   }
+  markFallbackOccurrence()
+  void waitForRecurringWasm()
   return fallbackNextOccurrence(schedule, anchorMs, afterMs)
 }
 
 export function previewRecurringSchedule(
   trigger: ScheduleTrigger,
 ): SchedulePreview {
+  void recurringWasmVersion()
   if (!isWasmLoaded()) {
+    void waitForRecurringWasm()
     const fallback = fallbackNextOccurrence(
       trigger,
       Date.now(),
       Date.now(),
     )
-    return fallback !== null
-      ? { next: [new Date(fallback).toISOString()] }
-      : { next: [] }
+    const result: SchedulePreview =
+      fallback !== null
+        ? { next: [new Date(fallback).toISOString()] }
+        : { next: [] }
+    markFallbackSchedulePreview(result)
+    return result
   }
   try {
+    const normalized: ScheduleTrigger =
+      typeof trigger.cron === 'string'
+        ? {
+            kind: 'schedule',
+            cron: trigger.cron.trim(),
+            time_zone: trigger.time_zone?.trim() || 'UTC',
+          }
+        : trigger
     const answer = JSON.parse(
-      scheduleNextRuns(JSON.stringify(trigger), Date.now(), 3),
+      scheduleNextRuns(JSON.stringify(normalized), Date.now(), 3),
     ) as { next: number[] } | { error: string }
     return 'error' in answer
       ? answer

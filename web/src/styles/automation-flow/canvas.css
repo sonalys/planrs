@@ -430,15 +430,20 @@
       border-color 160ms ease,
       box-shadow 160ms ease;
   }
+}
 
-  .flow-topbar button.flow-save-btn .flow-save-btn-content {
-    transition: opacity 180ms ease-out;
-  }
+.flow-topbar button[type="submit"].flow-save-btn.clean,
+.flow-topbar button.flow-save-btn.clean {
+  background: var(--surface);
+  border-color: var(--border-strong);
+  color: var(--muted);
+}
 
-  @starting-style {
-    .flow-topbar button.flow-save-btn .flow-save-btn-content {
-      opacity: 0;
-    }
+@media (hover: hover) {
+  .flow-topbar button[type="submit"].flow-save-btn.clean:hover,
+  .flow-topbar button.flow-save-btn.clean:hover {
+    background: var(--hover);
+    color: var(--text);
   }
 }
 
@@ -768,9 +773,27 @@
   min-inline-size: 0;
   min-block-size: 0;
   overflow: clip;
+  background-color: var(--flow-canvas-bg);
   container: flow-canvas / inline-size;
   -webkit-user-select: none;
   user-select: none;
+}
+
+.flow-canvas-shell.in-map-scope {
+  isolation: isolate;
+}
+
+.flow-canvas-shell.scope-transitioning .flow-canvas-bottom-bar {
+  view-transition-name: flow-canvas-toolbar;
+}
+
+::view-transition-group(flow-canvas-toolbar),
+::view-transition-new(flow-canvas-toolbar) {
+  animation: none;
+}
+
+::view-transition-old(flow-canvas-toolbar) {
+  display: none;
 }
 
 .flow-map-scope-bar {
@@ -936,11 +959,23 @@
   -webkit-user-select: none;
   user-select: none;
   background-color: var(--flow-canvas-bg);
+}
+
+.flow-canvas-grid {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
   background-image:
     linear-gradient(to right, var(--flow-grid-dot) 1px, transparent 1px),
     linear-gradient(to bottom, var(--flow-grid-dot) 1px, transparent 1px);
   background-size: var(--flow-grid-size, 20px) var(--flow-grid-size, 20px);
   background-position: var(--flow-grid-x, 0px) var(--flow-grid-y, 0px);
+}
+
+.flow-canvas-surface.panning .flow-world,
+.flow-canvas-surface.panning .flow-world * {
+  pointer-events: none;
 }
 
 .flow-canvas-surface.space-pan {
@@ -968,9 +1003,11 @@
   position: absolute;
   top: 0;
   left: 0;
+  z-index: 1;
   width: 0;
   height: 0;
   transform-origin: 0 0;
+  will-change: transform;
 }
 
 .flow-expand-btn {
@@ -1649,8 +1686,11 @@
 
 @media (forced-colors: active) {
   .flow-canvas-surface {
-    background-image: none;
     background-color: Canvas;
+  }
+
+  .flow-canvas-grid {
+    background-image: none;
   }
 
   .flow-controls-island,

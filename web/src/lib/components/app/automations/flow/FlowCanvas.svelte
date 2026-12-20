@@ -279,9 +279,15 @@
   }: Props = $props();
 
   let surface = $state<HTMLDivElement | null>(null);
+  let worldEl = $state<HTMLDivElement | null>(null);
   let toolbarRef = $state<FlowToolbar | null>(null);
   let surfaceSize = $state({ width: 960, height: 560 });
   let viewport = $state<Viewport>({ x: 32, y: 40, zoom: 1 });
+  const inverseZoom = $derived(1 / viewport.zoom);
+  $effect(() => {
+    if (!worldEl) return;
+    worldEl.style.setProperty("--flow-inverse", String(inverseZoom));
+  });
   let hasInitialFit = false;
   let viewportAutoFitted = true;
   const scopeViewports = new Map<
@@ -290,6 +296,8 @@
   >();
   let heroCardNodeId = $state<string | null>(null);
   let heroStageActive = $state(false);
+  let scopeTransitioning = $state(false);
+  let transitionGen = 0;
 
   const activeScopeId = $derived<string | null>(
     mapStack.length > 0 ? (mapStack[mapStack.length - 1] ?? null) : null,
@@ -441,6 +449,7 @@
 
   function animateViewportTo(target: Viewport, durationMs = 260): void {
     cancelCameraAnimation();
+    gestures.cancelPendingMoveView();
     if (
       prefersReducedMotion ||
       typeof requestAnimationFrame !== "function" ||
@@ -983,6 +992,7 @@
     if (!surface) return;
     const updateSize = () => {
       if (!surface) return;
+      gestures.invalidatePanRect();
       const rect = surface.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
         const prevWidth = surfaceSize.width;
@@ -1036,6 +1046,7 @@
     if (!target) return;
     const size = surfaceSize;
     untrack(() => {
+      gestures.cancelPendingMoveView();
       preInspectorViewport = null;
       viewport = followViewport(target, size);
     });
@@ -1066,6 +1077,7 @@
     lastNodeCount = nodeCount;
     if (!sel) {
       if (changedSelection && preInspectorViewport && !followed) {
+        gestures.cancelPendingMoveView();
         viewport = { ...preInspectorViewport };
         preInspectorViewport = null;
       }
@@ -1097,6 +1109,7 @@
       if (!preInspectorViewport) {
         preInspectorViewport = { ...viewport };
       }
+      gestures.cancelPendingMoveView();
       viewport = next;
     });
   });
@@ -1117,6 +1130,7 @@
 
   onDestroy(() => {
     cancelCameraAnimation();
+    gestures.destroy();
     if (wireNoticeTimer) clearTimeout(wireNoticeTimer);
     onpointer?.(null);
     onview?.(null);
@@ -1154,6 +1168,7 @@
       width: size.width,
       height: Math.max(80, size.height - clearance),
     };
+    gestures.cancelPendingMoveView();
     preInspectorViewport = null;
     viewportAutoFitted = true;
     viewport = revealViewport(
@@ -1571,10 +1586,14 @@
     );
     if (!next) return;
     if (cancelFollow) gestures.moveView(next, true);
-    else viewport = next;
+    else {
+      gestures.cancelPendingMoveView();
+      viewport = next;
+    }
   }
 
   function restoreOrFitScopeViewport(scopeKey: string): void {
+    gestures.cancelPendingMoveView();
     const saved = scopeViewports.get(scopeKey);
     if (saved) {
       viewport = { ...saved.viewport };
@@ -1584,14 +1603,20 @@
     }
   }
 
+  export function restoreScopeViewport(scopeId: string | null): void {
+    restoreOrFitScopeViewport(scopeId ?? "__root__");
+  }
+
   export async function transitionScope(opts: {
     nextScopeId: string | null;
     heroNodeId?: string | null;
     direction: "open" | "close" | "jump";
     apply: () => void;
   }): Promise<void> {
+    const gen = ++transitionGen;
     const prevKey = activeScopeId ?? "__root__";
     const nextKey = opts.nextScopeId ?? "__root__";
+    gestures.endPan(true);
     preInspectorViewport = null;
     scopeViewports.set(prevKey, {
       viewport: { ...viewport },
@@ -1604,6 +1629,7 @@
 
     const routePostTransitionFocus = async (): Promise<void> => {
       await tick();
+      if (gen !== transitionGen) return;
       if (paletteOpen || valuePicker !== null || selectedNodeId !== null)
         return;
       if (opts.direction === "open") {
@@ -1628,13 +1654,16 @@
     if (!canAnimate) {
       heroCardNodeId = null;
       heroStageActive = false;
+      scopeTransitioning = false;
       opts.apply();
       await tick();
+      if (gen !== transitionGen) return;
       restoreOrFitScopeViewport(nextKey);
       await routePostTransitionFocus();
       return;
     }
 
+    scopeTransitioning = true;
     if (opts.direction === "open") {
       heroCardNodeId = opts.heroNodeId ?? null;
       heroStageActive = false;
@@ -1643,10 +1672,12 @@
       heroStageActive = true;
     }
     await tick();
+    if (gen !== transitionGen) return;
 
     let vt: ViewTransition;
     try {
       vt = document.startViewTransition(async () => {
+        if (gen !== transitionGen) return;
         if (opts.direction === "open") {
           heroCardNodeId = null;
           heroStageActive = true;
@@ -1656,14 +1687,18 @@
         }
         opts.apply();
         await tick();
+        if (gen !== transitionGen) return;
         restoreOrFitScopeViewport(nextKey);
         await tick();
       });
     } catch {
+      if (gen !== transitionGen) return;
       heroCardNodeId = null;
       heroStageActive = false;
+      scopeTransitioning = false;
       opts.apply();
       await tick();
+      if (gen !== transitionGen) return;
       restoreOrFitScopeViewport(nextKey);
       await routePostTransitionFocus();
       return;
@@ -1672,9 +1707,12 @@
     await vt.finished
       .catch(() => undefined)
       .finally(() => {
+        if (gen !== transitionGen) return;
         heroCardNodeId = null;
         heroStageActive = false;
+        scopeTransitioning = false;
       });
+    if (gen !== transitionGen) return;
     await routePostTransitionFocus();
   }
 
@@ -1793,11 +1831,11 @@
 <div
   class="flow-canvas-shell"
   class:in-map-scope={inMapScope}
+  class:scope-transitioning={scopeTransitioning}
   class:following={followed !== null}
   class:connecting={Boolean(wireDrag || pendingConnect)}
   class:trace-active={traceOverlay !== null}
   style:--flow-follow={followed?.color}
-  style:view-transition-name={heroStageActive ? "map-scope-hero" : undefined}
 >
   {#if inMapScope}
     {@const closeScopeLabel =
@@ -1927,9 +1965,7 @@
         : "Map List flow canvas"
       : "Automation flow canvas"}
     bind:this={surface}
-    style:--flow-grid-size={`${(viewport.zoom < 0.5 ? FLOW_GRID_SIZE * 5 : FLOW_GRID_SIZE) * viewport.zoom}px`}
-    style:--flow-grid-x={`${viewport.x}px`}
-    style:--flow-grid-y={`${viewport.y}px`}
+    style:view-transition-name={heroStageActive ? "map-scope-hero" : undefined}
     use:gestures.wheel
     use:gestures.twoFingers
     onauxclick={gestures.handleAuxClick}
@@ -1940,6 +1976,7 @@
     onpointermove={gestures.handlePointerMove}
     onpointerup={gestures.handlePointerUp}
     onpointercancel={gestures.handlePointerUp}
+    onlostpointercapture={gestures.handleLostPointerCapture}
     onpointerleave={gestures.handlePointerLeave}
     onclick={gestures.handleSurfaceClick}
     onfocusin={(event) => {
@@ -1983,9 +2020,16 @@
     }}
   >
     <div
+      class="flow-canvas-grid"
+      aria-hidden="true"
+      style:--flow-grid-size={`${(viewport.zoom < 0.5 ? FLOW_GRID_SIZE * 5 : FLOW_GRID_SIZE) * viewport.zoom}px`}
+      style:--flow-grid-x={`${viewport.x}px`}
+      style:--flow-grid-y={`${viewport.y}px`}
+    ></div>
+    <div
       class="flow-world"
+      bind:this={worldEl}
       style:transform={`translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.zoom})`}
-      style:--flow-inverse={1 / viewport.zoom}
     >
       <div
         role="row"
@@ -2093,7 +2137,9 @@
         edges={renderEdges}
         {draftWire}
         selectedNodeId={traceOverlay ? null : selectedNodeId}
-        focusedNodeId={traceOverlay ? null : domFocusedNodeId}
+        focusedNodeId={traceOverlay
+          ? null
+          : (domFocusedNodeId ?? (inMapScope ? activeFocusId : null))}
         {highlightedNodeId}
         canEdit={canEdit && !traceOverlay}
         animateFlow={!wireMotionPaused && !prefersReducedMotion}

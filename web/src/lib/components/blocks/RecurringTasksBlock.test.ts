@@ -1,5 +1,28 @@
 import { fireEvent, render, screen, within } from '@testing-library/svelte'
 import { describe, expect, it, vi } from 'vitest'
+
+let forceWasmUnloaded = false
+let deferredWasmInit: Promise<void> | null = null
+
+vi.mock('@/lib/api/wasm', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/api/wasm')>()
+  return {
+    ...actual,
+    isWasmLoaded: () => (!forceWasmUnloaded ? actual.isWasmLoaded() : false),
+    initWasm: async () => {
+      if (deferredWasmInit) {
+        await deferredWasmInit
+      }
+      return actual.initWasm()
+    },
+  }
+})
+
+import { initWasm } from '@/lib/api/wasm'
+import {
+  nextRecurringOccurrence,
+  previewRecurringSchedule,
+} from '@/lib/app/page/blockRecurring.svelte'
 import { newSectionId, type SectionId, userId } from '@/lib/models/ids'
 import type {
   RecurringTaskInput,
@@ -587,6 +610,143 @@ describe('RecurringTasksBlock', () => {
       await vi.advanceTimersByTimeAsync(300)
       expect(previewSchedule).toHaveBeenCalledTimes(3)
     } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('recovers from pre-WASM fallback for 0 9 * * 1#2 once WASM loads without caching or blocking save', async () => {
+    await initWasm()
+    let releaseWasm: () => void = () => {}
+    forceWasmUnloaded = true
+    deferredWasmInit = new Promise<void>((resolve) => {
+      releaseWasm = () => {
+        forceWasmUnloaded = false
+        deferredWasmInit = null
+        resolve()
+      }
+    })
+    const onAddTask = vi.fn(async () => newSectionId())
+    const now = Date.now()
+    const completedAtMs = now - 60_000
+    const existingTask = makeTask({
+      title: 'Second Monday audit',
+      schedule: { cron: '0 9 * * 1#2', time_zone: 'UTC' },
+      completions: [
+        {
+          id: newSectionId(),
+          completedAt: new Date(completedAtMs).toISOString(),
+          completedAtMs,
+          completedBy: ALICE_ID,
+          count: 1,
+          conflictCount: 0,
+        },
+      ],
+    })
+
+    vi.useFakeTimers()
+    try {
+      const { container } = render(RecurringTasksBlock, {
+        tasks: [existingTask],
+        canWrite: true,
+        currentUserId: ALICE_ID,
+        users: USERS,
+        writableUserIds: [ALICE_ID],
+        nextOccurrence: nextRecurringOccurrence,
+        previewSchedule: previewRecurringSchedule,
+        onAddTask,
+      })
+
+      const row = container.querySelector('.recurring-row')
+      expect(row?.textContent).not.toMatch(/\bin \d+|Due/i)
+
+      await fireEvent.click(screen.getByRole('button', { name: 'Add task' }))
+      const form = screen.getByRole('form', { name: 'Add recurring task' })
+      await fireEvent.input(within(form).getByLabelText('Task name'), {
+        target: { value: 'Board prep' },
+      })
+      await fireEvent.change(
+        within(form).getByRole('combobox', { name: 'Repeats' }),
+        { target: { value: 'cron' } },
+      )
+      await fireEvent.input(within(form).getByLabelText('Pattern'), {
+        target: { value: '0 9 * * 1#2' },
+      })
+      await vi.advanceTimersByTimeAsync(350)
+      expect(
+        form.querySelector('.recurring-preview-control')?.textContent?.trim(),
+      ).toBe('—')
+
+      releaseWasm()
+      await vi.advanceTimersByTimeAsync(350)
+
+      expect(
+        form.querySelector('.recurring-preview-control')?.textContent?.trim(),
+      ).not.toBe('—')
+      expect(row?.textContent).toMatch(/\bin \d+|Due/i)
+
+      await fireEvent.click(within(form).getByRole('button', { name: 'Add task' }))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(onAddTask).toHaveBeenCalledTimes(1)
+      expect(within(form).queryByRole('alert')).toBeNull()
+    } finally {
+      forceWasmUnloaded = false
+      deferredWasmInit = null
+      vi.useRealTimers()
+    }
+  })
+
+  it('completes submit clicked while WASM is still loading once WASM resolves', async () => {
+    await initWasm()
+    let releaseWasm: () => void = () => {}
+    forceWasmUnloaded = true
+    deferredWasmInit = new Promise<void>((resolve) => {
+      releaseWasm = () => {
+        forceWasmUnloaded = false
+        deferredWasmInit = null
+        resolve()
+      }
+    })
+    const onAddTask = vi.fn(async () => newSectionId())
+
+    vi.useFakeTimers()
+    try {
+      render(RecurringTasksBlock, {
+        tasks: [],
+        canWrite: true,
+        currentUserId: ALICE_ID,
+        users: USERS,
+        writableUserIds: [ALICE_ID],
+        nextOccurrence: nextRecurringOccurrence,
+        previewSchedule: previewRecurringSchedule,
+        onAddTask,
+      })
+
+      await fireEvent.click(screen.getByRole('button', { name: 'Add task' }))
+      const form = screen.getByRole('form', { name: 'Add recurring task' })
+      await fireEvent.input(within(form).getByLabelText('Task name'), {
+        target: { value: 'Pre-WASM submit' },
+      })
+      await fireEvent.change(
+        within(form).getByRole('combobox', { name: 'Repeats' }),
+        { target: { value: 'cron' } },
+      )
+      await fireEvent.input(within(form).getByLabelText('Pattern'), {
+        target: { value: '0 9 * * 1#2' },
+      })
+
+      await fireEvent.click(within(form).getByRole('button', { name: 'Add task' }))
+      expect(onAddTask).not.toHaveBeenCalled()
+
+      releaseWasm()
+      await vi.advanceTimersByTimeAsync(0)
+      await Promise.resolve()
+      await vi.advanceTimersByTimeAsync(0)
+
+      expect(onAddTask).toHaveBeenCalledTimes(1)
+      expect(within(form).queryByRole('alert')).toBeNull()
+    } finally {
+      forceWasmUnloaded = false
+      deferredWasmInit = null
       vi.useRealTimers()
     }
   })
