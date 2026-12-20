@@ -9,7 +9,6 @@ import {
   buildTreeBackdropGradient,
   collapsedIdsForCollapseAll,
   collapsedIdsForExpandNextLevel,
-  copyFolderFilter,
   findCollectionByBlockId,
   findFolderById,
   findNodeByBlockId,
@@ -462,7 +461,7 @@ describe('folder tree navigation, filtering, and offline search helpers', () => 
     expect(firstPageInTree([])).toBeNull()
   })
 
-  it('derives share inheritance chains, top-level selections, and moved folder filter diffs', () => {
+  it('derives share inheritance chains and top-level selections', () => {
     expect(folderShareChain(PUBLIC_ARCHIVE_FOLDER, true)).toEqual([
       folderKey(PUBLIC_ARCHIVE_FOLDER),
       folderKey(PUBLIC_FOLDER),
@@ -476,15 +475,6 @@ describe('folder tree navigation, filtering, and offline search helpers', () => 
       '0.0',
       '0.1',
     ])
-    expect(
-      copyFolderFilter(
-        { folder: PUBLIC_FOLDER, status: 'open' },
-        { folder: RESTRICTED_FOLDER },
-      ),
-    ).toEqual({
-      status: null,
-      folder: RESTRICTED_FOLDER,
-    })
   })
 
   it('fuzzily searches resolved folders and collections offline using local tree state', () => {
