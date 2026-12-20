@@ -159,7 +159,7 @@
 }
 
 .flow-dock-tab.has-exit .flow-dock-tab-label {
-  max-inline-size: calc(100% - 108px);
+  max-inline-size: 100%;
 }
 
 @media (hover: hover) {
@@ -186,14 +186,12 @@
 }
 
 .flow-dock-header-actions {
-  position: absolute;
-  inset-block: 0;
-  inset-inline-end: 34px;
-  z-index: 2;
+  flex: none;
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  pointer-events: none;
+  padding-inline: 4px 8px;
+  pointer-events: auto;
 }
 
 @media (max-width: 600px) {
@@ -221,7 +219,7 @@
   }
 
   .flow-dock-header-actions {
-    inset-inline-end: 30px;
+    padding-inline: 2px 6px;
     gap: 4px;
   }
 
@@ -430,6 +428,7 @@
   overflow-x: auto;
   overflow-y: hidden;
   overscroll-behavior: contain;
+  scroll-snap-type: x proximity;
   scrollbar-width: thin;
   scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
 }
@@ -439,7 +438,8 @@
   flex: 0 0 auto;
   align-items: flex-start;
   gap: 7px;
-  min-inline-size: 164px;
+  min-inline-size: min(164px, calc(100% - 8px));
+  max-inline-size: min(260px, calc(100% - 8px));
   padding: 6px 8px;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
@@ -447,6 +447,8 @@
   color: var(--text);
   font: inherit;
   text-align: left;
+  overflow: hidden;
+  scroll-snap-align: start;
   cursor: pointer;
 }
 
@@ -521,13 +523,26 @@
   flex-wrap: nowrap;
   align-items: center;
   gap: 4px;
+  min-inline-size: 0;
   overflow: hidden;
   color: var(--muted);
   font-size: var(--text-2xs);
+}
+
+.trace-run-sub > span {
+  display: block;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.trace-run-sub > span[aria-hidden="true"] {
+  flex: none;
+}
+
 .trace-run-failed-text {
+  flex: none;
   color: var(--bad);
   font-weight: 600;
 }

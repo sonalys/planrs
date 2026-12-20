@@ -197,7 +197,7 @@
       icon: "transform",
       title: "Column Aggregate",
       description:
-        "Sum, average, min, max, median, percentile, count, unique, or join.",
+        "Sum, average, min, max, count, unique, join, sort, first/last, and more (based on column type).",
     },
     {
       kind: "filter_list",
@@ -432,6 +432,15 @@
           exprValueDisplayName(a).localeCompare(exprValueDisplayName(b)),
         );
       if (writableRefs.length > 0) {
+        const nameCounts = new Map<string, number>();
+        const namePathCounts = new Map<string, number>();
+        for (const v of writableRefs) {
+          const name = exprValueDisplayName(v);
+          const parent = v.path.join(" › ");
+          nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
+          const key = `${name}\0${parent}`;
+          namePathCounts.set(key, (namePathCounts.get(key) ?? 0) + 1);
+        }
         for (const v of writableRefs) {
           const ref: ValueRef = { kind: "page_value", attrs: { ...v.attrs } };
           const canSet = valueRefToRuleTarget(ref, "set", opts.values) !== null;
@@ -439,18 +448,40 @@
             graph.mode === "rules" &&
             valueRefToRuleTarget(ref, "append", opts.values) !== null;
           const name = exprValueDisplayName(v);
+          const parent = v.path.join(" › ");
+          const needsDisambiguation = (nameCounts.get(name) ?? 0) > 1;
+          const needsIdSuffix =
+            (namePathCounts.get(`${name}\0${parent}`) ?? 0) > 1;
+          const idSuffix =
+            v.attrs.column?.slice(-6) ??
+            v.attrs.block?.slice(-6) ??
+            v.attrs.property?.slice(-6) ??
+            v.key?.slice(-6) ??
+            "";
+          const contextLabel = needsDisambiguation
+            ? parent && needsIdSuffix && idSuffix
+              ? ` (${parent} · ${idSuffix})`
+              : parent
+                ? ` (${parent})`
+                : idSuffix
+                  ? ` (${idSuffix})`
+                  : ""
+            : "";
+          const parentNote = parent ? `From ${parent}. ` : "";
           out.push({
             id: `write-ref:${v.key}`,
             kind: "value_source",
             group: "Write Page Value",
             category: "action",
             icon: canSet ? "set" : "append",
-            title: canSet ? `Write #${name}` : `Add to #${name}`,
+            title: canSet
+              ? `Write #${name}${contextLabel}`
+              : `Add to #${name}${contextLabel}`,
             description: !canSet
-              ? `Append reference gate for #${name} (When, Add item, Then).`
+              ? `${parentNote}Append reference gate for #${name} (When, Add item, Then).`
               : canAppend
-                ? `Writable reference gate for #${name} (When, Set, Add item, Then).`
-                : `Writable reference gate for #${name} (When, Set, Then).`,
+                ? `${parentNote}Writable reference gate for #${name} (When, Set, Add item, Then).`
+                : `${parentNote}Writable reference gate for #${name} (When, Set, Then).`,
             disabledReason: valCheck.allowed ? null : valCheck.reason,
             preset: { ref, connectGate: true },
           });
@@ -976,7 +1007,10 @@
                     </span>
                     <span class="flow-palette-item-body">
                       <span class="flow-palette-item-head">
-                        <span class="flow-palette-item-title">
+                        <span
+                          class="flow-palette-item-title"
+                          title={step.label}
+                        >
                           {step.label}
                         </span>
                         {#if step.outputType}
@@ -1026,7 +1060,10 @@
                         <FlowIcon name={iconForDropStep(step)} size={15} />
                       </span>
                       <span class="flow-palette-item-body">
-                        <span class="flow-palette-item-title">
+                        <span
+                          class="flow-palette-item-title"
+                          title={step.title}
+                        >
                           {step.title}
                         </span>
                         <span class="flow-palette-item-desc">
@@ -1067,7 +1104,10 @@
                       <FlowIcon name={option.icon} size={15} />
                     </span>
                     <span class="flow-palette-item-body">
-                      <span class="flow-palette-item-title">
+                      <span
+                        class="flow-palette-item-title"
+                        title={option.title}
+                      >
                         {option.title}
                       </span>
                       <span class="flow-palette-item-desc">

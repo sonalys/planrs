@@ -305,6 +305,15 @@ describe('AutomationsPage', () => {
     )
     expect(onnew).toHaveBeenCalledOnce()
   })
+  it('uses Unnamed automation in Delete button aria-label when name is blank', () => {
+    const unnamed: Automation = { ...markDone, name: '   ' }
+    setup({
+      automations: [{ id: 'u1', automation: unnamed, report: reportOf(unnamed) }],
+    })
+    expect(
+      screen.getByRole('button', { name: 'Delete “Unnamed automation”' }),
+    ).toBeInTheDocument()
+  })
   it("builds an automation from the page's values and saves it", async () => {
     const { onsave } = setup({
       draft: newAutomationDraft('new'),

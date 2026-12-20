@@ -728,9 +728,10 @@ button.automation-add {
   box-sizing: border-box;
   width: min(760px, calc(100% - 32px));
 
-  height: min(82vh, 640px);
+  height: min(82dvh, 640px);
+  max-height: min(640px, calc(100dvh - 32px));
   padding: 14px 16px 16px;
-  overflow: hidden;
+  overflow-y: auto;
   border: 1px solid var(--border);
   border-radius: 12px;
   background: var(--page);
@@ -1069,7 +1070,7 @@ button.automation-add {
   gap: 8px;
 }
 
-.expression-load:not(:has(button)) {
+.expression-load:not(:has(button)):has(> p:empty) {
   position: absolute;
 }
 

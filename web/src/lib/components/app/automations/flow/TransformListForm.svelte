@@ -52,6 +52,32 @@
   const uid = $props.id()
   const wiredSrc = $derived(resolveWiredTransformPort(graph, node.id, 'source', values, catalog))
   const wiredIdx = $derived(resolveWiredTransformPort(graph, node.id, 'index', values, catalog))
+
+  let numericParamDraftError = $state<string | null>(null)
+  let lastParamScopeKey = ''
+
+  $effect(() => {
+    const scopeKey = `${node.id}:${config.kind}:${config.kind === 'column_aggregate' ? config.op : ''}`
+    if (scopeKey !== lastParamScopeKey) {
+      lastParamScopeKey = scopeKey
+      numericParamDraftError = null
+    }
+  })
+
+  function numericParamIssue(op: AggregateOp, value: number): string | null {
+    if (!Number.isFinite(value) || value < 0) {
+      return op === 'percentile'
+        ? 'Enter a number from 0 to 100.'
+        : 'Enter a whole number 0 or greater.'
+    }
+    if (op === 'percentile' && value > 100) {
+      return 'Enter a number from 0 to 100.'
+    }
+    if (op === 'take' && !Number.isInteger(value)) {
+      return 'Enter a whole number 0 or greater.'
+    }
+    return null
+  }
 </script>
 
 {#if config.kind === 'filter_rows'}
@@ -154,6 +180,7 @@
       onchange={(v) => {
         const op = v as AggregateOp
         const opInfo = aggregateOpSpec(op)
+        numericParamDraftError = null
         onchange({
           ...cfg,
           op,
@@ -167,14 +194,44 @@
     <div class="flow-field">
       <label for={`${uid}-tx-agg-param`}>{spec.param.name}</label>
       {#if spec.param.kind === 'number'}
+        {@const savedParamError =
+          cfg.param !== undefined && cfg.param !== ''
+            ? numericParamIssue(activeOp, Number(cfg.param))
+            : null}
+        {@const paramError = numericParamDraftError ?? savedParamError}
         <input
           id={`${uid}-tx-agg-param`}
           type="number"
+          min="0"
+          max={activeOp === 'percentile' ? 100 : undefined}
+          step={activeOp === 'take' ? '1' : 'any'}
           {disabled}
           placeholder={spec.param.placeholder}
-          value={cfg.param ?? spec.param.defaultValue}
-          oninput={(e) => onchange({ ...cfg, param: Number(e.currentTarget.value) })}
+          aria-invalid={paramError ? 'true' : undefined}
+          aria-describedby={paramError ? `${uid}-tx-agg-param-err` : undefined}
+          value={cfg.param ?? ''}
+          oninput={(e) => {
+            const raw = e.currentTarget.value.trim()
+            if (raw === '' && !e.currentTarget.validity?.badInput) {
+              numericParamDraftError = null
+              onchange({ ...cfg, param: undefined })
+              return
+            }
+            const parsed = raw === '' ? Number.NaN : Number(raw)
+            const issue = numericParamIssue(activeOp, parsed)
+            if (issue) {
+              numericParamDraftError = issue
+              return
+            }
+            numericParamDraftError = null
+            onchange({ ...cfg, param: parsed })
+          }}
         />
+        {#if paramError}
+          <p id={`${uid}-tx-agg-param-err`} class="automation-problem" role="alert">
+            {paramError}
+          </p>
+        {/if}
       {:else}
         <input
           id={`${uid}-tx-agg-param`}

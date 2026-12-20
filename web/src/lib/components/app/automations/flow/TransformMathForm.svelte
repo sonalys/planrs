@@ -41,13 +41,28 @@
   }: Props = $props()
 
   const uid = $props.id()
-  const MATH_OPS = mathOpsForType({ type: 'float' })
 
-  const opMeta = $derived(mathOpSpec(config.op))
   const wiredLeft = $derived(resolveWiredTransformPort(graph, nodeId, 'left', values, catalog))
   const wiredRight = $derived(resolveWiredTransformPort(graph, nodeId, 'right', values, catalog))
   const wiredMin = $derived(resolveWiredTransformPort(graph, nodeId, 'min', values, catalog))
   const wiredMax = $derived(resolveWiredTransformPort(graph, nodeId, 'max', values, catalog))
+  const isDurationLeft = $derived(wiredLeft?.type.type === 'duration')
+  const mathOps = $derived(
+    isDurationLeft ? mathOpsForType({ type: 'duration' }) : mathOpsForType({ type: 'float' }),
+  )
+  const opCompatible = $derived(mathOps.some((op) => op.id === config.op))
+  const opMeta = $derived(mathOpSpec(config.op))
+  const opOptions = $derived([
+    ...(opCompatible
+      ? []
+      : [
+          {
+            value: config.op,
+            label: `${opMeta.label} (${isDurationLeft ? 'incompatible with duration' : 'incompatible'})`,
+          },
+        ]),
+    ...mathOps.map((op) => ({ value: op.id, label: op.label })),
+  ])
 </script>
 
 <div class="flow-field">
@@ -57,7 +72,7 @@
     ariaLabel="Math operation"
     {disabled}
     value={config.op}
-    options={MATH_OPS.map((op) => ({ value: op.id, label: op.label }))}
+    options={opOptions}
     onchange={(v) => {
       const op = v as MathOp
       const spec = mathOpSpec(op)
@@ -76,10 +91,10 @@
 </div>
 
 <WiredPortField
-  label={opMeta.arity === 'binary' ? 'Left number' : 'Number'}
+  label={isDurationLeft ? 'Duration' : opMeta.arity === 'binary' ? 'Left number' : 'Number'}
   portLabel="Left"
   wired={wiredLeft}
-  expectedType={{ type: 'float' }}
+  expectedType={isDurationLeft ? { type: 'duration' } : { type: 'float' }}
   {disabled}
   {onselectnode}
   {ondisconnect}

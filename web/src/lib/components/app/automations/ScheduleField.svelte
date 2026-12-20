@@ -54,7 +54,6 @@
 
 <script lang="ts">
   import "@/styles/automations.css";
-  import { untrack } from "svelte";
   import Select from "@/lib/components/forms/Select.svelte";
   import {
     type ScheduleBlock,
@@ -79,7 +78,9 @@
 
     describedby?: string;
 
-    preview?: (trigger: ScheduleTrigger) => SchedulePreview;
+    preview?: (
+      trigger: ScheduleTrigger,
+    ) => SchedulePreview | Promise<SchedulePreview>;
     onchange: (next: ScheduleBlock) => void;
   }
 
@@ -135,40 +136,63 @@
   const request = $derived(JSON.stringify(scheduleTrigger(schedule)));
   const askable = $derived(scheduleProblem(schedule) === null);
 
-  function answerFor(
-    asked: string,
-  ): { result: SchedulePreview; zone: string | undefined } | null {
-    if (!preview || scheduleProblem(schedule) !== null) return null;
-    const trigger = JSON.parse(asked) as ScheduleTrigger;
-    return { result: preview(trigger), zone: trigger.time_zone };
-  }
-  let answer = $state(untrack(() => answerFor(request)));
-  let answered = untrack(() => request);
+  let requestGen = 0;
+  let answer = $state<{ result: SchedulePreview; zone: string | undefined } | null>(null);
+  let answered = "";
 
   $effect(() => {
     const asked = request;
     const ask = preview;
-    if (!ask || !askable) {
+    const canAsk = askable;
+    if (!ask || !canAsk) {
+      requestGen += 1;
       answer = null;
       answered = "";
       return;
     }
     if (asked === answered) return;
+    requestGen += 1;
+    const gen = requestGen;
+    answer = null;
+    answered = "";
     const timer = setTimeout(() => {
-      answered = asked;
+      if (gen !== requestGen) return;
       const trigger = JSON.parse(asked) as ScheduleTrigger;
-      const result = ask(trigger);
-      if (answer && JSON.stringify(answer.result) === JSON.stringify(result))
+      let outcome: SchedulePreview | Promise<SchedulePreview>;
+      try {
+        outcome = ask(trigger);
+      } catch {
         return;
-      answer = { result, zone: trigger.time_zone };
+      }
+      const commit = (result: SchedulePreview): void => {
+        if (gen !== requestGen) return;
+        answered = asked;
+        if (
+          answer &&
+          answer.zone === trigger.time_zone &&
+          JSON.stringify(answer.result) === JSON.stringify(result)
+        ) {
+          return;
+        }
+        answer = { result, zone: trigger.time_zone };
+      };
+      if (outcome instanceof Promise) {
+        void outcome.then(commit, () => {});
+        return;
+      }
+      commit(outcome);
     }, PREVIEW_DELAY_MS);
-    return () => clearTimeout(timer);
+    return () => {
+      requestGen += 1;
+      clearTimeout(timer);
+    };
   });
   const runError = $derived(
     !invalid && answer?.result && "error" in answer.result
       ? answer.result.error
       : null,
   );
+  const fieldInvalid = $derived(invalid || runError !== null);
   const descriptions = $derived(
     [describedby, runError ? `${uid}-run-problem` : undefined]
       .filter(Boolean)
@@ -212,7 +236,7 @@
         min="1"
         step="1"
         aria-label={label("every")}
-        aria-invalid={invalid ? "true" : "false"}
+        aria-invalid={fieldInvalid ? "true" : "false"}
         aria-describedby={descriptions}
         value={schedule.every}
         oninput={(event) => patch({ every: event.currentTarget.value })}
@@ -237,7 +261,7 @@
         id={`${uid}-cron`}
         class="automation-code automation-cron"
         aria-label={label("pattern")}
-        aria-invalid={invalid ? "true" : "false"}
+        aria-invalid={fieldInvalid ? "true" : "false"}
         aria-describedby={[`${uid}-cron-hint`, descriptions]
           .filter(Boolean)
           .join(" ")}
@@ -315,7 +339,7 @@
           class="automation-date"
           type="date"
           aria-label={label("on, date")}
-          aria-invalid={invalid ? "true" : "false"}
+          aria-invalid={fieldInvalid ? "true" : "false"}
           aria-describedby={descriptions}
           value={schedule.date}
           oninput={(event) => patch({ date: event.currentTarget.value })}
@@ -335,7 +359,7 @@
         class="automation-time"
         type="time"
         aria-label={label("at, time")}
-        aria-invalid={invalid ? "true" : "false"}
+        aria-invalid={fieldInvalid ? "true" : "false"}
         aria-describedby={descriptions}
         value={schedule.time}
         oninput={(event) => patch({ time: event.currentTarget.value })}

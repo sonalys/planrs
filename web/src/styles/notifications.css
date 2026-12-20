@@ -122,6 +122,12 @@
   text-align: center;
 }
 
+.notification-popover-more {
+  margin: 4px 0 0;
+  padding: 6px 10px 4px;
+  text-align: center;
+}
+
 .notification-popover-footer {
   padding: 6px;
   border-top: 1px solid var(--border);
@@ -515,14 +521,39 @@
   font-size: var(--text-base);
 }
 
+.notifications-feed-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .notifications-load-more {
   display: flex;
   justify-content: center;
   padding-top: 8px;
 }
 
+@media (pointer: coarse) {
+  .notification-mark-read-btn,
+  .notification-card-item.compact .notification-mark-read-btn {
+    position: relative;
+    width: 32px;
+    height: 32px;
+  }
+
+  .notification-mark-read-btn::after {
+    content: "";
+    position: absolute;
+    inset: -6px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .notification-card {
+  .notification-card,
+  .notification-card-item,
+  .notification-mark-read-btn {
     transition: none;
   }
 }

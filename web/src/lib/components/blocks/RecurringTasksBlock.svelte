@@ -4,6 +4,7 @@
   import BlockLayoutFooter from "@/lib/components/common/BlockLayoutFooter.svelte";
   import BlockResizeHandle from "@/lib/components/common/BlockResizeHandle.svelte";
   import ColumnFilterMenu from "@/lib/components/common/ColumnFilterMenu.svelte";
+  import ConfirmDialog from "@/lib/components/common/ConfirmDialog.svelte";
   import Icon from "@/lib/components/common/Icon.svelte";
   import MemberAvatar from "@/lib/components/common/MemberAvatar.svelte";
   import SortIndicator from "@/lib/components/common/SortIndicator.svelte";
@@ -58,7 +59,9 @@
     users?: readonly UserDirectoryEntry[];
     writableUserIds?: readonly UserId[] | null;
     nextOccurrence?: ScheduleNextOccurrenceFn;
-    previewSchedule?: (trigger: ScheduleTrigger) => SchedulePreview;
+    previewSchedule?: (
+      trigger: ScheduleTrigger,
+    ) => SchedulePreview | Promise<SchedulePreview>;
     onAddTask?: (input: RecurringTaskInput) => unknown;
     onUpdateTask?: (taskId: SectionId, input: RecurringTaskInput) => unknown;
     onRemoveTask?: (taskId: SectionId) => unknown;
@@ -109,6 +112,10 @@
   let addingTask = $state(false);
   let editingTaskId = $state<SectionId | null>(null);
   let expandedTaskId = $state<SectionId | null>(null);
+  let pendingDeleteTask = $state<RecurringTaskState | null>(null);
+  let deleteBusy = $state(false);
+  let submitBusy = $state(false);
+  let actionError = $state("");
   let announcement = $state("");
   let align = $state<BlockAlign>(readBlockAlign(untrack(() => blockId)));
   let blockWidth = $state<number | "full" | null>(
@@ -492,12 +499,14 @@
 
   function openAddForm(): void {
     if (!canWrite) return;
+    actionError = "";
     editingTaskId = null;
     addingTask = true;
   }
 
   function openEditForm(taskId: SectionId): void {
     if (!canWrite) return;
+    actionError = "";
     addingTask = false;
     editingTaskId = editingTaskId === taskId ? null : taskId;
   }
@@ -505,6 +514,7 @@
   async function closeForm(): Promise<void> {
     const wasAdding = addingTask;
     const editedId = editingTaskId;
+    actionError = "";
     addingTask = false;
     editingTaskId = null;
     await tick();
@@ -515,8 +525,23 @@
     }
   }
 
+  function errorMessage(err: unknown, fallback: string): string {
+    if (err instanceof Error && err.message.trim() !== "") return err.message;
+    return fallback;
+  }
+
   async function handleAddSubmit(input: RecurringTaskInput): Promise<void> {
-    await onAddTask?.(input);
+    if (submitBusy) return;
+    actionError = "";
+    submitBusy = true;
+    try {
+      await onAddTask?.(input);
+    } catch (err) {
+      actionError = errorMessage(err, "Could not add recurring task.");
+      return;
+    } finally {
+      submitBusy = false;
+    }
     addingTask = false;
     announcement = `Added recurring task ${input.title}.`;
     await tick();
@@ -527,7 +552,17 @@
     taskId: SectionId,
     input: RecurringTaskInput,
   ): Promise<void> {
-    await onUpdateTask?.(taskId, input);
+    if (submitBusy) return;
+    actionError = "";
+    submitBusy = true;
+    try {
+      await onUpdateTask?.(taskId, input);
+    } catch (err) {
+      actionError = errorMessage(err, "Could not update recurring task.");
+      return;
+    } finally {
+      submitBusy = false;
+    }
     editingTaskId = null;
     announcement = `Updated recurring task ${input.title}.`;
     await tick();
@@ -536,7 +571,13 @@
 
   async function handleComplete(row: EvaluatedTaskRow): Promise<void> {
     if (!canWrite || !onCompleteTask) return;
-    await onCompleteTask(row.task.id);
+    actionError = "";
+    try {
+      await onCompleteTask(row.task.id);
+    } catch (err) {
+      actionError = errorMessage(err, "Could not complete recurring task.");
+      return;
+    }
     now = Date.now();
     const nextAssigneeName = row.evaluation.nextAssignee
       ? resolveMember(row.evaluation.nextAssignee).name
@@ -552,16 +593,33 @@
     count: number,
   ): Promise<void> {
     if (!canWrite || !onUndoCompletion) return;
-    await onUndoCompletion(task.id, completionId);
+    actionError = "";
+    try {
+      await onUndoCompletion(task.id, completionId);
+    } catch (err) {
+      actionError = errorMessage(err, "Could not undo completion.");
+      return;
+    }
     now = Date.now();
     announcement = `Undid completion #${count} of ${task.title}.`;
   }
 
   async function handleDelete(task: RecurringTaskState): Promise<void> {
     if (!canWrite || !onRemoveTask) return;
+    actionError = "";
+    deleteBusy = true;
+    try {
+      await onRemoveTask(task.id);
+    } catch (err) {
+      deleteBusy = false;
+      pendingDeleteTask = null;
+      actionError = errorMessage(err, "Could not delete recurring task.");
+      return;
+    }
+    deleteBusy = false;
+    pendingDeleteTask = null;
     if (editingTaskId === task.id) editingTaskId = null;
     if (expandedTaskId === task.id) expandedTaskId = null;
-    await onRemoveTask(task.id);
     announcement = `Removed recurring task ${task.title}.`;
   }
 
@@ -596,6 +654,9 @@
       onCommit={commitBlockWidth}
       onReset={resetBlockWidth}
     />
+  {/if}
+  {#if actionError}
+    <p class="recurring-form-error" role="alert">{actionError}</p>
   {/if}
   {#if activeFilterRules.length > 0}
     <div class="table-active-filter-bar" role="status">
@@ -845,19 +906,30 @@
                         {ev.ineligibleAssignees.length} without write access
                       </span>
                     {/if}
-                  {:else if isEditingRow && task.rotationMode !== "unassigned" && ev.ineligibleAssignees.length > 0}
+                  {:else if task.rotationMode !== "unassigned" && ev.ineligibleAssignees.length > 0}
                     <span
                       class="recurring-ineligible-note"
                       title={`Selected members lack write access: ${ev.ineligibleAssignees.map((id) => resolveMember(id).name).join(", ")}`}
                     >
+                      <Icon name="alert-triangle" size={11} />
                       No eligible editor
                     </span>
-                  {:else if isEditingRow && task.rotationMode !== "unassigned" && task.poolMode === "exclude" && writableUserIds !== null && writableUserIds.length > 0}
-                    <span class="recurring-unassigned">
+                  {:else if task.rotationMode !== "unassigned" && task.poolMode === "exclude" && writableUserIds !== null && writableUserIds.length > 0}
+                    <span
+                      class="recurring-ineligible-note"
+                      title="All editors with write access are excluded from rotation"
+                    >
+                      <Icon name="alert-triangle" size={11} />
                       All editors excluded
                     </span>
-                  {:else if isEditingRow && task.rotationMode !== "unassigned" && writableUserIds !== null && writableUserIds.length === 0}
-                    <span class="recurring-unassigned">No page editors</span>
+                  {:else if task.rotationMode !== "unassigned" && writableUserIds !== null && writableUserIds.length === 0}
+                    <span
+                      class="recurring-ineligible-note"
+                      title="No members currently have write access to this page"
+                    >
+                      <Icon name="alert-triangle" size={11} />
+                      No page editors
+                    </span>
                   {:else}
                     <span class="recurring-unassigned">Unassigned</span>
                   {/if}
@@ -924,7 +996,9 @@
                       class="icon-button borderless recurring-icon-btn recurring-row-action recurring-delete-btn recurring-nav-stop"
                       aria-label={`Delete ${task.title}`}
                       title="Delete task"
-                      onclick={() => void handleDelete(task)}
+                      onclick={() => {
+                        pendingDeleteTask = task;
+                      }}
                       onkeydown={handleStopKeydown}
                     >
                       <Icon name="trash" size={14} />
@@ -1054,6 +1128,7 @@
               <RecurringTaskForm
                 {users}
                 {writableUserIds}
+                busy={submitBusy}
                 {previewSchedule}
                 onsubmit={(input) => void handleAddSubmit(input)}
                 oncancel={() => void closeForm()}
@@ -1069,6 +1144,7 @@
                   initial={editingTask}
                   {users}
                   {writableUserIds}
+                  busy={submitBusy}
                   {previewSchedule}
                   onsubmit={(input) => void handleEditSubmit(editingTask.id, input)}
                   oncancel={() => void closeForm()}
@@ -1116,6 +1192,23 @@
         onResetWidth={resetBlockWidth}
       />
     </div>
+  {/if}
+
+  {#if pendingDeleteTask}
+    {@const taskToDelete = pendingDeleteTask}
+    <ConfirmDialog
+      dialog={{
+        title: "Delete recurring task?",
+        message: `Delete “${taskToDelete.title}” and its completion history?`,
+        confirmLabel: "Delete",
+        action: () => {},
+      }}
+      busy={deleteBusy}
+      onclose={() => {
+        if (!deleteBusy) pendingDeleteTask = null;
+      }}
+      onconfirm={() => void handleDelete(taskToDelete)}
+    />
   {/if}
 
   <p class="visually-hidden" aria-live="polite">{announcement}</p>

@@ -111,6 +111,9 @@
   let host = $state<HTMLElement | null>(null);
   let field = $state.raw<ExpressionDocumentEditor | null>(null);
   let loadFailed = $state(false);
+  let failures = $state(0);
+  let retrying = $state(false);
+  let loading = false;
   let destroyed = false;
 
   let written = untrack(() => value);
@@ -152,6 +155,8 @@
   const shown = $derived(settled ? findings : []);
   const errors = $derived(shown.filter((entry) => entry.severity === "error"));
   const invalid = $derived(errors.length > 0 || refusal !== "");
+  const loadTrouble = $derived((loadFailed || retrying) && !disabled);
+  const reloadNeeded = $derived(failures >= 2);
   const describedBy = $derived(
     shown.length > 0 || refusal ? `${uid}-help ${uid}-findings` : `${uid}-help`,
   );
@@ -182,11 +187,27 @@
   });
 
   $effect(() => {
-    if (!host || field || loadFailed || unread !== null) return;
-    const element = host;
+    if (disabled) {
+      loadFailed = false;
+      retrying = false;
+      failures = 0;
+    }
+  });
+
+  $effect(() => {
+    if (!host || field || loadFailed || unread !== null || disabled) return;
+    load(host);
+  });
+
+  function load(element: HTMLElement): void {
+    if (loading) return;
+    loading = true;
     loadExpressionDocumentEditor().then(
       ({ createExpressionDocumentEditor }) => {
-        if (destroyed || field || !opening) return;
+        loading = false;
+        const focus = retrying;
+        retrying = false;
+        if (destroyed || field || !opening || disabled) return;
         try {
           field = createExpressionDocumentEditor({
             element,
@@ -205,16 +226,35 @@
           });
         } catch {
           element.replaceChildren();
+          failures += 1;
           loadFailed = true;
           return;
         }
+        loadFailed = false;
+        failures = 0;
         findings = field.findings().diagnostics;
+        if (focus) void tick().then(() => field?.focus());
       },
       () => {
-        if (!destroyed) loadFailed = true;
+        loading = false;
+        retrying = false;
+        if (destroyed || disabled) return;
+        failures += 1;
+        loadFailed = true;
       },
     );
-  });
+  }
+
+  function retry(pressed: boolean): void {
+    if (retrying || disabled) return;
+    retrying = pressed;
+    loadFailed = false;
+  }
+
+  function pressRetry(): void {
+    if (reloadNeeded) window.location.reload();
+    else retry(true);
+  }
   $effect(() => {
     const [target, next] = [field, value];
     untrack(() => {
@@ -509,6 +549,12 @@
   }
 </script>
 
+<svelte:window
+  ononline={() => {
+    if (loadFailed) retry(false);
+  }}
+/>
+
 <div class="expression-field" class:invalid>
   <div class="expression-input">
     {#if unread !== null}
@@ -612,8 +658,22 @@
       onclose={treeClosed}
     />
   {/if}
-  {#if loadFailed}
-    <p class="muted small">The editor didn't load. Reload the page to edit.</p>
+  {#if loadTrouble}
+    <div class="expression-load">
+      <p class="muted small" role="status">
+        {reloadNeeded
+          ? "The editor didn't load. Reload the page to edit."
+          : "The editor didn't load."}
+      </p>
+      <button
+        type="button"
+        class="secondary small"
+        aria-disabled={retrying ? "true" : undefined}
+        onclick={pressRetry}
+      >
+        {reloadNeeded ? "Reload" : "Retry"}
+      </button>
+    </div>
   {/if}
 
   <ul class="expression-findings" id={`${uid}-findings`}>

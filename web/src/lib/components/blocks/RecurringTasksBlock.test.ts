@@ -235,6 +235,11 @@ describe('RecurringTasksBlock', () => {
     await fireEvent.click(
       screen.getByRole('button', { name: 'Delete Clean litterbox' }),
     )
+    expect(onRemoveTask).not.toHaveBeenCalled()
+    const confirmDialog = screen.getByRole('dialog', {
+      name: 'Delete recurring task?',
+    })
+    await fireEvent.click(within(confirmDialog).getByRole('button', { name: 'Delete' }))
     expect(onRemoveTask).toHaveBeenCalledWith(litterTask.id)
   })
 
@@ -323,5 +328,221 @@ describe('RecurringTasksBlock', () => {
         name: 'Undo completion #14 of Water plants',
       }),
     ).toBeTruthy()
+  })
+
+  it('targets aria-invalid and focus to the offending field, deduplicates excluded warning, and shows warning in view mode', async () => {
+    const excludedTask = makeTask({
+      title: 'Check backups',
+      rotationMode: 'rotate',
+      poolMode: 'exclude',
+      assignees: [ALICE_ID, BOB_ID],
+    })
+    render(RecurringTasksBlock, {
+      tasks: [excludedTask],
+      canWrite: true,
+      currentUserId: ALICE_ID,
+      users: USERS,
+      writableUserIds: [ALICE_ID, BOB_ID],
+      onAddTask: vi.fn(),
+      onUpdateTask: vi.fn(),
+    })
+
+    expect(screen.getByText('All editors excluded')).toBeTruthy()
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Edit Check backups' }))
+    const editForm = screen.getByRole('form', { name: 'Edit recurring task' })
+    expect(
+      within(editForm).getAllByText('All editors with write access are excluded.'),
+    ).toHaveLength(1)
+
+    const titleInput = within(editForm).getByLabelText('Task name')
+    const rotateAfterInput = within(editForm).getByLabelText('Rotate after')
+    await fireEvent.input(rotateAfterInput, { target: { value: '0' } })
+    await fireEvent.click(within(editForm).getByRole('button', { name: 'Save task' }))
+    expect(titleInput).toHaveAttribute('aria-invalid', 'false')
+    expect(rotateAfterInput).toHaveAttribute('aria-invalid', 'true')
+    expect(document.activeElement).toBe(rotateAfterInput)
+  })
+
+  it('debounces previewSchedule, cancels stale async responses, and surfaces rejected callbacks', async () => {
+    vi.useFakeTimers()
+    try {
+      const resolvers: Array<(val: { next: string[] }) => void> = []
+      const previewSchedule = vi.fn(
+        () =>
+          new Promise<{ next: string[] }>((resolve) => {
+            resolvers.push(resolve)
+          }),
+      )
+      const onAddTask = vi.fn(async () => {
+        throw new Error('Save failed on server')
+      })
+      render(RecurringTasksBlock, {
+        tasks: [],
+        canWrite: true,
+        currentUserId: ALICE_ID,
+        users: USERS,
+        writableUserIds: [ALICE_ID, BOB_ID],
+        previewSchedule,
+        onAddTask,
+      })
+
+      await fireEvent.click(screen.getByRole('button', { name: 'Add task' }))
+      const form = screen.getByRole('form', { name: 'Add recurring task' })
+      await fireEvent.change(within(form).getByRole('combobox', { name: 'Repeats' }), {
+        target: { value: 'cron' },
+      })
+      expect(previewSchedule).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(300)
+      expect(previewSchedule).toHaveBeenCalledTimes(1)
+
+      const cronInput = within(form).getByLabelText('Pattern')
+      await fireEvent.input(cronInput, { target: { value: '*/15 * * * *' } })
+      await vi.advanceTimersByTimeAsync(300)
+      expect(previewSchedule).toHaveBeenCalledTimes(2)
+
+      resolvers[0]?.({ next: ['2026-12-01T09:00:00.000Z'] })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(form.querySelector('.recurring-preview-times')).toBeNull()
+
+      resolvers[1]?.({ next: ['2026-12-01T09:15:00.000Z'] })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(form.querySelector('.recurring-preview-times')).not.toBeNull()
+
+      await fireEvent.input(within(form).getByLabelText('Task name'), {
+        target: { value: 'Failing task' },
+      })
+      await fireEvent.click(within(form).getByRole('button', { name: 'Add task' }))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(screen.getByRole('alert')).toHaveTextContent('Save failed on server')
+      expect(screen.getByRole('form', { name: 'Add recurring task' })).toBeTruthy()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('validates cleared time, awaits uncached previewSchedule on fast cron submit, clears preset/unit errors, prevents double-submit, and avoids duplicate error announcements', async () => {
+    vi.useFakeTimers()
+    try {
+      const previewSchedule = vi.fn(async (trigger: { cron?: string }) =>
+        trigger.cron === '99 99 * * *'
+          ? { error: 'minute out of range' }
+          : { next: ['2026-12-01T09:00:00.000Z'] },
+      )
+      let resolveAdd!: () => void
+      const onAddTask = vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveAdd = resolve
+          }),
+      )
+      const { container } = render(RecurringTasksBlock, {
+        tasks: [],
+        canWrite: true,
+        currentUserId: ALICE_ID,
+        users: USERS,
+        writableUserIds: [ALICE_ID, BOB_ID],
+        previewSchedule,
+        onAddTask,
+      })
+
+      await fireEvent.click(screen.getByRole('button', { name: 'Add task' }))
+      const form = screen.getByRole('form', { name: 'Add recurring task' })
+      await fireEvent.input(within(form).getByLabelText('Task name'), {
+        target: { value: 'Check logs' },
+      })
+
+      const timeInput = within(form).getByLabelText('At')
+      await fireEvent.input(timeInput, { target: { value: '' } })
+      await fireEvent.click(within(form).getByRole('button', { name: 'Add task' }))
+      expect(within(form).getByRole('alert')).toHaveTextContent('Enter a valid time.')
+      expect(timeInput).toHaveAttribute('aria-invalid', 'true')
+      expect(document.activeElement).toBe(timeInput)
+      await fireEvent.input(timeInput, { target: { value: '09:00' } })
+      expect(within(form).queryByRole('alert')).toBeNull()
+
+      await fireEvent.click(within(form).getByRole('button', { name: 'Mon' }))
+      await fireEvent.click(within(form).getByRole('button', { name: 'Thu' }))
+      await fireEvent.click(within(form).getByRole('button', { name: 'Add task' }))
+      expect(within(form).getByRole('alert')).toHaveTextContent(
+        'Choose at least one day of the week.',
+      )
+      await fireEvent.click(within(form).getByRole('button', { name: 'Weekdays' }))
+      expect(within(form).queryByRole('alert')).toBeNull()
+
+      await fireEvent.change(within(form).getByRole('combobox', { name: 'Repeats' }), {
+        target: { value: 'interval' },
+      })
+      await fireEvent.input(within(form).getByLabelText('Interval count'), {
+        target: { value: '0' },
+      })
+      await fireEvent.click(within(form).getByRole('button', { name: 'Add task' }))
+      expect(within(form).getByRole('alert')).toHaveTextContent('Enter a valid interval')
+      await fireEvent.change(
+        within(form).getByRole('combobox', { name: 'Interval unit' }),
+        { target: { value: 'hours' } },
+      )
+      expect(within(form).queryByRole('alert')).toBeNull()
+
+      await fireEvent.change(within(form).getByRole('combobox', { name: 'Repeats' }), {
+        target: { value: 'cron' },
+      })
+      const cronInput = within(form).getByLabelText('Pattern')
+      await fireEvent.input(cronInput, { target: { value: '99 99 * * *' } })
+      await fireEvent.click(within(form).getByRole('button', { name: 'Add task' }))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(onAddTask).not.toHaveBeenCalled()
+      expect(within(form).getByRole('alert')).toHaveTextContent(
+        'Invalid schedule: minute out of range',
+      )
+      expect(document.activeElement).toBe(cronInput)
+
+      await fireEvent.input(cronInput, { target: { value: '0 9 * * 1' } })
+      const submitBtn = within(form).getByRole('button', { name: 'Add task' })
+      await fireEvent.click(submitBtn)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(onAddTask).toHaveBeenCalledTimes(1)
+      expect(submitBtn).toBeDisabled()
+      await fireEvent.click(submitBtn)
+      expect(onAddTask).toHaveBeenCalledTimes(1)
+      resolveAdd()
+      await vi.advanceTimersByTimeAsync(0)
+
+      const failingBlock = render(RecurringTasksBlock, {
+        tasks: [],
+        canWrite: true,
+        currentUserId: ALICE_ID,
+        users: USERS,
+        writableUserIds: [ALICE_ID, BOB_ID],
+        onAddTask: vi.fn(async () => {
+          throw new Error('Disk full')
+        }),
+      })
+      await fireEvent.click(
+        within(failingBlock.container).getByRole('button', { name: 'Add task' }),
+      )
+      const failForm = within(failingBlock.container).getByRole('form', {
+        name: 'Add recurring task',
+      })
+      await fireEvent.input(within(failForm).getByLabelText('Task name'), {
+        target: { value: 'Err task' },
+      })
+      await fireEvent.click(
+        within(failForm).getByRole('button', { name: 'Add task' }),
+      )
+      await vi.advanceTimersByTimeAsync(0)
+      expect(
+        within(failingBlock.container).getByRole('alert'),
+      ).toHaveTextContent('Disk full')
+      const liveRegion = failingBlock.container.querySelector('[aria-live="polite"]')
+      expect(liveRegion?.textContent).not.toContain('Disk full')
+      await fireEvent.click(
+        within(failForm).getByRole('button', { name: 'Cancel' }),
+      )
+      expect(within(failingBlock.container).queryByRole('alert')).toBeNull()
+      void container
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

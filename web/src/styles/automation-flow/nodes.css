@@ -281,6 +281,44 @@
   white-space: nowrap;
 }
 
+.flow-node[data-category="trigger"] .flow-node-header {
+  overflow: hidden;
+  padding-block: 3px;
+}
+
+.flow-node[data-category="trigger"] .flow-node-title-wrap {
+  gap: 1px;
+}
+
+.flow-node[data-category="trigger"] .flow-type-badge,
+.flow-node[data-category="trigger"] .flow-status-badge {
+  padding-block: 0;
+  line-height: 1.2;
+}
+
+.flow-node[data-category="trigger"] .flow-node-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-size: var(--text-sm);
+  line-height: 1.18;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.flow-node[data-category="trigger"] .flow-ref-text {
+  display: inline;
+  white-space: normal;
+}
+
+.flow-node[data-category="trigger"] .flow-ref-plain {
+  white-space: normal;
+}
+
+.flow-node[data-category="trigger"] .flow-ref-chip {
+  line-height: 1.18;
+}
+
 .flow-ref-text {
   display: inline-flex;
   align-items: center;

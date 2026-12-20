@@ -99,7 +99,9 @@
       labels: ExpressionLabels;
     };
 
-    preview?: (trigger: ScheduleTrigger) => SchedulePreview;
+    preview?: (
+      trigger: ScheduleTrigger,
+    ) => SchedulePreview | Promise<SchedulePreview>;
     onsave: (draft: RulesDraft) => boolean;
     oncancel: () => void;
 

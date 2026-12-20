@@ -33,7 +33,7 @@
     isUnread: (notification: UserNotification) => boolean
     onSelect: (notification: UserNotification) => void
     onMarkRead?: (notification: UserNotification) => void
-    onMarkAllRead: () => void
+    onMarkAllRead: () => unknown
     onRefresh: () => void
     onLoadMore: () => void
     pushNotifications?: PushNotificationsControl | null
@@ -73,6 +73,7 @@
 
   let activeFilter = $state<NotificationFilter>('all')
   let announcement = $state('')
+  let markingAllRead = $state(false)
 
   const filteredItems = $derived.by(() => {
     if (activeFilter === 'all') return items
@@ -110,9 +111,17 @@
     announcement = `Showing ${label.toLowerCase()} notifications.`
   }
 
-  function handleMarkAllRead(): void {
-    onMarkAllRead()
-    announcement = 'Marked all notifications as read.'
+  async function handleMarkAllRead(): Promise<void> {
+    if (markingAllRead || unreadCount === 0) return
+    markingAllRead = true
+    try {
+      await onMarkAllRead()
+      announcement = 'Marked all notifications as read.'
+    } catch {
+      announcement = 'Could not mark notifications as read.'
+    } finally {
+      markingAllRead = false
+    }
   }
 
   function handleRefresh(): void {
@@ -149,7 +158,7 @@
     <button
       type="button"
       class="secondary small button-with-icon"
-      disabled={unreadCount === 0}
+      disabled={unreadCount === 0 || markingAllRead}
       onclick={handleMarkAllRead}
     >
       <Icon name="check" size={13} />
@@ -168,7 +177,7 @@
     >
       <div class="notifications-push-head">
         <div class="notifications-push-copy">
-          <h2 id={pushHeadingId}>Notifications</h2>
+          <h2 id={pushHeadingId}>Push notifications</h2>
           <p class="muted small">
             {#if pushNotifications.iosRequiresInstall}
               Add planrs to your Home Screen to enable notifications on iOS.
@@ -249,7 +258,17 @@
   </div>
 
   {#if error}
-    <div class="error" role="alert">{error}</div>
+    <div class="error notifications-feed-error" role="alert">
+      <span>{error}</span>
+      <button
+        type="button"
+        class="secondary small"
+        disabled={loading}
+        onclick={handleRefresh}
+      >
+        Retry
+      </button>
+    </div>
   {/if}
 
   {#if loading && items.length === 0}
