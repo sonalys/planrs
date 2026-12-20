@@ -19,6 +19,15 @@ pub const MAX_ACTION_DEPTH: usize = 16;
 pub const MAX_EXPANDED_ACTIONS: usize = 512;
 pub const MAX_CONDITION_DEPTH: usize = 16;
 pub const MAX_CONDITION_ITEMS: usize = 32;
+pub const MAX_CONDITION_NODES: usize = 128;
+pub const MAX_RULE_CONDITION_NODES: usize = 256;
+pub const MAX_AUTOMATION_CONDITION_NODES: usize = 1_024;
+pub const MAX_RULES_JSON_DEPTH: usize = 96;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConditionBoundError {
+    Depth,
+    Nodes,
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TraceMeta {
@@ -54,25 +63,112 @@ impl ConditionExpr {
         Self::Expr { expr, trace: None }
     }
     pub fn expressions<'a>(&'a self, out: &mut Vec<&'a Expression>) {
-        match self {
-            Self::Expr { expr, .. } => out.push(expr),
-            Self::And { items, .. } | Self::Or { items, .. } => {
-                for item in items {
-                    item.expressions(out);
+        let mut stack = vec![self];
+        while let Some(node) = stack.pop() {
+            match node {
+                Self::Expr { expr, .. } => out.push(expr),
+                Self::And { items, .. } | Self::Or { items, .. } => {
+                    for item in items.iter().rev() {
+                        stack.push(item);
+                    }
                 }
+                Self::Not { item, .. } => stack.push(item),
             }
-            Self::Not { item, .. } => item.expressions(out),
         }
     }
     #[must_use]
-    pub(crate) fn holds_nul(&self) -> bool {
-        match self {
-            Self::Expr { trace, .. } => trace.as_ref().is_some_and(trace_meta_holds_nul),
-            Self::And { trace, items } | Self::Or { trace, items } => {
-                trace_meta_holds_nul(trace) || items.iter().any(Self::holds_nul)
+    pub fn node_count(&self) -> usize {
+        let mut count = 0usize;
+        let mut stack = vec![self];
+        while let Some(node) = stack.pop() {
+            count = count.saturating_add(1);
+            match node {
+                Self::Expr { .. } => {}
+                Self::And { items, .. } | Self::Or { items, .. } => {
+                    stack.extend(items.iter());
+                }
+                Self::Not { item, .. } => stack.push(item),
             }
-            Self::Not { trace, item } => trace_meta_holds_nul(trace) || item.holds_nul(),
         }
+        count
+    }
+    #[must_use]
+    pub fn max_depth(&self) -> usize {
+        let mut max = 0usize;
+        let mut stack = vec![(self, 1usize)];
+        while let Some((node, depth)) = stack.pop() {
+            max = max.max(depth);
+            match node {
+                Self::Expr { .. } => {}
+                Self::And { items, .. } | Self::Or { items, .. } => {
+                    for item in items {
+                        stack.push((item, depth.saturating_add(1)));
+                    }
+                }
+                Self::Not { item, .. } => stack.push((item, depth.saturating_add(1))),
+            }
+        }
+        max
+    }
+    pub(crate) fn check_bounds(
+        &self,
+        max_depth: usize,
+        max_nodes: usize,
+    ) -> Result<usize, ConditionBoundError> {
+        let mut count = 0usize;
+        let mut stack = vec![(self, 1usize)];
+        while let Some((node, depth)) = stack.pop() {
+            if depth > max_depth {
+                return Err(ConditionBoundError::Depth);
+            }
+            count = count.saturating_add(1);
+            if count > max_nodes {
+                return Err(ConditionBoundError::Nodes);
+            }
+            match node {
+                Self::Expr { .. } => {}
+                Self::And { items, .. } | Self::Or { items, .. } => {
+                    if count
+                        .saturating_add(stack.len())
+                        .saturating_add(items.len())
+                        > max_nodes
+                    {
+                        return Err(ConditionBoundError::Nodes);
+                    }
+                    for item in items.iter().rev() {
+                        stack.push((item, depth.saturating_add(1)));
+                    }
+                }
+                Self::Not { item, .. } => stack.push((item, depth.saturating_add(1))),
+            }
+        }
+        Ok(count)
+    }
+    #[must_use]
+    pub(crate) fn holds_nul(&self) -> bool {
+        let mut stack = vec![self];
+        while let Some(node) = stack.pop() {
+            match node {
+                Self::Expr { trace, .. } => {
+                    if trace.as_ref().is_some_and(trace_meta_holds_nul) {
+                        return true;
+                    }
+                }
+                Self::And { trace, items } | Self::Or { trace, items } => {
+                    if trace_meta_holds_nul(trace) {
+                        return true;
+                    }
+                    stack.extend(items.iter());
+                }
+                Self::Not { trace, item } => {
+                    if trace_meta_holds_nul(trace) {
+                        return true;
+                    }
+                    stack.push(item);
+                }
+            }
+        }
+        false
     }
 }
 
@@ -422,10 +518,282 @@ fn validate_trace_meta(meta: &TraceMeta, at: impl FnOnce() -> String) -> Result<
     Ok(meta.clone())
 }
 
+struct ConditionBudget<'a> {
+    owner_nodes: usize,
+    total_nodes: &'a mut usize,
+}
+
+impl ConditionBudget<'_> {
+    fn charge_node(
+        &mut self,
+        tree_nodes: &mut usize,
+        at: &dyn Fn() -> String,
+    ) -> Result<(), Unread> {
+        *tree_nodes = tree_nodes.saturating_add(1);
+        if *tree_nodes > MAX_CONDITION_NODES {
+            return Err(Unread {
+                why: NotUnderstood::Damaged,
+                message: format!(
+                    "{} exceeds maximum of {MAX_CONDITION_NODES} condition nodes",
+                    at()
+                ),
+            });
+        }
+        self.owner_nodes = self.owner_nodes.saturating_add(1);
+        if self.owner_nodes > MAX_RULE_CONDITION_NODES {
+            return Err(Unread {
+                why: NotUnderstood::Damaged,
+                message: format!(
+                    "{} exceeds maximum of {MAX_RULE_CONDITION_NODES} total condition nodes",
+                    at()
+                ),
+            });
+        }
+        *self.total_nodes = self.total_nodes.saturating_add(1);
+        if *self.total_nodes > MAX_AUTOMATION_CONDITION_NODES {
+            return Err(Unread {
+                why: NotUnderstood::Damaged,
+                message: format!(
+                    "{} exceeds maximum of {MAX_AUTOMATION_CONDITION_NODES} condition nodes in one automation",
+                    at()
+                ),
+            });
+        }
+        Ok(())
+    }
+}
+
+fn precheck_condition_value(
+    root: &serde_json::Value,
+    budget: &mut ConditionBudget<'_>,
+    at: &dyn Fn() -> String,
+) -> Result<(), Unread> {
+    let mut tree_nodes = 0usize;
+    let mut stack: Vec<(&serde_json::Value, usize)> = vec![(root, 1)];
+    while let Some((node, depth)) = stack.pop() {
+        if depth > MAX_CONDITION_DEPTH {
+            return Err(Unread {
+                why: NotUnderstood::Damaged,
+                message: format!("{} exceeds maximum depth of {MAX_CONDITION_DEPTH}", at()),
+            });
+        }
+        budget.charge_node(&mut tree_nodes, at)?;
+        let Some(map) = node.as_object() else {
+            continue;
+        };
+        let op = map.get("op").and_then(serde_json::Value::as_str);
+        if let Some(items) = map.get("items").and_then(serde_json::Value::as_array) {
+            if matches!(op, Some("and" | "or")) && items.len() > MAX_CONDITION_ITEMS {
+                return Err(Unread {
+                    why: NotUnderstood::Damaged,
+                    message: format!(
+                        "{} must hold between 1 and {MAX_CONDITION_ITEMS} items",
+                        at()
+                    ),
+                });
+            }
+            if tree_nodes
+                .saturating_add(stack.len())
+                .saturating_add(items.len())
+                > MAX_CONDITION_NODES
+            {
+                return Err(Unread {
+                    why: NotUnderstood::Damaged,
+                    message: format!(
+                        "{} exceeds maximum of {MAX_CONDITION_NODES} condition nodes",
+                        at()
+                    ),
+                });
+            }
+            for child in items.iter().rev() {
+                stack.push((child, depth + 1));
+            }
+        }
+        if let Some(item) = map.get("item") {
+            stack.push((item, depth + 1));
+        }
+    }
+    Ok(())
+}
+
+fn precheck_actions_value(
+    actions: &[serde_json::Value],
+    budget: &mut ConditionBudget<'_>,
+    at: &dyn Fn(usize) -> String,
+) -> Result<(), Unread> {
+    struct ActionFrame<'a> {
+        list: &'a [serde_json::Value],
+        index: usize,
+        depth: usize,
+        root_index: Option<usize>,
+    }
+
+    let mut stack = vec![ActionFrame {
+        list: actions,
+        index: 0,
+        depth: 1,
+        root_index: None,
+    }];
+    while let Some(frame) = stack.last_mut() {
+        if frame.depth > MAX_ACTION_DEPTH {
+            return Err(Unread {
+                why: NotUnderstood::Damaged,
+                message: format!("nested actions exceed maximum depth of {MAX_ACTION_DEPTH}"),
+            });
+        }
+        if frame.index >= frame.list.len() {
+            stack.pop();
+            continue;
+        }
+        let idx = frame.index;
+        let depth = frame.depth;
+        let root_index = frame.root_index.unwrap_or(idx);
+        let action = &frame.list[idx];
+        frame.index += 1;
+        let Some(map) = action.as_object() else {
+            continue;
+        };
+        if let Some(condition) = map.get("condition") {
+            precheck_condition_value(condition, budget, &|| {
+                format!("{}'s condition", at(root_index))
+            })?;
+        }
+        if let Some(else_arr) = map.get("else").and_then(serde_json::Value::as_array)
+            && !else_arr.is_empty()
+        {
+            stack.push(ActionFrame {
+                list: else_arr.as_slice(),
+                index: 0,
+                depth: depth + 1,
+                root_index: Some(root_index),
+            });
+        }
+        if let Some(then_arr) = map.get("then").and_then(serde_json::Value::as_array)
+            && !then_arr.is_empty()
+        {
+            stack.push(ActionFrame {
+                list: then_arr.as_slice(),
+                index: 0,
+                depth: depth + 1,
+                root_index: Some(root_index),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn precheck_json_depth(root: &serde_json::Value) -> Result<(), Unread> {
+    let mut stack: Vec<(&serde_json::Value, usize)> = vec![(root, 1)];
+    while let Some((node, depth)) = stack.pop() {
+        if depth > MAX_RULES_JSON_DEPTH {
+            return Err(Unread {
+                why: NotUnderstood::Damaged,
+                message: format!(
+                    "automation JSON exceeds maximum nesting depth of {MAX_RULES_JSON_DEPTH}"
+                ),
+            });
+        }
+        match node {
+            serde_json::Value::Array(items) => {
+                let next = depth + 1;
+                for item in items {
+                    if item.is_array() || item.is_object() {
+                        stack.push((item, next));
+                    } else if next > MAX_RULES_JSON_DEPTH {
+                        return Err(Unread {
+                            why: NotUnderstood::Damaged,
+                            message: format!(
+                                "automation JSON exceeds maximum nesting depth of {MAX_RULES_JSON_DEPTH}"
+                            ),
+                        });
+                    }
+                }
+            }
+            serde_json::Value::Object(entries) => {
+                let next = depth + 1;
+                for val in entries.values() {
+                    if val.is_array() || val.is_object() {
+                        stack.push((val, next));
+                    } else if next > MAX_RULES_JSON_DEPTH {
+                        return Err(Unread {
+                            why: NotUnderstood::Damaged,
+                            message: format!(
+                                "automation JSON exceeds maximum nesting depth of {MAX_RULES_JSON_DEPTH}"
+                            ),
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn precheck_rules_value(value: &serde_json::Value) -> Result<(), Unread> {
+    let Some(root) = value.as_object() else {
+        return precheck_json_depth(value);
+    };
+    let mut total_nodes = 0usize;
+    if let Some(rules) = root.get(RULES_FIELD).and_then(serde_json::Value::as_array) {
+        for (number, rule) in rules.iter().enumerate() {
+            let Some(rule_obj) = rule.as_object() else {
+                continue;
+            };
+            let mut budget = ConditionBudget {
+                owner_nodes: 0,
+                total_nodes: &mut total_nodes,
+            };
+            if let Some(conditions) = rule_obj.get("if").and_then(serde_json::Value::as_array) {
+                for (index, condition) in conditions.iter().enumerate() {
+                    precheck_condition_value(condition, &mut budget, &|| {
+                        where_in(number, &format!("condition {}", index + 1))
+                    })?;
+                }
+            }
+            if let Some(then) = rule_obj.get("then").and_then(serde_json::Value::as_array) {
+                precheck_actions_value(then, &mut budget, &|index| {
+                    where_in(number, &format!("action {}", index + 1))
+                })?;
+            }
+        }
+    }
+    if let Some(functions) = root
+        .get(FUNCTIONS_FIELD)
+        .and_then(serde_json::Value::as_array)
+    {
+        for (number, func) in functions.iter().enumerate() {
+            let Some(func_obj) = func.as_object() else {
+                continue;
+            };
+            let label = match func_obj
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+            {
+                Some(name) if !name.is_empty() => format!("function '{name}'"),
+                _ => format!("function {}", number + 1),
+            };
+            let mut budget = ConditionBudget {
+                owner_nodes: 0,
+                total_nodes: &mut total_nodes,
+            };
+            if let Some(then) = func_obj.get("then").and_then(serde_json::Value::as_array) {
+                precheck_actions_value(then, &mut budget, &|index| {
+                    format!("{label}'s action {}", index + 1)
+                })?;
+            }
+        }
+    }
+    precheck_json_depth(value)
+}
+
 fn read_condition(
     stored: &StoredCondition,
     fallback_trace: Option<&TraceMeta>,
     depth: usize,
+    tree_nodes: &mut usize,
+    budget: &mut ConditionBudget<'_>,
     at: &dyn Fn() -> String,
 ) -> Result<ConditionExpr, Unread> {
     if depth > MAX_CONDITION_DEPTH {
@@ -434,6 +802,7 @@ fn read_condition(
             message: format!("{} exceeds maximum depth of {MAX_CONDITION_DEPTH}", at()),
         });
     }
+    budget.charge_node(tree_nodes, at)?;
     match stored {
         StoredCondition::Plain(text) => Ok(ConditionExpr::Expr {
             expr: document(text, at)?,
@@ -487,15 +856,17 @@ fn read_condition(
                     },
                     at,
                 )?;
-                let parsed = items
-                    .iter()
-                    .enumerate()
-                    .map(|(idx, child)| {
-                        read_condition(child, None, depth + 1, &|| {
-                            format!("{} item {}", at(), idx + 1)
-                        })
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
+                let mut parsed = Vec::with_capacity(items.len());
+                for (idx, child) in items.iter().enumerate() {
+                    parsed.push(read_condition(
+                        child,
+                        None,
+                        depth + 1,
+                        tree_nodes,
+                        budget,
+                        &|| format!("{} item {}", at(), idx + 1),
+                    )?);
+                }
                 if matches!(tree, StoredConditionTree::And { .. }) {
                     Ok(ConditionExpr::And {
                         trace,
@@ -521,7 +892,9 @@ fn read_condition(
                     },
                     at,
                 )?;
-                let parsed = read_condition(item, None, depth + 1, &|| format!("{} inner", at()))?;
+                let parsed = read_condition(item, None, depth + 1, tree_nodes, budget, &|| {
+                    format!("{} inner", at())
+                })?;
                 Ok(ConditionExpr::Not {
                     trace,
                     item: Box::new(parsed),
@@ -566,6 +939,7 @@ fn target(stored: &serde_json::Value, at: impl Fn() -> String) -> Result<Target,
 fn rule_actions(
     stored: &[StoredAction],
     depth: usize,
+    budget: &mut ConditionBudget<'_>,
     at: &dyn Fn(usize) -> String,
 ) -> Result<Vec<RuleAction>, Unread> {
     if depth > MAX_ACTION_DEPTH {
@@ -574,139 +948,143 @@ fn rule_actions(
             message: format!("nested actions exceed maximum depth of {MAX_ACTION_DEPTH}"),
         });
     }
-    stored
-        .iter()
-        .enumerate()
-        .map(|(index, action)| {
-            let at = || at(index);
-            Ok(match action {
-                StoredAction::Set {
-                    target: to,
-                    value,
-                    trace,
-                } => RuleAction::Set {
-                    target: target(to, at)?,
-                    value: document(value, || format!("{}'s value", at()))?,
-                    trace: trace
-                        .as_ref()
-                        .map(|meta| validate_trace_meta(meta, at))
-                        .transpose()?,
-                },
-                StoredAction::Append {
-                    target: to,
-                    value,
-                    trace,
-                } => RuleAction::Append {
-                    target: target(to, at)?,
-                    value: document(value, || format!("{}'s value", at()))?,
-                    trace: trace
-                        .as_ref()
-                        .map(|meta| validate_trace_meta(meta, at))
-                        .transpose()?,
-                },
-                StoredAction::ForEach {
-                    list,
-                    item,
-                    then,
-                    trace,
-                } => RuleAction::ForEach {
-                    list: document(list, || format!("{}'s list", at()))?,
-                    item: item.clone(),
-                    then: rule_actions(then, depth + 1, &|inner| {
-                        format!("{}'s action {}", at(), inner + 1)
-                    })?,
-                    trace: trace
-                        .as_ref()
-                        .map(|meta| validate_trace_meta(meta, at))
-                        .transpose()?,
-                },
-                StoredAction::Call { value, name, trace } => RuleAction::Call {
-                    value: document(value, || format!("{}'s value", at()))?,
-                    name: name.clone(),
-                    trace: trace
-                        .as_ref()
-                        .map(|meta| validate_trace_meta(meta, at))
-                        .transpose()?,
-                },
-                StoredAction::Let { name, value, trace } => RuleAction::Let {
-                    name: name.clone(),
-                    value: document(value, || format!("{}'s value", at()))?,
-                    trace: trace
-                        .as_ref()
-                        .map(|meta| validate_trace_meta(meta, at))
-                        .transpose()?,
-                },
-                StoredAction::If {
-                    condition,
-                    then,
-                    else_then,
-                    trace,
-                } => RuleAction::If {
-                    condition: read_condition(condition, None, 1, &|| {
+    let mut out = Vec::with_capacity(stored.len());
+    for (index, action) in stored.iter().enumerate() {
+        let at = || at(index);
+        out.push(match action {
+            StoredAction::Set {
+                target: to,
+                value,
+                trace,
+            } => RuleAction::Set {
+                target: target(to, at)?,
+                value: document(value, || format!("{}'s value", at()))?,
+                trace: trace
+                    .as_ref()
+                    .map(|meta| validate_trace_meta(meta, at))
+                    .transpose()?,
+            },
+            StoredAction::Append {
+                target: to,
+                value,
+                trace,
+            } => RuleAction::Append {
+                target: target(to, at)?,
+                value: document(value, || format!("{}'s value", at()))?,
+                trace: trace
+                    .as_ref()
+                    .map(|meta| validate_trace_meta(meta, at))
+                    .transpose()?,
+            },
+            StoredAction::ForEach {
+                list,
+                item,
+                then,
+                trace,
+            } => RuleAction::ForEach {
+                list: document(list, || format!("{}'s list", at()))?,
+                item: item.clone(),
+                then: rule_actions(then, depth + 1, budget, &|inner| {
+                    format!("{}'s action {}", at(), inner + 1)
+                })?,
+                trace: trace
+                    .as_ref()
+                    .map(|meta| validate_trace_meta(meta, at))
+                    .transpose()?,
+            },
+            StoredAction::Call { value, name, trace } => RuleAction::Call {
+                value: document(value, || format!("{}'s value", at()))?,
+                name: name.clone(),
+                trace: trace
+                    .as_ref()
+                    .map(|meta| validate_trace_meta(meta, at))
+                    .transpose()?,
+            },
+            StoredAction::Let { name, value, trace } => RuleAction::Let {
+                name: name.clone(),
+                value: document(value, || format!("{}'s value", at()))?,
+                trace: trace
+                    .as_ref()
+                    .map(|meta| validate_trace_meta(meta, at))
+                    .transpose()?,
+            },
+            StoredAction::If {
+                condition,
+                then,
+                else_then,
+                trace,
+            } => {
+                let mut tree_nodes = 0usize;
+                let parsed_condition =
+                    read_condition(condition, None, 1, &mut tree_nodes, budget, &|| {
                         format!("{}'s condition", at())
-                    })?,
-                    then: rule_actions(then, depth + 1, &|inner| {
+                    })?;
+                RuleAction::If {
+                    condition: parsed_condition,
+                    then: rule_actions(then, depth + 1, budget, &|inner| {
                         format!("{}'s then action {}", at(), inner + 1)
                     })?,
-                    else_then: rule_actions(else_then, depth + 1, &|inner| {
+                    else_then: rule_actions(else_then, depth + 1, budget, &|inner| {
                         format!("{}'s else action {}", at(), inner + 1)
                     })?,
                     trace: trace
                         .as_ref()
                         .map(|meta| validate_trace_meta(meta, at))
                         .transpose()?,
-                },
-                StoredAction::Invoke { function, trace } => RuleAction::Invoke {
-                    function: function.clone(),
-                    trace: trace
-                        .as_ref()
-                        .map(|meta| validate_trace_meta(meta, at))
-                        .transpose()?,
-                },
-                StoredAction::Notify {
-                    title,
-                    body,
-                    recipient,
-                    action_label,
-                    link,
-                    trace,
-                } => RuleAction::Notify {
-                    title: document(title, || format!("{}'s title", at()))?,
-                    body: body
-                        .as_deref()
-                        .map(|raw| document(raw, || format!("{}'s body", at())))
-                        .transpose()?,
-                    recipient: recipient
-                        .as_deref()
-                        .map(|raw| document(raw, || format!("{}'s recipient", at())))
-                        .transpose()?,
-                    action_label: action_label
-                        .as_deref()
-                        .map(|raw| document(raw, || format!("{}'s action_label", at())))
-                        .transpose()?,
-                    link: link
-                        .as_ref()
-                        .map(|raw| match raw {
-                            StoredNotificationLink::Expression(expr) => {
-                                document(expr, || format!("{}'s link", at()))
-                                    .map(NotificationLink::Expression)
-                            }
-                            StoredNotificationLink::Target(target) => {
-                                validate_notification_link_target(target, at)
-                                    .map(NotificationLink::Target)
-                            }
-                        })
-                        .transpose()?,
-                    trace: trace
-                        .as_ref()
-                        .map(|meta| validate_trace_meta(meta, at))
-                        .transpose()?,
-                },
-            })
-        })
-        .collect()
+                }
+            }
+            StoredAction::Invoke { function, trace } => RuleAction::Invoke {
+                function: function.clone(),
+                trace: trace
+                    .as_ref()
+                    .map(|meta| validate_trace_meta(meta, at))
+                    .transpose()?,
+            },
+            StoredAction::Notify {
+                title,
+                body,
+                recipient,
+                action_label,
+                link,
+                trace,
+            } => RuleAction::Notify {
+                title: document(title, || format!("{}'s title", at()))?,
+                body: body
+                    .as_deref()
+                    .map(|raw| document(raw, || format!("{}'s body", at())))
+                    .transpose()?,
+                recipient: recipient
+                    .as_deref()
+                    .map(|raw| document(raw, || format!("{}'s recipient", at())))
+                    .transpose()?,
+                action_label: action_label
+                    .as_deref()
+                    .map(|raw| document(raw, || format!("{}'s action_label", at())))
+                    .transpose()?,
+                link: link
+                    .as_ref()
+                    .map(|raw| match raw {
+                        StoredNotificationLink::Expression(expr) => {
+                            document(expr, || format!("{}'s link", at()))
+                                .map(NotificationLink::Expression)
+                        }
+                        StoredNotificationLink::Target(target) => {
+                            validate_notification_link_target(target, at)
+                                .map(NotificationLink::Target)
+                        }
+                    })
+                    .transpose()?,
+                trace: trace
+                    .as_ref()
+                    .map(|meta| validate_trace_meta(meta, at))
+                    .transpose()?,
+            },
+        });
+    }
+    Ok(out)
 }
 pub(crate) fn read_rules(value: &serde_json::Value) -> Result<Automation, Unread> {
+    precheck_rules_value(value)?;
     let stored = StoredRules::deserialize(value).map_err(|error| {
         let message = error.to_string();
         let why = if message.starts_with("unknown field") || message.starts_with("unknown variant")
@@ -719,96 +1097,101 @@ pub(crate) fn read_rules(value: &serde_json::Value) -> Result<Automation, Unread
     })?;
     let ui = stored.ui.map(validate_ui).transpose()?;
     let flow = stored.flow.map(validate_flow).transpose()?;
-    let rules = stored
-        .rules
-        .iter()
-        .enumerate()
-        .map(|(number, rule)| {
-            if rule.trigger_nodes.len() > MAX_TRIGGERS {
-                return Err(Unread {
-                    why: NotUnderstood::Damaged,
-                    message: format!(
-                        "{} holds more than {MAX_TRIGGERS} trigger_nodes",
-                        where_in(number, "header")
-                    ),
-                });
-            }
-            if rule.condition_nodes.len() > MAX_CONDITIONS {
-                return Err(Unread {
-                    why: NotUnderstood::Damaged,
-                    message: format!(
-                        "{} holds more than {MAX_CONDITIONS} condition_nodes",
-                        where_in(number, "conditions")
-                    ),
-                });
-            }
-            let trigger_nodes = rule
-                .trigger_nodes
-                .iter()
-                .enumerate()
-                .map(|(idx, meta)| {
-                    validate_trace_meta(meta, || where_in(number, &format!("trigger {}", idx + 1)))
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            let condition_nodes = rule
-                .condition_nodes
-                .iter()
-                .enumerate()
-                .map(|(idx, meta)| {
-                    meta.as_ref()
-                        .map(|m| {
-                            validate_trace_meta(m, || {
-                                where_in(number, &format!("condition {}", idx + 1))
-                            })
+    let mut total_condition_nodes = 0usize;
+    let mut rules = Vec::with_capacity(stored.rules.len());
+    for (number, rule) in stored.rules.iter().enumerate() {
+        if rule.trigger_nodes.len() > MAX_TRIGGERS {
+            return Err(Unread {
+                why: NotUnderstood::Damaged,
+                message: format!(
+                    "{} holds more than {MAX_TRIGGERS} trigger_nodes",
+                    where_in(number, "header")
+                ),
+            });
+        }
+        if rule.condition_nodes.len() > MAX_CONDITIONS {
+            return Err(Unread {
+                why: NotUnderstood::Damaged,
+                message: format!(
+                    "{} holds more than {MAX_CONDITIONS} condition_nodes",
+                    where_in(number, "conditions")
+                ),
+            });
+        }
+        let trigger_nodes = rule
+            .trigger_nodes
+            .iter()
+            .enumerate()
+            .map(|(idx, meta)| {
+                validate_trace_meta(meta, || where_in(number, &format!("trigger {}", idx + 1)))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let condition_nodes = rule
+            .condition_nodes
+            .iter()
+            .enumerate()
+            .map(|(idx, meta)| {
+                meta.as_ref()
+                    .map(|m| {
+                        validate_trace_meta(m, || {
+                            where_in(number, &format!("condition {}", idx + 1))
                         })
-                        .transpose()
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            let conditions = rule
-                .conditions
-                .iter()
-                .enumerate()
-                .map(|(index, condition)| {
-                    let fallback = condition_nodes.get(index).and_then(Option::as_ref);
-                    read_condition(condition, fallback, 1, &|| {
-                        where_in(number, &format!("condition {}", index + 1))
                     })
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(Rule {
-                on: rule
-                    .on
-                    .as_deref()
-                    .map(|on| document(on, || where_in(number, "header")))
-                    .transpose()?,
-                conditions,
-                then: rule_actions(&rule.then, 1, &|index| {
-                    where_in(number, &format!("action {}", index + 1))
-                })?,
-                triggers: Vec::new(),
-                trigger_nodes,
-                condition_nodes,
+                    .transpose()
             })
-        })
-        .collect::<Result<_, Unread>>()?;
-    let functions = stored
-        .functions
-        .iter()
-        .enumerate()
-        .map(|(number, func)| {
-            let label = if func.name.trim().is_empty() {
-                format!("function {}", number + 1)
-            } else {
-                format!("function '{}'", func.name.trim())
-            };
-            Ok(RuleFunction {
-                name: func.name.clone(),
-                then: rule_actions(&func.then, 1, &|index| {
-                    format!("{label}'s action {}", index + 1)
-                })?,
-            })
-        })
-        .collect::<Result<_, Unread>>()?;
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut budget = ConditionBudget {
+            owner_nodes: 0,
+            total_nodes: &mut total_condition_nodes,
+        };
+        let mut conditions = Vec::with_capacity(rule.conditions.len());
+        for (index, condition) in rule.conditions.iter().enumerate() {
+            let fallback = condition_nodes.get(index).and_then(Option::as_ref);
+            let mut tree_nodes = 0usize;
+            conditions.push(read_condition(
+                condition,
+                fallback,
+                1,
+                &mut tree_nodes,
+                &mut budget,
+                &|| where_in(number, &format!("condition {}", index + 1)),
+            )?);
+        }
+        let then = rule_actions(&rule.then, 1, &mut budget, &|index| {
+            where_in(number, &format!("action {}", index + 1))
+        })?;
+        rules.push(Rule {
+            on: rule
+                .on
+                .as_deref()
+                .map(|on| document(on, || where_in(number, "header")))
+                .transpose()?,
+            conditions,
+            then,
+            triggers: Vec::new(),
+            trigger_nodes,
+            condition_nodes,
+        });
+    }
+    let mut functions = Vec::with_capacity(stored.functions.len());
+    for (number, func) in stored.functions.iter().enumerate() {
+        let label = if func.name.trim().is_empty() {
+            format!("function {}", number + 1)
+        } else {
+            format!("function '{}'", func.name.trim())
+        };
+        let mut budget = ConditionBudget {
+            owner_nodes: 0,
+            total_nodes: &mut total_condition_nodes,
+        };
+        let then = rule_actions(&func.then, 1, &mut budget, &|index| {
+            format!("{label}'s action {}", index + 1)
+        })?;
+        functions.push(RuleFunction {
+            name: func.name.clone(),
+            then,
+        });
+    }
     Ok(Automation {
         name: stored.name,
         enabled: stored.enabled,

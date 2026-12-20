@@ -858,3 +858,62 @@ fn crdt_write_timing_with_injected_clock_covers_absorption_invoke_multi_cap_and_
         err_trace.duration_us
     );
 }
+#[test]
+fn prepare_automation_trace_strips_step_payloads_when_any_value_size_exceeds_cap() {
+    let row = vec![json!(0); planrs_automation::MAX_TRACE_ARRAY_ITEMS];
+    let matrix = json!(vec![row; planrs_automation::MAX_TRACE_ARRAY_ITEMS]);
+    let steps: Vec<TraceStep> = (0..15_u32)
+        .map(|index| TraceStep {
+            index,
+            node_id: Some(format!("n{index}")),
+            kind: TraceStepKind::Transform,
+            label: "Matrix".to_owned(),
+            status: TraceStepStatus::Ok,
+            branch: None,
+            started_offset_us: u64::from(index) * 10,
+            duration_us: 10,
+            input: Some(matrix.clone()),
+            output: Some(matrix.clone()),
+            error: None,
+        })
+        .collect();
+    let trace = AutomationTrace {
+        v: TRACE_SCHEMA_VERSION,
+        run_id: "r-matrix".to_owned(),
+        automation_id: "a1".to_owned(),
+        origin: TraceOrigin::Client,
+        trigger_kind: TraceTriggerKind::Change,
+        status: TraceStatus::Ran,
+        started_at: NOW,
+        duration_us: 200_000_000,
+        error: None,
+        truncated: false,
+        steps,
+    };
+    let mut normalized = trace.clone();
+    planrs_automation::normalize_trace(&mut normalized);
+    let normalized_json = serde_json::to_value(&normalized).unwrap();
+    assert!(serde_json::to_vec(&normalized).unwrap().len() <= planrs_automation::MAX_TRACE_BYTES);
+    let normalized_any = json_to_any(&normalized_json).unwrap();
+    assert!(
+        crate::blocks::value_size(&normalized_any) > MAX_AUTOMATION_TRACE_ENTRY_BYTES,
+        "test fixture must exceed 64 KiB Any value_size after JSON normalization"
+    );
+
+    let mut doc = CrdtDocument::new();
+    let run_id = doc.record_automation_trace("a1", &trace).unwrap();
+    assert_eq!(run_id, "r-matrix");
+    doc.validate().unwrap();
+    let restored = CrdtDocument::restore(&doc.encode_state(), &[]).unwrap();
+    let summary = restored.automation_trace_summary("a1");
+    assert_eq!(summary.traces.len(), 1);
+    let stored = &summary.traces[0];
+    assert!(stored.truncated);
+    assert_eq!(stored.steps.len(), 15);
+    assert!(
+        stored
+            .steps
+            .iter()
+            .all(|s| s.input.is_none() && s.output.is_none())
+    );
+}

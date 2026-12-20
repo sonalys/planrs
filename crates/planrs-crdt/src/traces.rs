@@ -6,8 +6,10 @@ use planrs_automation::{
 };
 use yrs::{Map, Transact, TransactionMut};
 
-use crate::{CrdtDocument, CrdtError, any_to_json, check_js_integers, json_to_any};
+use crate::blocks::value_size;
+use crate::{CrdtDocument, CrdtError, any_to_json, check_bounded_any, json_to_any};
 pub const AUTOMATION_TRACES_ROOT: &str = "map:automation-traces";
+pub const MAX_AUTOMATION_TRACE_ENTRY_BYTES: usize = 64 * 1024;
 fn trace_key(automation_id: &str, run_id: &str) -> String {
     format!("{automation_id}|{run_id}")
 }
@@ -80,8 +82,23 @@ impl CrdtDocument {
 
         let json = serde_json::to_value(&normalized)
             .map_err(|error| CrdtError::Serialization(error.to_string()))?;
-        let any = json_to_any(&json)?;
-        check_js_integers(&any, "automation trace")?;
+        let mut any = json_to_any(&json)?;
+        if value_size(&any) > MAX_AUTOMATION_TRACE_ENTRY_BYTES {
+            normalized.truncated = true;
+            for step in &mut normalized.steps {
+                step.input = None;
+                step.output = None;
+            }
+            let json = serde_json::to_value(&normalized)
+                .map_err(|error| CrdtError::Serialization(error.to_string()))?;
+            any = json_to_any(&json)?;
+        }
+        check_bounded_any(
+            &any,
+            "automation trace",
+            MAX_AUTOMATION_TRACE_ENTRY_BYTES,
+            true,
+        )?;
 
         Ok(PreparedAutomationTrace {
             automation_id: automation_id.to_owned(),

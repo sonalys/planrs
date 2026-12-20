@@ -1285,3 +1285,526 @@ fn notify_and_set_actions_expand_group_references_as_user_lists() {
     let bad_append = parse_with(&bad_append_user, DOC, &lookup).unwrap();
     assert!(analyze(&bad_append).is_err());
 }
+#[test]
+fn condition_expr_rejects_bool_diamond_and_deep_nesting_without_stack_overflow() {
+    fn build_diamond(depth: usize) -> Value {
+        let mut node = json!({
+            "op": "leaf",
+            "node_id": "leaf",
+            "expr": document("true")
+        });
+        for level in 0..depth {
+            node = json!({
+                "op": "and",
+                "node_id": format!("g{level}"),
+                "items": [node.clone(), node]
+            });
+        }
+        node
+    }
+
+    fn build_exact_tree(total_nodes: usize) -> Value {
+        assert!(total_nodes >= 1);
+        if total_nodes == 1 {
+            return json!({
+                "op": "leaf",
+                "node_id": "n0",
+                "expr": document("true")
+            });
+        }
+        let mut remaining = total_nodes - 1;
+        let mut items = Vec::new();
+        let mut next_id = 1usize;
+        while remaining > 0 {
+            let chunk = remaining.min(MAX_CONDITION_ITEMS);
+            if remaining <= MAX_CONDITION_ITEMS && items.is_empty() {
+                for _ in 0..chunk {
+                    items.push(json!({
+                        "op": "leaf",
+                        "node_id": format!("n{next_id}"),
+                        "expr": document("true")
+                    }));
+                    next_id += 1;
+                }
+                remaining = 0;
+            } else {
+                let leaves = (remaining - 1).min(MAX_CONDITION_ITEMS);
+                let mut sub = Vec::with_capacity(leaves);
+                for _ in 0..leaves {
+                    sub.push(json!({
+                        "op": "leaf",
+                        "node_id": format!("n{next_id}"),
+                        "expr": document("true")
+                    }));
+                    next_id += 1;
+                }
+                items.push(json!({
+                    "op": "and",
+                    "node_id": format!("g{next_id}"),
+                    "items": sub
+                }));
+                next_id += 1;
+                remaining -= 1 + leaves;
+            }
+        }
+        json!({
+            "op": "and",
+            "node_id": "root",
+            "items": items
+        })
+    }
+
+    let wrap_cond = |cond: Value| {
+        json!({
+            "name": "Cond test",
+            "rules": [{
+                "on": document(&format!("{}.changed", property(STATUS))),
+                "if": [cond],
+                "then": [{
+                    "kind": "set",
+                    "target": { "value": { "doc": DOC, "property": STATUS } },
+                    "value": document("&quot;Done&quot;")
+                }]
+            }]
+        })
+    };
+
+    let diamond = build_diamond(14);
+    let diamond_rule = wrap_cond(diamond.clone());
+    let err = unread(&diamond_rule).expect("d=14 bool diamond must be rejected");
+    assert_eq!(err.why, NotUnderstood::Damaged);
+    assert!(
+        err.message.contains(&MAX_CONDITION_NODES.to_string()),
+        "{}",
+        err.message
+    );
+    assert!(parse(&diamond_rule).is_err());
+
+    let diamond_in_if = json!({
+        "name": "Diamond in if",
+        "rules": [{
+            "on": document(&format!("{}.changed", property(STATUS))),
+            "if": [],
+            "then": [{
+                "kind": "if",
+                "condition": diamond,
+                "then": [{
+                    "kind": "set",
+                    "target": { "value": { "doc": DOC, "property": STATUS } },
+                    "value": document("&quot;Done&quot;")
+                }]
+            }]
+        }]
+    });
+    assert_eq!(unread(&diamond_in_if).unwrap().why, NotUnderstood::Damaged);
+
+    let diamond_in_fn = json!({
+        "name": "Diamond in fn",
+        "functions": [{
+            "name": "f",
+            "then": [{
+                "kind": "if",
+                "condition": diamond,
+                "then": [{
+                    "kind": "set",
+                    "target": { "value": { "doc": DOC, "property": STATUS } },
+                    "value": document("&quot;Done&quot;")
+                }]
+            }]
+        }],
+        "rules": [{
+            "on": document(&format!("{}.changed", property(STATUS))),
+            "if": [],
+            "then": [{ "kind": "invoke", "function": "f" }]
+        }]
+    });
+    assert_eq!(unread(&diamond_in_fn).unwrap().why, NotUnderstood::Damaged);
+
+    let at_cap = wrap_cond(build_exact_tree(MAX_CONDITION_NODES));
+    assert_eq!(unread(&at_cap), None);
+    let parsed_at_cap = parse(&at_cap).unwrap();
+    assert_eq!(
+        parsed_at_cap.rules[0].conditions[0].node_count(),
+        MAX_CONDITION_NODES
+    );
+
+    let over_cap = wrap_cond(build_exact_tree(MAX_CONDITION_NODES + 1));
+    assert_eq!(unread(&over_cap).unwrap().why, NotUnderstood::Damaged);
+
+    let per_rule_over = json!({
+        "name": "Per rule budget",
+        "rules": [{
+            "on": document(&format!("{}.changed", property(STATUS))),
+            "if": [
+                build_exact_tree(100),
+                build_exact_tree(100),
+                build_exact_tree(60)
+            ],
+            "then": [{
+                "kind": "set",
+                "target": { "value": { "doc": DOC, "property": STATUS } },
+                "value": document("&quot;Done&quot;")
+            }]
+        }]
+    });
+    let rule_err = unread(&per_rule_over).unwrap();
+    assert_eq!(rule_err.why, NotUnderstood::Damaged);
+    assert!(
+        rule_err
+            .message
+            .contains(&MAX_RULE_CONDITION_NODES.to_string()),
+        "{}",
+        rule_err.message
+    );
+
+    let mut many_rules = Vec::new();
+    for _ in 0..9 {
+        many_rules.push(json!({
+            "on": document(&format!("{}.changed", property(STATUS))),
+            "if": [build_exact_tree(120)],
+            "then": [{
+                "kind": "set",
+                "target": { "value": { "doc": DOC, "property": STATUS } },
+                "value": document("&quot;Done&quot;")
+            }]
+        }));
+    }
+    let auto_over = json!({ "name": "Per auto budget", "rules": many_rules });
+    let auto_err = unread(&auto_over).unwrap();
+    assert_eq!(auto_err.why, NotUnderstood::Damaged);
+    assert!(
+        auto_err
+            .message
+            .contains(&MAX_AUTOMATION_CONDITION_NODES.to_string()),
+        "{}",
+        auto_err.message
+    );
+
+    let mut deep_not = json!({
+        "op": "leaf",
+        "node_id": "leaf",
+        "expr": document("true")
+    });
+    for i in 0..500 {
+        deep_not = json!({
+            "op": "not",
+            "node_id": format!("n{i}"),
+            "item": deep_not
+        });
+    }
+    let deep_not_rule = wrap_cond(deep_not);
+    let deep_err = unread(&deep_not_rule).unwrap();
+    assert_eq!(deep_err.why, NotUnderstood::Damaged);
+    assert!(deep_err.message.contains(&MAX_CONDITION_DEPTH.to_string()));
+
+    let mut deep_if = json!({
+        "kind": "set",
+        "target": { "value": { "doc": DOC, "property": STATUS } },
+        "value": document("&quot;Done&quot;")
+    });
+    for _ in 0..200 {
+        deep_if = json!({
+            "kind": "if",
+            "condition": document("true"),
+            "then": [deep_if]
+        });
+    }
+    let deep_if_rule = json!({
+        "name": "Deep if",
+        "rules": [{
+            "on": document(&format!("{}.changed", property(STATUS))),
+            "if": [],
+            "then": [deep_if]
+        }]
+    });
+    assert_eq!(unread(&deep_if_rule).unwrap().why, NotUnderstood::Damaged);
+
+    let unknown_op = wrap_cond(json!({
+        "op": "xor",
+        "node_id": "g1",
+        "items": [document("true"), document("false")]
+    }));
+    assert_eq!(unread(&unknown_op).unwrap().why, NotUnderstood::Newer);
+
+    let mut manual = parse_with(&close_when_done(), DOC, &|value| match &value.at {
+        planrs_richtext::expression::ValueAt::Property { property } if property == STATUS => {
+            Lookup::Found(property_handle(
+                "Status",
+                None,
+                &json!({ "type": "string", "value": "Open" }),
+            ))
+        }
+        planrs_richtext::expression::ValueAt::Block { block } if block == TASKS => {
+            Lookup::Found(checklist_handle(TASKS))
+        }
+        _ => Lookup::Gone,
+    })
+    .unwrap();
+    let true_expr = planrs_richtext::expression::read(&document("true")).unwrap();
+    let mut big_cond = ConditionExpr::plain(true_expr);
+    for level in 0..8 {
+        big_cond = ConditionExpr::And {
+            trace: TraceMeta {
+                node_id: format!("m{level}"),
+                kind: Some("logic_gate".to_owned()),
+                label: None,
+            },
+            items: vec![big_cond.clone(), big_cond],
+        };
+    }
+    assert_eq!(big_cond.node_count(), 511);
+    manual.rules[0].conditions = vec![big_cond];
+    let problems = analyze(&manual).unwrap_err();
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.message.contains(&MAX_CONDITION_NODES.to_string())),
+        "{problems:?}"
+    );
+
+    let mut nested = json!(1);
+    for _ in 0..500 {
+        nested = json!([nested]);
+    }
+    let deep_tables = json!({
+        "name": "Deep tables",
+        "tables": nested,
+        "rules": []
+    });
+    let deep_flow_data = json!({
+        "name": "Deep flow data",
+        "rules": [],
+        "flow": {
+            "v": 1,
+            "mode": "rules",
+            "nodes": [{
+                "id": "n1",
+                "kind": "trigger",
+                "pos": { "x": 0.0, "y": 0.0 },
+                "data": { "nest": nested }
+            }],
+            "edges": []
+        }
+    });
+    let deep_target = json!({
+        "name": "Deep target",
+        "rules": [{
+            "on": document(&format!("{}.changed", property(STATUS))),
+            "if": [],
+            "then": [{
+                "kind": "set",
+                "target": nested,
+                "value": document("&quot;x&quot;")
+            }]
+        }]
+    });
+    let deep_expr = json!({
+        "name": "Deep expr",
+        "rules": [{
+            "on": document(&format!("{}.changed", property(STATUS))),
+            "if": [{
+                "op": "leaf",
+                "node_id": "c1",
+                "expr": nested
+            }],
+            "then": []
+        }]
+    });
+    for (label, case) in [
+        ("tables", deep_tables),
+        ("flow.nodes[0].data", deep_flow_data),
+        ("target", deep_target),
+        ("expr", deep_expr),
+    ] {
+        let err = unread(&case).unwrap_or_else(|| panic!("{label} must be rejected"));
+        assert_eq!(err.why, NotUnderstood::Damaged, "{label}: {}", err.message);
+        assert!(
+            err.message.contains(&MAX_RULES_JSON_DEPTH.to_string()),
+            "{label}: {}",
+            err.message
+        );
+    }
+}
+#[test]
+fn rewrite_document_id_rewrites_shape2_flow_links_and_shape1_handles() {
+    const COPY: &str = "0190a000-0000-7000-8000-00000000c0f1";
+    const OTHER: &str = "0190a000-0000-7000-8000-00000000d0c9";
+    let upper_doc = DOC.to_ascii_uppercase();
+    let padded_doc = format!("  {DOC}  ");
+    let stored = json!({
+        "name": "Clone all refs",
+        "functions": [{
+            "name": "notify_owner",
+            "then": [{
+                "kind": "notify",
+                "title": document(&format!("`Updated ${{{}}}`", property(STATUS))),
+                "link": { "$ref": padded_doc, "section": padded_doc, "property": STATUS }
+            }]
+        }],
+        "rules": [{
+            "on": document(&format!("{}.changed", property(STATUS))),
+            "if": [{
+                "op": "and",
+                "node_id": "g1",
+                "items": [
+                    {
+                        "op": "leaf",
+                        "node_id": "c1",
+                        "expr": document(&format!("{} == &quot;Done&quot;", property(STATUS)))
+                    },
+                    {
+                        "op": "leaf",
+                        "node_id": "c2",
+                        "expr": document(&format!("<value doc=\"{OTHER}\" property=\"{STATUS}\"/> != &quot;X&quot;"))
+                    }
+                ]
+            }],
+            "then": [{
+                "kind": "if",
+                "condition": document(&format!("{} != &quot;&quot;", property(STATUS))),
+                "then": [
+                    {
+                        "kind": "set",
+                        "target": { "value": { "doc": DOC, "property": STATUS } },
+                        "value": document("&quot;Archived&quot;")
+                    },
+                    { "kind": "invoke", "function": "notify_owner" }
+                ],
+                "else": [{
+                    "kind": "notify",
+                    "title": document("&quot;Other&quot;"),
+                    "link": { "$ref": OTHER, "property": STATUS }
+                }]
+            }]
+        }],
+        "flow": {
+            "v": 1,
+            "mode": "rules",
+            "nodes": [
+                {
+                    "id": "n1",
+                    "kind": "trigger",
+                    "pos": { "x": 0.0, "y": 0.0 },
+                    "data": {
+                        "events": [{
+                            "kind": "value_change",
+                            "attrs": { "doc": DOC, "property": STATUS },
+                            "event": "changed"
+                        }]
+                    }
+                },
+                {
+                    "id": "n2",
+                    "kind": "notify",
+                    "pos": { "x": 200.0, "y": 0.0 },
+                    "data": {
+                        "title": { "kind": "expr", "xml": document(&format!("`Hi ${{{}}}`", property(STATUS))) },
+                        "linkTarget": { "$ref": padded_doc, "section": padded_doc, "property": STATUS }
+                    }
+                }
+            ],
+            "edges": [{
+                "id": "e1",
+                "kind": "exec",
+                "fromNodeId": "n1",
+                "fromPortId": "out",
+                "toNodeId": "n2",
+                "toPortId": "in"
+            }]
+        }
+    });
+
+    assert!(parse(&stored).is_ok(), "{:?}", parse(&stored));
+    let rewritten = rewrite_document_id(&stored, &upper_doc, COPY);
+    let text = rewritten.to_string();
+    assert!(!text.contains(DOC), "lowercase old id leaked:\n{text}");
+    assert!(
+        !text.contains(&upper_doc),
+        "uppercase old id leaked:\n{text}"
+    );
+    assert!(text.contains(COPY));
+    assert!(text.contains(OTHER));
+    assert_eq!(
+        rewritten["flow"]["nodes"][1]["data"]["linkTarget"]["$ref"],
+        json!(COPY)
+    );
+    assert_eq!(
+        rewritten["flow"]["nodes"][1]["data"]["linkTarget"]["section"],
+        json!(COPY)
+    );
+    assert_eq!(
+        rewritten["rules"][0]["then"][0]["else"][0]["link"]["$ref"],
+        json!(OTHER)
+    );
+    assert_eq!(
+        rewritten["functions"][0]["then"][0]["link"]["$ref"],
+        json!(COPY)
+    );
+    assert_eq!(
+        rewritten["functions"][0]["then"][0]["link"]["section"],
+        json!(COPY)
+    );
+
+    let literal_only = json!({
+        "name": format!("Mentions {DOC}"),
+        "rules": [{
+            "on": document(&format!("<value doc=\"{OTHER}\" property=\"{STATUS}\"/>.changed")),
+            "if": [document(&format!("&quot;{DOC}&quot; != &quot;&quot;"))],
+            "then": [{
+                "kind": "set",
+                "target": { "value": { "doc": OTHER, "property": STATUS } },
+                "value": document(&format!("&quot;id={DOC}&quot;"))
+            }]
+        }],
+        "flow": {
+            "v": 1,
+            "mode": "rules",
+            "nodes": [{
+                "id": "n1",
+                "kind": "value_source",
+                "pos": { "x": 0.0, "y": 0.0 },
+                "data": {
+                    "value": { "kind": "literal", "valueType": "string", "value": DOC },
+                    "xml": document(&format!("&quot;{DOC}&quot;"))
+                }
+            }],
+            "edges": []
+        }
+    });
+    assert!(parse(&literal_only).is_ok());
+    assert_eq!(rewrite_document_id(&literal_only, DOC, COPY), literal_only);
+
+    let shape1 = json!({
+        "name": "Shape 1 refs",
+        "context": {
+            "self_prop": { "kind": "property", "name": "Status", "document": DOC },
+            "other_prop": { "kind": "property", "name": "Status", "document": OTHER },
+            "obj": {
+                "kind": "object",
+                "fields": {
+                    "a": { "name": "A", "document": upper_doc },
+                    "b": { "name": "B", "document": OTHER }
+                }
+            }
+        },
+        "when": [{ "kind": "changed", "handle": "self_prop" }],
+        "then": [{ "kind": "set", "handle": "self_prop", "value": "\"Done\"" }]
+    });
+    let shape1_rewritten = rewrite_document_id(&shape1, DOC, COPY);
+    assert_eq!(
+        shape1_rewritten["context"]["self_prop"]["document"],
+        json!(COPY)
+    );
+    assert_eq!(
+        shape1_rewritten["context"]["other_prop"]["document"],
+        json!(OTHER)
+    );
+    assert_eq!(
+        shape1_rewritten["context"]["obj"]["fields"]["a"]["document"],
+        json!(COPY)
+    );
+    assert_eq!(
+        shape1_rewritten["context"]["obj"]["fields"]["b"]["document"],
+        json!(OTHER)
+    );
+}

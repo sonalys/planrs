@@ -255,7 +255,7 @@ pub fn keep_changed_labels<S: std::hash::BuildHasher>(
             || before.as_ref() != stored.get(location)
     });
 }
-fn value_size(value: &Any) -> usize {
+pub(crate) fn value_size(value: &Any) -> usize {
     let mut size = 0usize;
     let mut pending = vec![value];
     while let Some(value) = pending.pop() {

@@ -14,11 +14,13 @@ use crate::labels::{
 };
 use crate::shape::{PAGE_KEYS_BY_NAME, STRUCTURAL_PROPERTY_KEYS};
 use crate::{
-    CrdtDocument, CrdtError, any_to_json, check_js_integers, json_to_any, lock, property_ids,
-    rich_text_bridge, trim_property_name,
+    CrdtDocument, CrdtError, any_to_json, check_bounded_any, check_js_integers, json_to_any, lock,
+    property_ids, rich_text_bridge, trim_property_name,
 };
 pub const AUTOMATIONS_ROOT: &str = "map:automations";
 pub const MAX_AUTOMATIONS: usize = 64;
+pub const MAX_AUTOMATION_ENTRY_BYTES: usize = 512 * 1024;
+pub const MAX_AUTOMATION_KEY_BYTES: usize = 1_024;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AutomationRun {
     pub automation: String,
@@ -812,6 +814,11 @@ impl CrdtDocument {
         if id.trim().is_empty() {
             return Err(CrdtError::EmptyName("automation id"));
         }
+        if id.len() > MAX_AUTOMATION_KEY_BYTES {
+            return Err(CrdtError::InvalidAutomation(format!(
+                "an automation id holds at most {MAX_AUTOMATION_KEY_BYTES} bytes"
+            )));
+        }
         let automation = self
             .parse_automation(value)
             .map_err(CrdtError::InvalidAutomation)?;
@@ -836,7 +843,12 @@ impl CrdtDocument {
             ));
         }
         let value = json_to_any(value)?;
-        check_js_integers(&value, &format!("automation '{id}'"))?;
+        check_bounded_any(
+            &value,
+            &format!("automation '{id}'"),
+            MAX_AUTOMATION_ENTRY_BYTES,
+            true,
+        )?;
         let mut txn = self.doc.transact_mut();
         if self.automations.get(&txn, id).is_none()
             && self.automations.len(&txn) as usize >= MAX_AUTOMATIONS
@@ -2339,18 +2351,46 @@ impl CrdtDocument {
         &mut self,
         ids: &BTreeMap<String, String>,
     ) -> Result<bool, CrdtError> {
-        let mut moved_any = false;
+        if ids.is_empty() {
+            return Ok(false);
+        }
+        let mut updates = Vec::new();
         for (id, value) in self.automations() {
             let moved = planrs_automation::rewrite_ids(&value, ids);
             if moved == value {
                 continue;
             }
             let moved = json_to_any(&moved)?;
-            let mut txn = self.doc.transact_mut();
-            self.automations.try_update(&mut txn, id.as_str(), moved);
-            moved_any = true;
+            updates.push((id, moved));
         }
-        Ok(moved_any)
+        if updates.is_empty() {
+            return Ok(false);
+        }
+        let mut txn = self.doc.transact_mut();
+        for (id, moved) in updates {
+            self.automations.try_update(&mut txn, id.as_str(), moved);
+        }
+        Ok(true)
+    }
+    pub fn rewrite_automation_document_id(
+        &mut self,
+        old_doc_id: &str,
+        new_doc_id: &str,
+    ) -> Result<bool, CrdtError> {
+        if old_doc_id == new_doc_id || old_doc_id.is_empty() || new_doc_id.is_empty() {
+            return Ok(false);
+        }
+        let ids = BTreeMap::from([(old_doc_id.to_owned(), new_doc_id.to_owned())]);
+        self.rewrite_automation_ids(&ids)
+    }
+    pub fn prepare_for_clone(
+        &mut self,
+        old_doc_id: &str,
+        new_doc_id: &str,
+    ) -> Result<bool, CrdtError> {
+        let rewrote = self.rewrite_automation_document_id(old_doc_id, new_doc_id)?;
+        let cleared = self.clear_automation_traces();
+        Ok(rewrote || cleared)
     }
     pub fn set_page_id(&mut self, id: &str) {
         self.automation_page = Some(id.to_owned());
