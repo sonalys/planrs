@@ -306,9 +306,7 @@ impl UserRepository for PostgresRepository {
         commit_transaction(transaction)
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
-        if !user.groups.is_empty() {
-            self.access_cache.note_local_access_change();
-        }
+        self.access_cache.note_local_access_change();
         Ok(())
     }
 
@@ -666,9 +664,7 @@ impl UserRepository for PostgresRepository {
         commit_transaction(transaction)
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
-        if !user.groups.is_empty() {
-            self.access_cache.note_local_access_change();
-        }
+        self.access_cache.note_local_access_change();
         Ok(())
     }
 
@@ -1297,9 +1293,7 @@ impl PostgresRepository {
         commit_transaction(transaction)
             .await
             .map_err(RepositoryError::storage("Failed to commit onboarding"))?;
-        if !user.groups.is_empty() {
-            self.access_cache.note_local_access_change();
-        }
+        self.access_cache.note_local_access_change();
         Ok(true)
     }
 }

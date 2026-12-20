@@ -17,6 +17,73 @@ use crate::{
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 const PENDING_BLOB_KEYS: [&str; 4] = ["content_type", "referrers", "name", "media_type"];
+pub(super) const MAX_DOCUMENT_TITLE_CHARS: usize = 1024;
+
+fn contains_nul_char(value: &Value) -> bool {
+    let mut stack = vec![value];
+    while let Some(current) = stack.pop() {
+        match current {
+            Value::String(text) => {
+                if text.contains('\0') {
+                    return true;
+                }
+            }
+            Value::Array(items) => stack.extend(items.iter()),
+            Value::Object(map) => {
+                for (key, val) in map {
+                    if key.contains('\0') {
+                        return true;
+                    }
+                    stack.push(val);
+                }
+            }
+            Value::Null | Value::Bool(_) | Value::Number(_) => {}
+        }
+    }
+    false
+}
+
+pub(super) fn validate_document_properties(
+    object: &serde_json::Map<String, Value>,
+) -> Result<(), ServiceError> {
+    let mut seen_keys = HashSet::with_capacity(object.len());
+    for (key, value) in object {
+        let trimmed = crate::crdt::trim_property_name(key);
+        if key.trim().is_empty() || trimmed.is_empty() {
+            return Err(ServiceError::BadRequest(
+                "Property names must not be empty".to_string(),
+            ));
+        }
+        if !seen_keys.insert(trimmed) {
+            return Err(ServiceError::BadRequest(
+                "Duplicate property name".to_string(),
+            ));
+        }
+        if key.contains('\0') || contains_nul_char(value) {
+            return Err(ServiceError::BadRequest(
+                "Properties must not contain NUL characters".to_string(),
+            ));
+        }
+        if trimmed == "title" {
+            match value {
+                Value::Null => {}
+                Value::String(title) => {
+                    if title.chars().count() > MAX_DOCUMENT_TITLE_CHARS {
+                        return Err(ServiceError::BadRequest(format!(
+                            "Document title must be at most {MAX_DOCUMENT_TITLE_CHARS} characters"
+                        )));
+                    }
+                }
+                _ => {
+                    return Err(ServiceError::BadRequest(
+                        "Document title must be a string".to_string(),
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PendingParent {
     Writable,
@@ -255,11 +322,7 @@ pub(super) async fn validate_document_placement_among(
     let object = properties
         .as_object()
         .ok_or_else(|| ServiceError::BadRequest("Properties must be an object".to_string()))?;
-    if object.keys().any(|key| key.trim().is_empty()) {
-        return Err(ServiceError::BadRequest(
-            "Property names must not be empty".to_string(),
-        ));
-    }
+    validate_document_properties(object)?;
     let content_type = properties
         .get("content_type")
         .and_then(Value::as_str)

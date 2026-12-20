@@ -35,9 +35,9 @@ use crate::{
     },
     services::{
         planning::{
-            claim_clients, clone_properties, commented_members, learnt_schedule,
-            next_scheduled_run, plan_batch_document_with_schemas, projected_triggers,
-            reread_schedule, scheduled_automations, tagged_members,
+            apply_crdt_property_overrides, claim_clients, clone_properties, commented_members,
+            learnt_schedule, next_scheduled_run, plan_batch_document_with_schemas,
+            projected_triggers, reread_schedule, scheduled_automations, tagged_members,
         },
         property_schemas::{
             MovedIndexFolder, diff_moved_index_folders, diff_removed_index_folders,
@@ -503,7 +503,7 @@ pub struct InMemoryDocumentRepository {
     #[cfg(test)]
     apply_command_barrier: std::sync::Mutex<Option<std::sync::Arc<tokio::sync::Barrier>>>,
     pages_by_id: bool,
-    permission_generation: Option<std::sync::Arc<std::sync::atomic::AtomicI64>>,
+    permission_generation: std::sync::OnceLock<std::sync::Arc<std::sync::atomic::AtomicI64>>,
 }
 
 impl Default for InMemoryDocumentRepository {
@@ -521,7 +521,7 @@ impl Default for InMemoryDocumentRepository {
             #[cfg(test)]
             apply_command_barrier: std::sync::Mutex::default(),
             pages_by_id: PAGES_BY_ID,
-            permission_generation: None,
+            permission_generation: std::sync::OnceLock::new(),
         }
     }
 }
@@ -535,11 +535,24 @@ impl InMemoryDocumentRepository {
     }
     #[must_use]
     pub fn with_permission_generation(
-        mut self,
+        self,
         permission_generation: std::sync::Arc<std::sync::atomic::AtomicI64>,
     ) -> Self {
-        self.permission_generation = Some(permission_generation);
+        let _ = self.permission_generation.set(permission_generation);
         self
+    }
+
+    pub fn attach_permission_generation(
+        &self,
+        permission_generation: std::sync::Arc<std::sync::atomic::AtomicI64>,
+    ) {
+        let _ = self.permission_generation.set(permission_generation);
+    }
+
+    fn bump_permission_generation(&self) {
+        if let Some(generation) = self.permission_generation.get() {
+            generation.fetch_add(1, Ordering::SeqCst);
+        }
     }
     pub fn summary_reads(&self) -> usize {
         self.reads.summaries.load(Ordering::Relaxed)
@@ -847,13 +860,31 @@ impl DocumentRepository for InMemoryDocumentRepository {
         let doc_id_str = id.to_string();
         let mut copied = CrdtDocument::restore(&state, &[])
             .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
-        if copied
+        let prepared = copied
             .prepare_for_clone(&source_id_str, &doc_id_str)
-            .map_err(RepositoryError::corrupt("Stored document is invalid"))?
-        {
+            .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
+        let is_blob = merged.get("content_type").and_then(Value::as_str)
+            == Some(crate::auth::BLOB_CONTENT_TYPE);
+        let _ = copied.declare_from_row(
+            self.pages_by_id,
+            &doc_id_str,
+            merged.get("content_type").and_then(Value::as_str),
+        );
+        let now = Utc::now();
+        let overridden = if is_blob {
+            false
+        } else {
+            apply_crdt_property_overrides(
+                &mut copied,
+                &doc_id_str,
+                properties,
+                now.timestamp_millis(),
+            )
+            .map_err(|error| RepositoryError::InvalidUpdate(error.to_string()))?
+        };
+        if prepared || overridden {
             state = copied.encode_state();
         }
-        let now = Utc::now();
         let event = if let Some(author) = author {
             let mut next_event_id = self.next_event_id.lock().await;
             *next_event_id += 1;
@@ -871,11 +902,6 @@ impl DocumentRepository for InMemoryDocumentRepository {
         let mentions = mentions_since(&copied, &BTreeMap::new(), now);
         let commenters = commenters_since(&copied, &BTreeMap::new(), now);
         let search_chunks = copied.extract_search_chunks();
-        let _ = copied.declare_from_row(
-            self.pages_by_id,
-            &doc_id_str,
-            merged.get("content_type").and_then(Value::as_str),
-        );
         let automations = scheduled_automations(&copied)
             .into_iter()
             .filter_map(|scheduled| {
@@ -1235,16 +1261,18 @@ impl DocumentRepository for InMemoryDocumentRepository {
         expected_permission_generation: Option<i64>,
         expected_snapshot_epoch: Option<i64>,
     ) -> RepositoryResult<Option<UpdateOutcome>> {
-        if let (Some(expected), Some(counter)) =
-            (expected_permission_generation, &self.permission_generation)
-            && counter.load(Ordering::SeqCst) != expected
+        if let (Some(expected), Some(counter)) = (
+            expected_permission_generation,
+            self.permission_generation.get(),
+        ) && counter.load(Ordering::SeqCst) != expected
         {
             return Err(RepositoryError::PermissionGenerationChanged);
         }
         let mut documents = self.documents.lock().await;
-        if let (Some(expected), Some(counter)) =
-            (expected_permission_generation, &self.permission_generation)
-            && counter.load(Ordering::SeqCst) != expected
+        if let (Some(expected), Some(counter)) = (
+            expected_permission_generation,
+            self.permission_generation.get(),
+        ) && counter.load(Ordering::SeqCst) != expected
         {
             return Err(RepositoryError::PermissionGenerationChanged);
         }
@@ -1715,10 +1743,12 @@ impl DocumentRepository for InMemoryDocumentRepository {
         else {
             return Ok(None);
         };
-        let prev_sections = document
-            .restored(id, self.pages_by_id)?
-            .snapshot_sections()
-            .unwrap_or_default();
+        let prev_crdt = document.restored(id, self.pages_by_id)?;
+        let prev_sections = prev_crdt.snapshot_sections().unwrap_or_default();
+        let prev_properties = prev_crdt
+            .get_properties()
+            .ok()
+            .and_then(|properties| crate::crdt::crdt_properties(&Value::Object(properties)));
         let restored = CrdtDocument::restore(&target.snapshot, &[]).map_err(
             RepositoryError::corrupt("Stored document snapshot is invalid"),
         )?;
@@ -1734,17 +1764,34 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 section,
             })
             .collect::<Vec<_>>();
-        if let Some(projected) = crdt
+        let prev_empty = prev_properties
+            .as_ref()
+            .is_none_or(serde_json::Map::is_empty);
+        let prev_had_title = prev_properties
+            .as_ref()
+            .is_some_and(|properties| properties.contains_key("title"));
+        let raw_projected = crdt
             .get_properties()
             .ok()
-            .and_then(|properties| crate::crdt::crdt_properties(&Value::Object(properties)))
-        {
+            .and_then(|properties| crate::crdt::crdt_properties(&Value::Object(properties)));
+        let preserve_title = !prev_had_title
+            && !raw_projected
+                .as_ref()
+                .is_some_and(|properties| properties.contains_key("title"));
+        let projected = match raw_projected {
+            Some(next) if next.is_empty() && prev_empty => None,
+            other => other,
+        };
+        if let Some(projected) = projected {
             let mut next = serde_json::Map::new();
             if let Value::Object(current) = &document.properties {
                 for key in crate::crdt::STRUCTURAL_PROPERTY_KEYS {
                     if let Some(value) = current.get(key) {
                         next.insert(key.to_string(), value.clone());
                     }
+                }
+                if preserve_title && let Some(title) = current.get("title") {
+                    next.insert("title".to_string(), title.clone());
                 }
             }
             next.extend(projected);
@@ -1779,7 +1826,9 @@ impl DocumentRepository for InMemoryDocumentRepository {
             now,
             true,
         );
-        document.author_id.get_or_insert(actor_id);
+        document
+            .author_id
+            .get_or_insert_with(|| target.actor_id.unwrap_or(actor_id));
         document.updated_at = now;
         document.snapshot = state.clone();
         document.snapshot_event_id = event_id;
@@ -2032,6 +2081,13 @@ impl DocumentRepository for InMemoryDocumentRepository {
         if updates.contains_key("content_type") {
             document.live = None;
         }
+        if updates.contains_key("folder")
+            || updates.contains_key("parent")
+            || updates.contains_key("content_type")
+            || updates.contains_key("owner_user_id")
+        {
+            self.bump_permission_generation();
+        }
         let summary = DocumentSummary {
             id,
             created_at: document.created_at,
@@ -2082,6 +2138,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
         for trashed_id in &affected {
             refresh_memory_dependent_triggers_for_source(&mut documents, *trashed_id, None, now);
         }
+        self.bump_permission_generation();
         Ok(affected)
     }
 
@@ -2149,6 +2206,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 }
             }
         }
+        self.bump_permission_generation();
         Ok(Some((summary, affected)))
     }
 
@@ -2238,7 +2296,11 @@ impl DocumentRepository for InMemoryDocumentRepository {
         }
         let before_count = documents.len();
         documents.retain(|id, _| !purged.contains(id));
-        Ok((before_count - documents.len()) as u64)
+        let removed = (before_count - documents.len()) as u64;
+        if removed > 0 {
+            self.bump_permission_generation();
+        }
+        Ok(removed)
     }
 
     async fn blob_paths(&self) -> RepositoryResult<HashSet<String>> {
@@ -3005,6 +3067,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
             .get(&id)
             .into_iter()
             .flat_map(|document| {
+                let trashed = document.deleted_at.is_some();
                 document
                     .automations
                     .iter()
@@ -3017,49 +3080,58 @@ impl DocumentRepository for InMemoryDocumentRepository {
                             .collect::<BTreeSet<_>>()
                             .into_iter()
                             .collect();
-                        let scheduled_triggers: Vec<ScheduledTriggerCandidate> = document
-                            .triggers
-                            .iter()
-                            .filter_map(|(key, trig)| {
-                                let fire_at = trig.fire_at?;
-                                if trig.occurrence_key.is_some() {
-                                    if trig.last_fired_occurrence_key == trig.occurrence_key {
+                        let scheduled_triggers: Vec<ScheduledTriggerCandidate> = if trashed {
+                            Vec::new()
+                        } else {
+                            document
+                                .triggers
+                                .iter()
+                                .filter_map(|(key, trig)| {
+                                    let fire_at = trig.fire_at?;
+                                    if trig.occurrence_key.is_some() {
+                                        if trig.last_fired_occurrence_key == trig.occurrence_key {
+                                            return None;
+                                        }
+                                    } else if trig.last_fired_at.is_some() {
                                         return None;
                                     }
-                                } else if trig.last_fired_at.is_some() {
-                                    return None;
-                                }
-                                let subscribed =
-                                    automation.trigger_subscriptions.iter().any(|sub| {
-                                        subscription_matches_trigger(
-                                            sub,
-                                            key,
-                                            trig.parent_block_id.as_deref(),
-                                        )
-                                    });
-                                if !subscribed {
-                                    return None;
-                                }
-                                let source_document_ids = trig
-                                    .dependencies
-                                    .iter()
-                                    .filter_map(|dep| {
-                                        let TriggerDependency::DocumentProperty {
-                                            document_id, ..
-                                        } = dep;
-                                        DocumentId::parse(document_id).ok()
+                                    let subscribed =
+                                        automation.trigger_subscriptions.iter().any(|sub| {
+                                            subscription_matches_trigger(
+                                                sub,
+                                                key,
+                                                trig.parent_block_id.as_deref(),
+                                            )
+                                        });
+                                    if !subscribed {
+                                        return None;
+                                    }
+                                    let source_document_ids = trig
+                                        .dependencies
+                                        .iter()
+                                        .filter_map(|dep| {
+                                            let TriggerDependency::DocumentProperty {
+                                                document_id,
+                                                ..
+                                            } = dep;
+                                            DocumentId::parse(document_id).ok()
+                                        })
+                                        .collect();
+                                    Some(ScheduledTriggerCandidate {
+                                        fire_at,
+                                        source_document_ids,
                                     })
-                                    .collect();
-                                Some(ScheduledTriggerCandidate {
-                                    fire_at,
-                                    source_document_ids,
                                 })
-                            })
-                            .collect();
+                                .collect()
+                        };
                         AutomationSchedule {
                             automation: automation_id.clone(),
                             every_minutes: automation.every_minutes,
-                            next_run_at: automation.next_run_at,
+                            next_run_at: if trashed {
+                                None
+                            } else {
+                                automation.next_run_at
+                            },
                             schedule_error: automation.schedule_error.clone(),
                             anchor_at: automation.anchor_at,
                             last_run_at: automation.last_run_at,
@@ -3381,6 +3453,9 @@ impl DocumentBatchWriter for InMemoryDocumentBatchWriter {
                     ),
                     relation.clone(),
                 );
+            }
+            if !entry.relations.is_empty() {
+                self.access.bump_permission_generation();
             }
             summaries.push(DocumentSummary {
                 id: entry.id,

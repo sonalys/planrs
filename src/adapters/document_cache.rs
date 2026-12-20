@@ -84,8 +84,10 @@ pub(crate) enum Appended {
 pub(crate) struct RestoreSnapshotWrite<'a> {
     pub(crate) id: DocumentId,
     pub(crate) actor_id: UserId,
+    pub(crate) fallback_author_id: UserId,
     pub(crate) state: &'a [u8],
     pub(crate) properties: Option<&'a Map<String, Value>>,
+    pub(crate) preserve_title: bool,
     pub(crate) mentions: &'a [UserId],
     pub(crate) commenters: &'a [UserId],
     pub(crate) automations: &'a [ScheduledAutomation],
@@ -1429,6 +1431,11 @@ impl<S: DocumentStore> DocumentCache<S> {
             };
             let declared_page = entry.document.declared_page().map(str::to_owned);
             let prev_sections = entry.document.snapshot_sections().unwrap_or_default();
+            let prev_properties = entry
+                .document
+                .get_properties()
+                .ok()
+                .and_then(|props| crdt_properties(&Value::Object(props)));
             let limit = self.inner.max_state_bytes;
             let id_str = id.to_string();
             let built = tokio::task::spawn_blocking(move || {
@@ -1447,10 +1454,22 @@ impl<S: DocumentStore> DocumentCache<S> {
                 if state.len() > limit {
                     return Err(RepositoryError::DocumentTooLarge);
                 }
-                let properties = document
+                let prev_empty = prev_properties.as_ref().is_none_or(Map::is_empty);
+                let prev_had_title = prev_properties
+                    .as_ref()
+                    .is_some_and(|props| props.contains_key("title"));
+                let raw_properties = document
                     .get_properties()
                     .ok()
                     .and_then(|props| crdt_properties(&Value::Object(props)));
+                let preserve_title = !prev_had_title
+                    && !raw_properties
+                        .as_ref()
+                        .is_some_and(|props| props.contains_key("title"));
+                let properties = match raw_properties {
+                    Some(next) if next.is_empty() && prev_empty => None,
+                    other => other,
+                };
                 let mentions = tagged_members(&document);
                 let commenters = commented_members(&document);
                 let automations = scheduled_automations(&document);
@@ -1476,6 +1495,7 @@ impl<S: DocumentStore> DocumentCache<S> {
                     document,
                     state,
                     properties,
+                    preserve_title,
                     mentions,
                     commenters,
                     automations,
@@ -1493,6 +1513,7 @@ impl<S: DocumentStore> DocumentCache<S> {
                 document,
                 state,
                 properties,
+                preserve_title,
                 mentions,
                 commenters,
                 automations,
@@ -1507,8 +1528,10 @@ impl<S: DocumentStore> DocumentCache<S> {
                 .restore_snapshot(RestoreSnapshotWrite {
                     id,
                     actor_id,
+                    fallback_author_id: snapshot.actor_id.unwrap_or(actor_id),
                     state: &state,
                     properties: properties.as_ref(),
+                    preserve_title,
                     mentions: &mentions,
                     commenters: &commenters,
                     automations: &automations,

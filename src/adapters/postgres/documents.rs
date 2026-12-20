@@ -51,9 +51,9 @@ use crate::{
     },
     services::{
         planning::{
-            clone_properties, commented_members, learnt_schedule, next_scheduled_run,
-            projected_triggers, reread_schedule, scheduled_automations, tagged_members,
-            whole_milliseconds,
+            apply_crdt_property_overrides, clone_properties, commented_members, learnt_schedule,
+            next_scheduled_run, projected_triggers, reread_schedule, scheduled_automations,
+            tagged_members, whole_milliseconds,
         },
         property_schemas::validate_moved_index_folder,
     },
@@ -2724,21 +2724,28 @@ impl DocumentStore for PgDocumentStore {
         .map_err(RepositoryError::storage(CONTEXT))?;
         let event_id: i64 = column(&event_row, "id")?;
         let created_at: DateTime<Utc> = column(&event_row, "created_at")?;
-        let updated_row = sqlx::query(concat!(
+        let updated_row = sqlx::query(
             "UPDATE documents SET snapshot = $2, snapshot_event_id = $3, state_current = true, \
                  snapshot_epoch = snapshot_epoch + 1, \
                  author_id = COALESCE(author_id, $4), \
                  updated_at = $6, \
-                 properties = ",
-            projected_properties!("documents.properties"),
-            " WHERE id = $1 RETURNING snapshot_epoch, properties",
-        ))
+                 properties = COALESCE($5::jsonb || jsonb_strip_nulls(jsonb_build_object( \
+                     'content_type', documents.properties->'content_type', \
+                     'folder', documents.properties->'folder', \
+                     'parent', documents.properties->'parent', \
+                     'owner_user_id', documents.properties->'owner_user_id', \
+                     'width', documents.properties->'width', \
+                     'title', CASE WHEN $7 THEN documents.properties->'title' ELSE NULL END \
+                 )), documents.properties) \
+             WHERE id = $1 RETURNING snapshot_epoch, properties",
+        )
         .bind(restore.id.as_uuid())
         .bind(restore.state)
         .bind(event_id)
-        .bind(restore.actor_id.as_uuid())
+        .bind(restore.fallback_author_id.as_uuid())
         .bind(restore.properties.map(Json))
         .bind(created_at)
+        .bind(restore.preserve_title)
         .fetch_one(&mut *transaction)
         .await
         .map_err(RepositoryError::storage(CONTEXT))?;
@@ -3153,11 +3160,22 @@ impl DocumentRepository for PostgresRepository {
                 .prepare_for_clone(&source_id_str, &doc_id_str)
                 .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
             let merged = clone_properties(&source_props, &override_props);
+            let is_blob = merged.get("content_type").and_then(Value::as_str)
+                == Some(crate::auth::BLOB_CONTENT_TYPE);
             let _ = cloned_doc.declare_from_row(
                 pages_by_id,
                 &doc_id_str,
                 merged.get("content_type").and_then(Value::as_str),
             );
+            if !is_blob {
+                apply_crdt_property_overrides(
+                    &mut cloned_doc,
+                    &doc_id_str,
+                    &override_props,
+                    Utc::now().timestamp_millis(),
+                )
+                .map_err(|error| RepositoryError::InvalidUpdate(error.to_string()))?;
+            }
             let search_chunks = cloned_doc.extract_search_chunks();
             let state = cloned_doc.encode_state();
             let cloned_automations = scheduled_automations(&cloned_doc);
@@ -4735,7 +4753,11 @@ impl DocumentRepository for PostgresRepository {
                 .map_err(RepositoryError::storage(
                     "Failed to commit document property update",
                 ))?;
-            if properties.get("folder").is_some() || properties.get("parent").is_some() {
+            if properties.get("folder").is_some()
+                || properties.get("parent").is_some()
+                || properties.get("content_type").is_some()
+                || properties.get("owner_user_id").is_some()
+            {
                 self.access_cache.note_local_access_change();
             }
             self.blob_summary_cache.invalidate(id);
@@ -6096,9 +6118,13 @@ impl DocumentRepository for PostgresRepository {
         id: DocumentId,
     ) -> RepositoryResult<Vec<AutomationSchedule>> {
         let rows = sqlx::query(
-            "SELECT automation_id, every_minutes, next_run_at, schedule_error, anchor_at, \
-                    last_run_at, last_result \
-             FROM document_automations WHERE document_id = $1 ORDER BY automation_id",
+            "SELECT a.automation_id, a.every_minutes, \
+                    CASE WHEN d.deleted_at IS NULL THEN a.next_run_at ELSE NULL END AS next_run_at, \
+                    a.schedule_error, a.anchor_at, a.last_run_at, a.last_result, \
+                    d.deleted_at IS NOT NULL AS document_trashed \
+             FROM document_automations a \
+             JOIN documents d ON d.id = a.document_id \
+             WHERE a.document_id = $1 ORDER BY a.automation_id",
         )
         .bind(id.as_uuid())
         .fetch_all(&self.pool)
@@ -6109,6 +6135,7 @@ impl DocumentRepository for PostgresRepository {
         if rows.is_empty() {
             return Ok(Vec::new());
         }
+        let document_trashed: bool = column(&rows[0], "document_trashed")?;
         let (plugin_rows, trigger_rows) = tokio::try_join!(
             async {
                 sqlx::query(
@@ -6125,6 +6152,9 @@ impl DocumentRepository for PostgresRepository {
                 ))
             },
             async {
+                if document_trashed {
+                    return Ok(Vec::new());
+                }
                 sqlx::query(
                     "WITH active_triggers AS MATERIALIZED ( \
                          SELECT owner_kind, owner_id, parent_block_id, trigger_kind, slot_key, fire_at \

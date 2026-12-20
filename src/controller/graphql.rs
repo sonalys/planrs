@@ -2300,11 +2300,25 @@ impl GraphqlMutation {
         let (parsed_read_at, parsed_id) =
             planrs_api::validate_read_cursor_input(&read_at, notification_id.as_deref())
                 .map_err(graphql_message)?;
+        let now = chrono::Utc::now();
+        if parsed_read_at > now + chrono::Duration::minutes(5) {
+            return Err(graphql_message("readAt must not be in the future"));
+        }
+        let effective_read_at = parsed_read_at.min(now);
+        let effective_id = if effective_read_at < parsed_read_at {
+            None
+        } else {
+            parsed_id
+        };
         let saved = context
             .state
             .dependencies
             .user_repository
-            .advance_notification_read_cursor(user.user_id, parsed_read_at, parsed_id.as_deref())
+            .advance_notification_read_cursor(
+                user.user_id,
+                effective_read_at,
+                effective_id.as_deref(),
+            )
             .await
             .map_err(graphql_repository_error)?;
         publish_notification_event(

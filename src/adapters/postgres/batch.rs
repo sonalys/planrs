@@ -474,14 +474,26 @@ impl DocumentBatchWriter for PostgresRepository {
         let stored_sources = load_batch_sources(&mut transaction, &stored_source_ids).await?;
         let mut schema_key_set = HashSet::new();
         for entry in entries {
-            if let Some(folder) = entry.properties.get("folder").and_then(Value::as_str) {
+            if let Some(folder) = entry.properties.as_object().and_then(|object| {
+                object.iter().find_map(|(key, value)| {
+                    (crate::crdt::trim_property_name(key) == "folder")
+                        .then(|| value.as_str())
+                        .flatten()
+                })
+            }) {
                 for ancestor in planrs_api::folder_ancestors_chain(folder) {
                     schema_key_set.insert(ancestor);
                 }
             }
         }
         for source in stored_sources.values() {
-            if let Some(folder) = source.properties.get("folder").and_then(Value::as_str) {
+            if let Some(folder) = source.properties.as_object().and_then(|object| {
+                object.iter().find_map(|(key, value)| {
+                    (crate::crdt::trim_property_name(key) == "folder")
+                        .then(|| value.as_str())
+                        .flatten()
+                })
+            }) {
                 for ancestor in planrs_api::folder_ancestors_chain(folder) {
                     schema_key_set.insert(ancestor);
                 }

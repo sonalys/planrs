@@ -2809,3 +2809,784 @@ async fn graphql_document_snapshots_create_list_view_restore_and_fast_forward() 
         Some(&json!("V2"))
     );
 }
+
+#[tokio::test]
+async fn graphql_clone_document_preserves_override_props_in_crdt_and_after_subsequent_edit() {
+    let state = test_state();
+    grant_admin_relations(&state).await;
+    let author_id = UserId::new();
+    let cloner_id = UserId::new();
+    for (id, username) in [(author_id, "author"), (cloner_id, "cloner")] {
+        state
+            .dependencies
+            .user_repository
+            .create_user(&User {
+                id,
+                username: username.to_string(),
+                password_hash: "hash".to_string(),
+                groups: vec!["member".to_string()],
+                profile: crate::ports::repository::UserProfile::default(),
+            })
+            .await
+            .unwrap();
+        state
+            .dependencies
+            .access_repository
+            .set_relation(&SubjectId::user(id), "folder", PROJECTS_FOLDER, "editor")
+            .await
+            .unwrap();
+    }
+    let author = member_principal(author_id);
+    let source = create_document_service(
+        &state,
+        &author,
+        json!({ "content_type": "page", "folder": PROJECTS_FOLDER, "title": "Original Title" }),
+    )
+    .await
+    .unwrap();
+    let mut seed = crate::crdt::CrdtDocument::new();
+    seed.declare_page(&source.id.to_string()).unwrap();
+    seed.set_property("title", &json!("Original Title"))
+        .unwrap();
+    seed.create_property(
+        &source.id.to_string(),
+        "Status",
+        &json!({ "type": "string", "value": "draft" }),
+        1,
+    )
+    .unwrap();
+    state
+        .dependencies
+        .document_repository
+        .append_update(source.id, author_id, &seed.encode_state())
+        .await
+        .unwrap()
+        .unwrap();
+
+    let cloner_auth = Some(Extension(AuthenticatedUser {
+        user_id: cloner_id,
+        username: "cloner".to_string(),
+        groups: vec!["member".to_string()],
+    }));
+    let clone_resp = execute_graphql(
+        State(state.clone()),
+        cloner_auth,
+        Json(GraphqlRequest {
+            query: format!(
+                "mutation {{ cloneDocument(sourceId: \"{}\", propertiesJson: \"{{\\\"title\\\":\\\"QA5 Auto Lab\\\",\\\"folder\\\":\\\"{}\\\",\\\"Status\\\":{{\\\"type\\\":\\\"string\\\",\\\"value\\\":\\\"active\\\"}}}}\") {{ id title properties }} }}",
+                source.id, PROJECTS_FOLDER
+            ),
+            variables: None,
+            operation_name: None,
+        }),
+    )
+    .await;
+    let clone_body: Value =
+        serde_json::from_slice(&to_bytes(clone_resp.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert!(
+        clone_body["errors"].as_array().is_none_or(Vec::is_empty),
+        "{clone_body}"
+    );
+    let copy_id =
+        DocumentId::parse(clone_body["data"]["cloneDocument"]["id"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        clone_body["data"]["cloneDocument"]["title"],
+        json!("QA5 Auto Lab")
+    );
+
+    let loaded = state
+        .dependencies
+        .document_repository
+        .load_document(copy_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let crdt_props = loaded.document().get_properties().unwrap();
+    assert_eq!(crdt_props.get("title"), Some(&json!("QA5 Auto Lab")));
+    assert_eq!(
+        crdt_props.get("Status"),
+        Some(&json!({ "type": "string", "value": "active" }))
+    );
+
+    let mut crdt = crate::crdt::CrdtDocument::restore(loaded.state(), &[]).unwrap();
+    let copy_id_str = copy_id.to_string();
+    crdt.declare_page(&copy_id_str).unwrap();
+    let sv = crdt.state_vector();
+    crdt.create_property(
+        &copy_id_str,
+        "Notes",
+        &json!({ "type": "string", "value": "first edit" }),
+        2,
+    )
+    .unwrap();
+    state
+        .dependencies
+        .document_repository
+        .append_update(copy_id, cloner_id, &crdt.encode_state_since(&sv))
+        .await
+        .unwrap()
+        .unwrap();
+    let after_edit = state
+        .dependencies
+        .document_repository
+        .get_document_summary(copy_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        after_edit.properties.get("title"),
+        Some(&json!("QA5 Auto Lab"))
+    );
+    let activity = state
+        .dependencies
+        .document_repository
+        .get_document_activity(copy_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(activity.author_id, Some(author_id));
+}
+
+#[tokio::test]
+async fn graphql_restore_document_snapshot_preserves_title_and_author_without_page_content_type() {
+    let state = test_state();
+    grant_admin_relations(&state).await;
+    let admin_id = UserId::new();
+    let editor_id = UserId::new();
+    for (id, username, group) in [
+        (admin_id, "admin", "admin"),
+        (editor_id, "qa_editor", "member"),
+    ] {
+        state
+            .dependencies
+            .user_repository
+            .create_user(&User {
+                id,
+                username: username.to_string(),
+                password_hash: "hash".to_string(),
+                groups: vec![group.to_string()],
+                profile: crate::ports::repository::UserProfile::default(),
+            })
+            .await
+            .unwrap();
+    }
+    let admin = Some(Extension(AuthenticatedUser {
+        user_id: admin_id,
+        username: "admin".to_string(),
+        groups: vec!["admin".to_string()],
+    }));
+    let editor = Some(Extension(AuthenticatedUser {
+        user_id: editor_id,
+        username: "qa_editor".to_string(),
+        groups: vec!["member".to_string()],
+    }));
+
+    let created_resp = execute_graphql(
+        State(state.clone()),
+        admin.clone(),
+        Json(GraphqlRequest {
+            query: format!(
+                "mutation {{ createDocument(propertiesJson: \"{{\\\"title\\\":\\\"QA5 Untyped Doc\\\",\\\"folder\\\":\\\"{PROJECTS_FOLDER}\\\"}}\") {{ id title }} }}"
+            ),
+            variables: None,
+            operation_name: None,
+        }),
+    )
+    .await;
+    let created_body: Value = serde_json::from_slice(
+        &to_bytes(created_resp.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let doc_id = created_body["data"]["createDocument"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        created_body["data"]["createDocument"]["title"],
+        json!("QA5 Untyped Doc")
+    );
+
+    state
+        .dependencies
+        .access_repository
+        .set_relation(&SubjectId::user(editor_id), "document", &doc_id, "editor")
+        .await
+        .unwrap();
+
+    let snap_resp = execute_graphql(
+        State(state.clone()),
+        admin.clone(),
+        Json(GraphqlRequest {
+            query: format!(
+                "mutation {{ createDocumentSnapshot(id: \"{doc_id}\") {{ id counter }} }}"
+            ),
+            variables: None,
+            operation_name: None,
+        }),
+    )
+    .await;
+    let snap_body: Value =
+        serde_json::from_slice(&to_bytes(snap_resp.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    let snap_id = snap_body["data"]["createDocumentSnapshot"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let restore_resp = execute_graphql(
+        State(state.clone()),
+        editor,
+        Json(GraphqlRequest {
+            query: format!(
+                "mutation {{ restoreDocumentSnapshot(id: \"{doc_id}\", snapshotId: \"{snap_id}\") {{ id counter }} }}"
+            ),
+            variables: None,
+            operation_name: None,
+        }),
+    )
+    .await;
+    let restore_body: Value = serde_json::from_slice(
+        &to_bytes(restore_resp.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        restore_body["errors"].as_array().is_none_or(Vec::is_empty),
+        "{restore_body}"
+    );
+
+    let check_resp = execute_graphql(
+        State(state.clone()),
+        admin,
+        Json(GraphqlRequest {
+            query: format!(
+                "query {{ document(id: \"{doc_id}\") {{ id title }} documentActivity(id: \"{doc_id}\") {{ author {{ id username }} lastEditor {{ id username }} }} }}"
+            ),
+            variables: None,
+            operation_name: None,
+        }),
+    )
+    .await;
+    let check_body: Value =
+        serde_json::from_slice(&to_bytes(check_resp.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert_eq!(
+        check_body["data"]["document"]["title"],
+        json!("QA5 Untyped Doc")
+    );
+    assert_eq!(
+        check_body["data"]["documentActivity"]["author"]["username"],
+        json!("admin")
+    );
+    assert_eq!(
+        check_body["data"]["documentActivity"]["lastEditor"]["username"],
+        json!("qa_editor")
+    );
+}
+
+#[tokio::test]
+async fn graphql_document_properties_reject_nul_bytes_and_overlong_titles() {
+    let state = test_state();
+    grant_admin_relations(&state).await;
+    let admin = Some(Extension(AuthenticatedUser {
+        user_id: UserId::new(),
+        username: "admin".to_string(),
+        groups: vec!["admin".to_string()],
+    }));
+
+    for bad_props in [
+        json!({ "content_type": "page", "folder": PROJECTS_FOLDER, "title": "Bad\0Title" }),
+        json!({
+            "content_type": "page",
+            "folder": PROJECTS_FOLDER,
+            "title": "Ok",
+            "nested": { "items": ["ok", "inner\0nul"] }
+        }),
+        json!({
+            "content_type": "page",
+            "folder": PROJECTS_FOLDER,
+            "bad\0key": "val"
+        }),
+        json!({
+            "content_type": "page",
+            "folder": PROJECTS_FOLDER,
+            "title": "a".repeat(1025)
+        }),
+        json!({
+            "content_type": "page",
+            "folder": PROJECTS_FOLDER,
+            "title": "x".repeat(100_000)
+        }),
+        json!({
+            "content_type": "page",
+            "folder": PROJECTS_FOLDER,
+            "title": ["not", "a", "string"]
+        }),
+        json!({
+            "content_type": "page",
+            "folder": PROJECTS_FOLDER,
+            "title": { "nested": "object" }
+        }),
+        json!({
+            "content_type": "page",
+            "folder": PROJECTS_FOLDER,
+            "title": 42
+        }),
+        json!({
+            "content_type": "page",
+            "folder": PROJECTS_FOLDER,
+            "title": true
+        }),
+    ] {
+        let resp = execute_graphql(
+            State(state.clone()),
+            admin.clone(),
+            Json(GraphqlRequest {
+                query:
+                    "mutation($props: String!) { createDocument(propertiesJson: $props) { id } }"
+                        .to_string(),
+                variables: Some(json!({ "props": serde_json::to_string(&bad_props).unwrap() })),
+                operation_name: None,
+            }),
+        )
+        .await;
+        let body: Value =
+            serde_json::from_slice(&to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(
+            body["errors"][0]["extensions"]["code"],
+            json!("BAD_REQUEST"),
+            "expected BAD_REQUEST for {bad_props}: {body}"
+        );
+    }
+
+    let null_title_resp = execute_graphql(
+        State(state.clone()),
+        admin.clone(),
+        Json(GraphqlRequest {
+            query:
+                "mutation($props: String!) { createDocument(propertiesJson: $props) { id title } }"
+                    .to_string(),
+            variables: Some(json!({
+                "props": serde_json::to_string(&json!({
+                    "content_type": "page",
+                    "folder": PROJECTS_FOLDER,
+                    "title": Value::Null
+                })).unwrap()
+            })),
+            operation_name: None,
+        }),
+    )
+    .await;
+    let null_title_body: Value = serde_json::from_slice(
+        &to_bytes(null_title_resp.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        null_title_body["errors"]
+            .as_array()
+            .is_none_or(Vec::is_empty),
+        "{null_title_body}"
+    );
+
+    let ok_title = "b".repeat(1024);
+    let ok_resp = execute_graphql(
+        State(state.clone()),
+        admin.clone(),
+        Json(GraphqlRequest {
+            query:
+                "mutation($props: String!) { createDocument(propertiesJson: $props) { id title } }"
+                    .to_string(),
+            variables: Some(json!({
+                "props": serde_json::to_string(&json!({
+                    "content_type": "page",
+                    "folder": PROJECTS_FOLDER,
+                    "title": ok_title
+                })).unwrap()
+            })),
+            operation_name: None,
+        }),
+    )
+    .await;
+    let ok_body: Value =
+        serde_json::from_slice(&to_bytes(ok_resp.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert!(
+        ok_body["errors"].as_array().is_none_or(Vec::is_empty),
+        "{ok_body}"
+    );
+    let doc_id = ok_body["data"]["createDocument"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    for bad_update in [
+        json!({ "nested": { "value": "has\0nul" } }),
+        json!({ "title": "z".repeat(1025) }),
+        json!({ "title": ["array"] }),
+        json!({ "title": { "k": "v" } }),
+    ] {
+        let resp = execute_graphql(
+            State(state.clone()),
+            admin.clone(),
+            Json(GraphqlRequest {
+                query: "mutation($id: String!, $props: String!) { updateDocumentProperties(id: $id, propertiesJson: $props) { id } }"
+                    .to_string(),
+                variables: Some(json!({
+                    "id": doc_id,
+                    "props": serde_json::to_string(&bad_update).unwrap()
+                })),
+                operation_name: None,
+            }),
+        )
+        .await;
+        let body: Value =
+            serde_json::from_slice(&to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(
+            body["errors"][0]["extensions"]["code"],
+            json!("BAD_REQUEST"),
+            "expected BAD_REQUEST for update {bad_update}: {body}"
+        );
+    }
+
+    for bad_clone in [
+        json!({ "folder": PROJECTS_FOLDER, "title": "bad\0clone" }),
+        json!({ "folder": PROJECTS_FOLDER, "nested": { "v": "nul\0here" } }),
+        json!({ "folder": PROJECTS_FOLDER, "title": "c".repeat(1025) }),
+        json!({ "folder": PROJECTS_FOLDER, "title": ["bad"] }),
+    ] {
+        let resp = execute_graphql(
+            State(state.clone()),
+            admin.clone(),
+            Json(GraphqlRequest {
+                query: "mutation($src: String!, $props: String!) { cloneDocument(sourceId: $src, propertiesJson: $props) { id } }"
+                    .to_string(),
+                variables: Some(json!({
+                    "src": doc_id,
+                    "props": serde_json::to_string(&bad_clone).unwrap()
+                })),
+                operation_name: None,
+            }),
+        )
+        .await;
+        let body: Value =
+            serde_json::from_slice(&to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(
+            body["errors"][0]["extensions"]["code"],
+            json!("BAD_REQUEST"),
+            "expected BAD_REQUEST for clone {bad_clone}: {body}"
+        );
+    }
+
+    for (source_id, bad_batch_props) in [
+        (
+            None,
+            json!({ "content_type": "page", "folder": PROJECTS_FOLDER, "nested": ["nul\0"] }),
+        ),
+        (
+            None,
+            json!({ "content_type": "page", "folder": PROJECTS_FOLDER, "title": "d".repeat(1025) }),
+        ),
+        (
+            None,
+            json!({ "content_type": "page", "folder": PROJECTS_FOLDER, "title": { "bad": true } }),
+        ),
+        (
+            Some(doc_id.as_str()),
+            json!({ "folder": PROJECTS_FOLDER, "nested": { "k": "nul\0" } }),
+        ),
+        (
+            Some(doc_id.as_str()),
+            json!({ "folder": PROJECTS_FOLDER, "title": "e".repeat(1025) }),
+        ),
+        (
+            Some(doc_id.as_str()),
+            json!({ "folder": PROJECTS_FOLDER, "title": ["bad"] }),
+        ),
+    ] {
+        let op = match source_id {
+            Some(src) => json!({
+                "id": DocumentId::new().to_string(),
+                "sourceId": src,
+                "propertiesJson": serde_json::to_string(&bad_batch_props).unwrap()
+            }),
+            None => json!({
+                "id": DocumentId::new().to_string(),
+                "propertiesJson": serde_json::to_string(&bad_batch_props).unwrap()
+            }),
+        };
+        let resp = execute_graphql(
+            State(state.clone()),
+            admin.clone(),
+            Json(GraphqlRequest {
+                query: "mutation($ops: [DocumentBatchOperation!]!) { applyDocumentBatch(operations: $ops) { id } }"
+                    .to_string(),
+                variables: Some(json!({ "ops": [op] })),
+                operation_name: None,
+            }),
+        )
+        .await;
+        let body: Value =
+            serde_json::from_slice(&to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(
+            body["errors"][0]["extensions"]["code"],
+            json!("BAD_REQUEST"),
+            "expected BAD_REQUEST for batch {bad_batch_props}: {body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn graphql_clone_document_handles_null_override_and_padded_or_bom_keys() {
+    let state = test_state();
+    grant_admin_relations(&state).await;
+    let admin_id = UserId::new();
+    let admin = Some(Extension(AuthenticatedUser {
+        user_id: admin_id,
+        username: "admin".to_string(),
+        groups: vec!["admin".to_string()],
+    }));
+    let source = create_document_service(
+        &state,
+        &admin_principal(admin_id),
+        json!({ "content_type": "page", "folder": PROJECTS_FOLDER, "title": "Source Title" }),
+    )
+    .await
+    .unwrap();
+    let mut seed = crate::crdt::CrdtDocument::new();
+    let source_page = source.id.to_string();
+    seed.declare_page(&source_page).unwrap();
+    seed.set_property("title", &json!("Source Title")).unwrap();
+    seed.create_property(
+        &source_page,
+        "Status",
+        &json!({ "type": "string", "value": "draft" }),
+        1,
+    )
+    .unwrap();
+    state
+        .dependencies
+        .document_repository
+        .append_update(source.id, admin_id, &seed.encode_state())
+        .await
+        .unwrap()
+        .unwrap();
+
+    let null_resp = execute_graphql(
+        State(state.clone()),
+        admin.clone(),
+        Json(GraphqlRequest {
+            query: "mutation($src: String!, $props: String!) { cloneDocument(sourceId: $src, propertiesJson: $props) { id title properties } }"
+                .to_string(),
+            variables: Some(json!({
+                "src": source.id.to_string(),
+                "props": serde_json::to_string(&json!({
+                    "folder": PROJECTS_FOLDER,
+                    "title": Value::Null,
+                    "Status": Value::Null
+                })).unwrap()
+            })),
+            operation_name: None,
+        }),
+    )
+    .await;
+    let null_body: Value =
+        serde_json::from_slice(&to_bytes(null_resp.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert!(
+        null_body["errors"].as_array().is_none_or(Vec::is_empty),
+        "{null_body}"
+    );
+    let null_copy_id =
+        DocumentId::parse(null_body["data"]["cloneDocument"]["id"].as_str().unwrap()).unwrap();
+    assert!(null_body["data"]["cloneDocument"]["title"].is_null());
+    let null_loaded = state
+        .dependencies
+        .document_repository
+        .load_document(null_copy_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let null_crdt_props = null_loaded.document().get_properties().unwrap();
+    assert_eq!(null_crdt_props.get("title"), Some(&Value::Null));
+    assert_eq!(null_crdt_props.get("Status"), Some(&Value::Null));
+
+    let padded_resp = execute_graphql(
+        State(state.clone()),
+        admin,
+        Json(GraphqlRequest {
+            query: "mutation($src: String!, $props: String!) { cloneDocument(sourceId: $src, propertiesJson: $props) { id title properties } }"
+                .to_string(),
+            variables: Some(json!({
+                "src": source.id.to_string(),
+                "props": serde_json::to_string(&json!({
+                    "  folder  ": PROJECTS_FOLDER,
+                    "  title  ": "Trimmed Clone",
+                    "\u{FEFF}Status": { "type": "string", "value": "bom-updated" }
+                })).unwrap()
+            })),
+            operation_name: None,
+        }),
+    )
+    .await;
+    let padded_body: Value =
+        serde_json::from_slice(&to_bytes(padded_resp.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert!(
+        padded_body["errors"].as_array().is_none_or(Vec::is_empty),
+        "{padded_body}"
+    );
+    let padded_copy_id =
+        DocumentId::parse(padded_body["data"]["cloneDocument"]["id"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        padded_body["data"]["cloneDocument"]["title"],
+        json!("Trimmed Clone")
+    );
+    let padded_loaded = state
+        .dependencies
+        .document_repository
+        .load_document(padded_copy_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let padded_crdt_props = padded_loaded.document().get_properties().unwrap();
+    assert_eq!(
+        padded_crdt_props.get("title"),
+        Some(&json!("Trimmed Clone"))
+    );
+    assert_eq!(
+        padded_crdt_props.get("Status"),
+        Some(&json!({ "type": "string", "value": "bom-updated" }))
+    );
+    assert!(padded_crdt_props.get("folder").is_none());
+    assert!(padded_crdt_props.get("  folder  ").is_none());
+    assert_eq!(
+        padded_loaded
+            .document()
+            .properties_by_id()
+            .unwrap()
+            .iter()
+            .filter(|prop| prop.name == "Status")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn clone_with_padded_parent_or_folder_enforces_placement_and_prevents_dual_placement() {
+    let state = test_state();
+    grant_admin_relations(&state).await;
+    let admin_id = UserId::new();
+    let member_id = UserId::new();
+    let admin = admin_principal(admin_id);
+    let member = member_principal(member_id);
+    state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::user(member_id),
+            "folder",
+            PROJECTS_FOLDER,
+            "editor",
+        )
+        .await
+        .unwrap();
+
+    let victim_doc = create_document_service(
+        &state,
+        &admin,
+        json!({ "content_type": "page", "folder": RESOURCES_FOLDER, "title": "Private Victim" }),
+    )
+    .await
+    .unwrap();
+    let folder_source = create_document_service(
+        &state,
+        &member,
+        json!({ "content_type": "page", "folder": PROJECTS_FOLDER, "title": "Folder Source" }),
+    )
+    .await
+    .unwrap();
+
+    let hijack = clone_document_service(
+        &state,
+        &member,
+        folder_source.id,
+        json!({ "  parent  ": victim_doc.id.to_string() }),
+    )
+    .await;
+    assert!(
+        matches!(
+            hijack,
+            Err(ServiceError::NotFound | ServiceError::Forbidden)
+        ),
+        "cloning with padded unreadable parent must be rejected: {hijack:?}"
+    );
+
+    state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::user(member_id),
+            "document",
+            &victim_doc.id.to_string(),
+            "viewer",
+        )
+        .await
+        .unwrap();
+    let read_only_parent = clone_document_service(
+        &state,
+        &member,
+        folder_source.id,
+        json!({ "  parent  ": victim_doc.id.to_string() }),
+    )
+    .await;
+    assert!(
+        matches!(read_only_parent, Err(ServiceError::Forbidden)),
+        "cloning with padded read-only parent must be forbidden: {read_only_parent:?}"
+    );
+
+    let duplicate = clone_document_service(
+        &state,
+        &member,
+        folder_source.id,
+        json!({ "folder": PROJECTS_FOLDER, "  folder  ": RESOURCES_FOLDER }),
+    )
+    .await;
+    assert!(
+        matches!(duplicate, Err(ServiceError::BadRequest(_))),
+        "duplicate normalized keys must be rejected: {duplicate:?}"
+    );
+
+    let parent_container = create_document_service(
+        &state,
+        &member,
+        json!({ "content_type": "page", "folder": PROJECTS_FOLDER, "title": "Parent" }),
+    )
+    .await
+    .unwrap();
+    let child_source = create_document_service(
+        &state,
+        &member,
+        json!({ "content_type": "page", "parent": parent_container.id.to_string(), "title": "Child" }),
+    )
+    .await
+    .unwrap();
+    let moved_to_folder = clone_document_service(
+        &state,
+        &member,
+        child_source.id,
+        json!({ "  folder  ": PROJECTS_FOLDER }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(moved_to_folder.properties["folder"], json!(PROJECTS_FOLDER));
+    assert!(
+        moved_to_folder.properties.get("parent").is_none(),
+        "cloning parent-placed doc with padded folder must strip parent: {}",
+        moved_to_folder.properties
+    );
+}

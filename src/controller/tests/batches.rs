@@ -1079,3 +1079,252 @@ async fn apply_document_batch_authorizes_in_fixed_queries() {
     assert_eq!(server.access.subject_reads() - before_subjects, 1);
     assert_eq!(server.documents.summary_reads() - before_summaries, 2);
 }
+
+#[tokio::test]
+async fn apply_document_batch_clone_with_block_only_and_noop_updates_preserves_property_overrides()
+{
+    let state = test_state();
+    grant_admin_relations(&state).await;
+    let author_id = UserId::new();
+    let author = member_principal(author_id);
+    state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::user(author_id),
+            "folder",
+            PROJECTS_FOLDER,
+            "editor",
+        )
+        .await
+        .unwrap();
+
+    let source = create_document_service(
+        &state,
+        &author,
+        json!({ "content_type": "page", "folder": PROJECTS_FOLDER, "title": "Source Page" }),
+    )
+    .await
+    .unwrap();
+    let mut seed = CrdtDocument::new();
+    let source_page = source.id.to_string();
+    seed.declare_page(&source_page).unwrap();
+    seed.set_property("title", &json!("Source Page")).unwrap();
+    seed.create_property(
+        &source_page,
+        "Status",
+        &json!({ "type": "string", "value": "draft" }),
+        1,
+    )
+    .unwrap();
+    state
+        .dependencies
+        .document_repository
+        .append_update(source.id, author_id, &seed.encode_state())
+        .await
+        .unwrap()
+        .unwrap();
+
+    let loaded_src = state
+        .dependencies
+        .document_repository
+        .load_document(source.id)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let mut block_client = CrdtDocument::restore(loaded_src.state(), &[]).unwrap();
+    let sv_block = block_client.state_vector();
+    let block_id = Uuid::now_v7().to_string();
+    block_client
+        .add_blocks(&[crate::crdt::NewBlock {
+            block: json!({
+                "id": block_id,
+                "type": "heading",
+                "level": 1,
+                "value": "Block Only Edit"
+            }),
+            parent: None,
+            before: None,
+            label: None,
+        }])
+        .unwrap();
+    let block_only_delta = block_client.encode_state_since(&sv_block);
+
+    let noop_client = CrdtDocument::restore(loaded_src.state(), &[]).unwrap();
+    let noop_update = noop_client.encode_state_since(&noop_client.state_vector());
+
+    let mut title_client = CrdtDocument::restore(loaded_src.state(), &[]).unwrap();
+    let sv_title = title_client.state_vector();
+    title_client
+        .set_property("title", &json!("Update Wins Title"))
+        .unwrap();
+    let title_update_delta = title_client.encode_state_since(&sv_title);
+
+    let block_copy_id = DocumentId::new();
+    let noop_copy_id = DocumentId::new();
+    let title_copy_id = DocumentId::new();
+    let results = apply_document_batch_service(
+        &state,
+        &author,
+        vec![
+            DocumentBatchOperation {
+                id: block_copy_id,
+                source_id: Some(source.id),
+                properties: json!({
+                    "folder": PROJECTS_FOLDER,
+                    "title": "Block Copy Title",
+                    "Status": { "type": "string", "value": "published" }
+                }),
+                update: Some(block_only_delta),
+            },
+            DocumentBatchOperation {
+                id: noop_copy_id,
+                source_id: Some(source.id),
+                properties: json!({
+                    "folder": PROJECTS_FOLDER,
+                    "title": "Noop Copy Title",
+                    "Status": { "type": "string", "value": "archived" }
+                }),
+                update: Some(noop_update),
+            },
+            DocumentBatchOperation {
+                id: title_copy_id,
+                source_id: Some(source.id),
+                properties: json!({
+                    "folder": PROJECTS_FOLDER,
+                    "title": "Should Yield To Update",
+                    "Status": { "type": "string", "value": "review" }
+                }),
+                update: Some(title_update_delta),
+            },
+        ],
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(results[0].properties["title"], json!("Block Copy Title"));
+    assert_eq!(
+        results[0].properties["Status"],
+        json!({ "type": "string", "value": "published" })
+    );
+    let block_loaded = state
+        .dependencies
+        .document_repository
+        .load_document(block_copy_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let block_props = block_loaded.document().get_properties().unwrap();
+    assert_eq!(block_props.get("title"), Some(&json!("Block Copy Title")));
+    assert_eq!(
+        block_props.get("Status"),
+        Some(&json!({ "type": "string", "value": "published" }))
+    );
+    assert!(
+        block_loaded
+            .document()
+            .extract_search_text()
+            .contains("Block Only Edit")
+    );
+    assert!(
+        block_loaded
+            .document()
+            .extract_search_text()
+            .contains("published")
+    );
+
+    assert_eq!(results[1].properties["title"], json!("Noop Copy Title"));
+    let noop_loaded = state
+        .dependencies
+        .document_repository
+        .load_document(noop_copy_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let noop_props = noop_loaded.document().get_properties().unwrap();
+    assert_eq!(noop_props.get("title"), Some(&json!("Noop Copy Title")));
+    assert_eq!(
+        noop_props.get("Status"),
+        Some(&json!({ "type": "string", "value": "archived" }))
+    );
+
+    assert_eq!(results[2].properties["title"], json!("Update Wins Title"));
+    assert_eq!(
+        results[2].properties["Status"],
+        json!({ "type": "string", "value": "review" })
+    );
+    let title_loaded = state
+        .dependencies
+        .document_repository
+        .load_document(title_copy_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let title_props = title_loaded.document().get_properties().unwrap();
+    assert_eq!(title_props.get("title"), Some(&json!("Update Wins Title")));
+    assert_eq!(
+        title_props.get("Status"),
+        Some(&json!({ "type": "string", "value": "review" }))
+    );
+}
+
+#[tokio::test]
+async fn apply_document_batch_clone_with_padded_parent_preloads_placement_cache() {
+    let state = test_state();
+    grant_admin_relations(&state).await;
+    let member_id = UserId::new();
+    let member = member_principal(member_id);
+    state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::user(member_id),
+            "folder",
+            PROJECTS_FOLDER,
+            "editor",
+        )
+        .await
+        .unwrap();
+
+    let source = create_document_service(
+        &state,
+        &member,
+        json!({ "content_type": "page", "folder": PROJECTS_FOLDER, "title": "Root Source" }),
+    )
+    .await
+    .unwrap();
+    let parent = create_document_service(
+        &state,
+        &member,
+        json!({ "content_type": "page", "folder": PROJECTS_FOLDER, "title": "Target Parent" }),
+    )
+    .await
+    .unwrap();
+
+    let copy_id = DocumentId::new();
+    let cloned = apply_document_batch_service(
+        &state,
+        &member,
+        vec![DocumentBatchOperation {
+            id: copy_id,
+            source_id: Some(source.id),
+            properties: json!({
+                "  parent  ": parent.id.to_string(),
+                "  title  ": "Nested Copy"
+            }),
+            update: None,
+        }],
+    )
+    .await
+    .unwrap();
+    assert_eq!(cloned.len(), 1);
+    assert_eq!(cloned[0].id, copy_id);
+    assert_eq!(cloned[0].properties["parent"], json!(parent.id.to_string()));
+    assert!(
+        cloned[0].properties.get("folder").is_none(),
+        "batch clone with padded parent must strip source folder: {}",
+        cloned[0].properties
+    );
+    assert_eq!(cloned[0].properties["title"], json!("Nested Copy"));
+}

@@ -1,6 +1,6 @@
 use super::access::{
-    AccessPrincipal, document_access_by_id, document_writers, document_writers_for_summary,
-    document_writers_for_summary_with_users,
+    AccessPrincipal, document_access_by_id, document_with_access, document_writers,
+    document_writers_for_summary, document_writers_for_summary_with_users,
 };
 use super::error::{INTERNAL_ERROR_MESSAGE, ServiceError, client_message, service_backend};
 use super::router::AppState;
@@ -987,25 +987,20 @@ async fn run_and_record(
         }
         ConcurrencyPolicy::Single | ConcurrencyPolicy::Parallel => (None, None),
     };
-    let mut waited_for_semaphore = false;
     let _permit = match semaphore {
         Some(sem) => {
             if is_cancelled(cancel.as_ref()) {
-                let aborted = AutomationRun {
-                    automation: due.automation_id.clone(),
-                    name: due.name.clone(),
-                    result: AutomationResult::Failed {
-                        message: ABORTED_BY_NEWER_RUN.to_owned(),
-                    },
-                };
-                record_run_result(state, &due, now, &aborted).await;
-                return Some((false, true));
+                tracing::debug!(
+                    document_id = %due.document_id,
+                    automation = %due.automation_id,
+                    "Superseded automation run aborted by a newer run"
+                );
+                return Some((false, false));
             }
             match sem.try_acquire() {
                 Ok(permit) => Some(permit),
                 Err(tokio::sync::TryAcquireError::Closed) => return None,
                 Err(tokio::sync::TryAcquireError::NoPermits) => {
-                    waited_for_semaphore = true;
                     let acquired = tokio::select! {
                         biased;
                         () = wait_cancelled(&mut cancel) => None,
@@ -1013,15 +1008,12 @@ async fn run_and_record(
                     };
                     match acquired {
                         None => {
-                            let aborted = AutomationRun {
-                                automation: due.automation_id.clone(),
-                                name: due.name.clone(),
-                                result: AutomationResult::Failed {
-                                    message: ABORTED_BY_NEWER_RUN.to_owned(),
-                                },
-                            };
-                            record_run_result(state, &due, now, &aborted).await;
-                            return Some((false, true));
+                            tracing::debug!(
+                                document_id = %due.document_id,
+                                automation = %due.automation_id,
+                                "Superseded automation run aborted by a newer run"
+                            );
+                            return Some((false, false));
                         }
                         Some(Ok(permit)) => Some(permit),
                         Some(Err(_)) => return None,
@@ -1031,13 +1023,13 @@ async fn run_and_record(
         }
         None => None,
     };
-    let effective_cache = if !waited_for_lane && !waited_for_semaphore {
+    let effective_cache = if waited_for_lane {
+        None
+    } else {
         match tick_cache {
             Some(cache) if cache.is_valid(state).await => Some(cache),
             _ => None,
         }
-    } else {
-        None
     };
     let run_started = Instant::now();
     let authorized = AtomicBool::new(false);
@@ -1091,6 +1083,37 @@ async fn run_and_record(
         ))
     };
     let (run, stored) = ran?;
+    let explicitly_aborted = matches!(
+        &run.result,
+        AutomationResult::Failed { message } if message == ABORTED_BY_NEWER_RUN
+    );
+    let superseded_after_failure =
+        !explicitly_aborted && !stored && is_cancelled(panic_cancel.as_ref());
+    if explicitly_aborted {
+        tracing::debug!(
+            document_id = %due.document_id,
+            automation = %due.automation_id,
+            "Superseded automation run aborted by a newer run"
+        );
+        return Some((false, false));
+    }
+    if superseded_after_failure {
+        if let AutomationResult::Failed { message } = &run.result {
+            tracing::warn!(
+                document_id = %due.document_id,
+                automation = %due.automation_id,
+                reason = %message,
+                "Superseded automation run failed before cancellation completed"
+            );
+        } else {
+            tracing::debug!(
+                document_id = %due.document_id,
+                automation = %due.automation_id,
+                "Superseded automation run finished without changes after cancellation"
+            );
+        }
+        return Some((false, false));
+    }
     let failed = matches!(run.result, AutomationResult::Failed { .. });
     record_run_result(state, &due, now, &run).await;
     Some((stored, failed))
@@ -1730,17 +1753,23 @@ pub(super) async fn document_automations_for_principal(
     principal: &AccessPrincipal,
     id: DocumentId,
 ) -> Result<Vec<AutomationSchedule>, ServiceError> {
-    match document_access_by_id(state, principal, id).await {
-        Ok(Some(access)) if access.can_read() => {}
+    let summary = match document_with_access(state, principal, id).await {
+        Ok(Some((summary, access))) if access.can_read() => summary,
         Ok(_) => return Err(ServiceError::NotFound),
         Err(error) => return Err(service_backend(error)),
-    }
+    };
     let mut automations = state
         .dependencies
         .document_repository
         .list_document_automations(id)
         .await
         .map_err(service_backend)?;
+    if summary.deleted_at.is_some() {
+        for schedule in &mut automations {
+            schedule.next_run_at = None;
+        }
+        return Ok(automations);
+    }
     let mut readable_sources: HashMap<DocumentId, bool> = HashMap::from([(id, true)]);
     for schedule in &mut automations {
         for candidate in &schedule.scheduled_triggers {
