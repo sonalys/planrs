@@ -713,6 +713,155 @@ fn filter_list_flow_containers_validate_and_enforce_nesting_depth() {
     stored["flow"]["nodes"] = Value::Array(deep_nodes);
     let err = parse(&stored).unwrap_err();
     assert!(err.contains("exceeds maximum nesting depth"), "{err}");
+
+    let mut cyclic = close_when_done();
+    cyclic["flow"] = json!({
+        "v": 1,
+        "mode": "rules",
+        "nodes": [
+            { "id": "a", "kind": "trigger", "pos": { "x": 0.0, "y": 0.0 }, "data": {} },
+            { "id": "b", "kind": "set", "pos": { "x": 100.0, "y": 0.0 }, "data": {} }
+        ],
+        "edges": [
+            { "id": "e1", "kind": "exec", "fromNodeId": "a", "fromPortId": "out", "toNodeId": "b", "toPortId": "in" },
+            { "id": "e2", "kind": "exec", "fromNodeId": "b", "fromPortId": "out", "toNodeId": "a", "toPortId": "in" }
+        ]
+    });
+    let cycle_err = parse(&cyclic).unwrap_err();
+    assert!(cycle_err.contains("cycle"), "{cycle_err}");
+
+    let mut control_port = close_when_done();
+    control_port["flow"] = json!({
+        "v": 1,
+        "mode": "rules",
+        "nodes": [
+            { "id": "a", "kind": "trigger", "pos": { "x": 0.0, "y": 0.0 }, "data": {} },
+            { "id": "b", "kind": "set", "pos": { "x": 100.0, "y": 0.0 }, "data": {} }
+        ],
+        "edges": [
+            { "id": "e1", "kind": "exec", "fromNodeId": "a", "fromPortId": "out\n", "toNodeId": "b", "toPortId": "in" }
+        ]
+    });
+    assert!(parse(&control_port).is_err());
+}
+
+#[test]
+fn for_each_with_take_and_skip_evaluates_against_full_list() {
+    let run_list_expr = |list_expr: &str, items: &[(&str, &str, bool)]| -> Vec<String> {
+        let def = json!({
+            "name": "Slice loop",
+            "rules": [{
+                "on": document("every(time.hour)"),
+                "then": [{
+                    "kind": "for_each",
+                    "list": document(&format!("{}{list_expr}", block(TASKS))),
+                    "item": "t",
+                    "then": [{
+                        "kind": "set",
+                        "target": { "item": { "field": "checked" } },
+                        "value": document("true")
+                    }]
+                }]
+            }]
+        });
+        let lookup = |value: &planrs_richtext::expression::ValueNode| match &value.at {
+            planrs_richtext::expression::ValueAt::Block { block } if block == TASKS => {
+                Lookup::Found(Handle::List {
+                    block: TASKS.to_owned(),
+                    in_page: true,
+                    fields: BTreeMap::from([
+                        (
+                            "label".to_owned(),
+                            Slot {
+                                name: "label".to_owned(),
+                                document: None,
+                                block: None,
+                                value_type: Some(ValueType::String),
+                                item_type: None,
+                                path: Vec::new(),
+                                typed: false,
+                            },
+                        ),
+                        (
+                            "checked".to_owned(),
+                            Slot {
+                                name: "checked".to_owned(),
+                                document: None,
+                                block: None,
+                                value_type: Some(ValueType::Boolean),
+                                item_type: None,
+                                path: Vec::new(),
+                                typed: false,
+                            },
+                        ),
+                    ]),
+                    source: None,
+                })
+            }
+            _ => Lookup::Gone,
+        };
+        let auto = parse_with(&def, DOC, &lookup).unwrap();
+        assert!(analyze(&auto).is_ok());
+        let mut stored = BTreeMap::new();
+        let mut members_list = Vec::new();
+        for &(id, label, checked) in items {
+            let label_slot = Slot {
+                name: "label".to_owned(),
+                document: None,
+                block: Some(id.to_owned()),
+                value_type: Some(ValueType::String),
+                item_type: None,
+                path: Vec::new(),
+                typed: false,
+            };
+            let checked_slot = Slot {
+                name: "checked".to_owned(),
+                document: None,
+                block: Some(id.to_owned()),
+                value_type: Some(ValueType::Boolean),
+                item_type: None,
+                path: Vec::new(),
+                typed: false,
+            };
+            stored.insert(label_slot.location(), json!(label));
+            stored.insert(checked_slot.location(), json!(checked));
+            members_list.push(BTreeMap::from([
+                ("label".to_owned(), label_slot),
+                ("checked".to_owned(), checked_slot),
+            ]));
+        }
+        let list_name = labels()
+            .into_iter()
+            .find(|(_, label)| label == "Tasks")
+            .unwrap()
+            .0;
+        let members = BTreeMap::from([(list_name, members_list)]);
+        let Outcome::Rules { writes, .. } = run_in(
+            &auto,
+            &stored,
+            &BTreeMap::new(),
+            &members,
+            &members,
+            &Fired::Schedule,
+            0,
+        )
+        .unwrap() else {
+            panic!("expected Rules outcome");
+        };
+        writes.into_iter().filter_map(|write| write.block).collect()
+    };
+
+    let dup_items = [
+        ("e1", "Same", false),
+        ("e2", "Same", false),
+        ("e3", "Other", false),
+    ];
+    assert_eq!(run_list_expr(".take(1)", &dup_items), vec!["e1"]);
+    assert_eq!(run_list_expr(".skip(1)", &dup_items), vec!["e2", "e3"]);
+    assert_eq!(
+        run_list_expr(".filter(|t| t.label == \"Same\").take(1)", &dup_items),
+        vec!["e1"]
+    );
 }
 #[test]
 fn automation_concurrency_policy_round_trips_and_rejects_unknown_values() {

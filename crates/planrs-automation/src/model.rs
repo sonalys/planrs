@@ -570,6 +570,7 @@ impl Automation {
                 .join(" › ")
         };
         if location.block.is_some() || location.list.is_some() {
+            let mut list_fallback: Option<String> = None;
             for handle in self.context.values() {
                 match handle {
                     Handle::Property {
@@ -610,13 +611,9 @@ impl Automation {
                             }
                         }
                     }
-                    Handle::List {
-                        block,
-                        fields,
-                        source,
-                        ..
-                    } if location.list.as_deref() == Some(block.trim())
-                        && location.property.is_empty() =>
+                    Handle::List { block, .. }
+                        if location.list.as_deref() == Some(block.trim())
+                            && location.property.is_empty() =>
                     {
                         if let Some(label) = handle.label().filter(|label| !label.is_empty()) {
                             return with_path(label);
@@ -639,31 +636,39 @@ impl Automation {
                         source,
                         ..
                     } if location.list.as_deref() == Some(block.trim())
-                        || location.block.is_some() =>
+                        || (location.list.is_none() && location.block.is_some()) =>
                     {
                         if let Some((field_key, slot)) = fields
                             .iter()
                             .find(|(_, slot)| slot.name == location.property)
                         {
-                            if let Some(label) = source
+                            let candidate = source
                                 .as_ref()
                                 .and_then(|s| s.get("fields"))
                                 .and_then(|f| f.get(field_key))
                                 .and_then(serde_json::Value::as_str)
                                 .filter(|label| !label.is_empty())
-                            {
-                                return with_path(label);
-                            }
-                            if slot.typed
-                                || handle.source_kind() == Some("table")
-                                || field_key.starts_with("v_col_")
-                            {
-                                return with_path("Column");
+                                .map(&with_path)
+                                .or_else(|| {
+                                    (slot.typed
+                                        || handle.source_kind() == Some("table")
+                                        || field_key.starts_with("v_col_"))
+                                    .then(|| with_path("Column"))
+                                });
+                            if location.list.as_deref() == Some(block.trim()) {
+                                if let Some(label) = candidate {
+                                    return label;
+                                }
+                            } else if list_fallback.is_none() {
+                                list_fallback = candidate;
                             }
                         }
                     }
                     _ => {}
                 }
+            }
+            if let Some(label) = list_fallback {
+                return label;
             }
         }
         location.label()

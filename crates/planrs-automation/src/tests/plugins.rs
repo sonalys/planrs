@@ -908,3 +908,181 @@ fn parameterized_plugin_trigger_validates_inputs_projects_subscriptions_and_rout
         } if rules.is_empty() && writes.is_empty()
     ));
 }
+
+#[test]
+fn device_trigger_rule_coexists_with_scheduled_plugin_rule() {
+    const PAGE: &str = "0190a000-0000-7000-8000-00000000d0b1";
+    const STATUS: &str = "0190a000-0000-7000-8000-00000000a0b1";
+    const HOME: &str = "0190a000-0000-7000-8000-00000000a0b2";
+    const REPORT: &str = "0190a000-0000-7000-8000-00000000a0b3";
+    const NOTE: &str = "0190a000-0000-7000-8000-00000000a0b4";
+    let lookup = |value: &planrs_richtext::expression::ValueNode| match &value.at {
+        planrs_richtext::expression::ValueAt::Property { property } => match property.as_str() {
+            STATUS => Lookup::Found(Handle::Property {
+                name: "Status".to_owned(),
+                document: None,
+                block: None,
+                value_type: Some(ValueType::String),
+                item_type: None,
+                path: Vec::new(),
+                typed: false,
+                source: None,
+            }),
+            HOME => Lookup::Found(Handle::Property {
+                name: "Home".to_owned(),
+                document: None,
+                block: None,
+                value_type: Some(ValueType::Coordinates),
+                item_type: None,
+                path: Vec::new(),
+                typed: false,
+                source: None,
+            }),
+            REPORT => Lookup::Found(Handle::Property {
+                name: "Report".to_owned(),
+                document: None,
+                block: None,
+                value_type: Some(ValueType::String),
+                item_type: None,
+                path: Vec::new(),
+                typed: false,
+                source: None,
+            }),
+            NOTE => Lookup::Found(Handle::Property {
+                name: "Note".to_owned(),
+                document: None,
+                block: None,
+                value_type: Some(ValueType::String),
+                item_type: None,
+                path: Vec::new(),
+                typed: false,
+                source: None,
+            }),
+            _ => Lookup::Gone,
+        },
+        _ => Lookup::Gone,
+    };
+    let weather = plugin_name(WEATHER_ID);
+    let def = json!({
+        "name": "Mixed triggers",
+        "rules": [
+            {
+                "on": format!(r#"<expression v="1"><value doc="{PAGE}" property="{STATUS}"/>.changed</expression>"#),
+                "then": [{
+                    "kind": "set",
+                    "target": { "value": { "doc": PAGE, "property": NOTE } },
+                    "value": r#"<expression v="1">"changed"</expression>"#
+                }]
+            },
+            {
+                "on": r#"<expression v="1">every(time.hour)</expression>"#,
+                "then": [{
+                    "kind": "set",
+                    "target": { "value": { "doc": PAGE, "property": REPORT } },
+                    "value": format!(r#"<expression v="1"><plugin id="{WEATHER_ID}"/>.current(<value doc="{PAGE}" property="{HOME}"/>).summary</expression>"#)
+                }]
+            }
+        ]
+    });
+    let auto = parse_with(&def, PAGE, &lookup).unwrap();
+    let catalog = fixture();
+    let analysis = analyze_with(&auto, &catalog).unwrap();
+    assert!(analysis.needs_server);
+    assert!(!analysis.runs_offline);
+    assert_eq!(
+        analysis.plugins,
+        [(WEATHER_ID.to_owned(), "current".to_owned())].into()
+    );
+
+    let mut bad = auto;
+    bad.rules[0].then.push(RuleAction::Set {
+        target: Target::Value(planrs_richtext::expression::ValueNode {
+            doc: PAGE.to_owned(),
+            at: planrs_richtext::expression::ValueAt::Property {
+                property: NOTE.to_owned(),
+            },
+            of: None,
+        }),
+        value: dsl::document::import(&format!("{weather}.current(\"Paris\").summary"), None)
+            .unwrap(),
+        trace: None,
+    });
+    let errs = analyze_with(&bad, &catalog).unwrap_err();
+    assert!(
+        errs.iter().any(|p| p.rule == Some(0)
+            && p.message
+                .contains("a plugin can only be used on a schedule or plugin trigger")),
+        "{errs:?}"
+    );
+
+    let via_fn = json!({
+        "name": "Device trigger invoking plugin fn",
+        "functions": [{
+            "name": "fetch_weather",
+            "then": [{
+                "kind": "set",
+                "target": { "value": { "doc": PAGE, "property": REPORT } },
+                "value": format!(r#"<expression v="1"><plugin id="{WEATHER_ID}"/>.current(<value doc="{PAGE}" property="{HOME}"/>).summary</expression>"#)
+            }]
+        }],
+        "rules": [{
+            "on": format!(r#"<expression v="1"><value doc="{PAGE}" property="{STATUS}"/>.changed</expression>"#),
+            "then": [{ "kind": "invoke", "function": "fetch_weather" }]
+        }]
+    });
+    let fn_auto = parse_with(&via_fn, PAGE, &lookup).unwrap();
+    let fn_errs = analyze_with(&fn_auto, &catalog).unwrap_err();
+    assert!(
+        fn_errs.iter().any(|p| p.rule == Some(0)
+            && p.message
+                .contains("a plugin can only be used on a schedule or plugin trigger")),
+        "{fn_errs:?}"
+    );
+
+    let formula_no_reads = json!({
+        "name": "Formula without page reads calling plugin",
+        "rules": [{
+            "then": [{
+                "kind": "set",
+                "target": { "value": { "doc": PAGE, "property": REPORT } },
+                "value": format!(r#"<expression v="1"><plugin id="{WEATHER_ID}"/>.current(#{{ lat: 48.85, lng: 2.35 }}).summary</expression>"#)
+            }]
+        }]
+    });
+    let formula_auto = parse_with(&formula_no_reads, PAGE, &lookup).unwrap();
+    assert!(formula_auto.rules[0].triggers.is_empty());
+    let formula_errs = analyze_with(&formula_auto, &catalog).unwrap_err();
+    let formula_locality = formula_errs
+        .iter()
+        .filter(|p| {
+            p.rule == Some(0)
+                && p.message
+                    .contains("a plugin can only be used on a schedule or plugin trigger")
+        })
+        .count();
+    assert_eq!(formula_locality, 1, "{formula_errs:?}");
+
+    let multi_trigger = json!({
+        "name": "Multi device triggers calling plugin",
+        "rules": [{
+            "on": format!(r#"<expression v="1"><value doc="{PAGE}" property="{STATUS}"/>.changed, <value doc="{PAGE}" property="{NOTE}"/>.changed</expression>"#),
+            "then": [{
+                "kind": "set",
+                "target": { "value": { "doc": PAGE, "property": REPORT } },
+                "value": format!(r#"<expression v="1"><plugin id="{WEATHER_ID}"/>.current(<value doc="{PAGE}" property="{HOME}"/>).summary</expression>"#)
+            }]
+        }]
+    });
+    let multi_auto = parse_with(&multi_trigger, PAGE, &lookup).unwrap();
+    assert_eq!(multi_auto.rules[0].triggers.len(), 2);
+    let multi_errs = analyze_with(&multi_auto, &catalog).unwrap_err();
+    let multi_locality = multi_errs
+        .iter()
+        .filter(|p| {
+            p.rule == Some(0)
+                && p.message
+                    .contains("a plugin can only be used on a schedule or plugin trigger")
+        })
+        .count();
+    assert_eq!(multi_locality, 1, "{multi_errs:?}");
+}

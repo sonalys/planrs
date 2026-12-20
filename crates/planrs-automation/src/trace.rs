@@ -395,10 +395,19 @@ pub fn normalize_trace(trace: &mut AutomationTrace) {
     }
     while trace.steps.len() > 2 && serialized_len(trace) > MAX_TRACE_BYTES {
         let mid = trace.steps.len() / 2;
-        trace.steps.remove(mid);
+        let drop_idx = (0..trace.steps.len())
+            .filter(|&i| trace.steps[i].status != TraceStepStatus::Error)
+            .min_by_key(|&i| i.abs_diff(mid))
+            .unwrap_or(mid);
+        trace.steps.remove(drop_idx);
     }
     while !trace.steps.is_empty() && serialized_len(trace) > MAX_TRACE_BYTES {
-        trace.steps.pop();
+        let drop_idx = trace
+            .steps
+            .iter()
+            .rposition(|step| step.status != TraceStepStatus::Error)
+            .unwrap_or(trace.steps.len() - 1);
+        trace.steps.remove(drop_idx);
     }
     renumber_steps(&mut trace.steps);
     if serialized_len(trace) > MAX_TRACE_BYTES
@@ -593,15 +602,25 @@ impl<'a> TraceCollector<'a> {
         } else {
             self.truncated = true;
             if step.status == TraceStepStatus::Error {
-                let last_idx = self.steps.len().saturating_sub(1);
-                if !self.open_containers.contains(&last_idx)
-                    && let Some(slot) = self.steps.get_mut(last_idx)
+                let replace_idx = (0..self.steps.len())
+                    .rev()
+                    .find(|idx| {
+                        !self.open_containers.contains(idx)
+                            && self.steps[*idx].status != TraceStepStatus::Error
+                    })
+                    .or_else(|| {
+                        (0..self.steps.len())
+                            .rev()
+                            .find(|idx| !self.open_containers.contains(idx))
+                    });
+                if let Some(target_idx) = replace_idx
+                    && let Some(slot) = self.steps.get_mut(target_idx)
                 {
                     *slot = TraceStep {
-                        index: u32::try_from(last_idx).unwrap_or(u32::MAX),
+                        index: u32::try_from(target_idx).unwrap_or(u32::MAX),
                         ..step
                     };
-                    return Some(last_idx);
+                    return Some(target_idx);
                 }
             }
             None
@@ -831,5 +850,227 @@ pub fn status_for_outcome(outcome: &Outcome) -> TraceStatus {
                 TraceStatus::Ran
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collector_preserves_error_step_when_last_slot_is_open_container() {
+        let mut collector = TraceCollector::new(None, BTreeMap::new());
+        for idx in 0..MAX_TRACE_STEPS {
+            let start = collector.begin_step();
+            let step = collector.finish_step(
+                start,
+                StepRecord {
+                    node_id: Some(format!("n{idx}")),
+                    kind: TraceStepKind::Transform,
+                    label: format!("step {idx}"),
+                    status: TraceStepStatus::Ok,
+                    branch: None,
+                    input: None,
+                    output: None,
+                    error: None,
+                    extra_plugin_us: 0,
+                },
+            );
+            if idx + 1 == MAX_TRACE_STEPS {
+                collector.open_containers.push(step.unwrap());
+            }
+        }
+        let err_start = collector.begin_step();
+        let placed = collector.finish_step(
+            err_start,
+            StepRecord {
+                node_id: Some("err_node".to_owned()),
+                kind: TraceStepKind::Condition,
+                label: "boom".to_owned(),
+                status: TraceStepStatus::Error,
+                branch: None,
+                input: None,
+                output: None,
+                error: Some("failed".to_owned()),
+                extra_plugin_us: 0,
+            },
+        );
+        assert_eq!(placed, Some(MAX_TRACE_STEPS - 2));
+        assert_eq!(
+            collector.steps[MAX_TRACE_STEPS - 1].node_id.as_deref(),
+            Some("n127")
+        );
+        assert_eq!(
+            collector.steps[MAX_TRACE_STEPS - 2].status,
+            TraceStepStatus::Error
+        );
+        assert_eq!(
+            collector.steps[MAX_TRACE_STEPS - 2].node_id.as_deref(),
+            Some("err_node")
+        );
+    }
+
+    #[test]
+    fn normalize_trace_keeps_error_step_during_byte_compaction() {
+        let mut steps = Vec::new();
+        for idx in 0..80 {
+            steps.push(TraceStep {
+                index: idx,
+                node_id: Some(format!("n{idx}")),
+                kind: TraceStepKind::Transform,
+                label: "x".repeat(200),
+                status: if idx == 40 {
+                    TraceStepStatus::Error
+                } else {
+                    TraceStepStatus::Ok
+                },
+                branch: None,
+                started_offset_us: 0,
+                duration_us: 0,
+                input: None,
+                output: None,
+                error: (idx == 40).then(|| "root cause".to_owned()),
+            });
+        }
+        let mut trace = AutomationTrace {
+            v: TRACE_SCHEMA_VERSION,
+            run_id: "r1".to_owned(),
+            automation_id: "a1".to_owned(),
+            origin: TraceOrigin::Server,
+            trigger_kind: TraceTriggerKind::Schedule,
+            status: TraceStatus::Failed,
+            started_at: 0,
+            duration_us: 0,
+            error: Some("root cause".to_owned()),
+            truncated: false,
+            steps,
+        };
+        normalize_trace(&mut trace);
+        assert!(serialized_len(&trace) <= MAX_TRACE_BYTES);
+        assert!(
+            trace
+                .steps
+                .iter()
+                .any(|step| step.status == TraceStepStatus::Error)
+        );
+    }
+
+    #[test]
+    fn normalize_trace_drops_ok_before_error_when_two_steps_exceed_budget() {
+        let escaped_max = "\u{0001}".repeat(MAX_TRACE_ERROR_BYTES);
+        let root_err = format!(
+            "root cause{}",
+            "\u{0001}".repeat(MAX_TRACE_ERROR_BYTES - 10)
+        );
+        let make_step =
+            |index: u32, node_id: &str, status: TraceStepStatus, error: Option<String>| TraceStep {
+                index,
+                node_id: Some(node_id.to_owned()),
+                kind: TraceStepKind::Transform,
+                label: "\u{0001}".repeat(MAX_TRACE_LABEL_BYTES),
+                status,
+                branch: None,
+                started_offset_us: 0,
+                duration_us: 0,
+                input: None,
+                output: None,
+                error,
+            };
+        let mut trace = AutomationTrace {
+            v: TRACE_SCHEMA_VERSION,
+            run_id: "r1".to_owned(),
+            automation_id: "a1".to_owned(),
+            origin: TraceOrigin::Server,
+            trigger_kind: TraceTriggerKind::Schedule,
+            status: TraceStatus::Failed,
+            started_at: 0,
+            duration_us: 0,
+            error: Some(escaped_max.clone()),
+            truncated: false,
+            steps: vec![
+                make_step(0, "ok_step", TraceStepStatus::Ok, Some(escaped_max)),
+                make_step(
+                    1,
+                    "err_step",
+                    TraceStepStatus::Error,
+                    Some(root_err.clone()),
+                ),
+            ],
+        };
+        assert!(serialized_len(&trace) > MAX_TRACE_BYTES);
+
+        normalize_trace(&mut trace);
+        assert!(serialized_len(&trace) <= MAX_TRACE_BYTES);
+        assert_eq!(trace.steps.len(), 1);
+        assert_eq!(trace.steps[0].status, TraceStepStatus::Error);
+        assert_eq!(trace.steps[0].node_id.as_deref(), Some("err_step"));
+        assert_eq!(trace.steps[0].error.as_deref(), Some(root_err.as_str()));
+    }
+
+    #[test]
+    fn collector_does_not_clobber_existing_error_step_at_last_slot() {
+        let mut collector = TraceCollector::new(None, BTreeMap::new());
+        for idx in 0..MAX_TRACE_STEPS {
+            let start = collector.begin_step();
+            collector.finish_step(
+                start,
+                StepRecord {
+                    node_id: Some(format!("n{idx}")),
+                    kind: TraceStepKind::Transform,
+                    label: format!("step {idx}"),
+                    status: TraceStepStatus::Ok,
+                    branch: None,
+                    input: None,
+                    output: None,
+                    error: None,
+                    extra_plugin_us: 0,
+                },
+            );
+        }
+        let root_start = collector.begin_step();
+        let root_idx = collector.finish_step(
+            root_start,
+            StepRecord {
+                node_id: Some("root_err".to_owned()),
+                kind: TraceStepKind::Condition,
+                label: "root".to_owned(),
+                status: TraceStepStatus::Error,
+                branch: None,
+                input: None,
+                output: None,
+                error: Some("root failure".to_owned()),
+                extra_plugin_us: 0,
+            },
+        );
+        assert_eq!(root_idx, Some(MAX_TRACE_STEPS - 1));
+
+        let outer_start = collector.begin_step();
+        let outer_idx = collector.finish_step(
+            outer_start,
+            StepRecord {
+                node_id: Some("outer_err".to_owned()),
+                kind: TraceStepKind::Invoke,
+                label: "outer".to_owned(),
+                status: TraceStepStatus::Error,
+                branch: None,
+                input: None,
+                output: None,
+                error: Some("enclosing failure".to_owned()),
+                extra_plugin_us: 0,
+            },
+        );
+        assert_eq!(outer_idx, Some(MAX_TRACE_STEPS - 2));
+        assert_eq!(
+            collector.steps[MAX_TRACE_STEPS - 1].node_id.as_deref(),
+            Some("root_err")
+        );
+        assert_eq!(
+            collector.steps[MAX_TRACE_STEPS - 1].error.as_deref(),
+            Some("root failure")
+        );
+        assert_eq!(
+            collector.steps[MAX_TRACE_STEPS - 2].node_id.as_deref(),
+            Some("outer_err")
+        );
     }
 }

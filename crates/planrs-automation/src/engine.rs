@@ -460,6 +460,10 @@ fn was(item: &Dynamic) -> Dynamic {
         .unwrap_or_else(|| Dynamic::from_map(rhai::Map::new()))
 }
 pub(crate) const MOST_OLDS: usize = 32_767;
+#[cfg(target_pointer_width = "64")]
+pub(crate) type DynamicTag = i32;
+#[cfg(target_pointer_width = "32")]
+pub(crate) type DynamicTag = i16;
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Item {
     pub(crate) now: Value,
@@ -542,6 +546,37 @@ impl Bindings {
             .map(|item| self.item(item, of))
             .collect::<Result<rhai::Array, _>>()
             .map(Dynamic::from_array)
+    }
+    pub(crate) fn items_indexed(
+        &mut self,
+        items: &[Item],
+        ty: &Type,
+    ) -> Result<(Dynamic, HashMap<DynamicTag, usize>), String> {
+        let of = match ty {
+            Type::List {
+                item: Some(item), ..
+            } => item.as_ref(),
+            _ => &Type::Any,
+        };
+        let mut index_by_tag = HashMap::with_capacity(items.len());
+        let mut out = rhai::Array::with_capacity(items.len());
+        for (index, item) in items.iter().enumerate() {
+            let mut value = self.item(item, of)?;
+            let tag = if value.tag() > 0 {
+                value.tag()
+            } else {
+                let raw = DynamicTag::try_from(index)
+                    .ok()
+                    .and_then(|n| n.checked_add(1))
+                    .and_then(DynamicTag::checked_neg)
+                    .ok_or_else(|| "list holds too many items".to_owned())?;
+                value.set_tag(raw);
+                raw
+            };
+            index_by_tag.insert(tag, index);
+            out.push(value);
+        }
+        Ok((Dynamic::from_array(out), index_by_tag))
     }
     pub(crate) fn with_bound<T>(
         &mut self,

@@ -99,7 +99,9 @@ pub struct StoredFlowGraph {
 }
 
 fn valid_flow_key(key: &str) -> bool {
-    !key.trim().is_empty() && key.len() <= MAX_UI_NODE_KEY_BYTES && !key.contains('\0')
+    !key.trim().is_empty()
+        && key.len() <= MAX_UI_NODE_KEY_BYTES
+        && !key.chars().any(char::is_control)
 }
 
 pub(super) fn validate_ui(ui: FlowUi) -> Result<FlowUi, Unread> {
@@ -316,6 +318,42 @@ pub(super) fn validate_flow(mut flow: StoredFlowGraph) -> Result<StoredFlowGraph
                 message: format!("flow edge '{}' references a missing node", edge.id),
             });
         }
+    }
+
+    let mut in_degree: BTreeMap<&str, usize> = node_ids.iter().map(|id| (id.as_str(), 0)).collect();
+    let mut outgoing: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for edge in &flow.edges {
+        if let Some(deg) = in_degree.get_mut(edge.to_node_id.as_str()) {
+            *deg += 1;
+        }
+        outgoing
+            .entry(edge.from_node_id.as_str())
+            .or_default()
+            .push(edge.to_node_id.as_str());
+    }
+    let mut ready: Vec<&str> = in_degree
+        .iter()
+        .filter_map(|(&id, &deg)| (deg == 0).then_some(id))
+        .collect();
+    let mut visited = 0usize;
+    while let Some(node_id) = ready.pop() {
+        visited += 1;
+        if let Some(targets) = outgoing.get(node_id) {
+            for &next in targets {
+                if let Some(deg) = in_degree.get_mut(next) {
+                    *deg -= 1;
+                    if *deg == 0 {
+                        ready.push(next);
+                    }
+                }
+            }
+        }
+    }
+    if visited < node_ids.len() {
+        return Err(Unread {
+            why: NotUnderstood::Damaged,
+            message: "flow graph contains a cycle".to_owned(),
+        });
     }
 
     Ok(flow)

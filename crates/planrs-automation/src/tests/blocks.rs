@@ -266,6 +266,24 @@ fn comment_body_plain_text_strips_html_and_decodes_entities() {
         comment_body_plain_text("<p>Hello <b>Alice &amp; Bob</b> &lt;3&gt;</p>"),
         "Hello Alice & Bob <3>"
     );
+    assert_eq!(comment_body_plain_text("a <b and c > d"), "a <b and c > d");
+    assert_eq!(
+        comment_body_plain_text("<p>a <b and c > d</p>"),
+        "a <b and c > d"
+    );
+    assert_eq!(
+        comment_body_plain_text("<!-- hidden --><span class=\"m\">hi</span><br/>there"),
+        "hithere"
+    );
+    let repeated_unclosed = "<!--".repeat(10_000);
+    assert_eq!(
+        comment_body_plain_text(&repeated_unclosed),
+        repeated_unclosed
+    );
+    assert_eq!(
+        comment_body_plain_text(&format!("<!-- ok -->{repeated_unclosed}")),
+        repeated_unclosed
+    );
 }
 #[test]
 fn comment_added_and_reply_added_triggers_and_append_write() {

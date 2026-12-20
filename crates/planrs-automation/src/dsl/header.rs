@@ -504,6 +504,24 @@ fn slice_utf16(text: &str, range: Range<usize>) -> String {
     }
     out
 }
+fn expr_may_be_time_package(expr: &Expr) -> bool {
+    match &expr.kind {
+        Kind::Name(ident) => ident.text == "time",
+        Kind::If {
+            then, otherwise, ..
+        } => {
+            expr_may_be_time_package(then)
+                || otherwise.as_deref().is_some_and(expr_may_be_time_package)
+        }
+        Kind::Binary {
+            op: "??",
+            left,
+            right,
+        } => expr_may_be_time_package(left) || expr_may_be_time_package(right),
+        _ => false,
+    }
+}
+
 fn check_trigger_arg_expr(expr: &Expr, page: &str) -> Result<(), Refusal> {
     match &expr.kind {
         Kind::Name(ident) => {
@@ -525,8 +543,36 @@ fn check_trigger_arg_expr(expr: &Expr, page: &str) -> Result<(), Refusal> {
             }
             Ok(())
         }
-        Kind::Field { receiver, .. } => check_trigger_arg_expr(receiver, page),
-        Kind::Call { args, .. } | Kind::List(args) | Kind::Template { items: args, .. } => {
+        Kind::Field { receiver, field } => {
+            if expr_may_be_time_package(receiver) && matches!(field.text.as_str(), "now" | "today")
+            {
+                return Err((
+                    Some(receiver.from..field.to),
+                    format!("A trigger input cannot depend on ‘time.{}’", field.text),
+                ));
+            }
+            check_trigger_arg_expr(receiver, page)
+        }
+        Kind::Call {
+            function,
+            args,
+            method,
+        } => {
+            if *method
+                && args.first().is_some_and(expr_may_be_time_package)
+                && matches!(function.text.as_str(), "now" | "today" | "since" | "till")
+            {
+                return Err((
+                    Some(expr.from..expr.to),
+                    format!("A trigger input cannot depend on ‘time.{}’", function.text),
+                ));
+            }
+            for arg in args {
+                check_trigger_arg_expr(arg, page)?;
+            }
+            Ok(())
+        }
+        Kind::List(args) | Kind::Template { items: args, .. } => {
             for arg in args {
                 check_trigger_arg_expr(arg, page)?;
             }
@@ -1493,5 +1539,60 @@ mod tests {
                 .message
                 .starts_with("A header is no text")
         );
+    }
+    #[test]
+    fn trigger_args_reject_clock_reads() {
+        let p = page();
+        let mut with_trigger = crate::plugins::fixture();
+        let hc_id = "0190a000-0000-7000-8000-00000000f003";
+        let hc_chip = super::super::document::plugin_name(hc_id);
+        with_trigger.plugins.push(crate::plugins::CatalogPlugin {
+            id: hc_id.to_owned(),
+            name: "HC".to_owned(),
+            summary: String::new(),
+            functions: Vec::new(),
+            triggers: vec![crate::plugins::PluginTrigger {
+                name: "ping".to_owned(),
+                wit_name: "ping".to_owned(),
+                about: String::new(),
+                params: vec![crate::plugins::PluginParam {
+                    name: "target".to_owned(),
+                    ty: Type::Any,
+                    about: String::new(),
+                }],
+                payload: Type::Dict,
+                fields: BTreeMap::new(),
+            }],
+        });
+        let base = context(&p);
+        for expr in [
+            "time.now",
+            "time.now()",
+            "time.today",
+            "time.today()",
+            "time.since(time.date(2026, 1, 1))",
+            "time.till(time.date(2026, 1, 1))",
+            "(if true { time }).now",
+            "(if true { time }).now()",
+            "(if false { 1 } else { time }).today",
+            "(() ?? time).since(time.date(2026, 1, 1))",
+        ] {
+            let doc = import(&format!("{hc_chip}.ping({expr})"), None).unwrap();
+            let checked = check_header(
+                &doc,
+                HeaderContext {
+                    plugins: Some(&with_trigger),
+                    lenient_plugins: false,
+                    ..base
+                },
+            );
+            assert!(
+                checked.diagnostics.iter().any(
+                    |d| d.severity == Severity::Error && d.message.contains("cannot depend on")
+                ),
+                "{expr}: {:?}",
+                checked.diagnostics
+            );
+        }
     }
 }

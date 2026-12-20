@@ -221,25 +221,127 @@ pub fn resolve_poll_deadline_from_properties(
 ) -> Option<i64> {
     property_value_at_path(properties, path).and_then(resolve_poll_deadline_from_value)
 }
+fn is_tag_name_char(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b':')
+}
+
+fn is_attr_name_start(byte: u8) -> bool {
+    byte.is_ascii_alphabetic() || matches!(byte, b'_' | b':')
+}
+
+fn is_attr_name_char(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b':' | b'.' | b'-')
+}
+
+fn skip_ws(bytes: &[u8], mut idx: usize) -> usize {
+    while idx < bytes.len() && bytes[idx].is_ascii_whitespace() {
+        idx += 1;
+    }
+    idx
+}
+
+fn html_tag_end(bytes: &[u8], start: usize, no_comment_close: &mut bool) -> Option<usize> {
+    if bytes.get(start) != Some(&b'<') {
+        return None;
+    }
+    if bytes
+        .get(start..)
+        .is_some_and(|rest| rest.starts_with(b"<!--"))
+    {
+        if *no_comment_close {
+            return None;
+        }
+        let mut idx = start + 4;
+        while idx + 2 < bytes.len() {
+            if &bytes[idx..idx + 3] == b"-->" {
+                return Some(idx + 3);
+            }
+            idx += 1;
+        }
+        *no_comment_close = true;
+        return None;
+    }
+    let mut idx = start + 1;
+    let closing = bytes.get(idx) == Some(&b'/');
+    if closing {
+        idx += 1;
+    }
+    if !bytes.get(idx).is_some_and(u8::is_ascii_alphabetic) {
+        return None;
+    }
+    while bytes.get(idx).is_some_and(|b| is_tag_name_char(*b)) {
+        idx += 1;
+    }
+    if closing {
+        idx = skip_ws(bytes, idx);
+        return (bytes.get(idx) == Some(&b'>')).then_some(idx + 1);
+    }
+    loop {
+        let ws_end = skip_ws(bytes, idx);
+        if bytes.get(ws_end) == Some(&b'>') {
+            return Some(ws_end + 1);
+        }
+        if bytes.get(ws_end) == Some(&b'/') && bytes.get(skip_ws(bytes, ws_end + 1)) == Some(&b'>')
+        {
+            return Some(skip_ws(bytes, ws_end + 1) + 1);
+        }
+        if ws_end == idx || !bytes.get(ws_end).is_some_and(|b| is_attr_name_start(*b)) {
+            return None;
+        }
+        idx = ws_end + 1;
+        while bytes.get(idx).is_some_and(|b| is_attr_name_char(*b)) {
+            idx += 1;
+        }
+        idx = skip_ws(bytes, idx);
+        if bytes.get(idx) != Some(&b'=') {
+            return None;
+        }
+        idx = skip_ws(bytes, idx + 1);
+        match bytes.get(idx) {
+            Some(quote @ (b'"' | b'\'')) => {
+                idx += 1;
+                while idx < bytes.len() && bytes[idx] != *quote {
+                    idx += 1;
+                }
+                if idx >= bytes.len() {
+                    return None;
+                }
+                idx += 1;
+            }
+            Some(b) if !b.is_ascii_whitespace() && !matches!(b, b'<' | b'>' | b'=') => {
+                while idx < bytes.len()
+                    && !bytes[idx].is_ascii_whitespace()
+                    && !matches!(bytes[idx], b'<' | b'>' | b'=')
+                {
+                    idx += 1;
+                }
+            }
+            _ => return None,
+        }
+    }
+}
+
 #[must_use]
 pub fn comment_body_plain_text(body: &str) -> String {
-    let looks_like_html = body
-        .as_bytes()
-        .windows(2)
-        .any(|w| w[0] == b'<' && w[1].is_ascii_alphabetic())
-        && body.contains('>');
-    if !looks_like_html {
-        return body.trim().to_owned();
-    }
+    let bytes = body.as_bytes();
     let mut stripped = String::with_capacity(body.len());
-    let mut in_tag = false;
-    for ch in body.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' => in_tag = false,
-            _ if !in_tag => stripped.push(ch),
-            _ => {}
+    let mut saw_tag = false;
+    let mut no_comment_close = false;
+    let mut idx = 0;
+    while idx < bytes.len() {
+        if bytes[idx] == b'<'
+            && let Some(end) = html_tag_end(bytes, idx, &mut no_comment_close)
+        {
+            saw_tag = true;
+            idx = end;
+            continue;
         }
+        let ch = body[idx..].chars().next().unwrap_or('\0');
+        stripped.push(ch);
+        idx += ch.len_utf8();
+    }
+    if !saw_tag {
+        return body.trim().to_owned();
     }
     decode_html_entities(&stripped).trim().to_owned()
 }

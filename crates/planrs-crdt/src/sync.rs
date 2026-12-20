@@ -451,8 +451,12 @@ impl CrdtDocument {
         let automation_page = self.automation_page.take();
         let automation_actor = self.automation_actor.take();
         let automation_labels = std::mem::take(&mut self.automation_labels);
+        let automation_users = std::mem::take(&mut self.automation_users);
+        let automation_groups = std::mem::take(&mut self.automation_groups);
+        let document_writers = self.document_writers.take();
         let property_view = self.property_view.take();
         let label_view = self.label_view.take();
+        let property_schema_context = self.property_schema_context.take();
         if leak {
             std::mem::forget(std::mem::take(self));
         }
@@ -463,8 +467,12 @@ impl CrdtDocument {
         self.automation_page = automation_page;
         self.automation_actor = automation_actor;
         self.automation_labels = automation_labels;
+        self.automation_users = automation_users;
+        self.automation_groups = automation_groups;
+        self.document_writers = document_writers;
         self.property_view = property_view;
         self.label_view = label_view;
+        self.property_schema_context = property_schema_context;
         if let Some(recorder) = recorder {
             if let Some(recorded_count) = recorded_count {
                 recorder.truncate(recorded_count);
