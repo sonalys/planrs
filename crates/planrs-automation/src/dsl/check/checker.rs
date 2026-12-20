@@ -876,8 +876,15 @@ impl<'a> Checker<'a> {
         }
         Type::Any
     }
-    fn unknown(&mut self, name: &str, form: Form, name_span: (usize, usize)) {
-        let (severity, message) = if form == Form::Member {
+    fn unknown(
+        &mut self,
+        name: &str,
+        form: Form,
+        args: &[Typed],
+        name_span: (usize, usize),
+        span: (usize, usize),
+    ) {
+        let (report_span, severity, message) = if form == Form::Member {
             let member = name.strip_prefix("time.").unwrap_or(name);
             let names: Vec<&str> = members()
                 .map(|function| function.name.strip_prefix("time.").unwrap_or(function.name))
@@ -888,6 +895,7 @@ impl<'a> Checker<'a> {
                     names
                 });
             (
+                name_span,
                 Severity::Error,
                 format!(
                     "The time package has no ‘{member}’; it has {}",
@@ -896,23 +904,30 @@ impl<'a> Checker<'a> {
             )
         } else if is_chip(name) {
             (
+                name_span,
                 Severity::Error,
                 format!("{AS_NAME}: it is called as no function"),
             )
         } else if !self.ask_engine {
             return;
+        } else if form == Form::Call
+            && let Some(error) = rhai_builtin_receiver_error(name, args)
+        {
+            (span, Severity::Error, error)
         } else if is_rhai_function(name) {
             (
+                name_span,
                 Severity::Warning,
                 format!("‘{name}’ is Rhai's own: it is not type-checked"),
             )
         } else {
             (
+                name_span,
                 Severity::Error,
                 format!("‘{name}’ is not a function of this language"),
             )
         };
-        self.report(name_span.0, name_span.1, severity, message);
+        self.report(report_span.0, report_span.1, severity, message);
     }
     fn call(
         &mut self,
@@ -937,7 +952,7 @@ impl<'a> Checker<'a> {
             .filter(|function| function.name == name && function.form == form)
             .collect();
         if candidates.is_empty() {
-            self.unknown(name, form, name_span);
+            self.unknown(name, form, args, name_span, span);
             return (Type::Any, None);
         }
         let anything = Typed::plain(Type::Any);
@@ -1295,4 +1310,47 @@ fn reads(expr: &Expr, list: &str) -> Option<(usize, usize)> {
                     .and_then(|otherwise| reads(otherwise, list))
             }),
     }
+}
+
+fn rhai_builtin_receiver_error(name: &str, args: &[Typed]) -> Option<String> {
+    let expected = match name {
+        "len" => "text, []anything, or an object",
+        "chars" => "text",
+        _ => return None,
+    };
+    let valid = match args {
+        [arg] if arg.of == Of::Value => match name {
+            "len" => matches!(
+                arg.ty,
+                Type::Any
+                    | Type::String
+                    | Type::Url
+                    | Type::Color
+                    | Type::Reference
+                    | Type::User
+                    | Type::List { .. }
+                    | Type::Dict
+                    | Type::Coordinates
+                    | Type::Record { .. }
+            ),
+            "chars" => matches!(
+                arg.ty,
+                Type::Any | Type::String | Type::Url | Type::Color | Type::Reference | Type::User
+            ),
+            _ => unreachable!(),
+        },
+        _ => false,
+    };
+    if valid {
+        return None;
+    }
+    let got = if args.is_empty() {
+        "nothing".to_owned()
+    } else {
+        args.iter()
+            .map(|arg| arg.ty.name())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    Some(format!("‘{name}’ takes {expected}; got {got}"))
 }

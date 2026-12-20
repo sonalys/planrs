@@ -1058,6 +1058,7 @@ impl CrdtDocument {
         let value = self
             .automations()
             .into_iter()
+            .take(MAX_AUTOMATIONS)
             .find_map(|(key, value)| (key == id).then_some(value))
             .ok_or_else(|| CrdtError::InvalidAutomation(format!("no automation '{id}'")))?;
         let automation = self
@@ -1250,6 +1251,7 @@ impl CrdtDocument {
         let value = self
             .automations()
             .into_iter()
+            .take(MAX_AUTOMATIONS)
             .find_map(|(key, value)| (key == id).then_some(value))
             .ok_or_else(|| CrdtError::InvalidAutomation(format!("no automation '{id}'")))?;
         let automation = self
@@ -2485,14 +2487,74 @@ impl CrdtDocument {
         let ids = BTreeMap::from([(old_doc_id.to_owned(), new_doc_id.to_owned())]);
         self.rewrite_automation_ids(&ids)
     }
+    fn rewrite_poll_deadline_document_id(
+        &self,
+        old_doc_id: &str,
+        new_doc_id: &str,
+    ) -> Result<bool, CrdtError> {
+        if old_doc_id == new_doc_id || old_doc_id.is_empty() || new_doc_id.is_empty() {
+            return Ok(false);
+        }
+        let mut updates = Vec::new();
+        {
+            let txn = self.doc.transact();
+            for (id, value) in self.page_blocks.iter(&txn) {
+                if Self::stored_block_type(&value) != "poll" {
+                    continue;
+                }
+                let yrs::Out::Any(record) = value else {
+                    continue;
+                };
+                let Ok(mut block) = any_to_json(record) else {
+                    continue;
+                };
+                let Some(poll) = block.get_mut("poll").and_then(Value::as_object_mut) else {
+                    continue;
+                };
+                let mut changed = false;
+                if let Some(deadline_ref) =
+                    poll.get_mut("deadlineRef").and_then(Value::as_object_mut)
+                    && let Some(Value::String(doc_id)) = deadline_ref.get_mut("$ref")
+                    && doc_id.trim().eq_ignore_ascii_case(old_doc_id)
+                    && doc_id.as_str() != new_doc_id
+                {
+                    new_doc_id.clone_into(doc_id);
+                    changed = true;
+                }
+                if let Some(deadline) = poll.get_mut("deadline").and_then(Value::as_object_mut) {
+                    for key in ["documentId", "$ref"] {
+                        if let Some(Value::String(doc_id)) = deadline.get_mut(key)
+                            && doc_id.trim().eq_ignore_ascii_case(old_doc_id)
+                            && doc_id.as_str() != new_doc_id
+                        {
+                            new_doc_id.clone_into(doc_id);
+                            changed = true;
+                        }
+                    }
+                }
+                if changed {
+                    updates.push((id.to_owned(), json_to_any(&block)?));
+                }
+            }
+        }
+        if updates.is_empty() {
+            return Ok(false);
+        }
+        let mut txn = self.doc.transact_mut();
+        for (id, moved) in updates {
+            self.page_blocks.try_update(&mut txn, id.as_str(), moved);
+        }
+        Ok(true)
+    }
     pub fn prepare_for_clone(
         &mut self,
         old_doc_id: &str,
         new_doc_id: &str,
     ) -> Result<bool, CrdtError> {
         let rewrote = self.rewrite_automation_document_id(old_doc_id, new_doc_id)?;
+        let rewrote_polls = self.rewrite_poll_deadline_document_id(old_doc_id, new_doc_id)?;
         let cleared = self.clear_automation_traces();
-        Ok(rewrote || cleared)
+        Ok(rewrote || rewrote_polls || cleared)
     }
     pub fn set_page_id(&mut self, id: &str) {
         self.automation_page = Some(id.to_owned());

@@ -11,7 +11,7 @@ use yrs::{Any, Array, Map as _, Transact};
 use crate::blocks::split_field_key;
 use crate::{CrdtDocument, any_to_json, lock};
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct TriggerDirty {
     blocks: bool,
     properties: bool,

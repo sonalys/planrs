@@ -424,3 +424,25 @@ fn what_cannot_be_stored_says_why() {
     assert!(time_value(i64::MAX).is_unit());
     assert!(time_package(i64::MAX).is_unit());
 }
+
+#[test]
+fn four_digit_year_bounds_and_duration_min_abs_are_consistent() {
+    for (expression, expected) in [
+        ("time.date(10000, 1, 1)", Value::Null),
+        ("time.date(-5, 1, 1)", Value::Null),
+        ("time.unix(253402300800)", Value::Null),
+        ("time.parse(`${time.date(0, 1, 1)}`)", json!("0000-01-01")),
+        (
+            "time.parse(`${time.date(9999, 12, 31)}`)",
+            json!("9999-12-31"),
+        ),
+        (
+            "abs((-9223372036854775807 - 1) * time.millisecond)",
+            Value::Null,
+        ),
+    ] {
+        assert_eq!(value(expression), expected, "{expression}");
+    }
+    assert!(fails("time.date(9999, 12, 31).add(time.day)"));
+    assert!(fails("time.date(0, 1, 1).add(-time.day)"));
+}

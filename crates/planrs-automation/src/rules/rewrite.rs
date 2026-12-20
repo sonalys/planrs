@@ -146,10 +146,7 @@ fn moved(value: &mut ValueNode, ids: &BTreeMap<String, String>) -> bool {
     }
     changed
 }
-fn moved_document(text: &str, ids: &BTreeMap<String, String>) -> String {
-    let Ok(mut document) = read(text) else {
-        return text.to_owned();
-    };
+fn rewrite_expression(document: &mut Expression, ids: &BTreeMap<String, String>) -> bool {
     let pieces = |pieces: &mut Vec<Piece>| -> bool {
         let mut changed = false;
         for piece in pieces {
@@ -159,7 +156,7 @@ fn moved_document(text: &str, ids: &BTreeMap<String, String>) -> String {
         }
         changed
     };
-    let changed = match &mut document {
+    match document {
         Expression::Code(code) => pieces(code),
         Expression::Template(parts) => {
             let mut changed = false;
@@ -172,12 +169,80 @@ fn moved_document(text: &str, ids: &BTreeMap<String, String>) -> String {
             }
             changed
         }
-    };
-    if changed {
-        write(&document)
-    } else {
-        text.to_owned()
     }
+}
+fn is_xml_whitespace(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\n' | b'\r')
+}
+
+fn starts_with_xml_tag(text: &str, prefix: &str) -> bool {
+    text.strip_prefix(prefix)
+        .and_then(|rest| rest.as_bytes().first().copied())
+        .is_some_and(|byte| byte == b'>' || is_xml_whitespace(byte))
+}
+
+fn split_template_element(text: &str) -> Option<(&str, &str)> {
+    let trimmed = text.trim();
+    let after_name = trimmed.strip_prefix("<template")?;
+    let first = *after_name.as_bytes().first()?;
+    if first != b'>' && !is_xml_whitespace(first) {
+        return None;
+    }
+    let bytes = after_name.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut end_open = None;
+    for (idx, &byte) in bytes.iter().enumerate() {
+        match quote {
+            Some(q) => {
+                if byte == q {
+                    quote = None;
+                } else if byte == b'<' {
+                    return None;
+                }
+            }
+            None => match byte {
+                b'"' | b'\'' => quote = Some(byte),
+                b'<' => return None,
+                b'>' => {
+                    if idx > 0 && bytes[idx - 1] == b'/' {
+                        return None;
+                    }
+                    end_open = Some(idx);
+                    break;
+                }
+                _ => {}
+            },
+        }
+    }
+    let end_open = end_open?;
+    let open_end = "<template".len() + end_open + 1;
+    let body = trimmed[open_end..].strip_suffix("</template>")?;
+    Some((&trimmed[..open_end], body))
+}
+
+fn moved_document(text: &str, ids: &BTreeMap<String, String>) -> String {
+    if let Ok(mut document) = read(text) {
+        return if rewrite_expression(&mut document, ids) {
+            write(&document)
+        } else {
+            text.to_owned()
+        };
+    }
+    if let Some((open_tag, body)) = split_template_element(text) {
+        let wrapped = format!("<expression v=\"1\"><template>{body}</template></expression>");
+        if let Ok(mut document) = read(&wrapped)
+            && rewrite_expression(&mut document, ids)
+        {
+            let rewritten = write(&document);
+            if let Some(inner) = rewritten
+                .strip_prefix("<expression v=\"1\"><template>")
+                .and_then(|rest| rest.strip_suffix("</template></expression>"))
+            {
+                return format!("{open_tag}{inner}</template>");
+            }
+        }
+    }
+    text.to_owned()
 }
 
 fn rewrite_handle(handle: &mut Value, ids: &BTreeMap<String, String>) {
@@ -285,7 +350,10 @@ pub fn rewrite_ids(stored: &Value, ids: &BTreeMap<String, String>) -> Value {
     fn rewrite_flow_value(val: &mut Value, ids: &BTreeMap<String, String>) {
         match val {
             Value::String(text) => {
-                if text.trim_start().starts_with("<expression") {
+                let trimmed = text.trim_start();
+                if starts_with_xml_tag(trimmed, "<expression")
+                    || starts_with_xml_tag(trimmed, "<template")
+                {
                     *text = moved_document(text, ids);
                 }
             }
@@ -360,4 +428,87 @@ pub fn rewrite_ids(stored: &Value, ids: &BTreeMap<String, String>) -> Value {
         rewrite_flow_value(flow, ids);
     }
     stored
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn rewrite_document_id_rewrites_template_xml_inside_flow_and_keeps_other_docs() {
+        let old_doc = "0190a000-0000-7000-8000-000000000001";
+        let other_doc = "0190a000-0000-7000-8000-000000000002";
+        let new_doc = "0190a000-0000-7000-8000-00000000ffff";
+        let prop = "0190a000-0000-7000-8000-000000000010";
+        let stored = json!({
+            "name": "TemplateFlow",
+            "enabled": true,
+            "rules": [{
+                "on": format!("<expression v=\"1\"><value doc=\"{old_doc}\" property=\"{prop}\"/>.changed</expression>"),
+                "if": [],
+                "then": [{
+                    "kind": "notify",
+                    "title": "<expression v=\"1\">\"hi\"</expression>",
+                    "body": format!("<expression v=\"1\"><template>hi <value doc=\"{old_doc}\" property=\"{prop}\"/> and <value doc=\"{other_doc}\" property=\"{prop}\"/></template></expression>")
+                }]
+            }],
+            "functions": [],
+            "flow": {
+                "v": 1,
+                "mode": "rules",
+                "nodes": [{
+                    "id": "n1",
+                    "kind": "notify",
+                    "pos": { "x": 0, "y": 0 },
+                    "data": {
+                        "title": {
+                            "kind": "expr",
+                            "xml": format!("<expression v=\"1\"><template>title <value doc=\"{old_doc}\" property=\"{prop}\"/></template></expression>")
+                        },
+                        "body": {
+                            "kind": "expr",
+                            "xml": format!("<template v=\"1\" title=\"a>b\">hi <value doc=\"{old_doc}\" property=\"{prop}\"/> and <value doc=\"{other_doc}\" property=\"{prop}\"/></template>")
+                        },
+                        "extra": {
+                            "kind": "expr",
+                            "xml": format!("<template_extra>keep <value doc=\"{old_doc}\" property=\"{prop}\"/></template>")
+                        },
+                        "self_closing": {
+                            "kind": "expr",
+                            "xml": format!("<template v=\"1\"/>keep <value doc=\"{old_doc}\" property=\"{prop}\"/></template>")
+                        }
+                    }
+                }],
+                "edges": []
+            }
+        });
+        let moved = rewrite_document_id(&stored, old_doc, new_doc);
+        let flow_title = moved["flow"]["nodes"][0]["data"]["title"]["xml"]
+            .as_str()
+            .unwrap();
+        assert!(!flow_title.contains(old_doc), "{flow_title}");
+        assert!(flow_title.contains(new_doc), "{flow_title}");
+        let flow_body = moved["flow"]["nodes"][0]["data"]["body"]["xml"]
+            .as_str()
+            .unwrap();
+        assert!(
+            flow_body.starts_with("<template v=\"1\" title=\"a>b\">"),
+            "{flow_body}"
+        );
+        assert!(!flow_body.contains(old_doc), "{flow_body}");
+        assert!(flow_body.contains(new_doc), "{flow_body}");
+        assert!(flow_body.contains(other_doc), "{flow_body}");
+        let flow_extra = moved["flow"]["nodes"][0]["data"]["extra"]["xml"]
+            .as_str()
+            .unwrap();
+        assert!(flow_extra.contains(old_doc), "{flow_extra}");
+        assert!(!flow_extra.contains(new_doc), "{flow_extra}");
+        let flow_self_closing = moved["flow"]["nodes"][0]["data"]["self_closing"]["xml"]
+            .as_str()
+            .unwrap();
+        assert!(flow_self_closing.contains(old_doc), "{flow_self_closing}");
+        assert!(!flow_self_closing.contains(new_doc), "{flow_self_closing}");
+    }
 }

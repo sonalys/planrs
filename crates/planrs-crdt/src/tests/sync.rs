@@ -927,3 +927,326 @@ fn rebuild_keeping_preserves_automation_users_groups_and_writers() {
         Some(("projects/roadmap".to_owned(), 4))
     );
 }
+
+#[test]
+fn rejected_apply_update_preserves_pending_dirty_flags_and_blocks_phantom_flags() {
+    let mut doc = CrdtDocument::with_client_id(1);
+    doc.set_automation(
+        "a1",
+        &json!({
+            "name": "Valid",
+            "enabled": true,
+            "context": {
+                "x": { "kind": "property", "name": "X" }
+            },
+            "when": [{ "kind": "changed", "handle": "x" }],
+            "then": [{ "kind": "set", "handle": "x", "value": "1" }]
+        }),
+    )
+    .unwrap();
+    doc.set_page_blocks(&json!([{
+        "id": "0190a000-0000-7000-8000-0000000000aa",
+        "type": "poll",
+        "poll": { "question": "Ready?" }
+    }]))
+    .unwrap();
+    doc.set_property("foo", &json!({ "type": "string", "value": "bar" }))
+        .unwrap();
+
+    let bad = Doc::with_client_id(2);
+    {
+        let mut txn = bad.transact_mut();
+        txn.get_or_insert_map(AUTOMATIONS_ROOT).insert(
+            &mut txn,
+            "too_big",
+            Any::String("x".repeat(MAX_AUTOMATION_ENTRY_BYTES + 100).into()),
+        );
+        txn.get_or_insert_map(MENTIONS_ROOT)
+            .insert(&mut txn, "phantom_user", Any::Bool(true));
+        txn.get_or_insert_map(COMMENTERS_ROOT).insert(
+            &mut txn,
+            "phantom_commenter",
+            Any::Bool(true),
+        );
+    }
+    let bad_update = bad
+        .transact()
+        .encode_state_as_update_v1(&StateVector::default());
+    assert!(doc.apply_update(&bad_update).is_err());
+
+    assert!(doc.take_properties_changed());
+    assert!(doc.take_search_text_changed());
+    assert!(doc.take_triggers_dirty());
+    assert!(!doc.take_mentions_changed());
+    assert!(!doc.take_commenters_changed());
+    #[cfg(feature = "server")]
+    {
+        assert!(doc.take_automations_changed());
+        assert!(doc.take_page_blocks_changed());
+        assert!(!doc.take_references_changed());
+    }
+}
+
+#[test]
+fn apply_update_rejects_malformed_automations_fields_roots_and_references_without_leaking() {
+    let apply_raw = |target: &mut CrdtDocument, build: &dyn Fn(&Doc)| -> Result<(), CrdtError> {
+        let rogue = Doc::with_client_id(99);
+        build(&rogue);
+        let update = rogue
+            .transact()
+            .encode_state_as_update_v1(&StateVector::default());
+        target.apply_update(&update)
+    };
+
+    let mut target = CrdtDocument::with_client_id(1);
+    assert!(
+        apply_raw(&mut target, &|rogue| {
+            let m = rogue.get_or_insert_map(AUTOMATIONS_ROOT);
+            m.insert(&mut rogue.transact_mut(), "bad", Any::String("nope".into()));
+        })
+        .is_err()
+    );
+    assert!(
+        target
+            .yrs_doc()
+            .transact()
+            .get_map(AUTOMATIONS_ROOT)
+            .and_then(|m| m.get(&target.yrs_doc().transact(), "bad"))
+            .is_none()
+    );
+
+    assert!(
+        apply_raw(&mut target, &|rogue| {
+            let m = rogue.get_or_insert_map(AUTOMATIONS_ROOT);
+            m.insert(
+                &mut rogue.transact_mut(),
+                "buf",
+                Any::Buffer(vec![1u8, 2, 3].into()),
+            );
+        })
+        .is_err()
+    );
+    assert!(
+        target
+            .yrs_doc()
+            .transact()
+            .get_map(AUTOMATIONS_ROOT)
+            .and_then(|m| m.get(&target.yrs_doc().transact(), "buf"))
+            .is_none()
+    );
+
+    assert!(
+        apply_raw(&mut target, &|rogue| {
+            let m = rogue.get_or_insert_map(AUTOMATIONS_ROOT);
+            m.insert(
+                &mut rogue.transact_mut(),
+                "",
+                Any::from(std::collections::HashMap::<String, Any>::new()),
+            );
+        })
+        .is_err()
+    );
+    assert!(
+        target
+            .yrs_doc()
+            .transact()
+            .get_map(AUTOMATIONS_ROOT)
+            .and_then(|m| m.get(&target.yrs_doc().transact(), ""))
+            .is_none()
+    );
+
+    assert!(
+        apply_raw(&mut target, &|rogue| {
+            let m = rogue.get_or_insert_map(AUTOMATIONS_ROOT);
+            m.insert(
+                &mut rogue.transact_mut(),
+                "nan_auto",
+                Any::from(std::collections::HashMap::<String, Any>::from([
+                    ("name".to_owned(), Any::String("NaN".into())),
+                    ("bad".to_owned(), Any::Number(Number::Float(f64::NAN))),
+                ])),
+            );
+        })
+        .is_err()
+    );
+    assert!(
+        target
+            .yrs_doc()
+            .transact()
+            .get_map(AUTOMATIONS_ROOT)
+            .and_then(|m| m.get(&target.yrs_doc().transact(), "nan_auto"))
+            .is_none()
+    );
+
+    let field_key = "0190a000-0000-7000-8000-000000000099|val";
+    assert!(
+        apply_raw(&mut target, &|rogue| {
+            let m = rogue.get_or_insert_map(FIELDS_ROOT);
+            m.insert(
+                &mut rogue.transact_mut(),
+                field_key,
+                Any::Number(Number::Float(f64::NAN)),
+            );
+        })
+        .is_err()
+    );
+    assert!(
+        target
+            .yrs_doc()
+            .transact()
+            .get_map(FIELDS_ROOT)
+            .and_then(|m| m.get(&target.yrs_doc().transact(), field_key))
+            .is_none()
+    );
+
+    let nested = |depth: usize| {
+        let mut value = Any::Number(Number::Int(1));
+        for _ in 0..depth {
+            value = Any::Array(vec![value].into());
+        }
+        value
+    };
+    let mut ok_depth = CrdtDocument::with_client_id(1);
+    assert!(
+        apply_raw(&mut ok_depth, &|rogue| {
+            let m = rogue.get_or_insert_map(FIELDS_ROOT);
+            m.insert(
+                &mut rogue.transact_mut(),
+                field_key,
+                nested(update_skim::MAX_VALUE_DEPTH),
+            );
+        })
+        .is_ok()
+    );
+    let mut too_deep = CrdtDocument::with_client_id(1);
+    assert!(
+        apply_raw(&mut too_deep, &|rogue| {
+            let m = rogue.get_or_insert_map(FIELDS_ROOT);
+            m.insert(
+                &mut rogue.transact_mut(),
+                field_key,
+                nested(update_skim::MAX_VALUE_DEPTH + 1),
+            );
+        })
+        .is_err()
+    );
+    assert!(
+        too_deep
+            .yrs_doc()
+            .transact()
+            .get_map(FIELDS_ROOT)
+            .and_then(|m| m.get(&too_deep.yrs_doc().transact(), field_key))
+            .is_none()
+    );
+
+    let mut ref_target = CrdtDocument::with_client_id(1);
+    assert!(
+        apply_raw(&mut ref_target, &|rogue| {
+            let m = rogue.get_or_insert_map(REFERENCES_ROOT);
+            let mut txn = rogue.transact_mut();
+            for i in 0..=MAX_REFERENCES {
+                m.insert(&mut txn, format!("ref_{i}"), Any::String("all".into()));
+            }
+        })
+        .is_err()
+    );
+    assert_eq!(
+        ref_target
+            .yrs_doc()
+            .transact()
+            .get_map(REFERENCES_ROOT)
+            .map_or(0, |m| m.len(&ref_target.yrs_doc().transact())),
+        0
+    );
+
+    let mut root_target = CrdtDocument::with_client_id(1);
+    assert!(
+        apply_raw(&mut root_target, &|rogue| {
+            let mut txn = rogue.transact_mut();
+            for i in 0..=MAX_ROOTS {
+                txn.get_or_insert_map(format!("map:r_{i}"))
+                    .insert(&mut txn, "k", 1);
+            }
+        })
+        .is_err()
+    );
+    assert!(root_target.root_count() <= MAX_ROOTS);
+}
+
+#[test]
+fn tombstone_resurrection_at_max_references_rolls_back_without_phantom_dirty_flags() {
+    let mut doc = CrdtDocument::with_client_id(1);
+    {
+        let mut txn = doc.doc.transact_mut();
+        doc.references
+            .insert(&mut txn, "tomb", Any::String("all".into()));
+    }
+    {
+        let mut txn = doc.doc.transact_mut();
+        doc.references.remove(&mut txn, "tomb");
+    }
+
+    let peer = Doc::with_client_id(2);
+    {
+        let init = doc.encode_state();
+        let decoded = Update::decode_v1(&init).unwrap();
+        peer.transact_mut().apply_update(decoded).unwrap();
+    }
+    let sv_before = peer.transact().state_vector();
+    {
+        let refs = peer.get_or_insert_map(REFERENCES_ROOT);
+        let mut txn = peer.transact_mut();
+        refs.insert(&mut txn, "tomb", Any::String("resurrected".into()));
+    }
+    let resurrect_update = peer.transact().encode_state_as_update_v1(&sv_before);
+
+    {
+        let mut txn = doc.doc.transact_mut();
+        for i in 0..MAX_REFERENCES {
+            doc.references
+                .insert(&mut txn, format!("ref_{i}"), Any::String("all".into()));
+        }
+    }
+    let _ = doc.take_properties_changed();
+    let _ = doc.take_mentions_changed();
+    #[cfg(feature = "server")]
+    let _ = doc.take_references_changed();
+
+    doc.set_property("keep", &json!({ "type": "string", "value": "dirty" }))
+        .unwrap();
+
+    let decoded_resurrect = Update::decode_v1(&resurrect_update).unwrap();
+    assert!(!update_skim::can_apply_without_backup(
+        &doc.doc,
+        &doc.fields,
+        &resurrect_update,
+        &decoded_resurrect,
+    ));
+
+    assert!(doc.apply_update(&resurrect_update).is_err());
+    {
+        let txn = doc.doc.transact();
+        assert_eq!(doc.references.len(&txn) as usize, MAX_REFERENCES);
+        assert!(doc.references.get(&txn, "tomb").is_none());
+    }
+    assert!(doc.take_properties_changed());
+    assert!(!doc.take_mentions_changed());
+    #[cfg(feature = "server")]
+    assert!(!doc.take_references_changed());
+    assert!(doc.validate().is_ok());
+}
+
+#[test]
+fn validate_direct_enforces_max_references_on_references_mentions_and_commenters() {
+    for root in [REFERENCES_ROOT, MENTIONS_ROOT, COMMENTERS_ROOT] {
+        let doc = CrdtDocument::with_client_id(1);
+        {
+            let map = doc.doc.get_or_insert_map(root);
+            let mut txn = doc.doc.transact_mut();
+            for i in 0..=MAX_REFERENCES {
+                map.insert(&mut txn, format!("k_{i}"), Any::Bool(true));
+            }
+        }
+        assert!(doc.validate().is_err(), "{root} should exceed cap");
+    }
+}

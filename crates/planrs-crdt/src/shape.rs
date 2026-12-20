@@ -589,15 +589,26 @@ impl CrdtDocument {
         what: &str,
         max_bytes: usize,
         check_integers: bool,
+        require_map: bool,
     ) -> Result<(), CrdtError> {
         let yrs::Out::Any(any) = value else {
             return Err(CrdtError::InvalidSnapshot(format!(
                 "{what} must be a plain value, not a shared type"
             )));
         };
+        if key.is_empty() {
+            return Err(CrdtError::InvalidSnapshot(format!(
+                "{what}'s key must not be empty"
+            )));
+        }
         if key.len() > MAX_AUTOMATION_KEY_BYTES {
             return Err(CrdtError::InvalidSnapshot(format!(
                 "{what}'s key holds at most {MAX_AUTOMATION_KEY_BYTES} bytes"
+            )));
+        }
+        if require_map && !matches!(&any, yrs::Any::Map(_)) {
+            return Err(CrdtError::InvalidSnapshot(format!(
+                "{what} must be a plain object"
             )));
         }
         check_bounded_any(&any, what, max_bytes, check_integers)
@@ -609,9 +620,17 @@ impl CrdtDocument {
         what: &str,
         max_bytes: usize,
         check_integers: bool,
+        require_map: bool,
     ) -> Result<(), CrdtError> {
         for (key, value) in map.iter(txn) {
-            Self::check_bounded_plain_entry(key, value, what, max_bytes, check_integers)?;
+            Self::check_bounded_plain_entry(
+                key,
+                value,
+                what,
+                max_bytes,
+                check_integers,
+                require_map,
+            )?;
         }
         Ok(())
     }
@@ -622,12 +641,13 @@ impl CrdtDocument {
         keys: &[String],
         what: &str,
         max_bytes: usize,
+        require_map: bool,
     ) -> Result<(), CrdtError> {
         for key in keys {
             let Some(value) = map.get(txn, key) else {
                 continue;
             };
-            Self::check_bounded_plain_entry(key, value, what, max_bytes, true)?;
+            Self::check_bounded_plain_entry(key, value, what, max_bytes, true, require_map)?;
         }
         Ok(())
     }
@@ -684,6 +704,20 @@ impl CrdtDocument {
         Ok(())
     }
 
+    fn check_reference_cap<T: ReadTxn>(
+        map: &yrs::MapRef,
+        txn: &T,
+        label: &str,
+    ) -> Result<(), CrdtError> {
+        if (map.len(txn) as usize) > crate::MAX_REFERENCES {
+            return Err(CrdtError::InvalidSnapshot(format!(
+                "a document holds at most {} {label}",
+                crate::MAX_REFERENCES
+            )));
+        }
+        Ok(())
+    }
+
     pub(crate) fn validate_direct(&self, check_integers: bool) -> Result<(), CrdtError> {
         let shape = self.shape_snapshot_arc()?;
         let txn = self.doc.transact();
@@ -705,6 +739,7 @@ impl CrdtDocument {
             "an automation",
             MAX_AUTOMATION_ENTRY_BYTES,
             check_integers,
+            true,
         )?;
         Self::check_bounded_plain_map(
             &self.automation_traces,
@@ -712,7 +747,11 @@ impl CrdtDocument {
             "an automation trace",
             MAX_AUTOMATION_TRACE_ENTRY_BYTES,
             check_integers,
+            false,
         )?;
+        Self::check_reference_cap(&self.references, &txn, "references")?;
+        Self::check_reference_cap(&self.mentions, &txn, "mentions")?;
+        Self::check_reference_cap(&self.commenters, &txn, "commenters")?;
         if check_integers {
             self.check_blocks_and_fields(&txn)?;
         }
@@ -771,6 +810,7 @@ impl CrdtDocument {
                 "an automation",
                 MAX_AUTOMATION_ENTRY_BYTES,
                 true,
+                true,
             )?;
         } else if !dirty.automations_touched.is_empty() {
             Self::check_dirty_bounded_plain_map(
@@ -779,6 +819,7 @@ impl CrdtDocument {
                 &dirty.automations_touched,
                 "an automation",
                 MAX_AUTOMATION_ENTRY_BYTES,
+                true,
             )?;
         }
         if dirty.has(StructureDirty::AUTOMATION_TRACES_FULL) {
@@ -788,6 +829,7 @@ impl CrdtDocument {
                 "an automation trace",
                 MAX_AUTOMATION_TRACE_ENTRY_BYTES,
                 true,
+                false,
             )?;
         } else if !dirty.traces_touched.is_empty() {
             Self::check_dirty_bounded_plain_map(
@@ -796,7 +838,17 @@ impl CrdtDocument {
                 &dirty.traces_touched,
                 "an automation trace",
                 MAX_AUTOMATION_TRACE_ENTRY_BYTES,
+                false,
             )?;
+        }
+        if dirty.has(StructureDirty::REFERENCES) {
+            Self::check_reference_cap(&self.references, &txn, "references")?;
+        }
+        if dirty.has(StructureDirty::MENTIONS) {
+            Self::check_reference_cap(&self.mentions, &txn, "mentions")?;
+        }
+        if dirty.has(StructureDirty::COMMENTERS) {
+            Self::check_reference_cap(&self.commenters, &txn, "commenters")?;
         }
         if dirty.has(StructureDirty::PROPERTIES) {
             self.validate_structural_properties(&txn)?;

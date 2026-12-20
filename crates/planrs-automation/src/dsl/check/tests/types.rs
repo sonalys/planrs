@@ -1462,3 +1462,47 @@ fn every_entry_takes_a_value_that_is_not_there() {
         }
     }
 }
+
+#[test]
+fn scientific_notation_and_rhai_len_chars_are_type_checked() {
+    assert_eq!(clean("1e-7"), Type::Float);
+    assert_eq!(clean("1e308"), Type::Float);
+    assert_eq!(clean("1e5 + 1.0"), Type::Float);
+    for invalid in [
+        "(1e-7).trim()",
+        "(1e308).trim()",
+        "(-0.0).len()",
+        "progress.len()",
+        "().len()",
+        "len()",
+        "progress.chars()",
+        "tags.chars()",
+        "().chars()",
+        "chars()",
+    ] {
+        let found = checked(invalid);
+        assert!(
+            found
+                .diagnostics
+                .iter()
+                .any(|d| d.severity == Severity::Error),
+            "{invalid}: {found:?}"
+        );
+    }
+    for valid in [
+        "status.len()",
+        "tags.len()",
+        "#{ a: 1 }.len()",
+        "status.chars()",
+        "\"abc\".chars()",
+    ] {
+        let found = checked(valid);
+        assert!(
+            found
+                .diagnostics
+                .iter()
+                .all(|d| d.severity == Severity::Warning),
+            "{valid}: {found:?}"
+        );
+    }
+}

@@ -188,16 +188,17 @@ fn number(chars: &Chars, start: usize) -> Option<(Tok, usize)> {
     if chars.get(index) == Some('.') && chars.get(index + 1).is_some_and(|c| c.is_ascii_digit()) {
         float = true;
         index = digits(index + 1);
-        if matches!(chars.get(index), Some('e' | 'E')) {
+    }
+    if matches!(chars.get(index), Some('e' | 'E')) {
+        float = true;
+        index += 1;
+        if matches!(chars.get(index), Some('+' | '-')) {
             index += 1;
-            if matches!(chars.get(index), Some('+' | '-')) {
-                index += 1;
-            }
-            if !chars.get(index).is_some_and(|c| c.is_ascii_digit()) {
-                return None;
-            }
-            index = digits(index);
         }
+        if !chars.get(index).is_some_and(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        index = digits(index);
     }
     if chars.get(index).is_some_and(is_name_char) {
         return None;
@@ -323,6 +324,16 @@ mod tests {
                 Tok::Sym(")"),
             ])
         );
+        assert_eq!(
+            toks("1e5 + 1e-7 + 1e308"),
+            Some(vec![
+                Tok::Float(1e5),
+                Tok::Sym("+"),
+                Tok::Float(1e-7),
+                Tok::Sym("+"),
+                Tok::Float(1e308),
+            ])
+        );
     }
 
     #[test]
@@ -338,7 +349,8 @@ mod tests {
             "a % 2",
             "a ** 2",
             "0x1F",
-            "1e5",
+            "1e",
+            "1e+",
             "a = 1",
             "a += 1",
             "1..2",

@@ -154,12 +154,16 @@ fn coerce_typed_list(kind: &str, item_type: Option<&str>, value: Value) -> Value
         return value;
     };
     if let Value::Array(items) = value {
-        return Value::Array(
-            items
-                .into_iter()
-                .map(|item| coerce_typed_list_item(item_kind, item))
-                .collect(),
-        );
+        let coerced: Vec<Value> = items
+            .iter()
+            .cloned()
+            .map(|item| coerce_typed_list_item(item_kind, item))
+            .collect();
+        if PROPERTY_TYPES.contains(&item_kind) && !coerced.iter().all(|item| fits(item_kind, item))
+        {
+            return Value::Array(items);
+        }
+        return Value::Array(coerced);
     }
     let item = coerce_typed_list_item(item_kind, value);
     if !fits(item_kind, &item) {
@@ -196,10 +200,10 @@ pub(crate) fn stored_value(
     let item_type = record.get("item_type").and_then(Value::as_str);
     let value = coerce_typed_list(kind, item_type, value);
     let value = coerce_typed_item(kind, value);
-    let kind = if fits(kind, &value) {
-        kind
+    let (kind, item_type) = if fits_with_item(kind, item_type, &value) {
+        (kind, item_type)
     } else {
-        inferred_type(&value)
+        (inferred_type(&value), None)
     };
     let value = if kind == "url" {
         url_value(value)
@@ -258,15 +262,11 @@ pub(crate) fn cell_value(
         return stored_value(None, current, value);
     };
     let kind = expected.as_str();
-    let item_type = item_type.map(crate::ValueType::as_str).or_else(|| {
-        current
-            .and_then(typed)
-            .and_then(|(_, record)| record.get("item_type").and_then(Value::as_str))
-    });
-    let value = coerce_typed_list(kind, item_type, value);
+    let declared_item_type = item_type.map(crate::ValueType::as_str);
+    let value = coerce_typed_list(kind, declared_item_type, value);
     let value = coerce_typed_item(kind, value);
-    if !fits(kind, &value) {
-        let ty = Type::of(expected, None);
+    if !fits_with_item(kind, declared_item_type, &value) {
+        let ty = Type::of(expected, item_type);
         return Err(format!(
             "holds {}, and {value} is not {}",
             ty.name(),
@@ -278,7 +278,7 @@ pub(crate) fn cell_value(
     } else {
         value
     };
-    Ok(Some(typed_value(kind, value, item_type)))
+    Ok(Some(typed_value(kind, value, declared_item_type)))
 }
 pub(crate) fn cell_appended_value(
     value_type: Option<crate::ValueType>,
@@ -399,8 +399,7 @@ fn typed_value(kind: &str, value: Value, item_type: Option<&str>) -> Value {
         item_type.unwrap_or_else(|| {
             value
                 .as_array()
-                .and_then(|items| items.first())
-                .map_or("string", item_type_of)
+                .map_or("string", |items| inferred_list_item_type(items))
         })
     });
     let mut stored = Map::new();
@@ -410,6 +409,17 @@ fn typed_value(kind: &str, value: Value, item_type: Option<&str>) -> Value {
         stored.insert("item_type".into(), Value::String(item_type.into()));
     }
     Value::Object(stored)
+}
+fn inferred_list_item_type(items: &[Value]) -> &'static str {
+    let Some((first, rest)) = items.split_first() else {
+        return "string";
+    };
+    let kind = item_type_of(first);
+    if rest.iter().all(|item| item_type_of(item) == kind) {
+        kind
+    } else {
+        "string"
+    }
 }
 fn item_type_of(item: &Value) -> &'static str {
     match inferred_type(item) {
@@ -456,15 +466,123 @@ fn is_color(text: &str) -> bool {
         })
 }
 
+fn valid_port(port: &str) -> bool {
+    !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok()
+}
+
+fn valid_host(host: &str) -> bool {
+    if host.is_empty() || host.starts_with('.') || host.contains("..") {
+        return false;
+    }
+    let trimmed = host.strip_suffix('.').unwrap_or(host);
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.chars().any(|c| {
+        matches!(
+            c,
+            '!' | '"'
+                | '#'
+                | '$'
+                | '%'
+                | '&'
+                | '\''
+                | '('
+                | ')'
+                | '*'
+                | '+'
+                | ','
+                | '/'
+                | ':'
+                | ';'
+                | '<'
+                | '='
+                | '>'
+                | '?'
+                | '@'
+                | '['
+                | '\\'
+                | ']'
+                | '^'
+                | '`'
+                | '{'
+                | '|'
+                | '}'
+                | '~'
+        )
+    }) {
+        return false;
+    }
+    if trimmed
+        .split('.')
+        .any(|label| label.is_empty() || label.starts_with('-') || label.ends_with('-'))
+    {
+        return false;
+    }
+    if trimmed
+        .rsplit('.')
+        .next()
+        .is_some_and(|last| !last.is_empty() && last.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return trimmed.parse::<std::net::Ipv4Addr>().is_ok();
+    }
+    true
+}
+
 pub(crate) fn is_link(text: &str) -> bool {
-    let Some(rest) = text
-        .strip_prefix("https://")
-        .or_else(|| text.strip_prefix("http://"))
-    else {
+    if text.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    let Some(sep) = text.find("://") else {
         return false;
     };
-    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-    !host.is_empty() && !host.chars().any(char::is_whitespace)
+    let scheme = &text[..sep];
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return false;
+    }
+    let rest = &text[sep + 3..];
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('\\') {
+        return false;
+    }
+    let hostport = if let Some((userinfo, after)) = authority.split_once('@') {
+        if userinfo.is_empty() || after.contains('@') {
+            return false;
+        }
+        after
+    } else {
+        authority
+    };
+    if hostport.is_empty() {
+        return false;
+    }
+    if let Some(after_open) = hostport.strip_prefix('[') {
+        let Some((addr, after_close)) = after_open.split_once(']') else {
+            return false;
+        };
+        if addr.parse::<std::net::Ipv6Addr>().is_err() {
+            return false;
+        }
+        return after_close.is_empty() || after_close.strip_prefix(':').is_some_and(valid_port);
+    }
+    if hostport.contains(['[', ']']) {
+        return false;
+    }
+    match hostport.rsplit_once(':') {
+        Some((host, port)) => !host.contains(':') && valid_port(port) && valid_host(host),
+        None => valid_host(hostport),
+    }
+}
+fn fits_with_item(kind: &str, item_type: Option<&str>, value: &Value) -> bool {
+    match (kind, value) {
+        ("list", Value::Array(items)) => match item_type {
+            Some(item_kind) if PROPERTY_TYPES.contains(&item_kind) => {
+                items.iter().all(|item| fits(item_kind, item))
+            }
+            _ => true,
+        },
+        _ => fits(kind, value),
+    }
 }
 fn fits(kind: &str, value: &Value) -> bool {
     match (kind, value) {
@@ -828,6 +946,175 @@ mod tests {
         assert_eq!(
             stored_value(Some("Site"), Some(&link), valid.clone()).unwrap(),
             Some(json!({ "type": "url", "value": valid }))
+        );
+    }
+
+    #[test]
+    fn links_reject_whitespace_controls_and_unsafe_schemes_and_lists_check_item_type() {
+        for bad in [
+            "http://a.com/x\ny",
+            "https://a.com/x\ry",
+            "https://a.com/x\ty",
+            "https://a.com/x y",
+            "https://a.com/x\0y",
+            "https://a.com/x\x7fy",
+            "javascript:alert(1)",
+            "data:text/html,hi",
+            "vbscript:msgbox(1)",
+            "",
+            "http://",
+            "https:///path",
+            "http://[invalid",
+            "http://a:b",
+            "http://:80",
+            "http://@",
+            "http://example.com:99999",
+            "http://\\evil.com",
+            "http://example.com\\evil",
+            "http://999.999.999.999",
+        ] {
+            assert!(!is_link(bad), "{bad:?}");
+        }
+        for good in [
+            "https://example.com/path?a=1&b=2#frag",
+            "HTTP://example.com",
+            "HTTPS://example.com/Path",
+            "http://[::1]:8080",
+            "https://[::1]/ok",
+            "http://127.0.0.1:3000/test",
+        ] {
+            assert!(is_link(good), "{good:?}");
+        }
+
+        let link = json!({ "type": "url", "value": { "href": "https://ok.example" } });
+        assert_eq!(
+            stored_value(Some("Link"), Some(&link), json!("http://a.com/x\ny")).unwrap(),
+            Some(json!({ "type": "string", "value": "http://a.com/x\ny" }))
+        );
+        assert_eq!(
+            stored_value(Some("Link"), Some(&link), json!("javascript:alert(1)")).unwrap(),
+            Some(json!({ "type": "string", "value": "javascript:alert(1)" }))
+        );
+        assert_eq!(
+            stored_value(
+                Some("Link"),
+                Some(&link),
+                json!({ "href": "javascript:alert(1)" })
+            )
+            .unwrap(),
+            Some(json!({ "type": "dict", "value": { "href": "javascript:alert(1)" } }))
+        );
+
+        let ints = json!({ "type": "list", "item_type": "integer", "value": [1, 2] });
+        assert_eq!(
+            stored_value(Some("Ints"), Some(&ints), json!([3, 4])).unwrap(),
+            Some(json!({ "type": "list", "item_type": "integer", "value": [3, 4] }))
+        );
+        assert_eq!(
+            stored_value(Some("Ints"), Some(&ints), json!(["not-an-int", true])).unwrap(),
+            Some(json!({ "type": "list", "item_type": "string", "value": ["not-an-int", true] }))
+        );
+        assert_eq!(
+            stored_value(Some("Ints"), Some(&ints), json!([1, "bad"])).unwrap(),
+            Some(json!({ "type": "list", "item_type": "string", "value": [1, "bad"] }))
+        );
+
+        let urls = json!({ "type": "list", "item_type": "url", "value": [] });
+        assert_eq!(
+            stored_value(Some("Urls"), Some(&urls), json!(["https://ok.example"])).unwrap(),
+            Some(json!({
+                "type": "list",
+                "item_type": "url",
+                "value": [{ "href": "https://ok.example" }]
+            }))
+        );
+        assert_eq!(
+            stored_value(Some("Urls"), Some(&urls), json!(["javascript:alert(1)"])).unwrap(),
+            Some(json!({
+                "type": "list",
+                "item_type": "string",
+                "value": ["javascript:alert(1)"]
+            }))
+        );
+        assert_eq!(
+            stored_value(
+                Some("Urls"),
+                Some(&urls),
+                json!(["https://ok.example", "javascript:alert(1)"])
+            )
+            .unwrap(),
+            Some(json!({
+                "type": "list",
+                "item_type": "string",
+                "value": ["https://ok.example", "javascript:alert(1)"]
+            }))
+        );
+
+        assert!(
+            cell_value(
+                Some(crate::ValueType::List),
+                Some(crate::ValueType::Integer),
+                None,
+                json!(["not-an-int", true]),
+            )
+            .is_err()
+        );
+        assert!(
+            cell_value(
+                Some(crate::ValueType::List),
+                Some(crate::ValueType::Url),
+                None,
+                json!(["javascript:alert(1)"]),
+            )
+            .is_err()
+        );
+        let untyped_first = cell_value(
+            Some(crate::ValueType::List),
+            None,
+            None,
+            json!([1, "mixed"]),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            untyped_first,
+            json!({ "type": "list", "item_type": "string", "value": [1, "mixed"] })
+        );
+        assert_eq!(
+            cell_value(
+                Some(crate::ValueType::List),
+                None,
+                Some(&untyped_first),
+                json!([1, "mixed"]),
+            )
+            .unwrap(),
+            Some(json!({ "type": "list", "item_type": "string", "value": [1, "mixed"] }))
+        );
+        let empty_list = cell_value(Some(crate::ValueType::List), None, None, json!([]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            cell_value(
+                Some(crate::ValueType::List),
+                None,
+                Some(&empty_list),
+                json!([1, 2]),
+            )
+            .unwrap(),
+            Some(json!({ "type": "list", "item_type": "integer", "value": [1, 2] }))
+        );
+        let nested_list = cell_value(Some(crate::ValueType::List), None, None, json!([[1, 2]]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            cell_value(
+                Some(crate::ValueType::List),
+                None,
+                Some(&nested_list),
+                json!([[1, 2]]),
+            )
+            .unwrap(),
+            Some(json!({ "type": "list", "item_type": "string", "value": [[1, 2]] }))
         );
     }
 }

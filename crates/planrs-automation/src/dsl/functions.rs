@@ -76,7 +76,9 @@ pub fn register(engine: &mut Engine) {
     engine.register_fn("text", |value: Dynamic| text(&value));
     engine.register_fn("truthy", |value: Dynamic| truthy(&value));
 
-    engine.register_fn("round", round);
+    engine.register_fn("round", |number: FLOAT| {
+        super::numbers::whole(number.round())
+    });
     engine.register_fn("round", |number: INT| number);
     engine.register_fn("round", |(): ()| ZERO);
     for name in ["min", "max"] {
@@ -259,15 +261,6 @@ pub(super) fn text(value: &Dynamic) -> ImmutableString {
     }
     value.to_string().into()
 }
-fn round(number: FLOAT) -> Outcome<INT> {
-    let rounded = number.round();
-    if rounded.is_finite() && rounded.abs() < 9.0e18 {
-        #[allow(clippy::cast_possible_truncation)]
-        Ok(rounded as INT)
-    } else {
-        Err(format!("{number} is no whole number").into())
-    }
-}
 fn either(name: &str, a: Dynamic, b: Dynamic) -> Outcome<Dynamic> {
     if a.is_unit() {
         return Ok(b);
@@ -428,12 +421,21 @@ mod tests {
             ("round(-2.4)", json!(-2)),
             ("round(7)", json!(7)),
             ("round(())", json!(0)),
+            ("round(1.0e300)", Value::Null),
+            ("round(0.0 / 0.0)", Value::Null),
+            ("round(1.0 / 0.0)", Value::Null),
+            ("round(-1.0 / 0.0)", Value::Null),
+            (
+                "round(9100000000000000000.0)",
+                json!(9_100_000_000_000_000_000_i64),
+            ),
+            ("round(-9.223372036854775808e18)", json!(i64::MIN)),
+            ("round(9.223372036854775808e18)", Value::Null),
             ("min((), 3)", json!(3)),
             ("max(2.5, ())", json!(2.5)),
         ] {
             assert_eq!(value(expression), expected, "{expression}");
         }
-        assert!(fails("round(1.0e300)"));
         assert!(fails("min(\"a\", 1)"));
     }
 

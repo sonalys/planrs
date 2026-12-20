@@ -53,7 +53,8 @@ fn fail<T>(message: impl Into<String>) -> Outcome<T> {
 
 impl Time {
     fn new(millis: i64) -> Option<Self> {
-        DateTime::from_timestamp_millis(millis).map(Self)
+        let dt = DateTime::from_timestamp_millis(millis)?;
+        (0..=9999).contains(&dt.year()).then_some(Self(dt))
     }
 
     fn checked(millis: Option<i64>) -> Outcome<Self> {
@@ -779,9 +780,11 @@ fn register_durations(engine: &mut Engine) {
         ))
     });
     engine.register_fn("abs", |duration: Dynamic| -> Outcome<Dynamic> {
-        Ok(some(duration_arg("abs", &duration)?.map(|duration| {
-            Duration(duration.0.checked_abs().unwrap_or(i64::MAX))
-        })))
+        Ok(some(
+            duration_arg("abs", &duration)?
+                .and_then(|duration| duration.0.checked_abs())
+                .map(Duration),
+        ))
     });
 }
 

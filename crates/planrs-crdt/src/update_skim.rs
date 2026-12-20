@@ -188,12 +188,25 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn plain_any_value_ok(&mut self, max_bytes: Option<usize>) -> Result<bool, SkimError> {
+    fn plain_any_value_ok(
+        &mut self,
+        max_bytes: Option<usize>,
+        require_finite: bool,
+        require_root_map: bool,
+    ) -> Result<bool, SkimError> {
         self.open.clear();
         let mut size = 0usize;
         let mut ok = true;
+        let mut first = true;
         loop {
-            let own = match self.u8()? {
+            let tag = self.u8()?;
+            if first {
+                first = false;
+                if require_root_map && tag != 118 {
+                    ok = false;
+                }
+            }
+            let own = match tag {
                 127 | 126 | 121 | 120 => 8,
                 125 => {
                     if !self.short_var_i64_ok()? {
@@ -202,11 +215,25 @@ impl<'a> Reader<'a> {
                     8
                 }
                 124 => {
-                    self.take(4)?;
+                    let bytes = self.take(4)?;
+                    if require_finite
+                        && !f32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]).is_finite()
+                    {
+                        ok = false;
+                    }
                     8
                 }
                 123 => {
-                    self.take(8)?;
+                    let bytes = self.take(8)?;
+                    if require_finite
+                        && !f64::from_be_bytes([
+                            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6],
+                            bytes[7],
+                        ])
+                        .is_finite()
+                    {
+                        ok = false;
+                    }
                     8
                 }
                 122 => {
@@ -737,6 +764,9 @@ enum SafeRoot {
     Properties,
     Automations,
     AutomationTraces,
+    References,
+    Mentions,
+    Commenters,
     OtherPlainMap,
     Text,
 }
@@ -750,14 +780,15 @@ fn classify_safe_root(name: &str) -> Option<SafeRoot> {
         Some(SafeRoot::Automations)
     } else if name == crate::AUTOMATION_TRACES_ROOT {
         Some(SafeRoot::AutomationTraces)
+    } else if name == crate::REFERENCES_ROOT {
+        Some(SafeRoot::References)
+    } else if name == crate::MENTIONS_ROOT {
+        Some(SafeRoot::Mentions)
+    } else if name == crate::COMMENTERS_ROOT {
+        Some(SafeRoot::Commenters)
     } else if matches!(
         name,
-        crate::BLOCK_PARENTS_ROOT
-            | crate::PROPERTY_SCHEMA_ROOT
-            | crate::PROPERTY_NAMES_ROOT
-            | crate::REFERENCES_ROOT
-            | crate::MENTIONS_ROOT
-            | crate::COMMENTERS_ROOT
+        crate::BLOCK_PARENTS_ROOT | crate::PROPERTY_SCHEMA_ROOT | crate::PROPERTY_NAMES_ROOT
     ) {
         Some(SafeRoot::OtherPlainMap)
     } else if is_text_root(name) {
@@ -792,6 +823,9 @@ pub(crate) fn can_apply_without_backup(
         return false;
     };
     let mut new_fields = 0usize;
+    let mut new_references = 0usize;
+    let mut new_mentions = 0usize;
+    let mut new_commenters = 0usize;
     let mut inserted_ranges: Vec<(u64, u32, u32)> = Vec::new();
     for _ in 0..clients {
         let (Ok(blocks), Ok(client), Ok(mut clock)) =
@@ -853,6 +887,12 @@ pub(crate) fn can_apply_without_backup(
                             let Some(safe) = classify_safe_root(name) else {
                                 return false;
                             };
+                            if safe == SafeRoot::Text
+                                && name != crate::BODY_ROOT
+                                && name != crate::LABELS_ROOT
+                            {
+                                return false;
+                            }
                             (safe, true, sub_key)
                         } else {
                             if info & HAS_PARENT_SUB != 0 {
@@ -878,7 +918,6 @@ pub(crate) fn can_apply_without_backup(
                                 if crate::blocks::split_field_key(key).is_none() {
                                     return false;
                                 }
-                                new_fields += 1;
                             }
                             match content_kind {
                                 CONTENT_DELETED => {
@@ -894,7 +933,12 @@ pub(crate) fn can_apply_without_backup(
                                     if count != 1 {
                                         return false;
                                     }
-                                    match reader.plain_any_value_ok(Some(crate::MAX_FIELD_BYTES)) {
+                                    new_fields += 1;
+                                    match reader.plain_any_value_ok(
+                                        Some(crate::MAX_FIELD_BYTES),
+                                        true,
+                                        false,
+                                    ) {
                                         Ok(true) => count,
                                         _ => return false,
                                     }
@@ -925,7 +969,7 @@ pub(crate) fn can_apply_without_backup(
                                     if count != 1 {
                                         return false;
                                     }
-                                    match reader.plain_any_value_ok(None) {
+                                    match reader.plain_any_value_ok(None, false, false) {
                                         Ok(true) => count,
                                         _ => return false,
                                     }
@@ -938,11 +982,12 @@ pub(crate) fn can_apply_without_backup(
                                 let Some(key) = sub_key else {
                                     return false;
                                 };
-                                if key.len() > crate::MAX_AUTOMATION_KEY_BYTES {
+                                if key.is_empty() || key.len() > crate::MAX_AUTOMATION_KEY_BYTES {
                                     return false;
                                 }
                             }
-                            let max_bytes = if safe_root == SafeRoot::Automations {
+                            let is_automation = safe_root == SafeRoot::Automations;
+                            let max_bytes = if is_automation {
                                 crate::MAX_AUTOMATION_ENTRY_BYTES
                             } else {
                                 crate::MAX_AUTOMATION_TRACE_ENTRY_BYTES
@@ -961,7 +1006,11 @@ pub(crate) fn can_apply_without_backup(
                                     if count != 1 {
                                         return false;
                                     }
-                                    match reader.plain_any_value_ok(Some(max_bytes)) {
+                                    match reader.plain_any_value_ok(
+                                        Some(max_bytes),
+                                        true,
+                                        is_automation,
+                                    ) {
                                         Ok(true) => count,
                                         _ => return false,
                                     }
@@ -969,7 +1018,10 @@ pub(crate) fn can_apply_without_backup(
                                 _ => return false,
                             }
                         }
-                        SafeRoot::OtherPlainMap => match content_kind {
+                        SafeRoot::References
+                        | SafeRoot::Mentions
+                        | SafeRoot::Commenters
+                        | SafeRoot::OtherPlainMap => match content_kind {
                             CONTENT_DELETED => {
                                 let Ok(len) = reader.var_u32() else {
                                     return false;
@@ -982,6 +1034,12 @@ pub(crate) fn can_apply_without_backup(
                                 };
                                 if count != 1 {
                                     return false;
+                                }
+                                match safe_root {
+                                    SafeRoot::References => new_references += 1,
+                                    SafeRoot::Mentions => new_mentions += 1,
+                                    SafeRoot::Commenters => new_commenters += 1,
+                                    _ => {}
                                 }
                                 if reader.value().is_err() {
                                     return false;
@@ -1020,6 +1078,21 @@ pub(crate) fn can_apply_without_backup(
         && (fields.len(&txn) as usize).saturating_add(new_fields) > crate::MAX_BLOCK_FIELDS
     {
         return false;
+    }
+    for (added, root_name) in [
+        (new_references, crate::REFERENCES_ROOT),
+        (new_mentions, crate::MENTIONS_ROOT),
+        (new_commenters, crate::COMMENTERS_ROOT),
+    ] {
+        if added > 0
+            && txn
+                .get_map(root_name)
+                .map_or(0, |map| map.len(&txn) as usize)
+                .saturating_add(added)
+                > crate::MAX_REFERENCES
+        {
+            return false;
+        }
     }
     for (client, ranges) in decoded.delete_set().iter() {
         let client_id = client.get();
