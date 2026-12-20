@@ -38,11 +38,10 @@ use crate::{
     },
     services::{
         documents::{
-            DocumentBatchOperation, apply_document_batch_service, clone_document_with_id_service,
-            create_document_with_id_service, delete_document_service,
-            ensure_user_profile_document_service, get_user_profile_document_service,
-            restore_document_service, update_document_properties_service,
-            validate_document_batch_size,
+            DocumentBatchOperation, apply_document_batch_service, create_document_with_id_service,
+            delete_document_service, ensure_user_profile_document_service,
+            get_user_profile_document_service, restore_document_service,
+            update_document_properties_service, validate_document_batch_size,
         },
         property_schemas::{
             get_folder_property_schema_service, list_folder_property_schemas_service,
@@ -1676,7 +1675,6 @@ struct RelationChangeInput {
 #[graphql(name = "DocumentBatchOperation")]
 struct DocumentBatchOperationInput {
     id: String,
-    source_id: Option<String>,
     properties_json: String,
     update_base64: Option<String>,
 }
@@ -1696,26 +1694,6 @@ impl GraphqlMutation {
             .map_err(graphql_service_error)
     }
 
-    async fn clone_document(
-        context: &GraphqlContext,
-        source_id: String,
-        properties_json: String,
-        id: Option<String>,
-    ) -> FieldResult<GraphqlDocument> {
-        let source = graphql_document_id(&source_id)?;
-        let properties = graphql_json_object(&properties_json)?;
-        let requested = id.as_deref().map(graphql_document_id).transpose()?;
-        clone_document_with_id_service(
-            &context.state,
-            &context.principal,
-            source,
-            properties,
-            requested,
-        )
-        .await
-        .map(graphql_summary_document)
-        .map_err(graphql_service_error)
-    }
     async fn apply_document_batch(
         context: &GraphqlContext,
         operations: Vec<DocumentBatchOperationInput>,
@@ -1726,11 +1704,6 @@ impl GraphqlMutation {
             .map(|operation| {
                 Ok(DocumentBatchOperation {
                     id: graphql_document_id(&operation.id)?,
-                    source_id: operation
-                        .source_id
-                        .as_deref()
-                        .map(graphql_document_id)
-                        .transpose()?,
                     properties: graphql_json_object(&operation.properties_json)?,
                     update: operation
                         .update_base64

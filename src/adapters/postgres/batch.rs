@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashSet};
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -9,14 +9,12 @@ use super::{
     PostgresRepository, column, commit_transaction,
     copy::{BinaryCopy, CopyError},
     document_write_error,
-    rows::{client_owners_json, optional_user_id_from_row},
+    rows::client_owners_json,
 };
 use crate::{
-    crdt::CrdtDocument,
     ports::repository::{
-        DocumentBatchEntry, DocumentBatchError, DocumentBatchSource, DocumentBatchWriter,
-        DocumentId, DocumentSummary, PlannedDocument, RepositoryError, RepositoryResult, SubjectId,
-        UserId,
+        DocumentBatchEntry, DocumentBatchError, DocumentBatchWriter, DocumentId, DocumentSummary,
+        PlannedDocument, RepositoryError, RepositoryResult, SubjectId, UserId,
     },
     services::planning::{learnt_schedule, plan_batch_document_with_schemas},
 };
@@ -25,129 +23,6 @@ impl From<CopyError> for RepositoryError {
     fn from(error: CopyError) -> Self {
         Self::storage("Failed to encode the batch rows")(error)
     }
-}
-struct StoredBatchSource {
-    state: Vec<u8>,
-    properties: Value,
-    first_author: Option<UserId>,
-}
-
-impl StoredBatchSource {
-    fn as_source(&self) -> DocumentBatchSource<'_> {
-        DocumentBatchSource {
-            state: &self.state,
-            properties: &self.properties,
-            first_author: self.first_author,
-        }
-    }
-}
-struct BehindBatchSource {
-    id: Uuid,
-    snapshot: Vec<u8>,
-    tail: Vec<Vec<u8>>,
-    properties: Value,
-    first_author: Option<UserId>,
-}
-
-async fn load_batch_sources(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    ids: &[Uuid],
-) -> Result<HashMap<DocumentId, StoredBatchSource>, DocumentBatchError> {
-    if ids.is_empty() {
-        return Ok(HashMap::new());
-    }
-    let rows = sqlx::query(
-        "SELECT id, snapshot, snapshot_event_id, state_current, properties, author_id \
-         FROM documents WHERE id = ANY($1) AND deleted_at IS NULL ORDER BY id",
-    )
-    .bind(ids)
-    .fetch_all(&mut **transaction)
-    .await
-    .map_err(RepositoryError::storage("Failed to load the clone sources"))?;
-    let mut behind_ids: Vec<Uuid> = Vec::new();
-    let mut behind_event_ids: Vec<i64> = Vec::new();
-    for row in &rows {
-        if !column::<bool>(row, "state_current")? {
-            behind_ids.push(column(row, "id")?);
-            behind_event_ids.push(column(row, "snapshot_event_id")?);
-        }
-    }
-    let mut tails: HashMap<Uuid, Vec<Vec<u8>>> = HashMap::new();
-    if !behind_ids.is_empty() {
-        let updates = sqlx::query(
-            "SELECT event.document_id, event.update_data \
-             FROM unnest($1::uuid[], $2::bigint[]) AS source(id, snapshot_event_id) \
-             JOIN document_updates event \
-               ON event.document_id = source.id AND event.id > source.snapshot_event_id \
-             ORDER BY event.document_id, event.id",
-        )
-        .bind(&behind_ids)
-        .bind(&behind_event_ids)
-        .fetch_all(&mut **transaction)
-        .await
-        .map_err(RepositoryError::storage(
-            "Failed to load the source updates",
-        ))?;
-        for row in updates {
-            tails
-                .entry(column(&row, "document_id")?)
-                .or_default()
-                .push(column(&row, "update_data")?);
-        }
-    }
-
-    let mut sources = HashMap::with_capacity(rows.len());
-    let mut behind_restores: Vec<BehindBatchSource> = Vec::new();
-    for row in rows {
-        let id: Uuid = column(&row, "id")?;
-        let snapshot: Vec<u8> = column(&row, "snapshot")?;
-        let properties = column::<Json<Value>>(&row, "properties")?.0;
-        let first_author = optional_user_id_from_row(&row, "author_id")?;
-        if column(&row, "state_current")? {
-            sources.insert(
-                DocumentId::from(id),
-                StoredBatchSource {
-                    state: snapshot,
-                    properties,
-                    first_author,
-                },
-            );
-        } else {
-            let tail = tails.remove(&id).unwrap_or_default();
-            behind_restores.push(BehindBatchSource {
-                id,
-                snapshot,
-                tail,
-                properties,
-                first_author,
-            });
-        }
-    }
-    if !behind_restores.is_empty() {
-        let restored = tokio::task::spawn_blocking(move || {
-            let mut out = Vec::with_capacity(behind_restores.len());
-            for item in behind_restores {
-                let state = CrdtDocument::restore(&item.snapshot, &item.tail)
-                    .map_err(RepositoryError::corrupt("Stored document is invalid"))?
-                    .encode_state();
-                out.push((
-                    DocumentId::from(item.id),
-                    StoredBatchSource {
-                        state,
-                        properties: item.properties,
-                        first_author: item.first_author,
-                    },
-                ));
-            }
-            Ok::<_, RepositoryError>(out)
-        })
-        .await
-        .map_err(RepositoryError::storage("Batch source restore task failed"))??;
-        for (id, source) in restored {
-            sources.insert(id, source);
-        }
-    }
-    Ok(sources)
 }
 async fn reserve_event_ids(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
@@ -460,35 +335,9 @@ impl DocumentBatchWriter for PostgresRepository {
         let mut transaction = self.pool.begin().await.map_err(RepositoryError::storage(
             "Failed to begin the document batch",
         ))?;
-        let mut earlier = HashSet::with_capacity(entries.len());
-        let mut stored_source_ids = Vec::new();
-        for entry in entries {
-            if let Some(source) = entry.source
-                && !earlier.contains(&source)
-            {
-                stored_source_ids.push(source.as_uuid());
-            }
-            earlier.insert(entry.id);
-        }
-        stored_source_ids.sort_unstable();
-        stored_source_ids.dedup();
-        let stored_sources = load_batch_sources(&mut transaction, &stored_source_ids).await?;
         let mut schema_key_set = HashSet::new();
         for entry in entries {
             if let Some(folder) = entry.properties.as_object().and_then(|object| {
-                object.iter().find_map(|(key, value)| {
-                    (crate::crdt::trim_property_name(key) == "folder")
-                        .then(|| value.as_str())
-                        .flatten()
-                })
-            }) {
-                for ancestor in planrs_api::folder_ancestors_chain(folder) {
-                    schema_key_set.insert(ancestor);
-                }
-            }
-        }
-        for source in stored_sources.values() {
-            if let Some(folder) = source.properties.as_object().and_then(|object| {
                 object.iter().find_map(|(key, value)| {
                     (crate::crdt::trim_property_name(key) == "folder")
                         .then(|| value.as_str())
@@ -526,42 +375,18 @@ impl DocumentBatchWriter for PostgresRepository {
             .collect::<HashSet<_>>();
 
         let mut planned: Vec<PlannedDocument> = Vec::with_capacity(entries.len());
-        let mut positions = HashMap::new();
+        let mut seen = HashSet::with_capacity(entries.len());
         for (index, entry) in entries.iter().enumerate() {
-            let plan = match entry.source {
-                None => plan_batch_document_with_schemas(
-                    index,
-                    entry,
-                    actor_id,
-                    None,
-                    self.pages_by_id,
-                    &folder_schemas,
-                )?,
-                Some(source) => {
-                    let source = match positions.get(&source) {
-                        Some(position) => {
-                            let earlier: &PlannedDocument = &planned[*position];
-                            earlier.as_source()
-                        }
-                        None => stored_sources
-                            .get(&source)
-                            .ok_or(DocumentBatchError::SourceMissing(source))?
-                            .as_source(),
-                    };
-                    plan_batch_document_with_schemas(
-                        index,
-                        entry,
-                        actor_id,
-                        Some(source),
-                        self.pages_by_id,
-                        &folder_schemas,
-                    )?
-                }
-            };
-            if taken.contains(&entry.id.as_uuid()) || positions.contains_key(&entry.id) {
+            let plan = plan_batch_document_with_schemas(
+                index,
+                entry,
+                actor_id,
+                self.pages_by_id,
+                &folder_schemas,
+            )?;
+            if taken.contains(&entry.id.as_uuid()) || !seen.insert(entry.id) {
                 return Err(DocumentBatchError::IdTaken(entry.id));
             }
-            positions.insert(entry.id, index);
             planned.push(plan);
         }
 
@@ -569,7 +394,7 @@ impl DocumentBatchWriter for PostgresRepository {
         let event_ids = reserve_event_ids(&mut transaction, events).await?;
         let mut rows = batch_rows(entries, planned, &event_ids, created_at, edited_at)?;
         let batch_doc_ids: HashSet<Uuid> = ids.iter().copied().collect();
-        let mut lock_source_ids: BTreeSet<Uuid> = stored_source_ids.iter().copied().collect();
+        let mut lock_source_ids: BTreeSet<Uuid> = BTreeSet::new();
         for (_, doc_triggers, _) in &rows.trigger_docs {
             for src_id in super::documents::unresolved_trigger_source_ids(doc_triggers) {
                 if !batch_doc_ids.contains(&src_id) {

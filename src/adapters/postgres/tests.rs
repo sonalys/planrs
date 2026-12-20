@@ -18,7 +18,6 @@ use crate::ports::repository::{
 fn entry(relations: &[(&SubjectId, &str)]) -> DocumentBatchEntry {
     DocumentBatchEntry {
         id: DocumentId::new(),
-        source: None,
         properties: json!({}),
         update: None,
         relations: relations

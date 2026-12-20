@@ -12,8 +12,7 @@ pub use self::accounts::{
     VapidKeyRecord, is_builtin_group, normalize_groups,
 };
 pub use self::batch::{
-    DocumentBatchEntry, DocumentBatchError, DocumentBatchSource, DocumentBatchWriter,
-    PlannedDocument, UploadedBlobIndex,
+    DocumentBatchEntry, DocumentBatchError, DocumentBatchWriter, PlannedDocument, UploadedBlobIndex,
 };
 pub use self::documents::{
     AutomationSchedule, BlobKindFilter, ClaimedTrigger, ClaimedTriggerDependency, ClientOwners,

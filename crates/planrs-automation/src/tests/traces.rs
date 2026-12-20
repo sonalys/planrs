@@ -308,14 +308,6 @@ fn condition_expr_short_circuits_traces_and_rewrites() {
     assert_eq!(traced.steps[2].kind, TraceStepKind::LogicGate);
     assert_eq!(traced.steps[2].branch, Some(TraceBranch::False));
     assert_eq!(traced.steps[2].output, Some(json!(false)));
-    let copy_id = "22222222-2222-4222-8222-222222222222";
-    let rewritten = rewrite_ids(
-        &raw,
-        &BTreeMap::from([(PAGE.to_owned(), copy_id.to_owned())]),
-    );
-    let rewritten_str = serde_json::to_string(&rewritten).unwrap();
-    assert!(!rewritten_str.contains(PAGE), "{rewritten_str}");
-    assert!(rewritten_str.contains(copy_id), "{rewritten_str}");
     let newer = json!({
         "name": "Future gate",
         "rules": [{

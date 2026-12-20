@@ -18,8 +18,8 @@ use crate::{
     },
     services::{
         documents::{
-            DocumentBatchOperation, apply_document_batch_service, clone_document_service,
-            create_document_service, delete_document_service, update_document_properties_service,
+            DocumentBatchOperation, apply_document_batch_service, create_document_service,
+            delete_document_service, update_document_properties_service,
         },
         seed::{PROJECTS_FOLDER, RESOURCES_FOLDER},
     },
@@ -815,13 +815,11 @@ async fn a_pending_blob_document_waits_for_its_upload() {
         vec![
             DocumentBatchOperation {
                 id: new_page,
-                source_id: None,
                 properties: json!({ "content_type": "page", "folder": PROJECTS_FOLDER }),
                 update: None,
             },
             DocumentBatchOperation {
                 id: queued,
-                source_id: None,
                 properties: json!({ "content_type": "blob", "referrers": [new_page] }),
                 update: None,
             },
@@ -862,7 +860,6 @@ async fn a_document_batch_cannot_forge_or_misuse_a_pending_blob() {
     };
     let blob = |id: DocumentId, referrers: Value| DocumentBatchOperation {
         id,
-        source_id: None,
         properties: json!({ "content_type": "blob", "referrers": referrers }),
         update: None,
     };
@@ -884,7 +881,6 @@ async fn a_document_batch_cannot_forge_or_misuse_a_pending_blob() {
     let earlier = DocumentId::new();
     let under = DocumentBatchOperation {
         id: DocumentId::new(),
-        source_id: None,
         properties: json!({ "content_type": "page", "parent": earlier }),
         update: None,
     };
@@ -901,16 +897,6 @@ async fn a_document_batch_cannot_forge_or_misuse_a_pending_blob() {
             .await
         ),
         "403"
-    );
-    let copy = DocumentBatchOperation {
-        id: DocumentId::new(),
-        source_id: Some(earlier),
-        properties: json!({ "content_type": "page", "folder": PROJECTS_FOLDER }),
-        update: None,
-    };
-    assert_eq!(
-        refused(batch(vec![blob(earlier, json!([page])), copy]).await),
-        "400"
     );
     assert!(workspace.blob_documents().await.is_empty());
     let canonical = DocumentId::new();
@@ -1516,8 +1502,7 @@ async fn only_an_upload_makes_a_blob_document() {
     let root = workspace.member("root", "admin").await;
     let admin = root.principal(&["admin"]);
     let page = workspace.page(PROJECTS_FOLDER, &root).await;
-    let id = workspace.uploaded(&root, page, PNG).await;
-    let blob_id = DocumentId::parse(&id).unwrap();
+    let _id = workspace.uploaded(&root, page, PNG).await;
     let blob = json!({
         "content_type": "blob",
         "folder": PROJECTS_FOLDER,
@@ -1525,41 +1510,18 @@ async fn only_an_upload_makes_a_blob_document() {
         "referrers": [page],
     });
     reserved(create_document_service(&workspace.state, &admin, blob.clone()).await);
-    for overrides in [
-        json!({ "folder": PROJECTS_FOLDER }),
-        json!({ "content_type": "page", "folder": PROJECTS_FOLDER }),
-    ] {
-        reserved(clone_document_service(&workspace.state, &admin, blob_id, overrides).await);
-    }
     reserved(
         apply_document_batch_service(
             &workspace.state,
             &admin,
             vec![DocumentBatchOperation {
                 id: DocumentId::new(),
-                source_id: Some(blob_id),
-                properties: json!({ "content_type": "page", "folder": PROJECTS_FOLDER }),
+                properties: blob.clone(),
                 update: None,
             }],
         )
         .await,
     );
-    for operation in [
-        DocumentBatchOperation {
-            id: DocumentId::new(),
-            source_id: None,
-            properties: blob.clone(),
-            update: None,
-        },
-        DocumentBatchOperation {
-            id: DocumentId::new(),
-            source_id: Some(blob_id),
-            properties: json!({ "folder": PROJECTS_FOLDER }),
-            update: None,
-        },
-    ] {
-        reserved(apply_document_batch_service(&workspace.state, &admin, vec![operation]).await);
-    }
     reserved(
         update_document_properties_service(
             &workspace.state,

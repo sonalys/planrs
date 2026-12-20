@@ -76,9 +76,9 @@ impl ContractBackend for MemoryBackend {
 }
 
 #[tokio::test]
-async fn memory_documents_crud_clone_and_fenced_append() {
+async fn memory_documents_crud_and_fenced_append() {
     let backend = MemoryBackend::new();
-    documents_contract::crud_clone_and_fenced_append_contract(&backend).await;
+    documents_contract::crud_and_fenced_append_contract(&backend).await;
 }
 
 #[tokio::test]

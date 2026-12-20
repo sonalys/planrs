@@ -11,8 +11,8 @@ use planrs::{
     },
     crdt::{CrdtDocument, derived_property_id},
     ports::repository::{
-        DocumentBatchEntry, DocumentBatchWriter, DocumentId, DocumentRepository, LoadedDocument,
-        RepoDocumentQuery, RepositoryError, User, UserId, UserRepository,
+        DocumentId, DocumentRepository, LoadedDocument, RepoDocumentQuery, RepositoryError, User,
+        UserId, UserRepository,
     },
 };
 use planrs_api::{
@@ -1002,42 +1002,6 @@ async fn compaction_does_not_change_the_author() {
                 .collect::<Vec<_>>(),
             vec![id]
         );
-        let clone = database
-            .repository
-            .clone_document(id, &json!({}))
-            .await
-            .unwrap()
-            .unwrap();
-        let batch_clone = DocumentId::new();
-        database
-            .repository
-            .apply_document_batch(
-                second,
-                &[DocumentBatchEntry {
-                    id: batch_clone,
-                    source: Some(id),
-                    properties: json!({}),
-                    update: None,
-                    relations: Vec::new(),
-                    uploaded_blob: None,
-                }],
-            )
-            .await
-            .unwrap();
-        for copy in [clone.id, batch_clone] {
-            let activity = database
-                .repository
-                .get_document_activity(copy)
-                .await
-                .unwrap()
-                .unwrap();
-            assert_eq!(activity.author_id, Some(first), "clone {copy}");
-            assert_eq!(activity.last_editor_id, Some(first), "clone {copy}");
-            assert_eq!(
-                database.loaded_properties(copy).await.get("p4"),
-                Some(&json!(4))
-            );
-        }
     })
     .await;
 }

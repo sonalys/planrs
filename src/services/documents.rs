@@ -8,18 +8,17 @@ pub(crate) use self::batch::{
 };
 
 use self::placement::{
-    refuse_blob_source, stored_creation_properties, validate_document_placement,
-    validate_document_properties, validate_requested_document_id, validate_structural_update,
+    stored_creation_properties, validate_document_placement, validate_document_properties,
+    validate_requested_document_id, validate_structural_update,
 };
-use super::planning::{clone_properties, normalize_folder_property, normalize_property_keys};
+use super::planning::normalize_property_keys;
 use super::property_schemas::{reconcile_document_with_folder_schema, resolve_folder_schema};
 use crate::{
     auth::{BLOB_CONTENT_TYPE, DocumentMeta, USER_PROFILE_CONTENT_TYPE},
     controller::{
         access::{
-            AccessPrincipal, can_create_in_folder, can_write_folder, document_access,
-            document_access_control, document_with_access, effective_relations,
-            normalize_folder_key,
+            AccessPrincipal, can_create_in_folder, can_write_folder, document_access_control,
+            document_with_access, effective_relations, normalize_folder_key,
         },
         error::{ServiceError, service_backend},
         events::{
@@ -111,7 +110,7 @@ pub(crate) async fn create_document_with_id_service(
         validate_document_properties(requested_object)?;
     }
     let properties = normalize_property_keys(properties);
-    validate_document_placement(state, principal, &properties, false).await?;
+    validate_document_placement(state, principal, &properties).await?;
     let properties = stored_creation_properties(properties);
     let content_type = properties
         .get("content_type")
@@ -130,7 +129,6 @@ pub(crate) async fn create_document_with_id_service(
         .to_string();
     let entry = DocumentBatchEntry {
         id: requested_id.unwrap_or_default(),
-        source: None,
         properties,
         update: None,
         relations: vec![(principal.subject_id.clone(), "owner".to_string())],
@@ -145,13 +143,6 @@ pub(crate) async fn create_document_with_id_service(
             DocumentBatchError::IdTaken(_) => ServiceError::Forbidden,
             DocumentBatchError::InvalidUpdate { message, .. } => ServiceError::BadRequest(message),
             DocumentBatchError::Storage(error) => service_backend(error),
-            error @ DocumentBatchError::SourceMissing(_) => {
-                tracing::error!(
-                    error = &error as &dyn std::error::Error,
-                    "Failed to create document"
-                );
-                ServiceError::Backend
-            }
         })?
         .into_iter()
         .next()
@@ -171,127 +162,6 @@ pub(crate) async fn create_document_with_id_service(
         "Created document"
     );
     Ok(document)
-}
-#[tracing::instrument(name = "workspace.clone_document", skip_all)]
-#[cfg(test)]
-pub(crate) async fn clone_document_service(
-    state: &AppState,
-    principal: &AccessPrincipal,
-    source_id: DocumentId,
-    properties: Value,
-) -> Result<DocumentSummary, ServiceError> {
-    clone_document_with_id_service(state, principal, source_id, properties, None).await
-}
-#[tracing::instrument(name = "workspace.clone_document_with_id", skip_all)]
-pub(crate) async fn clone_document_with_id_service(
-    state: &AppState,
-    principal: &AccessPrincipal,
-    source_id: DocumentId,
-    properties: Value,
-    requested_id: Option<DocumentId>,
-) -> Result<DocumentSummary, ServiceError> {
-    let Some(actor_id) = principal.subject_id.user_id() else {
-        return Err(ServiceError::Forbidden);
-    };
-    if let Some(id) = requested_id {
-        validate_requested_document_id(id)?;
-        let existing = state
-            .dependencies
-            .document_repository
-            .get_document_summary(id)
-            .await
-            .map_err(service_backend)?;
-        if let Some(existing) = existing {
-            let access = document_access(state, principal, &existing)
-                .await
-                .map_err(service_backend)?;
-            return if access.can_read() {
-                Ok(existing)
-            } else {
-                Err(ServiceError::Forbidden)
-            };
-        }
-    }
-    let source = state
-        .dependencies
-        .document_repository
-        .get_document_summary(source_id)
-        .await
-        .map_err(service_backend)?
-        .ok_or(ServiceError::NotFound)?;
-    let access = document_access(state, principal, &source)
-        .await
-        .map_err(service_backend)?;
-    if !access.can_read() {
-        return Err(ServiceError::NotFound);
-    }
-    if source.deleted_at.is_some() {
-        return Err(ServiceError::BadRequest(
-            "Trashed documents cannot be cloned".to_string(),
-        ));
-    }
-    refuse_blob_source(&source.properties)?;
-    if let Some(requested_object) = properties.as_object() {
-        validate_document_properties(requested_object)?;
-    }
-    let properties = normalize_property_keys(properties);
-    let merged = clone_properties(&source.properties, &properties);
-    validate_document_placement(state, principal, &merged, true).await?;
-    let properties = normalize_folder_property(properties);
-    let relations = state
-        .dependencies
-        .access_repository
-        .list_object_relations("document", &source_id.to_string())
-        .await
-        .map_err(service_backend)?;
-    let mut notified = HashSet::new();
-    let mut affected_subjects = Vec::new();
-    let mut mirrored = Vec::with_capacity(relations.len());
-    for relation in relations {
-        if !relation.subject_id.is_inherit() && notified.insert(relation.subject_id.clone()) {
-            affected_subjects.push(relation.subject_id.clone());
-        }
-        mirrored.push((relation.subject_id, relation.relation));
-    }
-    let entry = DocumentBatchEntry {
-        id: requested_id.unwrap_or_default(),
-        source: Some(source_id),
-        properties,
-        update: None,
-        relations: mirrored,
-        uploaded_blob: None,
-    };
-    let clone = state
-        .dependencies
-        .document_batch_writer
-        .apply_document_batch(actor_id, std::slice::from_ref(&entry))
-        .await
-        .map_err(|error| match error {
-            DocumentBatchError::IdTaken(_) => ServiceError::Forbidden,
-            DocumentBatchError::SourceMissing(_) => ServiceError::NotFound,
-            DocumentBatchError::InvalidUpdate { message, .. } => ServiceError::BadRequest(message),
-            DocumentBatchError::Storage(error) => service_backend(error),
-        })?
-        .into_iter()
-        .next()
-        .ok_or(ServiceError::Backend)?;
-    if !affected_subjects.is_empty() {
-        principal.invalidate_relations();
-    }
-    for subject_id in affected_subjects {
-        publish_subject_relations(state, &subject_id)
-            .await
-            .map_err(service_backend)?;
-    }
-    tracing::info!(
-        target: "audit",
-        event = "document.cloned",
-        actor_id = %principal.subject_id,
-        source_id = %source_id,
-        document_id = %clone.id,
-        "Cloned document"
-    );
-    Ok(clone)
 }
 
 #[tracing::instrument(
@@ -828,7 +698,6 @@ pub(crate) async fn ensure_user_profile_document_service(
         })?;
     let entry = DocumentBatchEntry {
         id: DocumentId::new(),
-        source: None,
         properties: json!({
             "content_type": USER_PROFILE_CONTENT_TYPE,
             "owner_user_id": actor_id.to_string(),
@@ -856,13 +725,6 @@ pub(crate) async fn ensure_user_profile_document_service(
             return Err(ServiceError::BadRequest(message));
         }
         Err(DocumentBatchError::Storage(error)) => return Err(service_backend(error)),
-        Err(error @ DocumentBatchError::SourceMissing(_)) => {
-            tracing::error!(
-                error = &error as &dyn std::error::Error,
-                "Failed to create user profile document"
-            );
-            return Err(ServiceError::Backend);
-        }
     };
     principal.invalidate_relations();
     publish_subject_relations(state, &principal.subject_id)

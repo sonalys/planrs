@@ -60,18 +60,6 @@ impl WasmCrdtDocument {
             .map_err(js_error)?;
         self.take_update()
     }
-    #[wasm_bindgen(js_name = rewriteAutomationIds)]
-    pub fn rewrite_automation_ids(&mut self, ids_json: &str) -> Result<Vec<u8>, JsValue> {
-        let ids: BTreeMap<String, String> = serde_json::from_str(ids_json).map_err(js_error)?;
-        if !self
-            .document
-            .rewrite_automation_ids(&ids)
-            .map_err(js_error)?
-        {
-            return Ok(Vec::new());
-        }
-        self.take_update()
-    }
     #[wasm_bindgen(js_name = setAutomationLabels)]
     pub fn set_automation_labels(&mut self, labels_json: &str) -> Result<(), JsValue> {
         self.document
@@ -211,13 +199,6 @@ impl WasmCrdtDocument {
     #[must_use]
     pub fn take_automation_traces_changed(&self) -> bool {
         self.document.take_traces_changed()
-    }
-    #[wasm_bindgen(js_name = clearAutomationTraces)]
-    pub fn clear_automation_traces(&mut self) -> Result<Vec<u8>, JsValue> {
-        if !self.document.clear_automation_traces() {
-            return Ok(Vec::new());
-        }
-        self.document.take_recorded_update().map_err(js_error)
     }
 
     #[wasm_bindgen(js_name = defineShape)]

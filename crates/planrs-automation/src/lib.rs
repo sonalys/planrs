@@ -55,9 +55,8 @@ pub use rules::{
     Lookup, MAX_RULES, TableColumn, automation_trigger_subscriptions, checklist_handle,
     comments_handle, entry_field_handle, entry_handle, labels_of, parse_with,
     plugin_trigger_subscriptions, poll_field_handle, poll_handle, property_handle,
-    recurring_handle, recurring_task_field_handle, recurring_task_handle, resolve,
-    rewrite_document_id, rewrite_ids, rule_values, table_cell_handle, table_handle,
-    table_row_handle,
+    recurring_handle, recurring_task_field_handle, recurring_task_handle, resolve, rule_values,
+    table_cell_handle, table_handle, table_row_handle,
 };
 pub use run::{
     Answers, EmittedNotification, Failure, Fired, MAX_NOTIFICATION_ACTION_LABEL_CHARS,

@@ -518,7 +518,6 @@ async function applyDocumentBatch(
     {
       operations: operations.map((operation) => ({
         id: operation.id,
-        sourceId: operation.sourceId ?? null,
         propertiesJson: JSON.stringify(operation.properties),
         updateBase64: operation.update
           ? Buffer.from(operation.update).toString('base64')

@@ -44,7 +44,6 @@ export class WasmCrdtDocument {
     blocksInside(parent: string): string;
     bodySectionContent(section_id: string): string;
     claimSeedToken(section_key: string, token: string): Uint8Array;
-    clearAutomationTraces(): Uint8Array;
     commenters(): string;
     commitLocalBridgeEdit(): Uint8Array;
     createEditorBridge(root_name: string, include_page_blocks?: boolean | null): WasmEditorBridge;
@@ -100,7 +99,6 @@ export class WasmCrdtDocument {
     removePropertyById(id: string): Uint8Array;
     removeProperty(name: string): Uint8Array;
     renameProperty(id: string, name: string): Uint8Array;
-    rewriteAutomationIds(ids_json: string): Uint8Array;
     rootHasContent(root_name: string): boolean;
     rootHasText(root_name: string): boolean;
     rootPmDocJson(root_name: string): string;
@@ -417,7 +415,6 @@ export interface InitOutput {
     readonly wasmcrdtdocument_blocksInside: (a: number, b: number, c: number) => [number, number, number, number];
     readonly wasmcrdtdocument_bodySectionContent: (a: number, b: number, c: number) => [number, number, number, number];
     readonly wasmcrdtdocument_claimSeedToken: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
-    readonly wasmcrdtdocument_clearAutomationTraces: (a: number) => [number, number, number, number];
     readonly wasmcrdtdocument_clientID: (a: number) => number;
     readonly wasmcrdtdocument_commenters: (a: number) => [number, number, number, number];
     readonly wasmcrdtdocument_commitLocalBridgeEdit: (a: number) => [number, number, number, number];
@@ -474,7 +471,6 @@ export interface InitOutput {
     readonly wasmcrdtdocument_removeProperty: (a: number, b: number, c: number) => [number, number, number, number];
     readonly wasmcrdtdocument_removePropertyById: (a: number, b: number, c: number) => [number, number, number, number];
     readonly wasmcrdtdocument_renameProperty: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
-    readonly wasmcrdtdocument_rewriteAutomationIds: (a: number, b: number, c: number) => [number, number, number, number];
     readonly wasmcrdtdocument_rootHasContent: (a: number, b: number, c: number) => number;
     readonly wasmcrdtdocument_rootHasText: (a: number, b: number, c: number) => number;
     readonly wasmcrdtdocument_rootPmDocJson: (a: number, b: number, c: number) => [number, number, number, number];

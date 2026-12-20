@@ -69,7 +69,6 @@ import {
   queuePropertyPatch,
   queueTrashMutation,
   queueViewPreference,
-  readCachedState,
   readCommentedDocuments,
   readJson,
   readJsonArray,
@@ -138,7 +137,6 @@ export interface DocumentFilter {
 
 export interface DocumentBatchOperation {
   id: DocumentId
-  sourceId?: DocumentId
   properties: Record<string, unknown>
   update?: Uint8Array
 }
@@ -166,18 +164,6 @@ export interface WorkspaceSocket {
     properties: Record<string, unknown>,
     id?: DocumentId,
   ): Promise<DocumentSummary>
-
-  cloneDocument(
-    sourceId: DocumentId,
-    properties: Record<string, unknown>,
-    id?: DocumentId,
-  ): Promise<DocumentSummary>
-
-  cloneDocuments(
-    sourceIds: readonly DocumentId[],
-    properties: Record<string, unknown>,
-    ids?: readonly DocumentId[],
-  ): Promise<Array<DocumentSummary | null>>
 
   applyDocumentBatch(
     operations: readonly DocumentBatchOperation[],
@@ -359,10 +345,7 @@ function cachedDocuments(): DocumentSummary[] {
 }
 
 function rememberLocalDocument(
-  local: Pick<
-    DocumentMutation,
-    'kind' | 'id' | 'sourceId' | 'batch' | 'update'
-  > & {
+  local: Pick<DocumentMutation, 'kind' | 'id' | 'batch' | 'update'> & {
     properties: Record<string, unknown>
     requested?: Record<string, unknown>
   },
@@ -382,7 +365,6 @@ function rememberLocalDocument(
   queueDocumentMutation({
     kind: local.kind,
     id: local.id,
-    ...(local.sourceId ? { sourceId: local.sourceId } : {}),
     ...(local.batch ? { batch: local.batch } : {}),
     ...(local.update ? { update: local.update } : {}),
     properties: local.requested ?? local.properties,
@@ -809,59 +791,12 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
     })
   }
 
-  async cloneDocument(
-    sourceId: DocumentId,
-    properties: Record<string, unknown>,
-    id: DocumentId,
-  ): Promise<DocumentSummary> {
-    const state = await readCachedState(sourceId)
-    if (!state) {
-      throw new OfflineUnavailableError(
-        'This item is not saved on this device, so it cannot be copied offline.',
-      )
-    }
-    await cacheDocumentInitial(id, state)
-    const source =
-      cachedDocuments().find((document) => document.id === sourceId)
-        ?.properties ?? {}
-    const merged: Record<string, unknown> = { ...source }
-    if ('folder' in properties || 'parent' in properties) {
-      delete merged.folder
-      delete merged.parent
-    }
-    return rememberLocalDocument({
-      kind: 'clone',
-      id,
-      sourceId,
-      properties: { ...merged, ...properties },
-      requested: properties,
-    })
-  }
-
-  async cloneDocuments(
-    sourceIds: readonly DocumentId[],
-    properties: Record<string, unknown>,
-    ids: readonly DocumentId[],
-  ): Promise<Array<DocumentSummary | null>> {
-    const clones: Array<DocumentSummary | null> = []
-    for (const [index, sourceId] of sourceIds.entries()) {
-      const id = ids[index]
-      clones.push(
-        id
-          ? await this.cloneDocument(sourceId, properties, id).catch(() => null)
-          : null,
-      )
-    }
-    return clones
-  }
-
   async applyDocumentBatch(
     operations: readonly DocumentBatchOperation[],
   ): Promise<DocumentSummary[]> {
     if (operations.length === 0) return []
     await initWasm()
     const batch = newDocumentId()
-    const known = cachedDocuments()
     const planned = new Map<
       DocumentId,
       { state: Uint8Array; properties: Record<string, unknown> }
@@ -869,34 +804,11 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
     for (const operation of operations) {
       let state: Uint8Array
       let properties = operation.properties
-      if (operation.sourceId) {
-        const earlier = planned.get(operation.sourceId)
-        const cached =
-          earlier?.state ?? (await readCachedState(operation.sourceId))
-        if (!cached) {
-          throw new OfflineUnavailableError(
-            'Part of this is not saved on this device, so it cannot be copied offline.',
-          )
-        }
-        state = cached
-        const source =
-          earlier?.properties ??
-          known.find((document) => document.id === operation.sourceId)
-            ?.properties ??
-          {}
-        const merged: Record<string, unknown> = { ...source }
-        if ('folder' in properties || 'parent' in properties) {
-          delete merged.folder
-          delete merged.parent
-        }
-        properties = { ...merged, ...properties }
-      } else {
-        const empty = new WasmCrdtDocument()
-        try {
-          state = empty.encodeState()
-        } finally {
-          if (typeof empty.free === 'function') empty.free()
-        }
+      const empty = new WasmCrdtDocument()
+      try {
+        state = empty.encodeState()
+      } finally {
+        if (typeof empty.free === 'function') empty.free()
       }
       if (operation.update && operation.update.length > 0) {
         const document = new WasmCrdtDocument()
@@ -918,9 +830,8 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
       await cacheDocumentInitial(operation.id, result.state)
       summaries.push(
         rememberLocalDocument({
-          kind: operation.sourceId ? 'clone' : 'create',
+          kind: 'create',
           id: operation.id,
-          ...(operation.sourceId ? { sourceId: operation.sourceId } : {}),
           batch,
           ...(operation.update && operation.update.length > 0
             ? { update: toBase64(operation.update) }

@@ -18,7 +18,6 @@ pub struct UploadedBlobIndex {
 #[derive(Clone, Debug)]
 pub struct DocumentBatchEntry {
     pub id: DocumentId,
-    pub source: Option<DocumentId>,
     pub properties: Value,
     pub update: Option<Vec<u8>>,
     pub relations: Vec<(SubjectId, String)>,
@@ -31,8 +30,6 @@ pub enum DocumentBatchError {
     InvalidUpdate { index: usize, message: String },
     #[error("Document id {0} is already in use")]
     IdTaken(DocumentId),
-    #[error("Clone source {0} does not exist")]
-    SourceMissing(DocumentId),
     #[error(transparent)]
     Storage(#[from] RepositoryError),
 }
@@ -43,11 +40,6 @@ pub trait DocumentBatchWriter: Sync + Send {
         actor_id: UserId,
         entries: &[DocumentBatchEntry],
     ) -> Result<Vec<DocumentSummary>, DocumentBatchError>;
-}
-pub struct DocumentBatchSource<'a> {
-    pub state: &'a [u8],
-    pub properties: &'a Value,
-    pub first_author: Option<UserId>,
 }
 pub struct PlannedDocument {
     pub state: Vec<u8>,
@@ -61,14 +53,4 @@ pub struct PlannedDocument {
     pub automations: Vec<ScheduledAutomation>,
     pub triggers: DocumentTriggerProjection,
     pub search_chunks: BTreeMap<String, String>,
-}
-
-impl PlannedDocument {
-    pub fn as_source(&self) -> DocumentBatchSource<'_> {
-        DocumentBatchSource {
-            state: &self.state,
-            properties: &self.properties,
-            first_author: self.author_id,
-        }
-    }
 }

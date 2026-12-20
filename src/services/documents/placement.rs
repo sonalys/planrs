@@ -126,7 +126,6 @@ pub(super) fn validate_document_properties(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PendingParent {
     Writable,
-    ReadOnlyCopy,
     Blob,
 }
 pub(super) struct PlacementCache {
@@ -160,10 +159,6 @@ impl PlacementCache {
             summaries: by_id,
             control,
         }
-    }
-
-    pub(super) fn summary(&self, id: DocumentId) -> Option<&DocumentSummary> {
-        self.summaries.get(&id)
     }
 
     pub(super) fn is_admin(&self) -> bool {
@@ -206,10 +201,8 @@ pub(super) async fn validate_document_placement(
     state: &AppState,
     principal: &AccessPrincipal,
     properties: &Value,
-    cloning: bool,
 ) -> Result<(), ServiceError> {
-    validate_document_placement_among(state, principal, properties, &HashMap::new(), cloning, None)
-        .await
+    validate_document_placement_among(state, principal, properties, &HashMap::new(), None).await
 }
 async fn validate_pending_blob(
     state: &AppState,
@@ -253,7 +246,7 @@ async fn validate_pending_blob(
             .ok_or_else(|| bad("Invalid referrer"))?;
         match pending.get(&referrer) {
             Some(PendingParent::Writable) => continue,
-            Some(PendingParent::ReadOnlyCopy | PendingParent::Blob) => {
+            Some(PendingParent::Blob) => {
                 return Err(ServiceError::Forbidden);
             }
             None => {}
@@ -339,25 +332,11 @@ pub(super) fn stored_creation_properties(properties: Value) -> Value {
     }
     Value::Object(stored)
 }
-pub(super) fn refuse_blob_source(source_properties: &Value) -> Result<(), ServiceError> {
-    if source_properties
-        .get("content_type")
-        .and_then(Value::as_str)
-        == Some(BLOB_CONTENT_TYPE)
-    {
-        Err(ServiceError::BadRequest(
-            "Blob documents are created by uploading a file".to_string(),
-        ))
-    } else {
-        Ok(())
-    }
-}
 pub(super) async fn validate_document_placement_among(
     state: &AppState,
     principal: &AccessPrincipal,
     properties: &Value,
     pending: &HashMap<DocumentId, PendingParent>,
-    cloning: bool,
     cache: Option<&PlacementCache>,
 ) -> Result<(), ServiceError> {
     let object = properties
@@ -372,11 +351,6 @@ pub(super) async fn validate_document_placement_among(
         return Err(ServiceError::Forbidden);
     }
     if content_type == BLOB_CONTENT_TYPE {
-        if cloning {
-            return Err(ServiceError::BadRequest(
-                "Blob documents are created by uploading a file".to_string(),
-            ));
-        }
         return validate_pending_blob(state, principal, object, pending, cache).await;
     }
     validate_document_width(object)?;
@@ -413,8 +387,7 @@ pub(super) async fn validate_document_placement_among(
         if let Some(parent) = pending.get(&parent_id) {
             return match parent {
                 PendingParent::Writable => Ok(()),
-                PendingParent::ReadOnlyCopy if cloning => Ok(()),
-                PendingParent::ReadOnlyCopy | PendingParent::Blob => Err(ServiceError::Forbidden),
+                PendingParent::Blob => Err(ServiceError::Forbidden),
             };
         }
         let access = match cache {

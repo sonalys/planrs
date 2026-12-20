@@ -539,18 +539,6 @@ export class WasmCrdtDocument {
         return v3;
     }
     /**
-     * @returns {Uint8Array}
-     */
-    clearAutomationTraces() {
-        const ret = wasm.wasmcrdtdocument_clearAutomationTraces(this.__wbg_ptr);
-        if (ret[3]) {
-            throw takeFromExternrefTable0(ret[2]);
-        }
-        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
-        return v1;
-    }
-    /**
      * @returns {number}
      */
     get clientID() {
@@ -1575,21 +1563,6 @@ export class WasmCrdtDocument {
         var v3 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         return v3;
-    }
-    /**
-     * @param {string} ids_json
-     * @returns {Uint8Array}
-     */
-    rewriteAutomationIds(ids_json) {
-        const ptr0 = passStringToWasm0(ids_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.wasmcrdtdocument_rewriteAutomationIds(this.__wbg_ptr, ptr0, len0);
-        if (ret[3]) {
-            throw takeFromExternrefTable0(ret[2]);
-        }
-        var v2 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
-        return v2;
     }
     /**
      * @param {string} root_name

@@ -101,6 +101,7 @@ import {
   cacheDocumentInitial,
   cacheJson,
   cacheLocalUpdate,
+  forgetDocument,
   isUnsyncedDocument,
   newUpdateKey,
   queuedBlobCount,
@@ -1075,48 +1076,6 @@ describe('WorkspaceClient after the session ended', () => {
   })
 })
 
-describe('cloneDocuments', () => {
-  it('clones every source in one request', async () => {
-    const first = documentId('0190a000-0000-7000-8000-00000000c001')
-    const second = documentId('0190a000-0000-7000-8000-00000000c002')
-    const cloned = (id: string) => ({
-      id,
-      createdAt: '2026-11-30T00:00:00Z',
-      updatedAt: '2026-11-30T00:00:00Z',
-      propertiesJson: '{}',
-    })
-    vi.mocked(graphqlRequest).mockResolvedValueOnce({
-      clone0: cloned('0190a000-0000-7000-8000-00000000d001'),
-      clone1: cloned('0190a000-0000-7000-8000-00000000d002'),
-    })
-    const client = new WorkspaceClient({ isOnline: () => true })
-
-    const clones = await client.cloneDocuments([first, second], {
-      parent: 'list',
-    })
-
-    expect(graphqlRequest).toHaveBeenCalledTimes(1)
-    const [query, variables] = vi.mocked(graphqlRequest).mock.calls[0] ?? []
-    expect(String(query).match(/cloneDocument\(/g)).toHaveLength(2)
-    expect(variables).toMatchObject({
-      source0: first,
-      source1: second,
-      propertiesJson: JSON.stringify({ parent: 'list' }),
-    })
-    expect(clones.map((clone) => clone?.id)).toEqual([
-      '0190a000-0000-7000-8000-00000000d001',
-      '0190a000-0000-7000-8000-00000000d002',
-    ])
-  })
-
-  it('makes no request for an empty list', async () => {
-    const client = new WorkspaceClient({ isOnline: () => true })
-
-    expect(await client.cloneDocuments([], {})).toEqual([])
-    expect(graphqlRequest).not.toHaveBeenCalled()
-  })
-})
-
 async function serverFailure(
   errors: unknown[] = [
     { message: 'Internal error', extensions: { code: 'INTERNAL' } },
@@ -1189,44 +1148,86 @@ describe('documents made offline', () => {
     })
   })
 
-  it('clones a cached document offline and refuses one that is not cached', async () => {
-    const source = documentId('0190a000-0000-7000-8000-00000000e002')
-    const missing = documentId('0190a000-0000-7000-8000-00000000e003')
-    const state = new Uint8Array([0, 0])
-    await cacheDocumentInitial(source, state)
-    localStorage.setItem(
-      'planrs:offline:documents',
-      JSON.stringify([
-        {
-          id: source,
-          created_at: '2026-11-30T00:00:00Z',
-          updated_at: '2026-11-30T00:00:00Z',
-          deleted_at: null,
-          properties: { title: 'Buy milk', parent: 'old', done: true },
+  it('rejects legacy queued clone mutations with rollback keys and flushes subsequent creates', async () => {
+    const retired = documentId('0190a000-0000-7000-8000-00000000e004')
+    const source = documentId('0190a000-0000-7000-8000-00000000e005')
+    const childOfRetired = documentId('0190a000-0000-7000-8000-00000000e006')
+    const validCreate = documentId('0190a000-0000-7000-8000-00000000e007')
+    const ownKey = newUpdateKey()
+    await cacheDocumentInitial(retired, new Uint8Array([0, 0]))
+    await cacheLocalUpdate(retired, ownKey, new Uint8Array([0, 0]))
+    try {
+      localStorage.setItem(
+        'planrs:offline:documentMutations',
+        JSON.stringify([
+          {
+            kind: 'clone',
+            id: retired,
+            sourceId: source,
+            properties: { parent: page },
+            queuedAt: Date.now(),
+          },
+          {
+            kind: 'create',
+            id: childOfRetired,
+            properties: { parent: retired, content_type: 'page' },
+            queuedAt: Date.now(),
+          },
+          {
+            kind: 'create',
+            id: validCreate,
+            properties: { parent: page, content_type: 'page' },
+            queuedAt: Date.now(),
+          },
+        ]),
+      )
+      const rejected = vi.fn()
+      const synced: string[] = []
+      vi.mocked(graphqlRequest).mockImplementation(
+        async (_query, variables) => {
+          const id = String(variables?.id)
+          if (id === childOfRetired) {
+            throw new ApiError(404, 'Not found', 'NOT_FOUND', undefined, true)
+          }
+          return { createDocument: serverDocument(id) }
         },
-      ]),
-    )
-    const client = new WorkspaceClient({ isOnline: () => false })
+      )
+      const client = new WorkspaceClient({
+        isOnline: () => true,
+        onDocumentRejected: rejected,
+        onDocumentSynced: (id) => synced.push(id),
+      })
 
-    const [clone, none] = await client.cloneDocuments([source, missing], {
-      parent: page,
-    })
+      await client.flushDocumentMutations()
 
-    expect(none).toBeNull()
-    expect(clone?.properties).toEqual({
-      title: 'Buy milk',
-      done: true,
-      parent: page,
-    })
-    expect(clone && (await readCachedState(clone.id))).toEqual(state)
-    expect(readDocumentMutations()).toMatchObject([
-      {
-        kind: 'clone',
-        id: clone?.id,
-        sourceId: source,
-        properties: { parent: page },
-      },
-    ])
+      expect(
+        vi
+          .mocked(graphqlRequest)
+          .mock.calls.map(([, variables]) => variables?.id),
+      ).toEqual([childOfRetired, validCreate])
+      expect(rejected).toHaveBeenCalledTimes(2)
+      expect(rejected).toHaveBeenNthCalledWith(
+        1,
+        retired,
+        expect.objectContaining({
+          message: 'Document cloning is no longer supported',
+        }),
+        [ownKey],
+      )
+      expect(rejected).toHaveBeenNthCalledWith(
+        2,
+        childOfRetired,
+        expect.objectContaining({ message: 'Not found' }),
+        [],
+      )
+      expect(synced).toEqual([validCreate])
+      expect(readDocumentMutations()).toEqual([])
+      expect(isUnsyncedDocument(retired)).toBe(false)
+      expect(isUnsyncedDocument(childOfRetired)).toBe(false)
+      expect(isUnsyncedDocument(validCreate)).toBe(false)
+    } finally {
+      await forgetDocument(retired)
+    }
   })
 
   it('queues a child of an unsynced document even when online', async () => {
@@ -1466,25 +1467,24 @@ describe('documents made offline', () => {
 
   it('applies a bulk operation offline as one queued batch', async () => {
     await initWasm()
-    const source = documentId('0190a000-0000-7000-8000-00000000e010')
     const list = documentId('0190a000-0000-7000-8000-00000000e011')
     const entry = documentId('0190a000-0000-7000-8000-00000000e012')
-    const item = new WasmCrdtDocument()
-    item.setProperty('title', JSON.stringify('Buy milk'))
-    await cacheDocumentInitial(source, item.encodeState())
     const fresh = new WasmCrdtDocument()
-    const update = fresh.setProperty('title', JSON.stringify('Copied list'))
+    const update = fresh.setProperty('title', JSON.stringify('Pasted list'))
     let online = false
     const client = new WorkspaceClient({ isOnline: () => online })
 
     const [madeList, madeEntry] = await client.applyDocumentBatch([
       { id: list, properties: { parent: page }, update },
-      { id: entry, sourceId: source, properties: { parent: list } },
+      { id: entry, properties: { parent: list, title: 'Buy milk' } },
     ])
 
-    expect(madeList?.properties).toEqual({ parent: page, title: 'Copied list' })
-    expect(madeEntry?.properties).toMatchObject({ parent: list })
-    expect(await readCachedState(entry)).toEqual(item.encodeState())
+    expect(madeList?.properties).toEqual({ parent: page, title: 'Pasted list' })
+    expect(madeEntry?.properties).toMatchObject({
+      parent: list,
+      title: 'Buy milk',
+    })
+    expect(await readCachedState(entry)).not.toBeNull()
     const queued = readDocumentMutations()
     expect(queued.map((entry) => entry.id)).toEqual([list, entry])
     expect(queued[0]?.batch).toBeTruthy()
@@ -1502,33 +1502,18 @@ describe('documents made offline', () => {
     expect(variables?.operations).toMatchObject([
       {
         id: list,
-        sourceId: null,
         propertiesJson: JSON.stringify({ parent: page }),
       },
-      { id: entry, sourceId: source, updateBase64: null },
+      {
+        id: entry,
+        propertiesJson: JSON.stringify({ parent: list, title: 'Buy milk' }),
+        updateBase64: null,
+      },
     ])
     const sent = (variables?.operations ?? []) as Array<{
       updateBase64: string | null
     }>
     expect(sent[0]?.updateBase64).toBeTruthy()
-    expect(readDocumentMutations()).toEqual([])
-  })
-
-  it('stores nothing from an offline bulk operation when a source is not cached', async () => {
-    await initWasm()
-    const list = documentId('0190a000-0000-7000-8000-00000000e021')
-    const entry = documentId('0190a000-0000-7000-8000-00000000e022')
-    const missing = documentId('0190a000-0000-7000-8000-00000000e023')
-    const client = new WorkspaceClient({ isOnline: () => false })
-
-    await expect(
-      client.applyDocumentBatch([
-        { id: list, properties: { parent: page } },
-        { id: entry, sourceId: missing, properties: { parent: list } },
-      ]),
-    ).rejects.toThrow(/not saved on this device/)
-
-    expect(await readCachedState(list)).toBeNull()
     expect(readDocumentMutations()).toEqual([])
   })
 
