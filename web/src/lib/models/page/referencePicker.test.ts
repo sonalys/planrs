@@ -1,14 +1,18 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
+  clampTableCellPosition,
+  filterReferencePickerPrefixGroups,
   filterReferencePickerRows,
   filterReferenceTable,
   findReferenceTableCell,
+  initialTableCellPosition,
   referencePickerRows,
   referencePickerRowTypes,
   referencePickerTables,
   stepTableCellNavigation,
   type ReferenceTableOption,
 } from './referencePicker'
+import { handleReferencePickerSectionKeydown } from './referencePickerKeyboard'
 
 function property(path: string, label = path, value = '', type = 'string') {
   return { path, label, depth: 0, value, type }
@@ -400,5 +404,351 @@ describe('filterReferencePickerRows', () => {
 
     const fuzzyTable = filterReferenceTable(table, 'launc')
     expect(fuzzyTable.rows.map((row) => row.index)).toEqual([1])
+  })
+})
+
+describe('opt-in 2D column/row headers, 0-row tables, prefix groups, and keyboard routing', () => {
+  const emptyTable: ReferenceTableOption = {
+    id: 'tbl-empty',
+    name: 'Expenses',
+    wholeTableSelectable: true,
+    columns: [
+      { id: 'c1', name: 'Item', type: 'string', selectable: true },
+      { id: 'c2', name: 'Cost', type: 'float', selectable: true },
+    ],
+    rows: [],
+  }
+
+  const interactiveTable: ReferenceTableOption = {
+    id: 'tbl-2',
+    name: 'Budget',
+    wholeTableSelectable: true,
+    columns: [
+      { id: 'c1', name: 'Item', type: 'string', selectable: true, disabled: true },
+      { id: 'c2', name: 'Cost', type: 'float', selectable: true },
+    ],
+    rows: [
+      {
+        id: 'r1',
+        index: 1,
+        label: 'Flight',
+        selectable: true,
+        cells: [
+          { columnId: 'c1', key: 'r1:c1', value: 'Flight', disabled: true },
+          { columnId: 'c2', key: 'r1:c2', value: '420' },
+        ],
+      },
+      {
+        id: 'r2',
+        index: 2,
+        label: 'Hotel',
+        selectable: true,
+        cells: [
+          { columnId: 'c1', key: 'r2:c1', value: 'Hotel', disabled: true },
+          { columnId: 'c2', key: 'r2:c2', value: '310' },
+        ],
+      },
+    ],
+  }
+
+  it('includes 0-row tables only when includeEmptyRows is opted in', () => {
+    const details = { properties: [], sections: [], tables: [emptyTable] }
+    expect(referencePickerTables(details)).toEqual([])
+    expect(
+      referencePickerTables(details, { includeEmptyRows: true }),
+    ).toHaveLength(1)
+  })
+
+  it('picks initial position on first enabled cell or column header, and steps into row/column headers', () => {
+    expect(
+      initialTableCellPosition(emptyTable, { allowColumnHeaders: true }),
+    ).toEqual({ row: -1, col: 0 })
+    expect(
+      initialTableCellPosition(interactiveTable, {
+        allowColumnHeaders: true,
+        allowRowHeaders: true,
+      }),
+    ).toEqual({ row: 0, col: 1 })
+
+    const opts = { allowColumnHeaders: true, allowRowHeaders: true }
+    expect(
+      stepTableCellNavigation(interactiveTable, { row: 0, col: 1 }, 'ArrowUp', opts),
+    ).toEqual({ row: -1, col: 1 })
+    expect(
+      stepTableCellNavigation(interactiveTable, { row: 0, col: 0 }, 'ArrowLeft', opts),
+    ).toEqual({ row: 0, col: -1 })
+    expect(
+      clampTableCellPosition(interactiveTable, { row: -1, col: -1 }, opts),
+    ).toEqual({ row: -1, col: 0 })
+  })
+
+  it('filters prefix groups and routes Escape/Enter/Arrow keys cleanly via handleReferencePickerSectionKeydown', () => {
+    const groups = [
+      {
+        key: 'trigger',
+        label: 'Trigger Outputs',
+        items: [
+          { id: 't1', title: 'old(#Status)', subtitle: 'Value before change' },
+          { id: 't2', title: '#Confidence', subtitle: 'Triggered value' },
+        ],
+      },
+    ]
+    expect(
+      filterReferencePickerPrefixGroups(groups, 'old')[0]?.items.map(
+        (item) => item.id,
+      ),
+    ).toEqual(['t1'])
+
+    const setTableQuery = vi.fn()
+    const backFromTable = vi.fn()
+    const selectColumn = vi.fn()
+    const baseActions = {
+      focusSearch: () => true,
+      setSectionQuery: vi.fn(),
+      setSectionType: vi.fn(),
+      setTableQuery,
+      setActiveIndex: vi.fn(),
+      setActiveCell: vi.fn(),
+      openTable: vi.fn(),
+      selectRow: vi.fn(),
+      selectColumn,
+      backFromTable,
+      close: vi.fn(),
+    }
+
+    const escEvent = new KeyboardEvent('keydown', { key: 'Escape' })
+    handleReferencePickerSectionKeydown(
+      escEvent,
+      {
+        stage: 'table',
+        sectionQuery: '',
+        sectionType: null,
+        tableQuery: '420',
+        activeIndex: 0,
+        prefixItems: [],
+        rows: [],
+        activeTable: interactiveTable,
+        activeCell: { row: 0, col: 1 },
+        allowColumnHeaders: true,
+      },
+      baseActions,
+    )
+    expect(setTableQuery).toHaveBeenCalledWith('')
+    expect(backFromTable).not.toHaveBeenCalled()
+
+    handleReferencePickerSectionKeydown(
+      new KeyboardEvent('keydown', { key: 'Enter' }),
+      {
+        stage: 'table',
+        sectionQuery: '',
+        sectionType: null,
+        tableQuery: '',
+        activeIndex: 0,
+        prefixItems: [],
+        rows: [],
+        activeTable: interactiveTable,
+        activeCell: { row: -1, col: 1 },
+        allowColumnHeaders: true,
+      },
+      baseActions,
+    )
+    expect(selectColumn).toHaveBeenCalledWith(
+      interactiveTable.columns[1],
+      interactiveTable,
+    )
+  })
+
+  it('never falls through to whole-table selection on zero-match table filter or disabled column header', () => {
+    const selectRow = vi.fn()
+    const selectColumn = vi.fn()
+    const selectWholeTable = vi.fn()
+    const actions = {
+      focusSearch: () => true,
+      setSectionQuery: vi.fn(),
+      setSectionType: vi.fn(),
+      setTableQuery: vi.fn(),
+      setActiveIndex: vi.fn(),
+      setActiveCell: vi.fn(),
+      openTable: vi.fn(),
+      selectRow,
+      selectColumn,
+      selectWholeTable,
+      backFromTable: vi.fn(),
+      close: vi.fn(),
+    }
+
+    handleReferencePickerSectionKeydown(
+      new KeyboardEvent('keydown', { key: 'Enter' }),
+      {
+        stage: 'table',
+        sectionQuery: '',
+        sectionType: null,
+        tableQuery: 'zzzz',
+        activeIndex: 0,
+        prefixItems: [],
+        rows: [],
+        activeTable: {
+          ...emptyTable,
+          rows: [
+            {
+              id: 'r1',
+              index: 1,
+              cells: [
+                { columnId: 'c1', key: 'r1:c1', value: 'Flight' },
+                { columnId: 'c2', key: 'r1:c2', value: '420' },
+              ],
+            },
+          ],
+        },
+        activeCell: { row: 0, col: 0 },
+        allowColumnHeaders: true,
+        allowRowHeaders: true,
+      },
+      actions,
+    )
+    expect(selectWholeTable).not.toHaveBeenCalled()
+    expect(selectRow).not.toHaveBeenCalled()
+    expect(selectColumn).not.toHaveBeenCalled()
+
+    const disabledHeaderEmptyTable: ReferenceTableOption = {
+      id: 'tbl-disabled-cols',
+      name: 'Expenses',
+      wholeTableSelectable: true,
+      columns: [
+        {
+          id: 'c1',
+          name: 'Item',
+          type: 'string',
+          selectable: true,
+          disabled: true,
+          disabledReason: 'Incompatible type',
+        },
+        {
+          id: 'c2',
+          name: 'Cost',
+          type: 'float',
+          selectable: true,
+          disabled: true,
+          disabledReason: 'Incompatible type',
+        },
+      ],
+      rows: [],
+    }
+    handleReferencePickerSectionKeydown(
+      new KeyboardEvent('keydown', { key: 'Enter' }),
+      {
+        stage: 'table',
+        sectionQuery: '',
+        sectionType: null,
+        tableQuery: '',
+        activeIndex: 0,
+        prefixItems: [],
+        rows: [],
+        activeTable: disabledHeaderEmptyTable,
+        activeCell: { row: -1, col: 0 },
+        allowColumnHeaders: true,
+      },
+      actions,
+    )
+    expect(selectWholeTable).not.toHaveBeenCalled()
+    expect(selectColumn).not.toHaveBeenCalled()
+  })
+
+  it('clamps 0-row tables with non-selectable leading columns to the nearest selectable column and locates sparse row cells by columnId', () => {
+    const leadingNonSelectable: ReferenceTableOption = {
+      id: 'tbl-leading',
+      name: 'Leading',
+      columns: [
+        { id: 'c0', name: 'ID', selectable: false },
+        { id: 'c1', name: 'Amount', selectable: true, disabled: true },
+        { id: 'c2', name: 'Tax', selectable: true },
+      ],
+      rows: [],
+    }
+    expect(
+      clampTableCellPosition(
+        leadingNonSelectable,
+        { row: -1, col: 0 },
+        { allowColumnHeaders: true },
+      ),
+    ).toEqual({ row: -1, col: 1 })
+    expect(
+      initialTableCellPosition(
+        {
+          ...leadingNonSelectable,
+          columns: [
+            { id: 'c0', name: 'ID', selectable: false },
+            { id: 'c1', name: 'Amount', selectable: true, disabled: true },
+          ],
+        },
+        { allowColumnHeaders: true },
+      ),
+    ).toEqual({ row: -1, col: 1 })
+
+    const sparseTable: ReferenceTableOption = {
+      id: 'tbl-sparse',
+      name: 'Sparse',
+      columns: [
+        { id: 'c0', name: 'Item' },
+        { id: 'c1', name: 'Cost' },
+      ],
+      rows: [
+        {
+          id: 'r1',
+          index: 1,
+          cells: [{ columnId: 'c1', key: 'r1:c1', value: '99' }],
+        },
+      ],
+    }
+    expect(initialTableCellPosition(sparseTable)).toEqual({ row: 0, col: 1 })
+
+    const selectRow = vi.fn()
+    const sparseActions = {
+      focusSearch: () => true,
+      setSectionQuery: vi.fn(),
+      setSectionType: vi.fn(),
+      setTableQuery: vi.fn(),
+      setActiveIndex: vi.fn(),
+      setActiveCell: vi.fn(),
+      openTable: vi.fn(),
+      selectRow,
+      backFromTable: vi.fn(),
+      close: vi.fn(),
+    }
+    handleReferencePickerSectionKeydown(
+      new KeyboardEvent('keydown', { key: 'Enter' }),
+      {
+        stage: 'table',
+        sectionQuery: '',
+        sectionType: null,
+        tableQuery: '',
+        activeIndex: 0,
+        prefixItems: [],
+        rows: [],
+        activeTable: sparseTable,
+        activeCell: { row: 0, col: 0 },
+      },
+      sparseActions,
+    )
+    expect(selectRow).not.toHaveBeenCalled()
+
+    handleReferencePickerSectionKeydown(
+      new KeyboardEvent('keydown', { key: 'Enter' }),
+      {
+        stage: 'table',
+        sectionQuery: '',
+        sectionType: null,
+        tableQuery: '',
+        activeIndex: 0,
+        prefixItems: [],
+        rows: [],
+        activeTable: sparseTable,
+        activeCell: { row: 0, col: 1 },
+      },
+      sparseActions,
+    )
+    expect(selectRow).toHaveBeenCalledWith(
+      expect.objectContaining({ section: 'r1:c1', value: '99' }),
+    )
   })
 })

@@ -19,18 +19,30 @@ export interface ReferenceTableColumn {
   id: string
   name: string
   type?: string
+  selectable?: boolean
+  disabled?: boolean
+  disabledReason?: string
+  current?: boolean
 }
 
 export interface ReferenceTableCell {
   columnId: string
   key: string
   value: string
+  selectable?: boolean
+  disabled?: boolean
+  disabledReason?: string
 }
 
 export interface ReferenceTableRow {
   id: string
   index: number
   cells: ReferenceTableCell[]
+  label?: string
+  selectable?: boolean
+  disabled?: boolean
+  disabledReason?: string
+  current?: boolean
 }
 
 export interface ReferenceTableOption {
@@ -39,11 +51,59 @@ export interface ReferenceTableOption {
   columns: ReferenceTableColumn[]
   rows: ReferenceTableRow[]
   insertAt?: number
+  wholeTableSelectable?: boolean
+  wholeTableLabel?: string
+  wholeTableType?: string
+  wholeTableCurrent?: boolean
+  wholeTableDisabled?: boolean
+  wholeTableDisabledReason?: string
 }
 
 export interface ReferenceTableCellPosition {
   row: number
   col: number
+}
+
+export interface TableNavigationOptions {
+  allowColumnHeaders?: boolean
+  allowRowHeaders?: boolean
+}
+
+export type ReferencePickerPrefixIcon =
+  | 'plus'
+  | 'value'
+  | 'bell'
+  | 'plugin'
+  | 'trigger'
+  | 'clock'
+  | 'set'
+  | 'append'
+  | 'text'
+  | 'page'
+  | 'table'
+  | 'checklist'
+  | 'task'
+  | 'property'
+
+export interface ReferencePickerPrefixItem {
+  id: string
+  title: string
+  subtitle?: string
+  badge?: string
+  badgeTitle?: string
+  icon?: ReferencePickerPrefixIcon
+  accentColor?: string
+  accentBg?: string
+  disabled?: boolean
+  disabledReason?: string
+  searchText?: string
+  titleAttr?: string
+}
+
+export interface ReferencePickerPrefixGroup {
+  key: string
+  label: string
+  items: readonly ReferencePickerPrefixItem[]
 }
 
 export interface ReferenceTableCellMatch {
@@ -74,11 +134,18 @@ export interface ReferencePickerRow {
   depth: number
   missing?: boolean
   insertAsView?: boolean
+  key?: string
+  disabled?: boolean
+  disabledReason?: string
+  searchText?: string
+  parentKey?: string
+  fullName?: string
 }
 
 export interface ReferencePickerRowsOptions {
   allowViewBlocks?: boolean
   currentDocumentId?: string | null
+  includeEmptyTables?: boolean
 }
 
 export interface ReferenceValue {
@@ -187,11 +254,14 @@ function synthesizeLegacyTables(
 
 export function referencePickerTables(
   details: ReferenceTargetDetails | null,
+  options: { includeEmptyRows?: boolean } = {},
 ): ReferenceTableOption[] {
   if (!details) return []
   if (details.tables !== undefined) {
-    return details.tables.filter(
-      (table) => table.columns.length > 0 && table.rows.length > 0,
+    return details.tables.filter((table) =>
+      options.includeEmptyRows
+        ? table.columns.length > 0 || Boolean(table.wholeTableSelectable)
+        : table.columns.length > 0 && table.rows.length > 0,
     )
   }
   return synthesizeLegacyTables(details.sections)
@@ -245,8 +315,10 @@ export function filterReferenceTable(
 ): ReferenceTableOption {
   const trimmed = query.trim()
   if (trimmed === '') return table
-  const matchingRows = table.rows.filter((row) =>
-    row.cells.some((cell) => fuzzyScore(trimmed, cell.value) !== null),
+  const matchingRows = table.rows.filter(
+    (row) =>
+      row.cells.some((cell) => fuzzyScore(trimmed, cell.value) !== null) ||
+      (row.label ? fuzzyScore(trimmed, row.label) !== null : false),
   )
   if (matchingRows.length > 0) {
     return {
@@ -270,48 +342,235 @@ export function filterReferenceTable(
   }
   return {
     ...table,
+    columns: [],
     rows: [],
   }
+}
+
+function tableHasSelectableColumns(
+  table: ReferenceTableOption,
+  options?: TableNavigationOptions,
+): boolean {
+  return Boolean(
+    options?.allowColumnHeaders &&
+      table.columns.some((column) => column.selectable),
+  )
+}
+
+function tableHasSelectableRows(
+  table: ReferenceTableOption,
+  options?: TableNavigationOptions,
+): boolean {
+  return Boolean(
+    options?.allowRowHeaders && table.rows.some((row) => row.selectable),
+  )
+}
+
+export function initialTableCellPosition(
+  table: ReferenceTableOption,
+  options: TableNavigationOptions = {},
+): ReferenceTableCellPosition {
+  for (let rowIndex = 0; rowIndex < table.rows.length; rowIndex += 1) {
+    const row = table.rows[rowIndex]
+    if (!row) continue
+    for (let colIndex = 0; colIndex < table.columns.length; colIndex += 1) {
+      const column = table.columns[colIndex]
+      if (!column) continue
+      const cell = row.cells.find((entry) => entry.columnId === column.id)
+      if (cell && cell.selectable !== false && !cell.disabled) {
+        return { row: rowIndex, col: colIndex }
+      }
+    }
+  }
+  if (tableHasSelectableColumns(table, options)) {
+    const colIndex = table.columns.findIndex(
+      (column) => column.selectable && !column.disabled,
+    )
+    if (colIndex >= 0) return { row: -1, col: colIndex }
+  }
+  if (tableHasSelectableRows(table, options)) {
+    const rowIndex = table.rows.findIndex(
+      (row) => row.selectable && !row.disabled,
+    )
+    if (rowIndex >= 0) return { row: rowIndex, col: -1 }
+  }
+  if (table.rows.length > 0 && table.columns.length > 0) {
+    return { row: 0, col: 0 }
+  }
+  if (tableHasSelectableColumns(table, options) && table.columns.length > 0) {
+    const firstSelectableCol = table.columns.findIndex(
+      (column) => column.selectable,
+    )
+    return { row: -1, col: Math.max(firstSelectableCol, 0) }
+  }
+  return { row: 0, col: 0 }
 }
 
 export function clampTableCellPosition(
   table: ReferenceTableOption,
   position: ReferenceTableCellPosition,
+  options: TableNavigationOptions = {},
 ): ReferenceTableCellPosition {
-  if (table.rows.length === 0 || table.columns.length === 0) {
+  const canSelectCols = tableHasSelectableColumns(table, options)
+  const canSelectRows = tableHasSelectableRows(table, options)
+  if (table.columns.length === 0) {
     return { row: 0, col: 0 }
   }
-  return {
-    row: Math.max(0, Math.min(position.row, table.rows.length - 1)),
-    col: Math.max(0, Math.min(position.col, table.columns.length - 1)),
+  if (table.rows.length === 0) {
+    if (!canSelectCols) return { row: 0, col: 0 }
+    const clampedCol = Math.max(
+      0,
+      Math.min(position.col, table.columns.length - 1),
+    )
+    if (table.columns[clampedCol]?.selectable) {
+      return { row: -1, col: clampedCol }
+    }
+    let bestCol = -1
+    let bestDist = Number.POSITIVE_INFINITY
+    for (let i = 0; i < table.columns.length; i += 1) {
+      if (!table.columns[i]?.selectable) continue
+      const dist = Math.abs(i - clampedCol)
+      if (dist < bestDist) {
+        bestDist = dist
+        bestCol = i
+      }
+    }
+    return { row: -1, col: Math.max(bestCol, 0) }
   }
+  const minRow = canSelectCols ? -1 : 0
+  const minCol = canSelectRows ? -1 : 0
+  let row = Math.max(minRow, Math.min(position.row, table.rows.length - 1))
+  let col = Math.max(minCol, Math.min(position.col, table.columns.length - 1))
+  if (row === -1 && col === -1) {
+    col = 0
+  }
+  if (row === -1 && !table.columns[col]?.selectable) {
+    row = 0
+  }
+  if (col === -1 && !table.rows[row]?.selectable) {
+    col = 0
+  }
+  return { row, col }
 }
 
 export function stepTableCellNavigation(
   table: ReferenceTableOption,
   position: ReferenceTableCellPosition,
   key: string,
+  options: TableNavigationOptions = {},
 ): ReferenceTableCellPosition | null {
-  if (table.rows.length === 0 || table.columns.length === 0) return null
-  const current = clampTableCellPosition(table, position)
+  const canSelectCols = tableHasSelectableColumns(table, options)
+  const canSelectRows = tableHasSelectableRows(table, options)
+  if (table.columns.length === 0) return null
+  if (table.rows.length === 0 && !canSelectCols) return null
+  const current = clampTableCellPosition(table, position, options)
   const maxRow = table.rows.length - 1
   const maxCol = table.columns.length - 1
+  const minColForRow =
+    current.row >= 0 && canSelectRows && table.rows[current.row]?.selectable
+      ? -1
+      : 0
+  const minRowForCol =
+    current.col >= 0 && canSelectCols && table.columns[current.col]?.selectable
+      ? -1
+      : 0
   switch (key) {
-    case 'ArrowDown':
-      return { row: Math.min(current.row + 1, maxRow), col: current.col }
-    case 'ArrowUp':
-      return { row: Math.max(current.row - 1, 0), col: current.col }
-    case 'ArrowRight':
+    case 'ArrowDown': {
+      if (table.rows.length === 0) return current
+      if (current.row === -1) return { row: 0, col: current.col }
+      const nextRow = Math.min(current.row + 1, maxRow)
+      if (current.col === -1 && !table.rows[nextRow]?.selectable) {
+        return { row: nextRow, col: 0 }
+      }
+      return { row: nextRow, col: current.col }
+    }
+    case 'ArrowUp': {
+      if (current.row === -1) return current
+      if (current.row === 0) {
+        return current.col >= 0 && minRowForCol === -1
+          ? { row: -1, col: current.col }
+          : current
+      }
+      const nextRow = current.row - 1
+      if (current.col === -1 && !table.rows[nextRow]?.selectable) {
+        return { row: nextRow, col: 0 }
+      }
+      return { row: nextRow, col: current.col }
+    }
+    case 'ArrowRight': {
+      if (current.row === -1) {
+        for (let c = current.col + 1; c <= maxCol; c += 1) {
+          if (table.columns[c]?.selectable) return { row: -1, col: c }
+        }
+        return current
+      }
       return { row: current.row, col: Math.min(current.col + 1, maxCol) }
-    case 'ArrowLeft':
-      return { row: current.row, col: Math.max(current.col - 1, 0) }
-    case 'Home':
-      return { row: current.row, col: 0 }
-    case 'End':
+    }
+    case 'ArrowLeft': {
+      if (current.row === -1) {
+        for (let c = current.col - 1; c >= 0; c -= 1) {
+          if (table.columns[c]?.selectable) return { row: -1, col: c }
+        }
+        return current
+      }
+      return { row: current.row, col: Math.max(current.col - 1, minColForRow) }
+    }
+    case 'Home': {
+      if (current.row === -1) {
+        const firstCol = table.columns.findIndex((c) => c.selectable)
+        return { row: -1, col: Math.max(firstCol, 0) }
+      }
+      return { row: current.row, col: minColForRow }
+    }
+    case 'End': {
+      if (current.row === -1) {
+        for (let c = maxCol; c >= 0; c -= 1) {
+          if (table.columns[c]?.selectable) return { row: -1, col: c }
+        }
+        return current
+      }
       return { row: current.row, col: maxCol }
+    }
     default:
       return null
   }
+}
+
+export function filterReferencePickerPrefixGroups(
+  groups: readonly ReferencePickerPrefixGroup[],
+  query: string,
+): ReferencePickerPrefixGroup[] {
+  const trimmed = query.trim()
+  if (trimmed === '') {
+    return groups.filter((group) => group.items.length > 0)
+  }
+  const out: ReferencePickerPrefixGroup[] = []
+  for (const group of groups) {
+    const scored: Array<{
+      item: ReferencePickerPrefixItem
+      score: number
+      index: number
+    }> = []
+    for (let index = 0; index < group.items.length; index += 1) {
+      const item = group.items[index]
+      if (!item) continue
+      const primary = [item.title, item.subtitle].filter(Boolean).join(' ')
+      const extra = [item.badge, item.searchText, group.label]
+        .filter(Boolean)
+        .join(' ')
+      const score = fuzzyScore(trimmed, primary, extra)
+      if (score === null) continue
+      scored.push({ item, score, index })
+    }
+    if (scored.length === 0) continue
+    scored.sort((a, b) => b.score - a.score || a.index - b.index)
+    out.push({
+      key: group.key,
+      label: group.label,
+      items: scored.map((entry) => entry.item),
+    })
+  }
+  return out
 }
 
 function tablePickerRows(
@@ -386,6 +645,7 @@ export function filterReferencePickerRows(
     const extraParts = [row.type]
     if (row.property) extraParts.push(row.property)
     if (row.missing) extraParts.push('missing')
+    if (row.searchText) extraParts.push(row.searchText)
     if (row.tableId) {
       const table = tableById.get(row.tableId)
       if (table) {
@@ -418,7 +678,9 @@ export function referencePickerRows(
   options: ReferencePickerRowsOptions = {},
 ): ReferencePickerRow[] {
   const properties = details?.properties ?? doc?.properties ?? []
-  const tables = referencePickerTables(details)
+  const tables = referencePickerTables(details, {
+    includeEmptyRows: options.includeEmptyTables,
+  })
   const rawSections = details?.sections ?? []
   const sections =
     tables.length > 0

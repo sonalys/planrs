@@ -582,8 +582,8 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Add Action' }))
     await fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
-        'button',
-        { name: /Write #Total/ },
+        'option',
+        { name: /\bTotal\b/ },
       ),
     )
     const set2Card = [
@@ -605,8 +605,8 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
     )
     await fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Connect a value' })).getByRole(
-        'button',
-        { name: /#Progress/ },
+        'option',
+        { name: /\bProgress\b/ },
       ),
     )
     expect(existingActId).toBeTruthy()
@@ -846,7 +846,7 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
       await fireEvent.click(
         within(
           screen.getByRole('dialog', { name: 'Connect a value' }),
-        ).getByRole('button', {
+        ).getByRole('option', {
           name: /#Status string Triggered value/,
         }),
       )
@@ -1773,7 +1773,7 @@ describe('Adversarial usability v2: bidirectional type-constrained wire insertio
     )
     await fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Connect a value' })).getByRole(
-        'button',
+        'option',
         { name: /New int value/i },
       ),
     )

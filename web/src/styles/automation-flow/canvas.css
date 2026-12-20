@@ -1302,6 +1302,26 @@
   overflow: hidden;
 }
 
+.floating-menu.flow-palette-popover.flow-reference-popover {
+  width: min(400px, calc(100vw - 24px));
+  max-height: min(460px, calc(100dvh - 32px));
+  padding: 4px;
+}
+
+.floating-menu.flow-palette-popover.flow-reference-popover.table-stage {
+  min-width: min(360px, calc(100vw - 24px));
+  width: max-content;
+  max-width: min(580px, calc(100vw - 24px));
+}
+
+.flow-reference-popover-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+
 .flow-palette-search {
   display: flex;
   flex: none;

@@ -158,7 +158,7 @@ describe('Adversarial usability v2: Value blocks, atomic Conditions & boolean ga
     )
     await fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Connect a value' })).getByRole(
-        'button',
+        'option',
         { name: /New string value/i },
       ),
     )
@@ -191,7 +191,7 @@ describe('Adversarial usability v2: Value blocks, atomic Conditions & boolean ga
     )
     await fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Connect a value' })).getByRole(
-        'button',
+        'option',
         { name: /New int value/i },
       ),
     )
@@ -214,8 +214,8 @@ describe('Adversarial usability v2: Value blocks, atomic Conditions & boolean ga
     await fireEvent.click(screen.getByRole('button', { name: 'Add Action' }))
     await fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
-        'button',
-        { name: /Write #Status/ },
+        'option',
+        { name: /\bStatus\b/ },
       ),
     )
     const setInspector = screen.getByRole('complementary', {
@@ -226,7 +226,7 @@ describe('Adversarial usability v2: Value blocks, atomic Conditions & boolean ga
     )
     await fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Connect a value' })).getByRole(
-        'button',
+        'option',
         { name: /New string value/i },
       ),
     )
@@ -378,8 +378,8 @@ describe('Adversarial usability v2: Value blocks, atomic Conditions & boolean ga
     )
     await fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Connect a value' })).getByRole(
-        'button',
-        { name: /#Done\b/ },
+        'option',
+        { name: /\bDone\b/ },
       ),
     )
 
@@ -661,7 +661,7 @@ describe('Adversarial usability v2: Multiple Triggers, Shared-Branch Gating (FR-
     await clickPort(container, set0.nodeId, 'in', 'set')
     expect(
       within(screen.getByRole('dialog', { name: 'Connect a value' })).getByRole(
-        'button',
+        'option',
         {
           name: /old\(#Status\)/,
         },
@@ -671,7 +671,7 @@ describe('Adversarial usability v2: Multiple Triggers, Shared-Branch Gating (FR-
     await clickPort(container, map1.nodeId, 'in', 'list')
     expect(
       within(screen.getByRole('dialog', { name: 'Connect a value' })).getByRole(
-        'button',
+        'option',
         {
           name: /added\(#Checklist: Tasks\)/,
         },
@@ -936,8 +936,8 @@ describe('Adversarial usability v2: Calm New-Automation Onboarding (FR-AUTO-234)
     await fireEvent.click(screen.getByRole('button', { name: 'Add Action' }))
     await fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
-        'button',
-        { name: /Write #Summary/ },
+        'option',
+        { name: /\bSummary\b/ },
       ),
     )
     expect(
@@ -960,7 +960,7 @@ describe('Adversarial usability v2: Calm New-Automation Onboarding (FR-AUTO-234)
     )
     await fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Connect a value' })).getByRole(
-        'button',
+        'option',
         { name: /New string value/i },
       ),
     )
@@ -1019,8 +1019,8 @@ describe('Adversarial usability v2: Calm New-Automation Onboarding (FR-AUTO-234)
     await fireEvent.click(screen.getByRole('button', { name: 'Add Action' }))
     await fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
-        'button',
-        { name: /Write #Summary/ },
+        'option',
+        { name: /\bSummary\b/ },
       ),
     )
     const trigCard7b = firstNodeEl(container, '[data-category="trigger"]')
@@ -1038,7 +1038,7 @@ describe('Adversarial usability v2: Calm New-Automation Onboarding (FR-AUTO-234)
     )
     await fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Connect a value' })).getByRole(
-        'button',
+        'option',
         { name: /#Status string Triggered value/ },
       ),
     )
@@ -1345,14 +1345,14 @@ describe('DR-0077 Graph-First UX: non-moving canvas, pull-to-spawn, grid snap, s
 
     const dialog = screen.getByRole('dialog', { name: 'Connect a value' })
     expect(
-      within(dialog).getByRole('button', { name: /old\(#Status\)/ }),
+      within(dialog).getByRole('option', { name: /old\(#Status\)/ }),
     ).toBeInTheDocument()
-    const search = within(dialog).getByRole('searchbox', {
+    const search = within(dialog).getByRole('combobox', {
       name: 'Search values to connect',
     })
     await fireEvent.input(search, { target: { value: 'Status' } })
     await fireEvent.click(
-      within(dialog).getByRole('button', {
+      within(dialog).getByRole('option', {
         name: /#Status string Triggered value/,
       }),
     )
@@ -1396,7 +1396,7 @@ describe('DR-0077 Graph-First UX: non-moving canvas, pull-to-spawn, grid snap, s
       name: 'Connect a value',
     })
     expect(
-      within(sharedPicker).queryByRole('button', { name: /old\(#Status\)/ }),
+      within(sharedPicker).queryByRole('option', { name: /old\(#Status\)/ }),
     ).toBeNull()
   })
 
@@ -1643,8 +1643,8 @@ describe('DR-0077 Graph-First UX: non-moving canvas, pull-to-spawn, grid snap, s
     )
     await fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Connect a value' })).getByRole(
-        'button',
-        { name: /#Title/ },
+        'option',
+        { name: /\bTitle\b/ },
       ),
     )
     expect(within(pqInspector).queryByLabelText('Field (optional)')).toBeNull()
@@ -1692,7 +1692,7 @@ describe('DR-0077 Graph-First UX: non-moving canvas, pull-to-spawn, grid snap, s
     await fireEvent.click(screen.getByRole('button', { name: 'Add Action' }))
     await fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
-        'button',
+        'option',
         { name: /Slack\.post/ },
       ),
     )
@@ -1713,7 +1713,7 @@ describe('DR-0077 Graph-First UX: non-moving canvas, pull-to-spawn, grid snap, s
     )
     await fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Connect a value' })).getByRole(
-        'button',
+        'option',
         { name: /New string value/i },
       ),
     )
@@ -1731,7 +1731,7 @@ describe('DR-0077 Graph-First UX: non-moving canvas, pull-to-spawn, grid snap, s
     )
     await fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Connect a value' })).getByRole(
-        'button',
+        'option',
         { name: /New string value/i },
       ),
     )
@@ -1886,7 +1886,7 @@ describe('DR-0077 Graph-First UX: non-moving canvas, pull-to-spawn, grid snap, s
     )
     const actionPalette = screen.getByRole('dialog', { name: 'Add step' })
     await fireEvent.click(
-      within(actionPalette).getByRole('button', { name: /Write #Summary/ }),
+      within(actionPalette).getByRole('option', { name: /\bSummary\b/ }),
     )
 
     const setCard = container.querySelector<HTMLElement>(

@@ -357,4 +357,156 @@ describe('ReferencePicker', () => {
     )
     expect(onselectItem).toHaveBeenCalledWith(item)
   })
+
+  it('supports embedded mode, whole-table pick, selectable column & row headers, disabled cells, and 0-row tables', async () => {
+    const onselectColumn = vi.fn()
+    const onselectRowHeader = vi.fn()
+    const onselectWholeTable = vi.fn()
+    const onselectRow = vi.fn()
+    const table = {
+      id: 'tbl-auto',
+      name: 'Expenses',
+      wholeTableSelectable: true,
+      wholeTableLabel: 'Use whole table · Expenses',
+      wholeTableType: '[]record',
+      columns: [
+        { id: 'c1', name: 'Item', type: 'string', selectable: true, disabled: true, disabledReason: 'Incompatible type' },
+        { id: 'c2', name: 'Cost', type: 'float', selectable: true },
+      ],
+      rows: [
+        {
+          id: 'r1',
+          index: 1,
+          label: 'Flight',
+          selectable: true,
+          cells: [
+            { columnId: 'c1', key: 'r1:c1', value: 'Flight', disabled: true, disabledReason: 'Incompatible type' },
+            { columnId: 'c2', key: 'r1:c2', value: '420' },
+          ],
+        },
+      ],
+    }
+
+    const { rerender } = render(ReferencePicker, {
+      props: {
+        stage: 'table',
+        embedded: true,
+        documents: [],
+        activeTable: table,
+        activeCell: { row: -1, col: 1 },
+        onback: vi.fn(),
+        onselectRow,
+        onselectColumn,
+        onselectRowHeader,
+        onselectWholeTable,
+      },
+    })
+
+    expect(screen.queryByRole('dialog')).toBeNull()
+    const wholeBtn = screen.getByRole('button', {
+      name: /Use whole table · Expenses/,
+    })
+    await fireEvent.click(wholeBtn)
+    expect(onselectWholeTable).toHaveBeenCalledWith(table)
+
+    const disabledCol = screen.getByRole('button', {
+      name: /Select column Item/,
+    })
+    expect(disabledCol).toHaveAttribute('aria-disabled', 'true')
+    await fireEvent.click(disabledCol)
+    expect(onselectColumn).not.toHaveBeenCalled()
+
+    const enabledCol = screen.getByRole('button', {
+      name: /Select column Cost/,
+    })
+    expect(enabledCol).toHaveClass('active')
+    await fireEvent.click(enabledCol)
+    expect(onselectColumn).toHaveBeenCalledWith(table.columns[1], table)
+
+    const rowBtn = screen.getByRole('button', { name: /Select row 1: Flight/ })
+    await fireEvent.click(rowBtn)
+    expect(onselectRowHeader).toHaveBeenCalledWith(table.rows[0], table)
+
+    const disabledCell = screen.getByRole('button', {
+      name: /Item, row 1: Flight/,
+    })
+    expect(disabledCell).toHaveAttribute('aria-disabled', 'true')
+    await fireEvent.click(disabledCell)
+    expect(onselectRow).not.toHaveBeenCalled()
+
+    await rerender({
+      activeTable: { ...table, rows: [] },
+      activeCell: { row: -1, col: 1 },
+    })
+    expect(screen.getByText('No rows yet')).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: /Select column Cost/ }),
+    ).toBeInTheDocument()
+  })
+
+  it('aligns sparse table rows by columnId, respects acceptOnTab and backLabel, and expands orphan nested rows', async () => {
+    const sparseTable = {
+      id: 'tbl-sparse',
+      name: 'Sparse',
+      columns: [
+        { id: 'c1', name: 'Item' },
+        { id: 'c2', name: 'Cost' },
+      ],
+      rows: [
+        {
+          id: 'r1',
+          index: 1,
+          cells: [{ columnId: 'c2', key: 'tbl-sparse:r1:c2', value: '420' }],
+        },
+      ],
+    }
+
+    const { container, rerender } = render(ReferencePicker, {
+      props: {
+        stage: 'table',
+        embedded: true,
+        acceptOnTab: false,
+        backLabel: 'Back to writable values',
+        documents: [],
+        activeTable: sparseTable,
+        activeCell: { row: 0, col: 1 },
+        onback: vi.fn(),
+        onselectRow: vi.fn(),
+      },
+    })
+
+    const backBtn = screen.getByRole('button', { name: 'Back' })
+    expect(backBtn).toHaveAttribute('title', 'Back to writable values')
+    expect(container.querySelector('.reference-picker-footer')?.textContent).not.toContain(
+      'Tab',
+    )
+
+    const missingCell = screen.getByRole('button', { name: /Item, row 1: Empty/ })
+    expect(missingCell).toHaveAttribute('aria-disabled', 'true')
+    const presentCell = screen.getByRole('button', { name: /Cost, row 1: 420/ })
+    expect(presentCell).toHaveAttribute('tabindex', '0')
+    expect(presentCell).not.toHaveAttribute('aria-disabled')
+
+    await rerender({
+      stage: 'section',
+      activeTable: null,
+      sectionQuery: 'stage',
+      rows: [
+        {
+          key: 'prop:meta.stage',
+          type: 'string',
+          name: 'stage',
+          fullName: 'Meta › stage',
+          parentKey: 'prop:meta',
+          value: 'beta',
+          section: 'prop:meta.stage',
+          property: null,
+          depth: 1,
+        },
+      ],
+    })
+    const orphanOption = screen.getByRole('option', { name: /Meta › stage/ })
+    const nameEl = orphanOption.querySelector<HTMLElement>('.reference-picker-name')
+    expect(nameEl?.style.paddingLeft).toBe('0px')
+  })
 })

@@ -433,11 +433,10 @@ describe('the field hardened before it is mounted (DR-0074 P3a)', () => {
     await screen.findByRole('listbox', { name: 'Values' })
     await userEvent.keyboard('{ArrowUp}{Enter}')
     const dialog = await screen.findByRole('dialog')
-    await userEvent.fill(within(dialog).getByRole('searchbox'), 'Status')
+    await userEvent.fill(within(dialog).getByRole('combobox'), 'Status')
     await userEvent.click(
-      within(dialog).getByRole('treeitem', { name: /^Status/ }),
+      within(dialog).getByRole('option', { name: /\bStatus\b/ }),
     )
-    await userEvent.click(within(dialog).getByRole('button', { name: /^Pick/ }))
     await vi.waitFor(() => expect(document.activeElement).toBe(field))
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(onchange).toHaveBeenLastCalledWith(

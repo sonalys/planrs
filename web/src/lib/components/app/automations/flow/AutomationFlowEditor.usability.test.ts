@@ -118,13 +118,13 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       }),
     )
     const picker = screen.getByRole('dialog', { name: 'Connect a value' })
-    expect(within(picker).queryByRole('button', { name: /#Status/ })).toBeNull()
-    expect(within(picker).queryByRole('button', { name: /^today / })).toBeNull()
+    expect(within(picker).queryByRole('option', { name: /\bStatus\b/ })).toBeNull()
+    expect(within(picker).queryByRole('option', { name: /^today / })).toBeNull()
     expect(
-      within(picker).getByRole('button', { name: /#Progress/ }),
+      within(picker).getByRole('option', { name: /\bProgress\b/ }),
     ).toBeInTheDocument()
     expect(
-      within(picker).getByRole('button', { name: /New int value/ }),
+      within(picker).getByRole('option', { name: /New int value/ }),
     ).toBeInTheDocument()
   })
 
@@ -201,13 +201,13 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     )
     const picker = screen.getByRole('dialog', { name: 'Connect a value' })
     expect(
-      within(picker).queryByRole('button', { name: /^#Status / }),
+      within(picker).queryByRole('option', { name: /\bStatus\b/ }),
     ).toBeNull()
     expect(
-      within(picker).getByRole('button', { name: /New int value/ }),
+      within(picker).getByRole('option', { name: /New int value/ }),
     ).toBeInTheDocument()
     await fireEvent.click(
-      within(picker).getByRole('button', { name: /#Progress/ }),
+      within(picker).getByRole('option', { name: /\bProgress\b/ }),
     )
     await fireEvent.click(setCell)
     const setInspectorWired = screen.getByRole('complementary', {
@@ -270,8 +270,8 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Add Action' }))
     await fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
-        'button',
-        { name: /Write #Progress/ },
+        'option',
+        { name: /\bProgress\b/ },
       ),
     )
     const setCard = firstNodeEl(container, '[data-category="value_source"]')
@@ -283,13 +283,13 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     )
     const intPicker = screen.getByRole('dialog', { name: 'Connect a value' })
     expect(
-      within(intPicker).queryByRole('button', { name: /^today / }),
+      within(intPicker).queryByRole('option', { name: /^today / }),
     ).toBeNull()
     expect(
-      within(intPicker).queryByRole('button', { name: /^now / }),
+      within(intPicker).queryByRole('option', { name: /^now / }),
     ).toBeNull()
     await fireEvent.click(
-      within(intPicker).getByRole('button', {
+      within(intPicker).getByRole('option', {
         name: /New int value/i,
       }),
     )
@@ -320,7 +320,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     )
     await fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Connect a value' })).getByRole(
-        'button',
+        'option',
         { name: /New bool value/i },
       ),
     )
@@ -383,13 +383,13 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     )
     const picker = screen.getByRole('dialog', { name: 'Connect a value' })
     expect(
-      within(picker).queryByRole('button', { name: /^#Status / }),
+      within(picker).queryByRole('option', { name: /\bStatus\b/ }),
     ).toBeNull()
     expect(
-      within(picker).getByRole('button', { name: /#Progress/ }),
+      within(picker).getByRole('option', { name: /\bProgress\b/ }),
     ).toBeInTheDocument()
     expect(
-      within(picker).getByRole('button', { name: /New int value/ }),
+      within(picker).getByRole('option', { name: /New int value/ }),
     ).toBeInTheDocument()
   })
 
@@ -448,13 +448,13 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     )
     const appendPicker = screen.getByRole('dialog', { name: 'Connect a value' })
     expect(
-      within(appendPicker).queryByRole('button', { name: /#Progress/ }),
+      within(appendPicker).queryByRole('option', { name: /\bProgress\b/ }),
     ).toBeNull()
     expect(
-      within(appendPicker).getByRole('button', { name: /New string value/ }),
+      within(appendPicker).getByRole('option', { name: /New string value/ }),
     ).toBeInTheDocument()
     await fireEvent.click(
-      within(appendPicker).getByRole('button', {
+      within(appendPicker).getByRole('option', {
         name: /#Status string Triggered value/,
       }),
     )
@@ -569,7 +569,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     await clickPort(container, nodeIdOf(setNode), 'in', 'set')
     const pickerBefore = screen.getByRole('dialog', { name: 'Connect a value' })
     expect(
-      within(pickerBefore).getByRole('button', {
+      within(pickerBefore).getByRole('option', {
         name: /old\(#Status\)/,
       }),
     ).toBeInTheDocument()
@@ -617,7 +617,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     await clickPort(container, nodeIdOf(setNode), 'in', 'set')
     const pickerAfter = screen.getByRole('dialog', { name: 'Connect a value' })
     expect(
-      within(pickerAfter).queryByRole('button', {
+      within(pickerAfter).queryByRole('option', {
         name: /old\(#Status\)/,
       }),
     ).toBeNull()
@@ -721,7 +721,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
 
     await clickPort(container, nodeIdOf(mapNode), 'in', 'list')
     const listPicker = screen.getByRole('dialog', { name: 'Connect a value' })
-    const removedOpt = within(listPicker).getByRole('button', {
+    const removedOpt = within(listPicker).getByRole('option', {
       name: /removed\(#Checklist: Tasks\)/,
     })
     await fireEvent.click(removedOpt)
@@ -1327,7 +1327,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     )
     const picker = screen.getByRole('dialog', { name: 'Connect a value' })
     await fireEvent.click(
-      within(picker).getByRole('button', {
+      within(picker).getByRole('option', {
         name: /#Status string Triggered value/,
       }),
     )
@@ -1374,7 +1374,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Add Action' }))
     await fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
-        'button',
+        'option',
         { name: /Slack\.post/ },
       ),
     )

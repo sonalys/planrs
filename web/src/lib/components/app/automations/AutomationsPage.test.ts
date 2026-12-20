@@ -2,7 +2,6 @@ import {
   fireEvent,
   render,
   screen,
-  waitFor,
   within,
 } from '@testing-library/svelte'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
@@ -190,18 +189,27 @@ function setup(overrides: Record<string, unknown> = {}) {
 async function pick(group: string, name: string): Promise<void> {
   await fireEvent.click(screen.getByRole('button', { name: 'Add a value…' }))
   const dialog = screen.getByRole('dialog', { name: 'Pick a value' })
-  const tree = within(dialog).getByRole('tree', { name: 'Values of this page' })
-  const holder = within(tree).getByRole('treeitem', {
-    name: new RegExp(`^${group}`),
+  const listbox = within(dialog).getByRole('listbox', {
+    name: 'Values of this page',
   })
-  await fireEvent.click(holder)
-  await fireEvent.keyDown(holder, { key: 'ArrowRight' })
-  await fireEvent.click(
-    within(tree).getByRole('treeitem', { name: new RegExp(`^${name}`) }),
-  )
-  await fireEvent.click(
-    within(dialog).getByRole('button', { name: `Pick ${name}` }),
-  )
+  if (group.startsWith('Table: ')) {
+    const tableName = group.slice('Table: '.length)
+    await fireEvent.click(
+      within(listbox).getByRole('option', {
+        name: new RegExp(`\\b${tableName}\\b`, 'i'),
+      }),
+    )
+    const grid = within(dialog).getByRole('grid', { name: tableName })
+    await fireEvent.click(
+      within(grid).getByRole('button', { name: new RegExp(name, 'i') }),
+    )
+  } else {
+    await fireEvent.click(
+      within(listbox).getByRole('option', {
+        name: new RegExp(`\\b${name}\\b`, 'i'),
+      }),
+    )
+  }
   expect(screen.queryByRole('dialog')).toBeNull()
 }
 
@@ -441,18 +449,22 @@ describe('AutomationsPage', () => {
     await fireEvent.click(
       screen.getByRole('button', { name: /^Value 1: Log.*Change$/ }),
     )
-    const tree = within(
-      screen.getByRole('dialog', { name: 'Change the value' }),
-    ).getByRole('tree')
-    const logNode = within(tree).getByRole('treeitem', { name: /^Log/ })
-    await waitFor(() => expect(document.activeElement).toBe(logNode))
-    expect(
-      within(tree).getByRole('treeitem', { name: /^Properties/ }),
-    ).toHaveAttribute('aria-expanded', 'true')
-    await fireEvent.keyDown(logNode, { key: 'ArrowUp' })
-    const statusNode = within(tree).getByRole('treeitem', { name: /^Status/ })
-    expect(document.activeElement).toBe(statusNode)
-    await fireEvent.keyDown(statusNode, { key: 'Enter' })
+    const dialog = screen.getByRole('dialog', { name: 'Change the value' })
+    const listbox = within(dialog).getByRole('listbox', {
+      name: 'Values of this page',
+    })
+    const logOption = within(listbox).getByRole('option', { name: /\bLog\b/ })
+    expect(logOption).toHaveClass('active')
+    expect(logOption).toHaveClass('current')
+    const search = within(dialog).getByRole('combobox', {
+      name: "Search the page's values",
+    })
+    await fireEvent.keyDown(search, { key: 'ArrowUp' })
+    const statusOption = within(listbox).getByRole('option', {
+      name: /\bStatus\b/,
+    })
+    expect(statusOption).toHaveClass('active')
+    await fireEvent.keyDown(search, { key: 'Enter' })
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(screen.getByRole('textbox', { name: 'Value 1: name' })).toHaveValue(
       'log',

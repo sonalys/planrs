@@ -3048,7 +3048,7 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       await userEvent.keyboard(key)
       const search = await waitFor(() => {
         const input = document.querySelector<HTMLInputElement>(
-          '.flow-palette-search input[type="search"]',
+          '.flow-palette-popover input[type="search"]',
         )
         if (!input) throw new Error(`expected palette for shortcut ${key}`)
         return input
@@ -3086,7 +3086,7 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       await userEvent.keyboard('{Escape}')
       await waitFor(() => {
         expect(
-          document.querySelector('.flow-palette-search input[type="search"]'),
+          document.querySelector('.flow-palette-popover input[type="search"]'),
         ).toBeNull()
       })
     }
@@ -3119,6 +3119,46 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     window.dispatchEvent(new KeyboardEvent('keyup', { key: '2', bubbles: true }))
     await userEvent.keyboard('const')
     expect(searchAfterSynthetic.value).toBe('const')
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => {
+      expect(
+        document.querySelector('.flow-palette-popover input[type="search"]'),
+      ).toBeNull()
+    })
+
+    canvasSurface.focus()
+    await nextFrame()
+    document.dispatchEvent(
+      new KeyboardEvent('keydown', { key: '6', bubbles: true, cancelable: true }),
+    )
+    const actionSearch = await waitFor(() => {
+      const input = document.querySelector<HTMLInputElement>(
+        '.flow-palette-popover .reference-picker-search[type="search"]',
+      )
+      if (!input) throw new Error('expected Action ReferencePicker for synthetic 6')
+      return input
+    })
+    await waitFor(() => {
+      expect(document.activeElement).toBe(actionSearch)
+    })
+    const leakedSix = new InputEvent('beforeinput', {
+      data: '6',
+      inputType: 'insertText',
+      bubbles: true,
+      cancelable: true,
+    })
+    actionSearch.dispatchEvent(leakedSix)
+    expect(leakedSix.defaultPrevented).toBe(true)
+    expect(actionSearch.value).toBe('')
+    window.dispatchEvent(new KeyboardEvent('keyup', { key: '6', bubbles: true }))
+    await userEvent.keyboard('Status')
+    expect(actionSearch.value).toBe('Status')
+    await userEvent.keyboard('{Escape}{Escape}')
+    await waitFor(() => {
+      expect(
+        document.querySelector('.flow-palette-popover input[type="search"]'),
+      ).toBeNull()
+    })
   })
 
   it('renders Save error button with WCAG AA contrast immediately in light and dark modes', async () => {
@@ -3343,5 +3383,316 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       expect(mobileView.container.querySelector('.flow-inspector')).toBeNull()
     })
     mobileView.unmount()
+  })
+
+  it('opens 2D table grid inside Connect a value and Add Action popovers within viewport bounds and steps back on Escape', async () => {
+    await page.viewport(1280, 800)
+    const ROW_1 = '66666666-6666-4666-8666-666666666661'
+    const COL_ITEM = '55555555-5555-4555-8555-555555555551'
+    const richValues: ExpressionValues = {
+      values: [
+        ...VALUES.values,
+        {
+          node: 'value',
+          attrs: { doc: DOC, block: TABLE_EXPENSES, row: ROW_1 },
+          name: 'Row 1',
+          path: ['Table: Expenses'],
+          type: 'row',
+          key: 'row:1',
+        },
+        {
+          node: 'value',
+          attrs: {
+            doc: DOC,
+            block: TABLE_EXPENSES,
+            row: ROW_1,
+            column: COL_ITEM,
+          },
+          name: 'Item',
+          path: ['Table: Expenses', 'Row 1'],
+          type: 'string',
+          key: 'cell:1:item',
+        },
+        {
+          node: 'value',
+          attrs: {
+            doc: DOC,
+            block: TABLE_EXPENSES,
+            row: ROW_1,
+            column: COL_AMOUNT,
+          },
+          name: 'Amount',
+          path: ['Table: Expenses', 'Row 1'],
+          type: 'float',
+          key: 'cell:1:amount',
+        },
+      ],
+      columns: [
+        {
+          node: 'column',
+          attrs: { id: COL_ITEM },
+          name: 'Item',
+          path: ['Table: Expenses'],
+          type: 'string',
+          table: TABLE_EXPENSES,
+        },
+        ...VALUES.columns,
+      ],
+      variables: [
+        ...VALUES.variables.filter((v) => v.key !== 'list:expenses'),
+        {
+          key: 'list:expenses',
+          label: 'Expenses',
+          description: 'Expenses',
+          path: [],
+          name: 'Table: Expenses',
+          place: { block: TABLE_EXPENSES },
+          handle: {
+            kind: 'list',
+            block: TABLE_EXPENSES,
+            in_page: true,
+            fields: {
+              item: { name: COL_ITEM, type: 'string', typed: true },
+              amount: { name: COL_AMOUNT, type: 'float', typed: true },
+            },
+            source: {
+              kind: 'table',
+              label: 'Expenses',
+              block: TABLE_EXPENSES,
+              fields: { item: 'Item', amount: 'Amount' },
+              columns: { item: COL_ITEM, amount: COL_AMOUNT },
+            },
+          },
+        },
+        {
+          key: 'row:1',
+          label: 'Expenses › Row 1',
+          description: 'Row 1',
+          path: ['Table: Expenses'],
+          name: 'Row 1',
+          preview: 'Flight',
+          place: { block: TABLE_EXPENSES, row: ROW_1 },
+          handle: {
+            kind: 'object',
+            fields: {
+              item: { name: COL_ITEM, block: ROW_1, type: 'string', typed: true },
+              amount: {
+                name: COL_AMOUNT,
+                block: ROW_1,
+                type: 'float',
+                typed: true,
+              },
+            },
+            source: {
+              kind: 'row',
+              label: 'Expenses › Row 1',
+              block: TABLE_EXPENSES,
+            },
+          },
+        },
+        {
+          key: 'cell:1:item',
+          label: 'Expenses › Row 1 › Item',
+          description: 'Item',
+          path: ['Table: Expenses', 'Row 1'],
+          name: 'Item',
+          value: 'Flight',
+          hints: ['', 'Flight'],
+          place: { block: TABLE_EXPENSES, row: ROW_1, column: COL_ITEM },
+          handle: {
+            kind: 'property',
+            name: COL_ITEM,
+            block: ROW_1,
+            type: 'string',
+            typed: true,
+            source: {
+              kind: 'cell',
+              label: 'Expenses › Row 1 › Item',
+              block: TABLE_EXPENSES,
+            },
+          },
+        },
+        {
+          key: 'cell:1:amount',
+          label: 'Expenses › Row 1 › Amount',
+          description: 'Amount',
+          path: ['Table: Expenses', 'Row 1'],
+          name: 'Amount',
+          value: '240',
+          hints: ['', 'Flight'],
+          place: { block: TABLE_EXPENSES, row: ROW_1, column: COL_AMOUNT },
+          handle: {
+            kind: 'property',
+            name: COL_AMOUNT,
+            block: ROW_1,
+            type: 'float',
+            typed: true,
+            source: {
+              kind: 'cell',
+              label: 'Expenses › Row 1 › Amount',
+              block: TABLE_EXPENSES,
+            },
+          },
+        },
+      ],
+    }
+
+    let graph = createEmptyFlowGraph('Browser 2D Table Picker', 'rules')
+    const cond = addNode(graph, 'condition', { values: richValues })
+    if (!cond) throw new Error('expected condition')
+    graph = cond.graph
+    const layout = computeFlowLayout(graph, richValues, null)
+    const onspawnvalueforport = vi.fn()
+    const onaddstep = vi.fn()
+
+    const host = createHost(1240, 740)
+    const { container } = render(FlowCanvas, {
+      target: host,
+      props: {
+        graph,
+        layout,
+        values: richValues,
+        catalog: null,
+        problemsByNode: {},
+        collisionNodeIds: new Set<string>(),
+        selectedNodeId: cond.nodeId,
+        canEdit: true,
+        onselect: vi.fn(),
+        onaddstep,
+        oninsertstep: vi.fn(),
+        onconnectports: vi.fn(),
+        ondisconnectedge: vi.fn(),
+        onremovenode: vi.fn(),
+        onmovenode: vi.fn(),
+        ontidy: vi.fn(),
+        onspawnvalueforport,
+      },
+    })
+    await nextFrame()
+
+    const condLeft = container.querySelector<HTMLButtonElement>(
+      `[data-port-node-id="${cond.nodeId}"][data-port-id="left"]`,
+    )
+    if (!condLeft) throw new Error('expected Condition left port')
+    await userEvent.click(condLeft)
+
+    const picker = await screen.findByRole('dialog', {
+      name: 'Connect a value',
+    })
+    await userEvent.click(
+      within(picker).getByRole('option', { name: /\bExpenses\b/ }),
+    )
+    const grid = await within(picker).findByRole('grid', { name: /Expenses/ })
+    const popoverRect = picker.getBoundingClientRect()
+    expect(popoverRect.left).toBeGreaterThanOrEqual(0)
+    expect(popoverRect.right).toBeLessThanOrEqual(window.innerWidth)
+    expect(popoverRect.bottom).toBeLessThanOrEqual(window.innerHeight)
+    expect(within(grid).getByText('Flight')).toBeInTheDocument()
+
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => {
+      expect(within(picker).queryByRole('grid')).toBeNull()
+    })
+    expect(
+      screen.getByRole('dialog', { name: 'Connect a value' }),
+    ).toBeInTheDocument()
+
+    await userEvent.click(
+      within(picker).getByRole('option', { name: /\bExpenses\b/ }),
+    )
+    await userEvent.click(
+      await within(picker).findByRole('button', {
+        name: /Select column Amount/,
+      }),
+    )
+    expect(onspawnvalueforport).toHaveBeenCalledWith(
+      cond.nodeId,
+      'left',
+      {
+        kind: 'page_value',
+        attrs: { doc: DOC, block: TABLE_EXPENSES },
+        column: COL_AMOUNT,
+      },
+      expect.objectContaining({ x: expect.any(Number), y: expect.any(Number) }),
+    )
+
+    const blockBar = screen.getByRole('toolbar', { name: 'Add blocks' })
+    await userEvent.click(
+      within(blockBar).getByRole('button', { name: 'Add Action' }),
+    )
+    const actionDialog = await screen.findByRole('dialog', { name: 'Add step' })
+    await userEvent.click(
+      within(actionDialog).getByRole('option', { name: /\bExpenses\b/ }),
+    )
+    const writeGrid = await within(actionDialog).findByRole('grid', {
+      name: /Expenses/,
+    })
+    await userEvent.click(
+      within(writeGrid).getByRole('button', { name: /Item, row 1: Flight/ }),
+    )
+    expect(onaddstep).toHaveBeenCalledWith(
+      expect.objectContaining({
+        connectGate: true,
+        ref: {
+          kind: 'page_value',
+          attrs: {
+            doc: DOC,
+            block: TABLE_EXPENSES,
+            row: ROW_1,
+            column: COL_ITEM,
+          },
+        },
+      }),
+      'value_source',
+    )
+
+    const canvasSurface = container.querySelector<HTMLElement>(
+      '.flow-canvas-surface',
+    )
+    if (!canvasSurface) throw new Error('expected canvas surface')
+    canvasSurface.focus()
+    await nextFrame()
+    await userEvent.keyboard('a')
+    const fullSearch = await waitFor(() => {
+      const input = document.querySelector<HTMLInputElement>(
+        '.flow-palette-search input[type="search"]',
+      )
+      if (!input) throw new Error('expected full palette for shortcut a')
+      return input
+    })
+    await waitFor(() => {
+      expect(document.activeElement).toBe(fullSearch)
+    })
+    const fullPalette = screen.getByRole('dialog', { name: 'Add step' })
+    await userEvent.click(
+      within(fullPalette).getByRole('button', { name: /Write Page Value/ }),
+    )
+    const writeSearch = await waitFor(() => {
+      const input = document.querySelector<HTMLInputElement>(
+        '.flow-palette-popover .reference-picker-search[type="search"]',
+      )
+      if (!input) throw new Error('expected Write Page Value ReferencePicker')
+      return input
+    })
+    await waitFor(() => {
+      expect(document.activeElement).toBe(writeSearch)
+    })
+    expect(
+      within(fullPalette).getByRole('button', { name: 'Back' }),
+    ).toHaveAttribute('title', 'Back to all steps')
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => {
+      const backInput = document.querySelector<HTMLInputElement>(
+        '.flow-palette-search input[type="search"]',
+      )
+      expect(backInput).not.toBeNull()
+      expect(document.activeElement).toBe(backInput)
+    })
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => {
+      expect(
+        document.querySelector('.flow-palette-popover input[type="search"]'),
+      ).toBeNull()
+    })
   })
 })
