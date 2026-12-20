@@ -1474,9 +1474,8 @@ export async function pruneSyncedOfflineDocuments(
 }
 
 export interface DocumentMutation {
-  kind: 'create' | 'clone'
+  kind: 'create'
   id: DocumentId
-  sourceId?: DocumentId
   properties: Record<string, unknown>
   batch?: string
   update?: string

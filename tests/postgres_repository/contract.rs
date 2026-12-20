@@ -44,10 +44,10 @@ impl ContractBackend for PostgresBackend<'_> {
 }
 
 #[tokio::test]
-async fn postgres_contract_documents_crud_clone_and_fenced_append() {
+async fn postgres_contract_documents_crud_and_fenced_append() {
     with_database(|database| async move {
         let backend = PostgresBackend(&database.repository);
-        documents_contract::crud_clone_and_fenced_append_contract(&backend).await;
+        documents_contract::crud_and_fenced_append_contract(&backend).await;
     })
     .await;
 }

@@ -82,31 +82,38 @@ async fn who_a_document_tags_is_stored_with_the_update_that_changes_it() {
             .unwrap();
         assert!(tagging(&database.repository, ann).await.is_empty());
         assert_eq!(tagging(&database.repository, bob).await.len(), 1);
-        let copy = DocumentId::new();
-        database
-            .repository
-            .clone_document_with_id(id, copy, &json!({}))
-            .await
-            .unwrap()
-            .unwrap();
+        let batched_bob = DocumentId::new();
         let batched = DocumentId::new();
         database
             .repository
             .apply_document_batch(
                 author,
-                &[DocumentBatchEntry {
-                    id: batched,
-                    source: None,
-                    properties: json!({ "content_type": "page" }),
-                    update: Some(mention_as(
-                        61,
-                        &CrdtDocument::new().encode_state(),
-                        ann,
-                        true,
-                    )),
-                    relations: Vec::new(),
-                    uploaded_blob: None,
-                }],
+                &[
+                    DocumentBatchEntry {
+                        id: batched_bob,
+                        properties: json!({ "content_type": "page" }),
+                        update: Some(mention_as(
+                            60,
+                            &CrdtDocument::new().encode_state(),
+                            bob,
+                            true,
+                        )),
+                        relations: Vec::new(),
+                        uploaded_blob: None,
+                    },
+                    DocumentBatchEntry {
+                        id: batched,
+                        properties: json!({ "content_type": "page" }),
+                        update: Some(mention_as(
+                            61,
+                            &CrdtDocument::new().encode_state(),
+                            ann,
+                            true,
+                        )),
+                        relations: Vec::new(),
+                        uploaded_blob: None,
+                    },
+                ],
             )
             .await
             .unwrap();
@@ -117,7 +124,7 @@ async fn who_a_document_tags_is_stored_with_the_update_that_changes_it() {
             .map(|(id, _)| id)
             .collect::<Vec<_>>();
         tagging_bob.sort();
-        let mut expected = vec![id, copy];
+        let mut expected = vec![id, batched_bob];
         expected.sort();
         assert_eq!(tagging_bob, expected);
         assert_eq!(
@@ -128,7 +135,12 @@ async fn who_a_document_tags_is_stored_with_the_update_that_changes_it() {
                 .collect::<Vec<_>>(),
             [batched]
         );
-        assert!(restarted.delete_document(copy, author).await.unwrap());
+        assert!(
+            restarted
+                .delete_document(batched_bob, author)
+                .await
+                .unwrap()
+        );
         assert_eq!(
             tagging(&restarted, bob)
                 .await
@@ -212,14 +224,8 @@ async fn who_commented_on_a_document_is_stored_with_the_update_that_changes_it()
             .unwrap();
         assert!(commented_by(&database.repository, ann).await.is_empty());
         assert_eq!(commented_by(&database.repository, bob).await.len(), 1);
-        let copy = DocumentId::new();
-        database
-            .repository
-            .clone_document_with_id(id, copy, &json!({}))
-            .await
-            .unwrap()
-            .unwrap();
-        let batch_cloned = DocumentId::new();
+        let second_bob = DocumentId::new();
+        let third_bob = DocumentId::new();
         let batched = DocumentId::new();
         database
             .repository
@@ -227,16 +233,31 @@ async fn who_commented_on_a_document_is_stored_with_the_update_that_changes_it()
                 author,
                 &[
                     DocumentBatchEntry {
-                        id: batch_cloned,
-                        source: Some(id),
-                        properties: json!({}),
-                        update: None,
+                        id: second_bob,
+                        properties: json!({ "content_type": "page" }),
+                        update: Some(commenter_as(
+                            79,
+                            &CrdtDocument::new().encode_state(),
+                            bob,
+                            true,
+                        )),
+                        relations: Vec::new(),
+                        uploaded_blob: None,
+                    },
+                    DocumentBatchEntry {
+                        id: third_bob,
+                        properties: json!({ "content_type": "page" }),
+                        update: Some(commenter_as(
+                            80,
+                            &CrdtDocument::new().encode_state(),
+                            bob,
+                            true,
+                        )),
                         relations: Vec::new(),
                         uploaded_blob: None,
                     },
                     DocumentBatchEntry {
                         id: batched,
-                        source: None,
                         properties: json!({ "content_type": "page" }),
                         update: Some(commenter_as(
                             81,
@@ -255,7 +276,7 @@ async fn who_commented_on_a_document_is_stored_with_the_update_that_changes_it()
         let bob_entries = commented_by(&restarted, bob).await;
         let mut bob_docs = bob_entries.iter().map(|(id, _)| *id).collect::<Vec<_>>();
         bob_docs.sort();
-        let mut expected = vec![id, copy, batch_cloned];
+        let mut expected = vec![id, second_bob, third_bob];
         expected.sort();
         assert_eq!(bob_docs, expected);
         assert_eq!(
@@ -296,18 +317,24 @@ async fn who_commented_on_a_document_is_stored_with_the_update_that_changes_it()
         ];
         let full_ids: Vec<DocumentId> = bob_entries.iter().map(|(doc_id, _)| *doc_id).collect();
         assert_eq!(paged_ids.as_slice(), full_ids.as_slice());
-        assert!(restarted.delete_document(copy, author).await.unwrap());
+        assert!(restarted.delete_document(second_bob, author).await.unwrap());
         let mut bob_after_trash = commented_by(&restarted, bob)
             .await
             .into_iter()
             .map(|(doc_id, _)| doc_id)
             .collect::<Vec<_>>();
         bob_after_trash.sort();
-        let mut expected_after_trash = vec![id, batch_cloned];
+        let mut expected_after_trash = vec![id, third_bob];
         expected_after_trash.sort();
         assert_eq!(bob_after_trash, expected_after_trash);
 
-        assert!(restarted.restore_document(copy).await.unwrap().is_some());
+        assert!(
+            restarted
+                .restore_document(second_bob)
+                .await
+                .unwrap()
+                .is_some()
+        );
         let mut bob_after_restore = commented_by(&restarted, bob)
             .await
             .into_iter()
@@ -605,20 +632,12 @@ async fn scheduled_automations_are_projected_and_claimed_once() {
             database.loaded_properties(id).await["Stamp"]["value"],
             json!("done")
         );
-        let copy = DocumentId::new();
-        repository
-            .clone_document_with_id(id, copy, &json!({}))
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(projected(&database.pool, copy).await[0].1, bob.as_uuid());
         let batched = DocumentId::new();
         repository
             .apply_document_batch(
                 ann,
                 &[DocumentBatchEntry {
                     id: batched,
-                    source: None,
                     properties: json!({ "content_type": "page" }),
                     update: Some(automation_of(
                         &CrdtDocument::new().encode_state(),
@@ -638,17 +657,14 @@ async fn scheduled_automations_are_projected_and_claimed_once() {
         );
         assert!(repository.delete_document(batched, ann).await.unwrap());
         let later = back + chrono::Duration::days(3);
-        let mut claimed: Vec<DocumentId> = repository
+        let claimed: Vec<DocumentId> = repository
             .claim_due_automations(later, 64)
             .await
             .unwrap()
             .into_iter()
             .map(|due| due.document_id)
             .collect();
-        claimed.sort();
-        let mut expected = vec![id, copy];
-        expected.sort();
-        assert_eq!(claimed, expected);
+        assert_eq!(claimed, vec![id]);
         repository
             .append_update(
                 id,
@@ -670,7 +686,7 @@ async fn scheduled_automations_are_projected_and_claimed_once() {
     .await;
 }
 #[tokio::test]
-async fn plugin_triggered_automations_project_clone_and_query_on_postgres() {
+async fn plugin_triggered_automations_project_and_query_on_postgres() {
     struct ResetCatalog;
     impl Drop for ResetCatalog {
         fn drop(&mut self) {
@@ -752,8 +768,39 @@ async fn plugin_triggered_automations_project_clone_and_query_on_postgres() {
         );
         assert_eq!(listed[0].next_run_at, None);
         assert_eq!(listed[0].schedule_error, None);
-        let copy = repository
-            .clone_document(doc.id, &json!({}))
+        let second = repository
+            .create_document(&json!({ "content_type": "page" }))
+            .await
+            .unwrap();
+        let second_page = second.id.to_string();
+        let mut second_crdt = CrdtDocument::new();
+        second_crdt.declare_page(&second_page).unwrap();
+        let second_status_id = second_crdt
+            .create_property(
+                &second_page,
+                "Status",
+                &json!({ "type": "string", "value": "Healthy" }),
+                0,
+            )
+            .unwrap();
+        let second_definition = json!({
+            "name": "Health Monitor",
+            "enabled": true,
+            "rules": [{
+                "on": format!("<expression v=\"1\"><plugin id=\"{hc_id}\"/>.health_changed(\"https://example.com\")</expression>"),
+                "if": ["<expression v=\"1\">trigger.healthy == false</expression>"],
+                "then": [{
+                    "kind": "set",
+                    "target": { "value": { "doc": second_page, "property": second_status_id } },
+                    "value": "<expression v=\"1\">\"Degraded\"</expression>"
+                }]
+            }]
+        });
+        second_crdt
+            .set_automation_with("hc", &second_definition, &catalog)
+            .unwrap();
+        repository
+            .append_update(second.id, ann, &second_crdt.encode_state())
             .await
             .unwrap()
             .unwrap();
@@ -779,12 +826,12 @@ async fn plugin_triggered_automations_project_clone_and_query_on_postgres() {
             .await
             .unwrap();
         assert_eq!(live_matches.len(), 1);
-        assert_eq!(live_matches[0].document_id, copy.id);
+        assert_eq!(live_matches[0].document_id, second.id);
     })
     .await;
 }
 #[tokio::test]
-async fn automation_traces_preserve_projections_and_strip_on_clone() {
+async fn automation_traces_preserve_projections() {
     use planrs::ports::repository::UpdateOutcome;
     use planrs_automation::{
         AutomationTrace, TRACE_SCHEMA_VERSION, TraceOrigin, TraceStatus, TraceStep, TraceStepKind,
@@ -884,43 +931,6 @@ async fn automation_traces_preserve_projections_and_strip_on_clone() {
         assert_eq!(summary.traces.len(), 3);
         assert!(summary.last_run_errored);
         assert_eq!(summary.traces[0].status, TraceStatus::Failed);
-        let copy = DocumentId::new();
-        repository
-            .clone_document_with_id(id, copy, &json!({}))
-            .await
-            .unwrap()
-            .unwrap();
-        let copy_doc = repository
-            .load_document(copy)
-            .await
-            .unwrap()
-            .unwrap()
-            .into_document();
-        assert!(copy_doc.automation_traces().is_empty());
-        assert_eq!(copy_doc.automations().len(), 1);
-        let batch_copy = DocumentId::new();
-        repository
-            .apply_document_batch(
-                ann,
-                &[DocumentBatchEntry {
-                    id: batch_copy,
-                    source: Some(id),
-                    properties: json!({}),
-                    update: None,
-                    relations: Vec::new(),
-                    uploaded_blob: None,
-                }],
-            )
-            .await
-            .unwrap();
-        let batch_copy_doc = repository
-            .load_document(batch_copy)
-            .await
-            .unwrap()
-            .unwrap()
-            .into_document();
-        assert!(batch_copy_doc.automation_traces().is_empty());
-        assert_eq!(batch_copy_doc.automations().len(), 1);
         repository
             .append_update(
                 id,
@@ -1091,23 +1101,6 @@ async fn postgres_poll_deadline_projection_claim_and_cross_page_refresh() {
                 .len(),
             1
         );
-        let clone_id = DocumentId::new();
-        database
-            .repository
-            .clone_document_with_id(poll_doc_id, clone_id, &json!({}))
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            database
-                .repository
-                .list_document_automations(clone_id)
-                .await
-                .unwrap()[0]
-                .scheduled_triggers
-                .len(),
-            1
-        );
         let due_at = chrono::DateTime::parse_from_rfc3339("2030-07-16T00:00:00Z")
             .unwrap()
             .with_timezone(&Utc);
@@ -1116,7 +1109,7 @@ async fn postgres_poll_deadline_projection_claim_and_cross_page_refresh() {
             .claim_due_triggers(due_at, 10)
             .await
             .unwrap();
-        assert_eq!(claimed.len(), 2);
+        assert_eq!(claimed.len(), 1);
         let second = database
             .repository
             .claim_due_triggers(due_at, 10)
@@ -1166,8 +1159,8 @@ async fn postgres_poll_deadline_projection_claim_and_cross_page_refresh() {
             .unwrap();
         assert_eq!(
             shortened.len(),
-            2,
-            "shortening an armed unfired cross-page deadline to <= now must claim both poll docs"
+            1,
+            "shortening an armed unfired cross-page deadline to <= now must claim the poll doc"
         );
         let batch_poll = "22222222-2222-4222-8222-222222222299";
         let batch_src_id = DocumentId::new();
@@ -1231,7 +1224,6 @@ async fn postgres_poll_deadline_projection_claim_and_cross_page_refresh() {
                 ann,
                 &[DocumentBatchEntry {
                     id: batch_src_id,
-                    source: None,
                     properties: json!({
                         "content_type": "page",
                         "launch": { "type": "date", "value": "2033-04-10" }
@@ -1604,7 +1596,6 @@ async fn postgres_multi_dependency_refresh_preserves_full_spec_hash_and_deduplic
                 &[
                     DocumentBatchEntry {
                         id: batch_src_a,
-                        source: None,
                         properties: json!({
                             "content_type": "page",
                             "cutoff": { "type": "date", "value": "2030-09-01" }
@@ -1615,7 +1606,6 @@ async fn postgres_multi_dependency_refresh_preserves_full_spec_hash_and_deduplic
                     },
                     DocumentBatchEntry {
                         id: batch_src_b,
-                        source: None,
                         properties: json!({
                             "content_type": "page",
                             "cutoff": { "type": "date", "value": "2030-10-01" }
@@ -2096,266 +2086,6 @@ async fn postgres_concurrent_mutual_cross_page_trigger_updates_never_deadlock() 
     })
     .await;
 }
-#[tokio::test]
-async fn postgres_cloning_rewrites_self_refs_reprojects_subscriptions_and_executes_on_clone() {
-    const POLL: &str = "22222222-2222-4222-8222-2222222222aa";
-    with_database(|database| async move {
-        let ann = UserId::new();
-        let ext_id = database.seed(ann, json!({ "content_type": "page" })).await;
-        let ext_page = ext_id.to_string();
-        let mut ext_doc = CrdtDocument::restore(&database.state(ext_id).await, &[]).unwrap();
-        ext_doc.declare_page(&ext_page).unwrap();
-        let ext_sv = ext_doc.state_vector();
-        ext_doc
-            .create_property(
-                &ext_page,
-                "cutoff",
-                &json!({ "type": "date", "value": "2030-07-10" }),
-                1,
-            )
-            .unwrap();
-        database
-            .repository
-            .append_update(ext_id, ann, &ext_doc.encode_state_since(&ext_sv))
-            .await
-            .unwrap()
-            .unwrap();
-
-        let src_id = database.seed(ann, json!({ "content_type": "page" })).await;
-        let src_page = src_id.to_string();
-        let mut src_doc = CrdtDocument::restore(&database.state(src_id).await, &[]).unwrap();
-        src_doc.declare_page(&src_page).unwrap();
-        let src_sv = src_doc.state_vector();
-        let stamp_id = src_doc
-            .create_property(
-                &src_page,
-                "Stamp",
-                &json!({ "type": "string", "value": "before" }),
-                1,
-            )
-            .unwrap();
-        let log_id = src_doc
-            .create_property(
-                &src_page,
-                "Log",
-                &json!({ "type": "string", "value": "" }),
-                2,
-            )
-            .unwrap();
-        src_doc
-            .add_block(
-                &json!({
-                    "id": POLL,
-                    "type": "poll",
-                    "poll": {
-                        "question": "Ship?",
-                        "deadlineRef": { "$ref": ext_page, "property": "cutoff" }
-                    }
-                }),
-                None,
-                None,
-            )
-            .unwrap();
-        src_doc
-            .set_automation(
-                "hourly_self",
-                &json!({
-                    "name": "Hourly Self",
-                    "enabled": true,
-                    "rules": [{
-                        "on": "<expression v=\"1\">every(time.hour)</expression>",
-                        "then": [
-                            {
-                                "kind": "set",
-                                "target": { "value": { "doc": src_page, "property": stamp_id } },
-                                "value": "<expression v=\"1\">&quot;stamped&quot;</expression>"
-                            },
-                            {
-                                "kind": "notify",
-                                "title": "<expression v=\"1\">&quot;Ref&quot;</expression>",
-                                "link": { "$ref": ext_page, "property": "cutoff" }
-                            }
-                        ]
-                    }]
-                }),
-            )
-            .unwrap();
-        let poll_chip = format!(r#"<value block="{POLL}" doc="{src_page}"/>"#);
-        src_doc
-            .set_automation(
-                "poll_self",
-                &json!({
-                    "name": "Poll Self",
-                    "enabled": true,
-                    "rules": [{
-                        "on": format!(r#"<expression v="1">{poll_chip}.deadline</expression>"#),
-                        "then": [{
-                            "kind": "set",
-                            "target": { "value": { "doc": src_page, "property": log_id } },
-                            "value": r#"<expression v="1">"closed"</expression>"#
-                        }]
-                    }]
-                }),
-            )
-            .unwrap();
-        database
-            .repository
-            .append_update(src_id, ann, &src_doc.encode_state_since(&src_sv))
-            .await
-            .unwrap()
-            .unwrap();
-
-        let src_due = database
-            .repository
-            .list_document_automations(src_id)
-            .await
-            .unwrap()
-            .into_iter()
-            .find(|a| a.automation == "hourly_self")
-            .unwrap()
-            .next_run_at
-            .unwrap();
-        database
-            .repository
-            .run_scheduled_automation(src_id, "hourly_self", ann, src_due)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            database
-                .repository
-                .load_document(src_id)
-                .await
-                .unwrap()
-                .unwrap()
-                .document()
-                .automation_trace_summary("hourly_self")
-                .traces
-                .len(),
-            1
-        );
-
-        let direct_copy_id = DocumentId::new();
-        database
-            .repository
-            .clone_document_with_id(src_id, direct_copy_id, &json!({}))
-            .await
-            .unwrap()
-            .unwrap();
-
-        let batch_copy_id = DocumentId::new();
-        database
-            .repository
-            .apply_document_batch(
-                ann,
-                &[DocumentBatchEntry {
-                    id: batch_copy_id,
-                    source: Some(src_id),
-                    properties: json!({}),
-                    update: None,
-                    relations: Vec::new(),
-                    uploaded_blob: None,
-                }],
-            )
-            .await
-            .unwrap();
-
-        for clone_id in [direct_copy_id, batch_copy_id] {
-            let clone_page = clone_id.to_string();
-            let clone_doc = database
-                .repository
-                .load_document(clone_id)
-                .await
-                .unwrap()
-                .unwrap()
-                .into_document();
-            assert!(clone_doc.automation_traces().is_empty());
-            let autos = clone_doc.automations();
-            assert_eq!(autos.len(), 2);
-            for (_, raw) in &autos {
-                let text = raw.to_string();
-                assert!(
-                    !text.contains(&src_page),
-                    "source page id leaked into clone CRDT automation: {text}"
-                );
-                assert!(text.contains(&clone_page));
-                let parsed = clone_doc.parse_automation(raw).unwrap();
-                assert!(
-                    planrs_automation::analyze(&parsed).is_ok(),
-                    "cloned automation failed analysis: {:?}",
-                    planrs_automation::analyze(&parsed)
-                );
-            }
-            let hourly_text = autos
-                .iter()
-                .find(|(id, _)| id == "hourly_self")
-                .unwrap()
-                .1
-                .to_string();
-            assert!(hourly_text.contains(&ext_page));
-
-            let projected_defs: Vec<(String, Value)> = sqlx::query(
-                "SELECT automation_id, definition FROM document_automations \
-                 WHERE document_id = $1 ORDER BY automation_id",
-            )
-            .bind(clone_id.as_uuid())
-            .fetch_all(&database.pool)
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|row| {
-                (
-                    row.get::<String, _>("automation_id"),
-                    row.get::<sqlx::types::Json<Value>, _>("definition").0,
-                )
-            })
-            .collect();
-            assert_eq!(projected_defs.len(), 2);
-            for (_, def) in &projected_defs {
-                let text = def.to_string();
-                assert!(
-                    !text.contains(&src_page),
-                    "source page id leaked into document_automations row: {text}"
-                );
-                assert!(text.contains(&clone_page));
-            }
-
-            let sub_count: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM automation_trigger_subscriptions \
-                 WHERE document_id = $1 AND automation_id = 'poll_self' \
-                   AND target_owner_kind = 'block' AND target_owner_id = $2",
-            )
-            .bind(clone_id.as_uuid())
-            .bind(POLL)
-            .fetch_one(&database.pool)
-            .await
-            .unwrap();
-            assert_eq!(sub_count, 1);
-
-            let ran = database
-                .repository
-                .run_scheduled_automation(
-                    clone_id,
-                    "hourly_self",
-                    ann,
-                    src_due + chrono::Duration::hours(2),
-                )
-                .await
-                .unwrap()
-                .unwrap();
-            assert!(
-                matches!(ran.run.result, planrs::crdt::AutomationResult::Rules { .. }),
-                "scheduled automation must execute on Postgres clone: {:?}",
-                ran.run
-            );
-            assert_eq!(
-                database.loaded_properties(clone_id).await["Stamp"]["value"],
-                json!("stamped")
-            );
-        }
-    })
-    .await;
-}
 
 #[tokio::test]
 async fn postgres_trashed_document_list_automations_clears_next_run_at_until_restored() {
@@ -2499,7 +2229,7 @@ async fn postgres_permission_generation_bumps_on_document_metadata_and_empty_gro
 }
 
 #[tokio::test]
-async fn postgres_batch_clone_with_padded_folder_loads_folder_schema() {
+async fn postgres_batch_create_loads_folder_schema() {
     with_database(|database| async move {
         use planrs::ports::repository::DocumentBatchEntry;
         use planrs_api::{PropertySchemaEntry, PropertyType};
@@ -2523,27 +2253,17 @@ async fn postgres_batch_clone_with_padded_folder_loads_folder_schema() {
             .await
             .unwrap();
 
-        let source = database
-            .repository
-            .create_document(&json!({
-                "content_type": "page",
-                "folder": "plain_source",
-                "title": "Source Page"
-            }))
-            .await
-            .unwrap();
-
-        let copy_id = DocumentId::new();
-        let cloned = database
+        let created_id = DocumentId::new();
+        let created = database
             .repository
             .apply_document_batch(
                 ann,
                 &[DocumentBatchEntry {
-                    id: copy_id,
-                    source: Some(source.id),
+                    id: created_id,
                     properties: json!({
-                        "  folder  ": schema_folder,
-                        "  title  ": "Schema Copy"
+                        "content_type": "page",
+                        "folder": schema_folder,
+                        "title": "Schema Page"
                     }),
                     update: None,
                     relations: Vec::new(),
@@ -2552,11 +2272,11 @@ async fn postgres_batch_clone_with_padded_folder_loads_folder_schema() {
             )
             .await
             .unwrap();
-        assert_eq!(cloned.len(), 1);
-        assert_eq!(cloned[0].properties["folder"], json!(schema_folder));
-        assert_eq!(cloned[0].properties["title"], json!("Schema Copy"));
+        assert_eq!(created.len(), 1);
+        assert_eq!(created[0].properties["folder"], json!(schema_folder));
+        assert_eq!(created[0].properties["title"], json!("Schema Page"));
         assert_eq!(
-            cloned[0].properties.get("Stage"),
+            created[0].properties.get("Stage"),
             Some(&json!({ "type": "string", "value": "triage" }))
         );
     })

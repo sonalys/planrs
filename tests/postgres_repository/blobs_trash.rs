@@ -480,7 +480,6 @@ async fn uploaded_blobs_projection_supports_indexed_search_pagination_and_cascad
             }
             DocumentBatchEntry {
                 id,
-                source: None,
                 properties,
                 update: None,
                 relations: Vec::new(),

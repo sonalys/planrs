@@ -1036,7 +1036,6 @@ fn other_page_properties_are_unloaded_reads_and_writes_and_checked_when_gone() {
 #[test]
 fn rules_ui_layout_is_bounded_and_ignored_by_check_and_run() {
     const DOC: &str = "0190a000-0000-7000-8000-000000000001";
-    const COPY: &str = "0190a000-0000-7000-8000-000000000002";
     const STATUS: &str = "0190a000-0000-7000-8000-000000000010";
     const PROGRESS: &str = "0190a000-0000-7000-8000-000000000011";
 
@@ -1104,15 +1103,6 @@ fn rules_ui_layout_is_bounded_and_ignored_by_check_and_run() {
     let out_ui = run(&laid_out, &now, &before, &trigger, 0);
     assert_eq!(out_plain, out_ui);
     assert!(matches!(out_ui, Ok(Outcome::Rules { .. })), "{out_ui:?}");
-    let ids = BTreeMap::from([(DOC.to_owned(), COPY.to_owned())]);
-    let duplicated = rewrite_ids(&with_ui, &ids);
-    assert_eq!(duplicated["ui"], with_ui["ui"]);
-    assert!(
-        duplicated["rules"][0]["on"]
-            .as_str()
-            .unwrap()
-            .contains(COPY)
-    );
     let mut unknown_ui = base.clone();
     unknown_ui["ui"] = json!({ "nodes": {}, "zoom": 1.5 });
     let err = unread(&unknown_ui).expect("unknown ui field rejected");
@@ -1148,9 +1138,8 @@ fn rules_ui_layout_is_bounded_and_ignored_by_check_and_run() {
     assert_eq!(err.why, planrs_richtext::expression::NotUnderstood::Damaged);
 }
 #[test]
-fn rules_flow_graph_is_bounded_rewritten_and_ignored_by_check_and_run() {
+fn rules_flow_graph_is_bounded_and_ignored_by_check_and_run() {
     const DOC: &str = "0190a000-0000-7000-8000-000000000001";
-    const COPY: &str = "0190a000-0000-7000-8000-000000000002";
     const STATUS: &str = "0190a000-0000-7000-8000-000000000010";
     const PROGRESS: &str = "0190a000-0000-7000-8000-000000000011";
 
@@ -1251,32 +1240,6 @@ fn rules_flow_graph_is_bounded_rewritten_and_ignored_by_check_and_run() {
         run(&plain, &now, &before, &trigger, 0),
         run(&graphed, &now, &before, &trigger, 0)
     );
-    let row = "0190a000-0000-7000-8000-000000000088";
-    let row_copy = "0190a000-0000-7000-8000-000000000089";
-    let mut with_row_flow = with_flow.clone();
-    with_row_flow["flow"]["nodes"][1]["data"]["ref"]["attrs"]["row"] = json!(row);
-    let ids = BTreeMap::from([
-        (DOC.to_owned(), COPY.to_owned()),
-        (row.to_owned(), row_copy.to_owned()),
-    ]);
-    let duplicated = rewrite_ids(&with_row_flow, &ids);
-    let dup_flow = &duplicated["flow"];
-    assert_eq!(
-        dup_flow["nodes"][0]["data"]["events"][0]["attrs"]["doc"],
-        COPY
-    );
-    assert_eq!(dup_flow["nodes"][1]["data"]["ref"]["attrs"]["doc"], COPY);
-    assert_eq!(
-        dup_flow["nodes"][1]["data"]["ref"]["attrs"]["row"],
-        row_copy
-    );
-    assert!(
-        dup_flow["nodes"][2]["data"]["exprXml"]
-            .as_str()
-            .unwrap()
-            .contains(COPY)
-    );
-    assert_eq!(dup_flow["nodes"][3]["data"]["target"]["doc"], COPY);
     let mut newer_v = with_flow.clone();
     newer_v["flow"]["v"] = json!(2);
     assert_eq!(
@@ -2879,7 +2842,6 @@ fn structured_if_else_checks_runs_lists_and_enforces_bounds() {
 #[test]
 fn shared_functions_run_once_enforce_acyclic_bounds_and_transitive_scopes() {
     const PAGE: &str = "0190a000-0000-7000-8000-00000000c000";
-    const COPIED_PAGE: &str = "0190a000-0000-7000-8000-00000000d000";
     const OTHER_PAGE: &str = "0190a000-0000-7000-8000-00000000c999";
     const PROP_A: &str = "0190a000-0000-7000-8000-00000000c001";
     const PROP_B: &str = "0190a000-0000-7000-8000-00000000c002";
@@ -3267,18 +3229,5 @@ fn shared_functions_run_once_enforce_acyclic_bounds_and_transitive_scopes() {
             .iter()
             .any(|p| p.message.contains("own values")),
         "scheduled rule invoking function reading another page must be refused (FR-AUTO-042)"
-    );
-    let rewritten = rewrite_ids(
-        &shared_stored,
-        &BTreeMap::from([(PAGE.to_owned(), COPIED_PAGE.to_owned())]),
-    );
-    let rewritten_text = rewritten.to_string();
-    assert!(
-        !rewritten_text.contains(PAGE),
-        "old page ID leaked after rewrite_ids:\n{rewritten_text}"
-    );
-    assert!(
-        rewritten_text.contains(COPIED_PAGE),
-        "copied page ID missing after rewrite_ids"
     );
 }

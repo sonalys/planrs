@@ -324,27 +324,14 @@ fn first_update(properties: &[(&str, Value)]) -> Vec<u8> {
     }
     document.encode_state()
 }
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "call sites pass `json!` literals"
-)]
-fn edit_of(state: &[u8], name: &str, value: Value) -> Vec<u8> {
-    let mut document = CrdtDocument::restore(state, &[]).unwrap();
-    let before = document.state_vector();
-    document.set_property(name, &value).unwrap();
-    document.encode_state_since(&before)
-}
-
 fn entry(
     id: DocumentId,
-    source: Option<DocumentId>,
     properties: Value,
     update: Option<Vec<u8>>,
     relations: &[(SubjectId, &str)],
 ) -> DocumentBatchEntry {
     DocumentBatchEntry {
         id,
-        source,
         properties,
         update,
         relations: relations
@@ -422,11 +409,6 @@ impl Database {
         CrdtDocument::restore(&snapshot, &tail)
             .unwrap()
             .encode_state()
-    }
-    async fn materialize(&self, id: DocumentId) {
-        self.repository.load_document(id).await.unwrap().unwrap();
-        let flushed = self.repository.flush_documents().await;
-        assert_eq!(flushed.failed, 0, "a write-back failed");
     }
 
     async fn stored_properties(&self, id: DocumentId) -> serde_json::Map<String, Value> {
@@ -552,22 +534,20 @@ async fn a_batch_lists_a_page_read_by_id_as_its_projection() {
         device.apply_update(&other.encode_state()).unwrap();
         let state = device.encode_state();
 
-        let copy = DocumentId::new();
-        let mut copied = device_of(&state, copy);
-        copied.rename_property(&status, "State").unwrap();
+        let renamed = DocumentId::new();
+        let mut renamed_doc = device_of(&state, renamed);
+        renamed_doc.rename_property(&status, "State").unwrap();
         let entries = vec![
             entry(
                 page,
-                None,
                 json!({ "content_type": "page", "folder": FOLDER }),
                 Some(state.clone()),
                 &[],
             ),
             entry(
-                copy,
-                Some(page),
-                json!({ "folder": FOLDER }),
-                Some(copied.encode_state_since(&device_of(&state, copy).state_vector())),
+                renamed,
+                json!({ "content_type": "page", "folder": FOLDER }),
+                Some(renamed_doc.encode_state()),
                 &[],
             ),
         ];
@@ -597,20 +577,18 @@ async fn a_batch_lists_a_page_read_by_id_as_its_projection() {
             ids.sort();
             ids
         };
-        let loaded = repository.load_document(copy).await.unwrap().unwrap();
+        let loaded = repository.load_document(renamed).await.unwrap().unwrap();
         assert_eq!(ids(loaded.document()), ids(&device_of(&state, page)));
         let removed = DocumentId::new();
         let mut removing = device_of(&state, removed);
-        let before = removing.state_vector();
         removing.remove_property_by_id(&status).unwrap();
         let documents = repository
             .apply_document_batch(
                 caller,
                 &[entry(
                     removed,
-                    Some(page),
-                    json!({ "folder": FOLDER }),
-                    Some(removing.encode_state_since(&before)),
+                    json!({ "content_type": "page", "folder": FOLDER }),
+                    Some(removing.encode_state()),
                     &[],
                 )],
             )
@@ -628,21 +606,6 @@ async fn batch_stores_documents_events_activity_and_relations() {
         let caller = UserId::new();
         let author_subject = SubjectId::user(author);
         let caller_subject = SubjectId::user(caller);
-        let library = DocumentId::new();
-        let item = json!({ "content_type": "checklist-item", "parent": library.to_string() });
-        let materialized = database.seed(author, item.clone(), "Milk").await;
-        database.materialize(materialized).await;
-        assert!(database.document_row(materialized).await.1);
-        let materialized_state = database.state(materialized).await;
-        let tailed = database.seed(author, item.clone(), "Bread").await;
-        assert!(!database.document_row(tailed).await.1);
-        let tailed_state = database.state(tailed).await;
-        let untouched = DocumentId::new();
-        database
-            .repository
-            .create_document_with_id(untouched, &item)
-            .await
-            .unwrap();
 
         let page = DocumentId::new();
         let ids = [
@@ -650,20 +613,19 @@ async fn batch_stores_documents_events_activity_and_relations() {
             DocumentId::new(),
             DocumentId::new(),
             DocumentId::new(),
-            DocumentId::new(),
         ];
-        let under_page = json!({ "parent": page.to_string() });
         let page_update = first_update(&[("title", json!("Plan"))]);
-        let mirrored = [
+        let item_update = first_update(&[("title", json!("Bread")), ("done", json!(true))]);
+        let second_page_update = first_update(&[("title", json!("Plan 2"))]);
+        let shared = [
             (author_subject.clone(), "owner"),
             (caller_subject.clone(), "viewer"),
         ];
         let entries = vec![
             entry(
                 ids[0],
-                None,
                 json!({ "content_type": "page", "folder": FOLDER, "ignored": true }),
-                Some(page_update.clone()),
+                Some(page_update),
                 &[
                     (caller_subject.clone(), "owner"),
                     (SubjectId::group("admin"), "editor"),
@@ -672,24 +634,20 @@ async fn batch_stores_documents_events_activity_and_relations() {
             ),
             entry(
                 ids[1],
-                Some(materialized),
-                under_page.clone(),
-                None,
-                &mirrored,
+                json!({ "content_type": "checklist-item", "parent": page.to_string() }),
+                Some(item_update),
+                &shared,
             ),
             entry(
                 ids[2],
-                Some(tailed),
-                under_page.clone(),
-                Some(edit_of(&tailed_state, "done", json!(true))),
-                &mirrored,
+                json!({ "content_type": "checklist-item", "parent": page.to_string() }),
+                None,
+                &[],
             ),
-            entry(ids[3], Some(untouched), under_page.clone(), None, &[]),
             entry(
-                ids[4],
-                Some(page),
-                json!({ "folder": FOLDER }),
-                Some(edit_of(&page_update, "title", json!("Plan (copy)"))),
+                ids[3],
+                json!({ "content_type": "page", "folder": FOLDER }),
+                Some(second_page_update),
                 &[(caller_subject.clone(), "owner")],
             ),
         ];
@@ -711,7 +669,7 @@ async fn batch_stores_documents_events_activity_and_relations() {
             assert_eq!(document.created_at, documents[0].created_at);
         }
         let created_at = documents[0].created_at;
-        for (document, updated) in documents.iter().zip([true, false, true, false, true]) {
+        for (document, updated) in documents.iter().zip([true, true, false, true]) {
             if updated {
                 assert!(document.updated_at > created_at, "{}", document.id);
             } else {
@@ -728,62 +686,38 @@ async fn batch_stores_documents_events_activity_and_relations() {
             json!({
                 "content_type": "checklist-item",
                 "parent": page.to_string(),
-                "title": "Milk",
-                "width": "thin"
+                "title": "Bread",
+                "done": true
             })
         );
         assert_eq!(
             documents[2].properties,
-            json!({
-                "content_type": "checklist-item",
-                "parent": page.to_string(),
-                "title": "Bread",
-                "done": true,
-                "width": "thin"
-            })
+            json!({ "content_type": "checklist-item", "parent": page.to_string() })
         );
         assert_eq!(
             documents[3].properties,
-            json!({ "content_type": "checklist-item", "parent": page.to_string(), "width": "thin" })
+            json!({ "content_type": "page", "folder": FOLDER, "title": "Plan 2" })
         );
-        assert_eq!(
-            documents[4].properties,
-            json!({ "content_type": "page", "folder": FOLDER, "title": "Plan (copy)", "width": "thin" })
-        );
-        assert_eq!(database.snapshot(ids[1]).await, materialized_state);
         assert_eq!(
             Value::Object(database.stored_properties(ids[0]).await),
             json!({ "title": "Plan" })
         );
         assert_eq!(
-            Value::Object(database.stored_properties(ids[2]).await),
+            Value::Object(database.stored_properties(ids[1]).await),
             json!({ "title": "Bread", "done": true })
         );
-        assert!(database.stored_properties(ids[3]).await.is_empty());
+        assert!(database.stored_properties(ids[2]).await.is_empty());
         assert_eq!(
-            Value::Object(database.stored_properties(ids[4]).await),
-            json!({ "title": "Plan (copy)" })
+            Value::Object(database.stored_properties(ids[3]).await),
+            json!({ "title": "Plan 2" })
         );
-        let expected_authors: [&[UserId]; 5] = [
-            &[caller],
-            &[author],
-            &[author, caller],
-            &[],
-            &[caller, caller],
-        ];
+        let expected_events: [usize; 4] = [1, 1, 0, 1];
         let mut previous_event_id = 0;
-        for (document, authors) in documents.iter().zip(expected_authors) {
+        for (document, event_count) in documents.iter().zip(expected_events) {
             let events = database.events(document.id).await;
-            assert_eq!(
-                events
-                    .iter()
-                    .map(|event| event.actor_id)
-                    .collect::<Vec<_>>(),
-                authors,
-                "{}",
-                document.id
-            );
+            assert_eq!(events.len(), event_count, "{}", document.id);
             for event in &events {
+                assert_eq!(event.actor_id, caller);
                 assert!(event.id > previous_event_id, "event ids follow batch order");
                 previous_event_id = event.id;
                 assert_eq!(event.created_at, created_at);
@@ -791,7 +725,7 @@ async fn batch_stores_documents_events_activity_and_relations() {
             let last_event_id = events.last().map_or(0, |event| event.id);
             assert_eq!(
                 database.document_row(document.id).await,
-                (last_event_id, true, authors.first().map(UserId::as_uuid)),
+                (last_event_id, true, Some(caller.as_uuid())),
                 "{}",
                 document.id
             );
@@ -809,26 +743,13 @@ async fn batch_stores_documents_events_activity_and_relations() {
                 .await
                 .unwrap()
                 .unwrap();
-            assert_eq!(activity.author_id, authors.first().copied());
-            assert_eq!(activity.last_editor_id, authors.last().copied());
-            let mut expected_activity: Vec<(Uuid, i64, DateTime<Utc>, i64)> = Vec::new();
-            for event in &events {
-                match expected_activity
-                    .iter_mut()
-                    .find(|(actor, ..)| *actor == event.actor_id.as_uuid())
-                {
-                    Some((_, last_event_id, _, count)) => {
-                        *last_event_id = event.id;
-                        *count += 1;
-                    }
-                    None => expected_activity.push((
-                        event.actor_id.as_uuid(),
-                        event.id,
-                        created_at,
-                        1_i64,
-                    )),
-                }
-            }
+            assert_eq!(activity.author_id, Some(caller));
+            assert_eq!(activity.last_editor_id, (event_count > 0).then_some(caller));
+            let expected_activity = if event_count > 0 {
+                vec![(caller.as_uuid(), last_event_id, created_at, 1_i64)]
+            } else {
+                Vec::new()
+            };
             assert_eq!(
                 database.activity_rows(document.id).await,
                 expected_activity,
@@ -836,21 +757,6 @@ async fn batch_stores_documents_events_activity_and_relations() {
                 document.id
             );
         }
-        assert_eq!(database.events(ids[1]).await[0].update, materialized_state);
-        assert_eq!(
-            Value::Object(
-                CrdtDocument::restore(&database.events(ids[2]).await[0].update, &[])
-                    .unwrap()
-                    .get_properties()
-                    .unwrap()
-            ),
-            json!({ "title": "Bread" })
-        );
-        assert_eq!(
-            database.events(ids[4]).await[0].update,
-            database.snapshot(ids[0]).await
-        );
-        assert_eq!(database.activity_rows(ids[4]).await[0].3, 2);
         let profile = database
             .repository
             .list_user_activity(caller, None, 10)
@@ -866,7 +772,7 @@ async fn batch_stores_documents_events_activity_and_relations() {
                 ))
                 .collect::<Vec<_>>(),
             vec![
-                (ids[4], 2, database.events(ids[4]).await[1].id),
+                (ids[3], 1, database.events(ids[3]).await[0].id),
                 (ids[0], 1, database.events(ids[0]).await[0].id),
             ]
         );
@@ -880,7 +786,7 @@ async fn batch_stores_documents_events_activity_and_relations() {
                 .iter()
                 .map(|document| document.id)
                 .collect::<Vec<_>>(),
-            vec![ids[4], ids[0]]
+            vec![ids[3], ids[0]]
         );
 
         let user = |id: UserId, relation: &str| (id.to_string(), relation.to_string());
@@ -890,21 +796,18 @@ async fn batch_stores_documents_events_activity_and_relations() {
             ("*".to_string(), "viewer".to_string()),
         ];
         page_relations.sort();
-        let mut mirrored_relations = vec![user(author, "owner"), user(caller, "viewer")];
-        mirrored_relations.sort();
+        let mut shared_relations = vec![user(author, "owner"), user(caller, "viewer")];
+        shared_relations.sort();
         assert_eq!(database.relations(ids[0]).await, page_relations);
-        assert_eq!(database.relations(ids[1]).await, mirrored_relations);
-        assert_eq!(database.relations(ids[2]).await, mirrored_relations);
+        assert_eq!(database.relations(ids[1]).await, shared_relations);
         assert_eq!(
-            database.relations(ids[3]).await,
+            database.relations(ids[2]).await,
             [] as [(String, String); 0]
         );
         assert_eq!(
-            database.relations(ids[4]).await,
+            database.relations(ids[3]).await,
             vec![user(caller, "owner")]
         );
-        assert_eq!(database.events(tailed).await.len(), 1);
-        assert_eq!(database.snapshot(materialized).await, materialized_state);
     })
     .await;
 }
@@ -916,30 +819,26 @@ async fn batch_that_fails_at_storage_time_stores_nothing() {
         let caller_subject = SubjectId::user(caller);
         let item =
             json!({ "content_type": "checklist-item", "parent": DocumentId::new().to_string() });
-        let source = database.seed(author, item.clone(), "Milk").await;
         let taken = database.seed(author, item.clone(), "Bread").await;
         let before = database.row_counts().await;
 
         let list = DocumentId::new();
-        let copy = DocumentId::new();
+        let middle = DocumentId::new();
         let tail = DocumentId::new();
-        let missing = DocumentId::new();
         let child = json!({ "content_type": "checklist-item", "parent": list.to_string() });
         let owner = [(caller_subject.clone(), "owner")];
         let batch = |last_entry: DocumentBatchEntry| {
             vec![
                 entry(
                     list,
-                    None,
                     json!({ "content_type": "checklist", "folder": FOLDER }),
                     Some(first_update(&[("title", json!("Groceries"))])),
                     &owner,
                 ),
                 entry(
-                    copy,
-                    Some(source),
-                    json!({ "parent": list.to_string() }),
-                    None,
+                    middle,
+                    json!({ "content_type": "checklist-item", "parent": list.to_string() }),
+                    Some(first_update(&[("title", json!("Milk"))])),
                     &[
                         (SubjectId::user(author), "owner"),
                         (caller_subject.clone(), "viewer"),
@@ -951,27 +850,11 @@ async fn batch_that_fails_at_storage_time_stores_nothing() {
 
         let id_taken = database
             .repository
-            .apply_document_batch(
-                caller,
-                &batch(entry(taken, None, child.clone(), None, &owner)),
-            )
+            .apply_document_batch(caller, &batch(entry(taken, child.clone(), None, &owner)))
             .await;
         assert!(
             matches!(id_taken, Err(DocumentBatchError::IdTaken(id)) if id == taken),
             "{id_taken:?}"
-        );
-        assert_eq!(database.row_counts().await, before);
-
-        let source_missing = database
-            .repository
-            .apply_document_batch(
-                caller,
-                &batch(entry(tail, Some(missing), child.clone(), None, &owner)),
-            )
-            .await;
-        assert!(
-            matches!(source_missing, Err(DocumentBatchError::SourceMissing(id)) if id == missing),
-            "{source_missing:?}"
         );
         assert_eq!(database.row_counts().await, before);
 
@@ -981,7 +864,6 @@ async fn batch_that_fails_at_storage_time_stores_nothing() {
                 caller,
                 &batch(entry(
                     tail,
-                    None,
                     child.clone(),
                     Some(vec![0xff, 0xff, 0xff, 0xff, 0xff]),
                     &owner,
@@ -1002,7 +884,6 @@ async fn batch_that_fails_at_storage_time_stores_nothing() {
                 caller,
                 &batch(entry(
                     tail,
-                    None,
                     child.clone(),
                     None,
                     &[
@@ -1020,14 +901,12 @@ async fn batch_that_fails_at_storage_time_stores_nothing() {
         let first_index = DocumentId::new();
         let mut second_index = batch(entry(
             first_index,
-            None,
             json!({ "content_type": "workspace-index" }),
             None,
             &owner,
         ));
         second_index.push(entry(
             tail,
-            None,
             json!({ "content_type": "workspace-index" }),
             None,
             &owner,
@@ -1042,7 +921,7 @@ async fn batch_that_fails_at_storage_time_stores_nothing() {
         );
         assert_eq!(database.row_counts().await, before);
 
-        for id in [list, copy, tail, first_index] {
+        for id in [list, middle, tail, first_index] {
             assert!(
                 database
                     .repository
@@ -1072,7 +951,7 @@ async fn batch_that_fails_at_storage_time_stores_nothing() {
         );
         let documents = database
             .repository
-            .apply_document_batch(caller, &batch(entry(tail, None, child, None, &owner)))
+            .apply_document_batch(caller, &batch(entry(tail, child, None, &owner)))
             .await
             .unwrap();
         assert_eq!(documents.len(), 3);
@@ -1087,38 +966,11 @@ async fn batch_that_fails_at_storage_time_stores_nothing() {
 #[tokio::test]
 async fn batch_keeps_bytes_and_text_that_need_escaping() {
     with_database(|database| async move {
-        let author = UserId::new();
         let caller = UserId::new();
-        database.ensure_user(author).await;
         let awkward = "tab\there, newline\nhere, return\rhere, backslash \\ and \\N and \\x00, \
                        quotes \" ' and \u{1}, ünïcödé 日本語 🎉";
-        let source = DocumentId::new();
-        database
-            .repository
-            .create_document_with_id(
-                source,
-                &json!({ "content_type": "checklist-item", "parent": DocumentId::new().to_string() }),
-            )
-            .await
-            .unwrap();
-        database
-            .repository
-            .append_update(source, author, &first_update(&[("title", json!(awkward))]))
-            .await
-            .unwrap()
-            .unwrap();
-        database.materialize(source).await;
-        let source_state = database.snapshot(source).await;
-        for byte in [0x00, b'\\', b'\n', b'\t', b'\r', b'"'] {
-            assert!(
-                source_state.contains(&byte),
-                "the source state should contain byte {byte:#04x}"
-            );
-        }
-
         let created = DocumentId::new();
         let edited = DocumentId::new();
-        let copied = DocumentId::new();
         let properties = json!({
             "content_type": "page",
             "folder": FOLDER,
@@ -1127,24 +979,22 @@ async fn batch_keeps_bytes_and_text_that_need_escaping() {
             "empty": ""
         });
         let update = first_update(&[("title", json!(awkward)), ("note", json!([awkward]))]);
+        for byte in [0x00, b'\\', b'\n', b'\t', b'\r', b'"'] {
+            assert!(
+                update.contains(&byte),
+                "the update should contain byte {byte:#04x}"
+            );
+        }
         let documents = database
             .repository
             .apply_document_batch(
                 caller,
                 &[
-                    entry(created, None, properties.clone(), None, &[]),
+                    entry(created, properties.clone(), None, &[]),
                     entry(
                         edited,
-                        None,
                         json!({ "content_type": "note", "folder": FOLDER }),
-                        Some(update.clone()),
-                        &[],
-                    ),
-                    entry(
-                        copied,
-                        Some(source),
-                        json!({ "parent": created.to_string() }),
-                        None,
+                        Some(update),
                         &[],
                     ),
                 ],
@@ -1165,9 +1015,6 @@ async fn batch_keeps_bytes_and_text_that_need_escaping() {
                 "note": [awkward]
             })
         );
-        assert_eq!(documents[2].properties["title"], json!(awkward));
-        assert_eq!(database.snapshot(copied).await, source_state);
-        assert_eq!(database.events(copied).await[0].update, source_state);
         let events = database.events(edited).await;
         assert_eq!(events.len(), 1);
         let expected = json!({ "title": awkward, "note": [awkward] });
@@ -1184,46 +1031,32 @@ async fn batch_keeps_bytes_and_text_that_need_escaping() {
             Value::Object(database.stored_properties(edited).await),
             expected
         );
+        assert_eq!(database.snapshot(edited).await, events[0].update);
     })
     .await;
 }
 #[tokio::test]
 async fn batch_of_five_hundred_operations() {
     const OPERATIONS: usize = 500;
-    const SOURCES: usize = 50;
     with_database(|database| async move {
-        let author = UserId::new();
         let caller = UserId::new();
-        let author_subject = SubjectId::user(author);
         let caller_subject = SubjectId::user(caller);
-        let item =
-            json!({ "content_type": "checklist-item", "parent": DocumentId::new().to_string() });
-        let mut sources = Vec::with_capacity(SOURCES);
-        for index in 0..SOURCES {
-            let id = database
-                .seed(author, item.clone(), &format!("Entry {index}"))
-                .await;
-            sources.push((id, database.state(id).await));
-        }
         let list = DocumentId::new();
         let mut entries = vec![entry(
             list,
-            None,
             json!({ "content_type": "checklist", "folder": FOLDER }),
             Some(first_update(&[("title", json!("Pasted list"))])),
             &[(caller_subject.clone(), "owner")],
         )];
         for index in 1..OPERATIONS {
-            let (source, state) = &sources[index % SOURCES];
             entries.push(entry(
                 DocumentId::new(),
-                Some(*source),
-                json!({ "parent": list.to_string() }),
-                Some(edit_of(state, "done", json!(index.is_multiple_of(2)))),
-                &[
-                    (author_subject.clone(), "owner"),
-                    (caller_subject.clone(), "viewer"),
-                ],
+                json!({ "content_type": "checklist-item", "parent": list.to_string() }),
+                Some(first_update(&[
+                    ("title", json!(format!("Entry {index}"))),
+                    ("done", json!(index.is_multiple_of(2))),
+                ])),
+                &[(caller_subject.clone(), "owner")],
             ));
         }
         let before = database.row_counts().await;
@@ -1238,14 +1071,14 @@ async fn batch_of_five_hundred_operations() {
         println!("document batch: {OPERATIONS} operations stored in {elapsed:?}");
 
         assert_eq!(documents.len(), OPERATIONS);
-        let copies = i64::try_from(OPERATIONS - 1).expect("the batch size fits i64");
+        let count = i64::try_from(OPERATIONS).expect("the batch size fits i64");
         assert_eq!(
             database.row_counts().await,
             [
-                before[0] + copies + 1,
-                before[1] + copies * 2 + 1,
-                before[2] + copies * 2 + 1,
-                before[3] + copies * 2 + 1
+                before[0] + count,
+                before[1] + count,
+                before[2] + count,
+                before[3] + count,
             ]
         );
         for index in [0, 1, OPERATIONS / 2, OPERATIONS - 1] {
@@ -1255,7 +1088,7 @@ async fn batch_of_five_hundred_operations() {
         assert_eq!(
             Value::Object(database.stored_properties(tail.id).await),
             json!({
-                "title": format!("Entry {}", (OPERATIONS - 1) % SOURCES),
+                "title": format!("Entry {}", OPERATIONS - 1),
                 "done": (OPERATIONS - 1).is_multiple_of(2)
             })
         );
@@ -1265,9 +1098,9 @@ async fn batch_of_five_hundred_operations() {
                 .iter()
                 .map(|event| event.actor_id)
                 .collect::<Vec<_>>(),
-            [author, caller]
+            [caller]
         );
-        assert_eq!(database.document_row(tail.id).await.0, events[1].id);
+        assert_eq!(database.document_row(tail.id).await.0, events[0].id);
     })
     .await;
 }
@@ -1305,11 +1138,6 @@ async fn caller_errors_are_typed_and_other_violations_stay_storage_failures() {
         repository.create_document_with_id(id, &page).await.unwrap();
         assert!(matches!(
             repository.create_document_with_id(id, &page).await,
-            Err(RepositoryError::DocumentIdTaken(taken)) if taken == id
-        ));
-        let source = database.seed(ada.id, page.clone(), "Source").await;
-        assert!(matches!(
-            repository.clone_document_with_id(source, id, &json!({})).await,
             Err(RepositoryError::DocumentIdTaken(taken)) if taken == id
         ));
         let index = json!({ "content_type": "workspace-index" });
@@ -1453,7 +1281,6 @@ async fn concurrent_apply_document_batch_and_append_update_do_not_deadlock() {
                     .unwrap();
                     let batch = vec![entry(
                         new_id,
-                        None,
                         json!({ "content_type": "page", "folder": FOLDER }),
                         Some(doc.encode_state()),
                         &[(subject.clone(), "owner")],

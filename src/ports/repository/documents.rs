@@ -48,20 +48,6 @@ pub trait DocumentRepository: Sync + Send {
         id: DocumentId,
         properties: &Value,
     ) -> RepositoryResult<DocumentSummary>;
-    async fn clone_document(
-        &self,
-        source: DocumentId,
-        properties: &Value,
-    ) -> RepositoryResult<Option<DocumentSummary>> {
-        self.clone_document_with_id(source, DocumentId::new(), properties)
-            .await
-    }
-    async fn clone_document_with_id(
-        &self,
-        source: DocumentId,
-        id: DocumentId,
-        properties: &Value,
-    ) -> RepositoryResult<Option<DocumentSummary>>;
     async fn list_documents(
         &self,
         before: Option<DocumentId>,

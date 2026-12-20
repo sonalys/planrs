@@ -183,10 +183,6 @@ fn remove_automation_and_clear_traces_clean_up_ledger() {
     assert_eq!(raw_trace_key_count(&doc, "a1"), 0);
     assert!(doc.automation_trace_summary("a1").traces.is_empty());
     assert_eq!(doc.automation_trace_summary("a2").traces.len(), 1);
-
-    assert!(doc.clear_automation_traces());
-    assert!(doc.automation_traces().is_empty());
-    assert!(!doc.clear_automation_traces());
 }
 #[test]
 fn trace_writes_are_isolated_from_mentions_structure_and_automations() {

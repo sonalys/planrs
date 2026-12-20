@@ -319,17 +319,13 @@ export class WorkspaceClient implements WorkspaceSocket {
     ).then(({ value, fromServer }) => ({ document: value, fromServer }))
   }
 
-  private dependsOnUnsynced(
-    properties: Record<string, unknown>,
-    sourceId?: DocumentId,
-  ): boolean {
+  private dependsOnUnsynced(properties: Record<string, unknown>): boolean {
     const parent = properties.parent
     const referrers = Array.isArray(properties.referrers)
       ? properties.referrers
       : []
     return (
       (typeof parent === 'string' && isUnsyncedDocument(parent)) ||
-      (sourceId !== undefined && isUnsyncedDocument(sourceId)) ||
       referrers.some(
         (referrer) =>
           typeof referrer === 'string' && isUnsyncedDocument(referrer),
@@ -346,37 +342,6 @@ export class WorkspaceClient implements WorkspaceSocket {
     return this.call(() => this.remote.createDocument(properties, id), local)
   }
 
-  cloneDocument(
-    sourceId: DocumentId,
-    properties: Record<string, unknown>,
-    id: DocumentId = newDocumentId(),
-  ): Promise<DocumentSummary> {
-    const local = () => this.local.cloneDocument(sourceId, properties, id)
-    if (this.dependsOnUnsynced(properties, sourceId)) return local()
-    return this.call(
-      () => this.remote.cloneDocument(sourceId, properties, id),
-      local,
-    )
-  }
-
-  cloneDocuments(
-    sourceIds: readonly DocumentId[],
-    properties: Record<string, unknown>,
-    ids: readonly DocumentId[] = sourceIds.map(() => newDocumentId()),
-  ): Promise<Array<DocumentSummary | null>> {
-    const local = () => this.local.cloneDocuments(sourceIds, properties, ids)
-    if (
-      this.dependsOnUnsynced(properties) ||
-      sourceIds.some((sourceId) => isUnsyncedDocument(sourceId))
-    ) {
-      return local()
-    }
-    return this.call(
-      () => this.remote.cloneDocuments(sourceIds, properties, ids),
-      local,
-    )
-  }
-
   applyDocumentBatch(
     operations: readonly DocumentBatchOperation[],
   ): Promise<DocumentSummary[]> {
@@ -384,9 +349,10 @@ export class WorkspaceClient implements WorkspaceSocket {
     const inBatch = new Set<string>(operations.map((operation) => operation.id))
     const waitsOnQueue = operations.some((operation) => {
       const parent = operation.properties.parent
-      return [parent, operation.sourceId].some(
-        (id) =>
-          typeof id === 'string' && !inBatch.has(id) && isUnsyncedDocument(id),
+      return (
+        typeof parent === 'string' &&
+        !inBatch.has(parent) &&
+        isUnsyncedDocument(parent)
       )
     })
     if (waitsOnQueue) return local()
@@ -638,21 +604,38 @@ export class WorkspaceClient implements WorkspaceSocket {
       for (const group of groups) {
         const [first] = group
         if (!first) continue
+        if (
+          group.some((entry) => (entry as { kind?: unknown }).kind !== 'create')
+        ) {
+          const message = 'Document cloning is no longer supported'
+          const error = new Error(message)
+          const refusedKeys = new Map<DocumentId, string[]>()
+          for (const entry of group) {
+            try {
+              refusedKeys.set(
+                entry.id,
+                await discardUpdatesRequiring(entry.id, message),
+              )
+            } catch {}
+          }
+          for (const entry of group) {
+            removeDocumentMutation(entry.id)
+            this.options.onDocumentRejected?.(
+              entry.id,
+              error,
+              refusedKeys.get(entry.id) ?? [],
+            )
+          }
+          continue
+        }
         try {
           if (first.batch) {
             await this.remote.applyDocumentBatch(
               group.map((entry) => ({
                 id: entry.id,
-                ...(entry.sourceId ? { sourceId: entry.sourceId } : {}),
                 properties: entry.properties,
                 ...(entry.update ? { update: fromBase64(entry.update) } : {}),
               })),
-            )
-          } else if (first.kind === 'clone' && first.sourceId) {
-            await this.remote.cloneDocument(
-              first.sourceId,
-              first.properties,
-              first.id,
             )
           } else {
             await this.remote.createDocument(first.properties, first.id)

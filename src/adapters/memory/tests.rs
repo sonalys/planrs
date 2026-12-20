@@ -514,19 +514,6 @@ async fn compaction_does_not_change_the_author() {
         .unwrap();
     assert_eq!(created.len(), 1);
     assert_eq!(created[0].id, document.id);
-
-    let clone = repository
-        .clone_document(document.id, &json!({}))
-        .await
-        .unwrap()
-        .unwrap();
-    let clone_activity = repository
-        .get_document_activity(clone.id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(clone_activity.author_id, Some(first));
-    assert_eq!(clone_activity.last_editor_id, Some(first));
 }
 #[tokio::test]
 async fn a_replayed_update_records_no_event_activity_or_editor() {

@@ -6,7 +6,6 @@ use planrs_api::{
 };
 use serde_json::{Value, json};
 
-use super::batches::batch_clone;
 use super::*;
 use crate::{
     auth::AccessLevel,
@@ -18,9 +17,8 @@ use crate::{
     },
     services::{
         documents::{
-            apply_document_batch_service, clone_document_service, clone_document_with_id_service,
-            create_document_service, create_document_with_id_service, delete_document_service,
-            restore_document_service, update_document_properties_service,
+            apply_document_batch_service, create_document_service, create_document_with_id_service,
+            delete_document_service, restore_document_service, update_document_properties_service,
         },
         workspace::{MAX_PAGE_SCANS, PageScan, ServerWorkspaceBackend},
     },
@@ -305,150 +303,6 @@ async fn documents_can_be_created_and_cloned_under_client_chosen_ids() {
         create_document_with_id_service(&state, &author, properties.clone(), Some(random)).await,
         Err(ServiceError::BadRequest(_))
     ));
-
-    let clone_id = DocumentId::new();
-    let child = json!({ "content_type": "page", "parent": chosen.to_string() });
-    let clone =
-        clone_document_with_id_service(&state, &author, chosen, child.clone(), Some(clone_id))
-            .await
-            .unwrap();
-    assert_eq!(clone.id, clone_id);
-    let again = clone_document_with_id_service(&state, &author, chosen, child, Some(clone_id))
-        .await
-        .unwrap();
-    assert_eq!(again.id, clone_id);
-    assert_eq!(again.created_at, clone.created_at);
-}
-
-#[tokio::test]
-async fn cloning_preserves_source_author_and_direct_relations() {
-    let state = test_state();
-    grant_admin_relations(&state).await;
-    let author_id = UserId::new();
-    let reader_id = UserId::new();
-    let author = member_principal(author_id);
-    let reader = member_principal(reader_id);
-    state
-        .dependencies
-        .access_repository
-        .set_relation(
-            &SubjectId::user(author_id),
-            "folder",
-            PROJECTS_FOLDER,
-            "editor",
-        )
-        .await
-        .unwrap();
-
-    let source = create_document_service(
-        &state,
-        &author,
-        json!({ "content_type": "page", "folder": PROJECTS_FOLDER, "title": "Source" }),
-    )
-    .await
-    .unwrap();
-    for request in [
-        json!({
-            "type": "define_shape",
-            "name": "page",
-            "sections": { "scratch": "string" }
-        }),
-        json!({
-            "type": "set_section",
-            "operation": { "section": "scratch", "value": "copied" }
-        }),
-    ] {
-        let message = command(source.id, request);
-        process_ws_message(&state, "session", source.id, message, Some(author_id), true)
-            .await
-            .unwrap();
-    }
-    let container = create_document_service(
-        &state,
-        &author,
-        json!({ "content_type": "page", "folder": PROJECTS_FOLDER, "title": "Container" }),
-    )
-    .await
-    .unwrap();
-    state
-        .dependencies
-        .access_repository
-        .set_relation(
-            &SubjectId::user(reader_id),
-            "document",
-            &container.id.to_string(),
-            "editor",
-        )
-        .await
-        .unwrap();
-    assert!(matches!(
-        clone_document_service(
-            &state,
-            &reader,
-            source.id,
-            json!({ "content_type": "page", "parent": container.id.to_string() }),
-        )
-        .await,
-        Err(ServiceError::NotFound)
-    ));
-
-    state
-        .dependencies
-        .access_repository
-        .set_relation(
-            &SubjectId::user(reader_id),
-            "document",
-            &source.id.to_string(),
-            "viewer",
-        )
-        .await
-        .unwrap();
-    let clone = clone_document_service(
-        &state,
-        &reader,
-        source.id,
-        json!({ "content_type": "page", "parent": container.id.to_string() }),
-    )
-    .await
-    .unwrap();
-
-    let activity = state
-        .dependencies
-        .document_repository
-        .get_document_activity(clone.id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(activity.author_id, Some(author_id));
-    assert_eq!(activity.last_editor_id, Some(author_id));
-
-    let relations = state
-        .dependencies
-        .access_repository
-        .list_object_relations("document", &clone.id.to_string())
-        .await
-        .unwrap();
-    assert!(relations.iter().any(|relation| {
-        relation.subject_id == SubjectId::user(author_id) && relation.relation == "owner"
-    }));
-    assert!(relations.iter().any(|relation| {
-        relation.subject_id == SubjectId::user(reader_id) && relation.relation == "viewer"
-    }));
-    assert!(!relations.iter().any(|relation| {
-        relation.subject_id == SubjectId::user(reader_id) && relation.relation == "owner"
-    }));
-
-    let copied = state
-        .dependencies
-        .document_repository
-        .load_document(clone.id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        copied.document().get_section("scratch").unwrap(),
-        Some(json!("copied"))
-    );
 }
 #[tokio::test]
 async fn trashed_documents_are_read_only_but_visitable() {
@@ -1106,71 +960,6 @@ async fn a_property_update_cannot_place_a_document_inside_itself() {
         .is_ok()
     );
 }
-#[tokio::test]
-async fn a_copy_of_a_system_document_needs_an_administrator() {
-    let state = test_state();
-    grant_admin_relations(&state).await;
-    let admin = admin_principal(UserId::new());
-    let member_id = UserId::new();
-    let member = member_principal(member_id);
-    state
-        .dependencies
-        .access_repository
-        .set_relation(
-            &SubjectId::user(member_id),
-            "folder",
-            PROJECTS_FOLDER,
-            "editor",
-        )
-        .await
-        .unwrap();
-    let system = create_document_service(
-        &state,
-        &admin,
-        json!({ "content_type": "access-index", "folder": WORKSPACE_FOLDER }),
-    )
-    .await
-    .unwrap()
-    .id;
-    state
-        .dependencies
-        .access_repository
-        .set_relation(
-            &SubjectId::user(member_id),
-            "document",
-            &system.to_string(),
-            "viewer",
-        )
-        .await
-        .unwrap();
-    let placement = json!({ "folder": PROJECTS_FOLDER });
-    assert!(matches!(
-        clone_document_service(&state, &member, system, placement.clone()).await,
-        Err(ServiceError::Forbidden)
-    ));
-    assert!(matches!(
-        apply_document_batch_service(
-            &state,
-            &member,
-            vec![batch_clone(DocumentId::new(), system, placement.clone())],
-        )
-        .await,
-        Err(ServiceError::Forbidden)
-    ));
-    let page = create_document_service(
-        &state,
-        &admin,
-        json!({ "content_type": "page", "folder": PROJECTS_FOLDER }),
-    )
-    .await
-    .unwrap()
-    .id;
-    assert!(
-        clone_document_service(&state, &member, page, placement)
-            .await
-            .is_ok()
-    );
-}
 
 #[tokio::test]
 async fn folder_editors_can_create_pages_in_root_and_subfolders() {
@@ -1605,84 +1394,28 @@ async fn folder_property_validation_and_trashed_property_update_guard() {
     );
 }
 #[tokio::test]
-async fn cloned_documents_normalize_folder_keys_across_service_and_batch() {
+async fn batch_created_documents_normalize_folder_keys() {
     let state = test_state();
     grant_admin_relations(&state).await;
     let admin = admin_principal(UserId::new());
     let slashed = format!("/{PROJECTS_FOLDER}/");
-    let source = create_document_service(
-        &state,
-        &admin,
-        json!({ "content_type": "page", "folder": PRIVATE_FOLDER, "title": "Source" }),
-    )
-    .await
-    .unwrap();
-    let cloned = clone_document_with_id_service(
-        &state,
-        &admin,
-        source.id,
-        json!({ "folder": slashed }),
-        None,
-    )
-    .await
-    .unwrap();
-    assert_eq!(cloned.properties["folder"], json!(PROJECTS_FOLDER));
-    let legacy_source = state
-        .dependencies
-        .document_repository
-        .create_document(&json!({
-            "content_type": "page",
-            "folder": slashed,
-            "title": "Legacy"
-        }))
-        .await
-        .unwrap();
-    let inherited_clone = clone_document_with_id_service(
-        &state,
-        &admin,
-        legacy_source.id,
-        json!({ "title": "Inherited" }),
-        None,
-    )
-    .await
-    .unwrap();
-    assert_eq!(inherited_clone.properties["folder"], json!(PROJECTS_FOLDER));
-    let batch_override_id = DocumentId::new();
-    let batch_inherited_id = DocumentId::new();
     let batch_created_id = DocumentId::new();
-    let batch_chained_id = DocumentId::new();
     let batch_docs = apply_document_batch_service(
         &state,
         &admin,
-        vec![
-            batch_clone(batch_override_id, source.id, json!({ "folder": slashed })),
-            batch_clone(
-                batch_inherited_id,
-                legacy_source.id,
-                json!({ "title": "Batch inherited" }),
-            ),
-            crate::services::documents::DocumentBatchOperation {
-                id: batch_created_id,
-                source_id: None,
-                properties: json!({
-                    "content_type": "page",
-                    "folder": slashed,
-                    "title": "Batch created"
-                }),
-                update: None,
-            },
-            batch_clone(
-                batch_chained_id,
-                batch_created_id,
-                json!({ "title": "Batch chained" }),
-            ),
-        ],
+        vec![crate::services::documents::DocumentBatchOperation {
+            id: batch_created_id,
+            properties: json!({
+                "content_type": "page",
+                "folder": slashed,
+                "title": "Batch created"
+            }),
+            update: None,
+        }],
     )
     .await
     .unwrap();
-    for doc in &batch_docs {
-        assert_eq!(doc.properties["folder"], json!(PROJECTS_FOLDER));
-    }
+    assert_eq!(batch_docs[0].properties["folder"], json!(PROJECTS_FOLDER));
 
     let backend = ServerWorkspaceBackend {
         state: &state,
@@ -1702,16 +1435,7 @@ async fn cloned_documents_normalize_folder_keys_across_service_and_batch() {
         .unwrap();
     let listed_ids: std::collections::HashSet<DocumentId> =
         listed.items.into_iter().map(|doc| doc.id).collect();
-    for expected in [
-        cloned.id,
-        inherited_clone.id,
-        batch_override_id,
-        batch_inherited_id,
-        batch_created_id,
-        batch_chained_id,
-    ] {
-        assert!(listed_ids.contains(&expected));
-    }
+    assert!(listed_ids.contains(&batch_created_id));
 }
 #[tokio::test]
 async fn restore_document_hides_trashed_public_documents_from_public_callers() {
@@ -2444,11 +2168,6 @@ async fn document_width_structural_property_defaults_validates_and_persists_acro
     .await;
     assert!(matches!(null_update, Err(ServiceError::BadRequest(_))));
 
-    let cloned = clone_document_service(&state, &admin, updated.id, json!({}))
-        .await
-        .unwrap();
-    assert_eq!(cloned.properties["width"], json!("full"));
-
     let mut crdt = crate::crdt::CrdtDocument::new();
     crdt.set_property("title", &json!("Renamed")).unwrap();
     let title_update = crdt.encode_state();
@@ -2811,144 +2530,6 @@ async fn graphql_document_snapshots_create_list_view_restore_and_fast_forward() 
 }
 
 #[tokio::test]
-async fn graphql_clone_document_preserves_override_props_in_crdt_and_after_subsequent_edit() {
-    let state = test_state();
-    grant_admin_relations(&state).await;
-    let author_id = UserId::new();
-    let cloner_id = UserId::new();
-    for (id, username) in [(author_id, "author"), (cloner_id, "cloner")] {
-        state
-            .dependencies
-            .user_repository
-            .create_user(&User {
-                id,
-                username: username.to_string(),
-                password_hash: "hash".to_string(),
-                groups: vec!["member".to_string()],
-                profile: crate::ports::repository::UserProfile::default(),
-            })
-            .await
-            .unwrap();
-        state
-            .dependencies
-            .access_repository
-            .set_relation(&SubjectId::user(id), "folder", PROJECTS_FOLDER, "editor")
-            .await
-            .unwrap();
-    }
-    let author = member_principal(author_id);
-    let source = create_document_service(
-        &state,
-        &author,
-        json!({ "content_type": "page", "folder": PROJECTS_FOLDER, "title": "Original Title" }),
-    )
-    .await
-    .unwrap();
-    let mut seed = crate::crdt::CrdtDocument::new();
-    seed.declare_page(&source.id.to_string()).unwrap();
-    seed.set_property("title", &json!("Original Title"))
-        .unwrap();
-    seed.create_property(
-        &source.id.to_string(),
-        "Status",
-        &json!({ "type": "string", "value": "draft" }),
-        1,
-    )
-    .unwrap();
-    state
-        .dependencies
-        .document_repository
-        .append_update(source.id, author_id, &seed.encode_state())
-        .await
-        .unwrap()
-        .unwrap();
-
-    let cloner_auth = Some(Extension(AuthenticatedUser {
-        user_id: cloner_id,
-        username: "cloner".to_string(),
-        groups: vec!["member".to_string()],
-    }));
-    let clone_resp = execute_graphql(
-        State(state.clone()),
-        cloner_auth,
-        Json(GraphqlRequest {
-            query: format!(
-                "mutation {{ cloneDocument(sourceId: \"{}\", propertiesJson: \"{{\\\"title\\\":\\\"QA5 Auto Lab\\\",\\\"folder\\\":\\\"{}\\\",\\\"Status\\\":{{\\\"type\\\":\\\"string\\\",\\\"value\\\":\\\"active\\\"}}}}\") {{ id title properties }} }}",
-                source.id, PROJECTS_FOLDER
-            ),
-            variables: None,
-            operation_name: None,
-        }),
-    )
-    .await;
-    let clone_body: Value =
-        serde_json::from_slice(&to_bytes(clone_resp.into_body(), usize::MAX).await.unwrap())
-            .unwrap();
-    assert!(
-        clone_body["errors"].as_array().is_none_or(Vec::is_empty),
-        "{clone_body}"
-    );
-    let copy_id =
-        DocumentId::parse(clone_body["data"]["cloneDocument"]["id"].as_str().unwrap()).unwrap();
-    assert_eq!(
-        clone_body["data"]["cloneDocument"]["title"],
-        json!("QA5 Auto Lab")
-    );
-
-    let loaded = state
-        .dependencies
-        .document_repository
-        .load_document(copy_id)
-        .await
-        .unwrap()
-        .unwrap();
-    let crdt_props = loaded.document().get_properties().unwrap();
-    assert_eq!(crdt_props.get("title"), Some(&json!("QA5 Auto Lab")));
-    assert_eq!(
-        crdt_props.get("Status"),
-        Some(&json!({ "type": "string", "value": "active" }))
-    );
-
-    let mut crdt = crate::crdt::CrdtDocument::restore(loaded.state(), &[]).unwrap();
-    let copy_id_str = copy_id.to_string();
-    crdt.declare_page(&copy_id_str).unwrap();
-    let sv = crdt.state_vector();
-    crdt.create_property(
-        &copy_id_str,
-        "Notes",
-        &json!({ "type": "string", "value": "first edit" }),
-        2,
-    )
-    .unwrap();
-    state
-        .dependencies
-        .document_repository
-        .append_update(copy_id, cloner_id, &crdt.encode_state_since(&sv))
-        .await
-        .unwrap()
-        .unwrap();
-    let after_edit = state
-        .dependencies
-        .document_repository
-        .get_document_summary(copy_id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        after_edit.properties.get("title"),
-        Some(&json!("QA5 Auto Lab"))
-    );
-    let activity = state
-        .dependencies
-        .document_repository
-        .get_document_activity(copy_id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(activity.author_id, Some(author_id));
-}
-
-#[tokio::test]
 async fn graphql_restore_document_snapshot_preserves_title_and_author_without_page_content_type() {
     let state = test_state();
     grant_admin_relations(&state).await;
@@ -3253,72 +2834,15 @@ async fn graphql_document_properties_reject_nul_bytes_and_overlong_titles() {
         );
     }
 
-    for bad_clone in [
-        json!({ "folder": PROJECTS_FOLDER, "title": "bad\0clone" }),
-        json!({ "folder": PROJECTS_FOLDER, "nested": { "v": "nul\0here" } }),
-        json!({ "folder": PROJECTS_FOLDER, "title": "c".repeat(1025) }),
-        json!({ "folder": PROJECTS_FOLDER, "title": ["bad"] }),
+    for bad_batch_props in [
+        json!({ "content_type": "page", "folder": PROJECTS_FOLDER, "nested": ["nul\0"] }),
+        json!({ "content_type": "page", "folder": PROJECTS_FOLDER, "title": "d".repeat(1025) }),
+        json!({ "content_type": "page", "folder": PROJECTS_FOLDER, "title": { "bad": true } }),
     ] {
-        let resp = execute_graphql(
-            State(state.clone()),
-            admin.clone(),
-            Json(GraphqlRequest {
-                query: "mutation($src: String!, $props: String!) { cloneDocument(sourceId: $src, propertiesJson: $props) { id } }"
-                    .to_string(),
-                variables: Some(json!({
-                    "src": doc_id,
-                    "props": serde_json::to_string(&bad_clone).unwrap()
-                })),
-                operation_name: None,
-            }),
-        )
-        .await;
-        let body: Value =
-            serde_json::from_slice(&to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();
-        assert_eq!(
-            body["errors"][0]["extensions"]["code"],
-            json!("BAD_REQUEST"),
-            "expected BAD_REQUEST for clone {bad_clone}: {body}"
-        );
-    }
-
-    for (source_id, bad_batch_props) in [
-        (
-            None,
-            json!({ "content_type": "page", "folder": PROJECTS_FOLDER, "nested": ["nul\0"] }),
-        ),
-        (
-            None,
-            json!({ "content_type": "page", "folder": PROJECTS_FOLDER, "title": "d".repeat(1025) }),
-        ),
-        (
-            None,
-            json!({ "content_type": "page", "folder": PROJECTS_FOLDER, "title": { "bad": true } }),
-        ),
-        (
-            Some(doc_id.as_str()),
-            json!({ "folder": PROJECTS_FOLDER, "nested": { "k": "nul\0" } }),
-        ),
-        (
-            Some(doc_id.as_str()),
-            json!({ "folder": PROJECTS_FOLDER, "title": "e".repeat(1025) }),
-        ),
-        (
-            Some(doc_id.as_str()),
-            json!({ "folder": PROJECTS_FOLDER, "title": ["bad"] }),
-        ),
-    ] {
-        let op = match source_id {
-            Some(src) => json!({
-                "id": DocumentId::new().to_string(),
-                "sourceId": src,
-                "propertiesJson": serde_json::to_string(&bad_batch_props).unwrap()
-            }),
-            None => json!({
-                "id": DocumentId::new().to_string(),
-                "propertiesJson": serde_json::to_string(&bad_batch_props).unwrap()
-            }),
-        };
+        let op = json!({
+            "id": DocumentId::new().to_string(),
+            "propertiesJson": serde_json::to_string(&bad_batch_props).unwrap()
+        });
         let resp = execute_graphql(
             State(state.clone()),
             admin.clone(),
@@ -3338,257 +2862,6 @@ async fn graphql_document_properties_reject_nul_bytes_and_overlong_titles() {
             "expected BAD_REQUEST for batch {bad_batch_props}: {body}"
         );
     }
-}
-
-#[tokio::test]
-async fn graphql_clone_document_handles_null_override_and_padded_or_bom_keys() {
-    let state = test_state();
-    grant_admin_relations(&state).await;
-    let admin_id = UserId::new();
-    let admin = Some(Extension(AuthenticatedUser {
-        user_id: admin_id,
-        username: "admin".to_string(),
-        groups: vec!["admin".to_string()],
-    }));
-    let source = create_document_service(
-        &state,
-        &admin_principal(admin_id),
-        json!({ "content_type": "page", "folder": PROJECTS_FOLDER, "title": "Source Title" }),
-    )
-    .await
-    .unwrap();
-    let mut seed = crate::crdt::CrdtDocument::new();
-    let source_page = source.id.to_string();
-    seed.declare_page(&source_page).unwrap();
-    seed.set_property("title", &json!("Source Title")).unwrap();
-    seed.create_property(
-        &source_page,
-        "Status",
-        &json!({ "type": "string", "value": "draft" }),
-        1,
-    )
-    .unwrap();
-    state
-        .dependencies
-        .document_repository
-        .append_update(source.id, admin_id, &seed.encode_state())
-        .await
-        .unwrap()
-        .unwrap();
-
-    let null_resp = execute_graphql(
-        State(state.clone()),
-        admin.clone(),
-        Json(GraphqlRequest {
-            query: "mutation($src: String!, $props: String!) { cloneDocument(sourceId: $src, propertiesJson: $props) { id title properties } }"
-                .to_string(),
-            variables: Some(json!({
-                "src": source.id.to_string(),
-                "props": serde_json::to_string(&json!({
-                    "folder": PROJECTS_FOLDER,
-                    "title": Value::Null,
-                    "Status": Value::Null
-                })).unwrap()
-            })),
-            operation_name: None,
-        }),
-    )
-    .await;
-    let null_body: Value =
-        serde_json::from_slice(&to_bytes(null_resp.into_body(), usize::MAX).await.unwrap())
-            .unwrap();
-    assert!(
-        null_body["errors"].as_array().is_none_or(Vec::is_empty),
-        "{null_body}"
-    );
-    let null_copy_id =
-        DocumentId::parse(null_body["data"]["cloneDocument"]["id"].as_str().unwrap()).unwrap();
-    assert!(null_body["data"]["cloneDocument"]["title"].is_null());
-    let null_loaded = state
-        .dependencies
-        .document_repository
-        .load_document(null_copy_id)
-        .await
-        .unwrap()
-        .unwrap();
-    let null_crdt_props = null_loaded.document().get_properties().unwrap();
-    assert_eq!(null_crdt_props.get("title"), Some(&Value::Null));
-    assert_eq!(null_crdt_props.get("Status"), Some(&Value::Null));
-
-    let padded_resp = execute_graphql(
-        State(state.clone()),
-        admin,
-        Json(GraphqlRequest {
-            query: "mutation($src: String!, $props: String!) { cloneDocument(sourceId: $src, propertiesJson: $props) { id title properties } }"
-                .to_string(),
-            variables: Some(json!({
-                "src": source.id.to_string(),
-                "props": serde_json::to_string(&json!({
-                    "  folder  ": PROJECTS_FOLDER,
-                    "  title  ": "Trimmed Clone",
-                    "\u{FEFF}Status": { "type": "string", "value": "bom-updated" }
-                })).unwrap()
-            })),
-            operation_name: None,
-        }),
-    )
-    .await;
-    let padded_body: Value =
-        serde_json::from_slice(&to_bytes(padded_resp.into_body(), usize::MAX).await.unwrap())
-            .unwrap();
-    assert!(
-        padded_body["errors"].as_array().is_none_or(Vec::is_empty),
-        "{padded_body}"
-    );
-    let padded_copy_id =
-        DocumentId::parse(padded_body["data"]["cloneDocument"]["id"].as_str().unwrap()).unwrap();
-    assert_eq!(
-        padded_body["data"]["cloneDocument"]["title"],
-        json!("Trimmed Clone")
-    );
-    let padded_loaded = state
-        .dependencies
-        .document_repository
-        .load_document(padded_copy_id)
-        .await
-        .unwrap()
-        .unwrap();
-    let padded_crdt_props = padded_loaded.document().get_properties().unwrap();
-    assert_eq!(
-        padded_crdt_props.get("title"),
-        Some(&json!("Trimmed Clone"))
-    );
-    assert_eq!(
-        padded_crdt_props.get("Status"),
-        Some(&json!({ "type": "string", "value": "bom-updated" }))
-    );
-    assert!(padded_crdt_props.get("folder").is_none());
-    assert!(padded_crdt_props.get("  folder  ").is_none());
-    assert_eq!(
-        padded_loaded
-            .document()
-            .properties_by_id()
-            .unwrap()
-            .iter()
-            .filter(|prop| prop.name == "Status")
-            .count(),
-        1
-    );
-}
-
-#[tokio::test]
-async fn clone_with_padded_parent_or_folder_enforces_placement_and_prevents_dual_placement() {
-    let state = test_state();
-    grant_admin_relations(&state).await;
-    let admin_id = UserId::new();
-    let member_id = UserId::new();
-    let admin = admin_principal(admin_id);
-    let member = member_principal(member_id);
-    state
-        .dependencies
-        .access_repository
-        .set_relation(
-            &SubjectId::user(member_id),
-            "folder",
-            PROJECTS_FOLDER,
-            "editor",
-        )
-        .await
-        .unwrap();
-
-    let victim_doc = create_document_service(
-        &state,
-        &admin,
-        json!({ "content_type": "page", "folder": RESOURCES_FOLDER, "title": "Private Victim" }),
-    )
-    .await
-    .unwrap();
-    let folder_source = create_document_service(
-        &state,
-        &member,
-        json!({ "content_type": "page", "folder": PROJECTS_FOLDER, "title": "Folder Source" }),
-    )
-    .await
-    .unwrap();
-
-    let hijack = clone_document_service(
-        &state,
-        &member,
-        folder_source.id,
-        json!({ "  parent  ": victim_doc.id.to_string() }),
-    )
-    .await;
-    assert!(
-        matches!(
-            hijack,
-            Err(ServiceError::NotFound | ServiceError::Forbidden)
-        ),
-        "cloning with padded unreadable parent must be rejected: {hijack:?}"
-    );
-
-    state
-        .dependencies
-        .access_repository
-        .set_relation(
-            &SubjectId::user(member_id),
-            "document",
-            &victim_doc.id.to_string(),
-            "viewer",
-        )
-        .await
-        .unwrap();
-    let read_only_parent = clone_document_service(
-        &state,
-        &member,
-        folder_source.id,
-        json!({ "  parent  ": victim_doc.id.to_string() }),
-    )
-    .await;
-    assert!(
-        matches!(read_only_parent, Err(ServiceError::Forbidden)),
-        "cloning with padded read-only parent must be forbidden: {read_only_parent:?}"
-    );
-
-    let duplicate = clone_document_service(
-        &state,
-        &member,
-        folder_source.id,
-        json!({ "folder": PROJECTS_FOLDER, "  folder  ": RESOURCES_FOLDER }),
-    )
-    .await;
-    assert!(
-        matches!(duplicate, Err(ServiceError::BadRequest(_))),
-        "duplicate normalized keys must be rejected: {duplicate:?}"
-    );
-
-    let parent_container = create_document_service(
-        &state,
-        &member,
-        json!({ "content_type": "page", "folder": PROJECTS_FOLDER, "title": "Parent" }),
-    )
-    .await
-    .unwrap();
-    let child_source = create_document_service(
-        &state,
-        &member,
-        json!({ "content_type": "page", "parent": parent_container.id.to_string(), "title": "Child" }),
-    )
-    .await
-    .unwrap();
-    let moved_to_folder = clone_document_service(
-        &state,
-        &member,
-        child_source.id,
-        json!({ "  folder  ": PROJECTS_FOLDER }),
-    )
-    .await
-    .unwrap();
-    assert_eq!(moved_to_folder.properties["folder"], json!(PROJECTS_FOLDER));
-    assert!(
-        moved_to_folder.properties.get("parent").is_none(),
-        "cloning parent-placed doc with padded folder must strip parent: {}",
-        moved_to_folder.properties
-    );
 }
 
 #[tokio::test]

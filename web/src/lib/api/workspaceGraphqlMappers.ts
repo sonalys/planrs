@@ -390,51 +390,6 @@ export class RemoteWorkspaceSocket implements WorkspaceSocket {
     return fromGraphqlDocument(data.createDocument)
   }
 
-  async cloneDocument(
-    sourceId: DocumentId,
-    properties: Record<string, unknown>,
-    id?: DocumentId,
-  ): Promise<DocumentSummary> {
-    const data = await graphqlRequest<{ cloneDocument: GraphqlDocument }>(
-      `mutation CloneDocument($sourceId: String!, $propertiesJson: String!, $id: String) {
-        cloneDocument(sourceId: $sourceId, propertiesJson: $propertiesJson, id: $id) {
-          ${DOCUMENT_FIELDS}
-        }
-      }`,
-      { sourceId, propertiesJson: JSON.stringify(properties), id: id ?? null },
-    )
-    return fromGraphqlDocument(data.cloneDocument)
-  }
-
-  async cloneDocuments(
-    sourceIds: readonly DocumentId[],
-    properties: Record<string, unknown>,
-    ids?: readonly DocumentId[],
-  ): Promise<Array<DocumentSummary | null>> {
-    if (sourceIds.length === 0) return []
-    const variables: Record<string, string | null> = {
-      propertiesJson: JSON.stringify(properties),
-    }
-    const fields = sourceIds.map((sourceId, index) => {
-      variables[`source${index}`] = sourceId
-      variables[`id${index}`] = ids?.[index] ?? null
-      return `clone${index}: cloneDocument(sourceId: $source${index}, propertiesJson: $propertiesJson, id: $id${index}) { ${DOCUMENT_FIELDS} }`
-    })
-    const declared = sourceIds
-      .map((_, index) => `$source${index}: String!, $id${index}: String`)
-      .join(', ')
-    const data = await graphqlRequest<Record<string, GraphqlDocument | null>>(
-      `mutation CloneDocuments($propertiesJson: String!, ${declared}) {
-        ${fields.join('\n')}
-      }`,
-      variables,
-    )
-    return sourceIds.map((_, index) => {
-      const clone = data[`clone${index}`]
-      return clone ? fromGraphqlDocument(clone) : null
-    })
-  }
-
   async applyDocumentBatch(
     operations: readonly DocumentBatchOperation[],
   ): Promise<DocumentSummary[]> {
@@ -448,7 +403,6 @@ export class RemoteWorkspaceSocket implements WorkspaceSocket {
       {
         operations: operations.map((operation) => ({
           id: operation.id,
-          sourceId: operation.sourceId ?? null,
           propertiesJson: JSON.stringify(operation.properties),
           updateBase64: operation.update ? toBase64(operation.update) : null,
         })),

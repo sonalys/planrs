@@ -167,21 +167,6 @@ impl CrdtDocument {
         let mut txn = self.doc.transact_mut();
         self.remove_automation_traces_in_txn(&mut txn, automation_id)
     }
-    pub fn clear_automation_traces(&mut self) -> bool {
-        let mut txn = self.doc.transact_mut();
-        let keys: Vec<String> = self
-            .automation_traces
-            .iter(&txn)
-            .map(|(k, _)| k.to_owned())
-            .collect();
-        if keys.is_empty() {
-            return false;
-        }
-        for key in keys {
-            self.automation_traces.remove(&mut txn, key.as_str());
-        }
-        true
-    }
     #[must_use]
     pub fn automation_traces(&self) -> BTreeMap<String, AutomationTraceSummary> {
         let txn = self.doc.transact();

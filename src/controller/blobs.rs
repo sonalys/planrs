@@ -136,7 +136,6 @@ async fn create_blob_document(
     };
     let entry = DocumentBatchEntry {
         id,
-        source: None,
         properties,
         update: None,
         relations: vec![(principal.subject_id.clone(), "owner".to_string())],
@@ -150,7 +149,7 @@ async fn create_blob_document(
         .map_err(|error| match error {
             DocumentBatchError::IdTaken(_) => BlobCreateError::IdTaken,
             DocumentBatchError::Storage(error) => service_backend(error).into(),
-            error => {
+            error @ DocumentBatchError::InvalidUpdate { .. } => {
                 tracing::error!(
                     error = &error as &dyn std::error::Error,
                     "Failed to store a blob document"

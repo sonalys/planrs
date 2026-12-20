@@ -11,8 +11,8 @@ use crate::{
     },
     services::{
         documents::{
-            clone_document_service, create_document_service, delete_document_service,
-            restore_document_service, update_document_properties_service,
+            create_document_service, delete_document_service, restore_document_service,
+            update_document_properties_service,
         },
         property_schemas::{
             get_folder_property_schema_service, set_folder_property_schema_service,
@@ -657,19 +657,6 @@ async fn websocket_crdt_updates_enforce_inherited_and_enum_schemas_and_pair_vers
         .unwrap();
     assert_eq!(
         stored.get("Status"),
-        Some(&json!({ "type": "enum", "value": "closed" }))
-    );
-
-    let cloned = clone_document_service(
-        &server.state,
-        &admin,
-        page.id,
-        json!({ "folder": RESOURCES_FOLDER }),
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        cloned.properties.get("Status"),
         Some(&json!({ "type": "enum", "value": "closed" }))
     );
 }

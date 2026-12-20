@@ -37,7 +37,7 @@ fn page_text_update(state: &[u8], block_id: &str, text: &str) -> Vec<u8> {
     doc.encode_state_since(&before)
 }
 
-pub(crate) async fn crud_clone_and_fenced_append_contract(backend: &dyn ContractBackend) {
+pub(crate) async fn crud_and_fenced_append_contract(backend: &dyn ContractBackend) {
     let docs = backend.documents();
     let users = backend.users();
     let access = backend.access();
@@ -107,81 +107,6 @@ pub(crate) async fn crud_clone_and_fenced_append_contract(backend: &dyn Contract
         .unwrap()
         .expect("fenced retry succeeds");
     assert!(matches!(retried, UpdateOutcome::Stored(_)));
-
-    let cloned_id = DocumentId::new();
-    let cloned = docs
-        .clone_document_with_id(
-            id,
-            cloned_id,
-            &json!({
-                "content_type": "page",
-                "folder": "work",
-                "title": "Cloned Spec",
-                "status": "cloned",
-            }),
-        )
-        .await
-        .unwrap()
-        .expect("clone succeeds");
-    assert_eq!(cloned.id, cloned_id);
-    assert_eq!(cloned.properties["title"], json!("Cloned Spec"));
-    let cloned_loaded = docs.load_document(cloned_id).await.unwrap().unwrap();
-    assert!(!cloned_loaded.state().is_empty());
-    let cloned_crdt_props = cloned_loaded.document().get_properties().unwrap();
-    assert_eq!(cloned_crdt_props.get("title"), Some(&json!("Cloned Spec")));
-    assert_eq!(cloned_crdt_props.get("status"), Some(&json!("cloned")));
-
-    let search_query = parse_document_search_query(Some("Cloned Spec"))
-        .unwrap()
-        .unwrap();
-    let search_hits = docs
-        .search_documents(&RepoDocumentSearchQuery {
-            query: search_query,
-            folder: Some("work".to_string()),
-            include_subfolders: false,
-            exclude_ids: Vec::new(),
-            limit: 10,
-        })
-        .await
-        .unwrap();
-    assert!(
-        search_hits.iter().any(|hit| hit.document.id == cloned_id),
-        "cloned override title must be indexed for search"
-    );
-
-    let mut cloned_crdt = CrdtDocument::rebuild(cloned_loaded.state());
-    let cloned_page_id = cloned_id.to_string();
-    cloned_crdt.declare_page(&cloned_page_id).unwrap();
-    let sv_before_edit = cloned_crdt.state_vector();
-    cloned_crdt
-        .create_property(&cloned_page_id, "AfterClone", &json!("edited"), 100)
-        .unwrap();
-    let follow_up = cloned_crdt.encode_state_since(&sv_before_edit);
-    assert!(matches!(
-        docs.append_update(cloned_id, actor.id, &follow_up)
-            .await
-            .unwrap(),
-        Some(UpdateOutcome::Stored(_))
-    ));
-    let cloned_after_edit = docs.get_document_summary(cloned_id).await.unwrap().unwrap();
-    assert_eq!(cloned_after_edit.properties["title"], json!("Cloned Spec"));
-    let cloned_activity = docs
-        .get_document_activity(cloned_id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(cloned_activity.author_id, Some(actor.id));
-
-    assert!(
-        docs.clone_document_with_id(
-            DocumentId::new(),
-            DocumentId::new(),
-            &json!({ "content_type": "page" }),
-        )
-        .await
-        .unwrap()
-        .is_none()
-    );
 }
 
 pub(crate) async fn query_search_and_property_transitions_contract(backend: &dyn ContractBackend) {

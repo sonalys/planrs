@@ -23,9 +23,9 @@ use crate::{
     crdt::{CrdtDocument, PAGES_BY_ID, SearchTextUpdate, TriggerInvocation},
     ports::repository::{
         AutomationSchedule, BlobKindFilter, ClaimedTrigger, ClaimedTriggerDependency, ClientOwners,
-        DocumentActivity, DocumentBatchEntry, DocumentBatchError, DocumentBatchSource,
-        DocumentBatchWriter, DocumentCommand, DocumentComment, DocumentId, DocumentMention,
-        DocumentRepository, DocumentSectionChange, DocumentSnapshot, DocumentSnapshotHistory,
+        DocumentActivity, DocumentBatchEntry, DocumentBatchError, DocumentBatchWriter,
+        DocumentCommand, DocumentComment, DocumentId, DocumentMention, DocumentRepository,
+        DocumentSectionChange, DocumentSnapshot, DocumentSnapshotHistory,
         DocumentSnapshotHistorySummary, DocumentSnapshotSummary, DocumentSummary, DocumentUpdate,
         DueAutomation, IndexedRecurringTaskTrigger, KnownDocumentState, LoadedDocument,
         PlannedDocument, RepoDocumentSearchCandidate, RepoDocumentSearchQuery,
@@ -35,10 +35,10 @@ use crate::{
     },
     services::{
         planning::{
-            apply_crdt_property_overrides, apply_crdt_property_updates_with_seed, claim_clients,
-            clone_properties, commented_members, has_applicable_crdt_property_overrides,
-            learnt_schedule, next_scheduled_run, plan_batch_document_with_schemas,
-            projected_triggers, reread_schedule, scheduled_automations, tagged_members,
+            apply_crdt_property_updates_with_seed, claim_clients, commented_members,
+            has_applicable_crdt_property_overrides, learnt_schedule, next_scheduled_run,
+            plan_batch_document_with_schemas, projected_triggers, reread_schedule,
+            scheduled_automations, tagged_members,
         },
         property_schemas::{
             MovedIndexFolder, diff_moved_index_folders, diff_removed_index_folders,
@@ -866,143 +866,6 @@ impl DocumentRepository for InMemoryDocumentRepository {
             deleted_by: None,
             properties: properties.clone(),
         })
-    }
-
-    async fn clone_document_with_id(
-        &self,
-        source: DocumentId,
-        id: DocumentId,
-        properties: &Value,
-    ) -> RepositoryResult<Option<DocumentSummary>> {
-        let (mut state, author, source_properties, source_automations) = {
-            let documents = self.documents.lock().await;
-            let Some(document) = documents.get(&source) else {
-                return Ok(None);
-            };
-            if document.deleted_at.is_some() {
-                return Ok(None);
-            }
-            (
-                document.snapshot.clone(),
-                document.author_id,
-                document.properties.clone(),
-                document.automations.clone(),
-            )
-        };
-        let merged = clone_properties(&source_properties, properties);
-        if self.documents.lock().await.contains_key(&id) {
-            return Err(RepositoryError::DocumentIdTaken(id));
-        }
-        let source_id_str = source.to_string();
-        let doc_id_str = id.to_string();
-        let mut copied = CrdtDocument::restore(&state, &[])
-            .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
-        let prepared = copied
-            .prepare_for_clone(&source_id_str, &doc_id_str)
-            .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
-        let is_blob = merged.get("content_type").and_then(Value::as_str)
-            == Some(crate::auth::BLOB_CONTENT_TYPE);
-        let _ = copied.declare_from_row(
-            self.pages_by_id,
-            &doc_id_str,
-            merged.get("content_type").and_then(Value::as_str),
-        );
-        let now = Utc::now();
-        let overridden = if is_blob {
-            false
-        } else {
-            apply_crdt_property_overrides(
-                &mut copied,
-                &doc_id_str,
-                properties,
-                now.timestamp_millis(),
-            )
-            .map_err(|error| RepositoryError::InvalidUpdate(error.to_string()))?
-        };
-        if prepared || overridden {
-            state = copied.encode_state();
-        }
-        let event = if let Some(author) = author {
-            let mut next_event_id = self.next_event_id.lock().await;
-            *next_event_id += 1;
-            Some(DocumentUpdate {
-                id: *next_event_id,
-                actor_id: author,
-                created_at: now,
-                update: state.clone(),
-                section_changes: Vec::new(),
-                detected_notifications: Vec::new(),
-                removed_recurring_task_ids: Vec::new(),
-            })
-        } else {
-            None
-        };
-        let mentions = mentions_since(&copied, &BTreeMap::new(), now);
-        let commenters = commenters_since(&copied, &BTreeMap::new(), now);
-        let search_chunks = copied.extract_search_chunks();
-        let automations = scheduled_automations(&copied)
-            .into_iter()
-            .filter_map(|scheduled| {
-                let automation_author = source_automations
-                    .get(&scheduled.id)
-                    .map(|existing| existing.author_id)
-                    .or(author)?;
-                Some((
-                    scheduled.id,
-                    MemoryAutomation::new(
-                        automation_author,
-                        scheduled.definition,
-                        scheduled.every_minutes,
-                        scheduled.trigger_subscriptions,
-                        now,
-                    ),
-                ))
-            })
-            .collect();
-        let mut documents = self.documents.lock().await;
-        let source_props = collect_live_source_props(&documents, Some((id, &merged)));
-        let mut projection = projected_triggers(&copied, Some(&doc_id_str));
-        resolve_external_trigger_dependencies(&mut projection, &source_props);
-        let mut trigger_owners = BTreeMap::new();
-        let mut triggers = BTreeMap::new();
-        sync_memory_triggers(&mut trigger_owners, &mut triggers, &projection, now, true);
-        documents.insert(
-            id,
-            MemoryDocument {
-                mentions,
-                commenters,
-                automations,
-                trigger_owners,
-                triggers,
-                snapshot: state,
-                snapshot_event_id: event.as_ref().map_or(0, |event| event.id),
-                snapshot_epoch: 0,
-                next_snapshot_counter: 0,
-                events: event.into_iter().collect(),
-                created_at: now,
-                updated_at: now,
-                deleted_at: None,
-                deleted_by: None,
-                properties: merged.clone(),
-                author_id: author,
-                live: None,
-                clients: ClientOwners::new(),
-                uploaded_blob: None,
-                search_chunks,
-                histories: Vec::new(),
-                snapshots: Vec::new(),
-                seen_notification_keys: HashSet::new(),
-            },
-        );
-        refresh_memory_dependent_triggers_for_source(&mut documents, id, Some(&merged), now);
-        Ok(Some(DocumentSummary {
-            id,
-            created_at: now,
-            updated_at: now,
-            deleted_at: None,
-            deleted_by: None,
-            properties: merged,
-        }))
     }
 
     async fn list_documents(
@@ -2124,7 +1987,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
             .or(current_content_type);
         let is_blob = current_content_type == Some(crate::auth::BLOB_CONTENT_TYPE)
             || next_content_type == Some(crate::auth::BLOB_CONTENT_TYPE);
-        let has_crdt_updates = has_applicable_crdt_property_overrides(properties, &HashSet::new());
+        let has_crdt_updates = has_applicable_crdt_property_overrides(properties);
         let now = Utc::now();
         if has_crdt_updates && !is_blob {
             let mut crdt = CrdtDocument::restore(&document.snapshot, &[])
@@ -3407,10 +3270,10 @@ impl DocumentBatchWriter for InMemoryDocumentBatchWriter {
             .cloned()
             .collect();
         let mut planned: Vec<PlannedDocument> = Vec::with_capacity(entries.len());
-        let mut positions = HashMap::new();
+        let mut seen = HashSet::with_capacity(entries.len());
         let mut claimed_profile_owners: HashSet<String> = HashSet::new();
         for (index, entry) in entries.iter().enumerate() {
-            if documents.contains_key(&entry.id) || positions.contains_key(&entry.id) {
+            if documents.contains_key(&entry.id) || !seen.insert(entry.id) {
                 return Err(DocumentBatchError::IdTaken(entry.id));
             }
             if entry.properties.get("content_type").and_then(Value::as_str)
@@ -3432,47 +3295,13 @@ impl DocumentBatchWriter for InMemoryDocumentBatchWriter {
                     return Err(DocumentBatchError::IdTaken(entry.id));
                 }
             }
-            let plan = match entry.source {
-                None => plan_batch_document_with_schemas(
-                    index,
-                    entry,
-                    actor_id,
-                    None,
-                    self.documents.pages_by_id,
-                    &folder_schemas,
-                )?,
-                Some(source) => {
-                    if let Some(position) = positions.get(&source) {
-                        let earlier: &PlannedDocument = &planned[*position];
-                        plan_batch_document_with_schemas(
-                            index,
-                            entry,
-                            actor_id,
-                            Some(earlier.as_source()),
-                            self.documents.pages_by_id,
-                            &folder_schemas,
-                        )?
-                    } else if let Some(stored) = documents.get(&source)
-                        && stored.deleted_at.is_none()
-                    {
-                        plan_batch_document_with_schemas(
-                            index,
-                            entry,
-                            actor_id,
-                            Some(DocumentBatchSource {
-                                state: &stored.snapshot,
-                                properties: &stored.properties,
-                                first_author: stored.author_id,
-                            }),
-                            self.documents.pages_by_id,
-                            &folder_schemas,
-                        )?
-                    } else {
-                        return Err(DocumentBatchError::SourceMissing(source));
-                    }
-                }
-            };
-            positions.insert(entry.id, index);
+            let plan = plan_batch_document_with_schemas(
+                index,
+                entry,
+                actor_id,
+                self.documents.pages_by_id,
+                &folder_schemas,
+            )?;
             planned.push(plan);
         }
         let mut next_event_id = self.documents.next_event_id.lock().await;

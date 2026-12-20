@@ -2021,17 +2021,6 @@ async fn private_documents_revocation_and_inherited_relations_enforce_dr0103() {
             "private document id must not leak in unauthorized relation snapshots"
         );
     }
-    let cloned = crate::services::documents::clone_document_service(
-        &state,
-        &owner,
-        doc.id,
-        json!({ "folder": PROJECTS_FOLDER, "title": "Secret clone" }),
-    )
-    .await
-    .unwrap();
-    assert!(owner_backend.document(cloned.id).await.unwrap().is_some());
-    assert!(admin_backend.document(cloned.id).await.unwrap().is_none());
-    assert!(member_backend.document(cloned.id).await.unwrap().is_none());
     let batch_res = graphql_call(
         &state,
         owner_caller.clone(),
@@ -2234,46 +2223,6 @@ async fn private_documents_revocation_and_inherited_relations_enforce_dr0103() {
     assert_eq!(
         document_access(&state, &admin, &blob_ref).await.unwrap(),
         AccessLevel::None
-    );
-    let batch_clone_id = DocumentId::new();
-    let make_batch_ops = || {
-        vec![crate::services::documents::DocumentBatchOperation {
-            id: batch_clone_id,
-            source_id: Some(upper_doc.id),
-            properties: json!({ "folder": WORKSPACE_FOLDER, "title": "Batch private clone" }),
-            update: None,
-        }]
-    };
-    let batched =
-        crate::services::documents::apply_document_batch_service(&state, &owner, make_batch_ops())
-            .await
-            .unwrap();
-    assert_eq!(batched[0].id, batch_clone_id);
-    assert!(
-        owner_backend
-            .document(batch_clone_id)
-            .await
-            .unwrap()
-            .is_some()
-    );
-    assert!(
-        admin_backend
-            .document(batch_clone_id)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    let replayed =
-        crate::services::documents::apply_document_batch_service(&state, &owner, make_batch_ops())
-            .await
-            .unwrap();
-    assert_eq!(replayed[0].id, batch_clone_id);
-    assert!(
-        admin_backend
-            .document(batch_clone_id)
-            .await
-            .unwrap()
-            .is_none()
     );
 }
 #[tokio::test]

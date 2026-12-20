@@ -7,7 +7,7 @@ pub use check::MAX_RULES;
 pub(crate) use check::{check_rules, trigger_problem};
 pub(crate) use exec::run_rules;
 pub use exec::{automation_trigger_subscriptions, plugin_trigger_subscriptions};
-pub use rewrite::{labels_of, rewrite_document_id, rewrite_ids};
+pub use rewrite::labels_of;
 
 use std::collections::{BTreeMap, BTreeSet};
 
