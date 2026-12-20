@@ -6,6 +6,7 @@ import {
   isConditionExprNode,
   MAX_CONDITION_EXPR_DEPTH,
   MAX_CONDITION_EXPR_ITEMS,
+  MAX_CONDITION_EXPR_NODES,
   normalizeConcurrencyPolicy,
   sanitizeTraceMeta,
   type TraceMeta,
@@ -164,7 +165,13 @@ function storedXml(xml: string): string {
   return xml === '' ? EMPTY_EXPRESSION : xml
 }
 
-function fieldConditionExpr(stored: unknown, depth = 0): ConditionExpr {
+function fieldConditionExpr(
+  stored: unknown,
+  depth = 0,
+  budget: { remaining: number } = { remaining: MAX_CONDITION_EXPR_NODES },
+): ConditionExpr {
+  if (budget.remaining <= 0) return ''
+  budget.remaining -= 1
   if (typeof stored === 'string') return fieldXml(stored)
   if (depth >= MAX_CONDITION_EXPR_DEPTH || !isConditionExprNode(stored)) {
     return ''
@@ -186,7 +193,7 @@ function fieldConditionExpr(stored: unknown, depth = 0): ConditionExpr {
     return {
       op: 'not',
       node_id: meta.node_id,
-      item: fieldConditionExpr(stored.item, depth + 1),
+      item: fieldConditionExpr(stored.item, depth + 1, budget),
       ...(meta.label ? { label: meta.label } : {}),
     }
   }
@@ -195,7 +202,7 @@ function fieldConditionExpr(stored: unknown, depth = 0): ConditionExpr {
     node_id: meta.node_id,
     items: stored.items
       .slice(0, MAX_CONDITION_EXPR_ITEMS)
-      .map((item) => fieldConditionExpr(item, depth + 1)),
+      .map((item) => fieldConditionExpr(item, depth + 1, budget)),
     ...(meta.label ? { label: meta.label } : {}),
   }
 }
@@ -203,7 +210,10 @@ function fieldConditionExpr(stored: unknown, depth = 0): ConditionExpr {
 function storedConditionExpr(
   expr: ConditionExpr,
   depth = 0,
+  budget: { remaining: number } = { remaining: MAX_CONDITION_EXPR_NODES },
 ): string | ConditionExprNode {
+  if (budget.remaining <= 0) return EMPTY_EXPRESSION
+  budget.remaining -= 1
   if (typeof expr === 'string') return storedXml(expr)
   if (depth >= MAX_CONDITION_EXPR_DEPTH) return EMPTY_EXPRESSION
   const meta = sanitizeTraceMeta({ node_id: expr.node_id, label: expr.label })
@@ -220,7 +230,7 @@ function storedConditionExpr(
     return {
       op: 'not',
       node_id: meta.node_id,
-      item: storedConditionExpr(expr.item, depth + 1),
+      item: storedConditionExpr(expr.item, depth + 1, budget),
       ...(meta.label ? { label: meta.label } : {}),
     }
   }
@@ -229,7 +239,7 @@ function storedConditionExpr(
     node_id: meta.node_id,
     items: expr.items
       .slice(0, MAX_CONDITION_EXPR_ITEMS)
-      .map((item) => storedConditionExpr(item, depth + 1)),
+      .map((item) => storedConditionExpr(item, depth + 1, budget)),
     ...(meta.label ? { label: meta.label } : {}),
   }
 }

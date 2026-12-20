@@ -1,5 +1,13 @@
 import type { ExpressionValues } from './expressionValues'
-import type { AutomationProblem, PluginCatalog } from './automations'
+import {
+  type AutomationProblem,
+  type DslType,
+  isValidRhaiBindingName,
+  isValidRhaiIdentifier,
+  MAX_CONDITION_EXPR_NODES,
+  type PluginCatalog,
+  scheduleProblem,
+} from './automations'
 import {
   canReachControlFlow,
   compareNodeIds,
@@ -15,6 +23,7 @@ import {
   effectiveReferenceWriteSlot,
   effectiveTransformSource,
   effectiveValueSourceSlot,
+  fieldTypeOnListOrRecord,
   findLoopEndNode,
   findLoopStartNode,
   findMapInputNode,
@@ -63,16 +72,386 @@ import {
   triggerScopeOf,
   upstreamTriggerIds,
   type ValueRef,
+  valueRefLabel,
   valueRefToRuleTarget,
   valueSourceDisplayLabel,
 } from './flowCatalog'
 import { compileFlowWithMap } from './flowCompile'
+import { countExpandedConditionNodes } from './flowCompileCodec'
 import { computeNodePorts } from './flowLayout'
 import {
   collectDirectConsumedRefs,
   invalidTriggerInputReason,
   upstreamTriggerSpecificRefs,
 } from './flowGraphMutations'
+
+const EMPTY_EXPR_VALUES: ExpressionValues = {
+  variables: [],
+  values: [],
+  columns: [],
+}
+
+function isNonInterpolatableType(ty: DslType): boolean {
+  return (
+    ty.type === 'list' ||
+    ty.type === 'dict' ||
+    ty.type === 'record' ||
+    ty.type === 'coordinates'
+  )
+}
+
+function validateRefIdentifiers(
+  ref: ValueRef,
+  nodeId: string,
+  part: FlowProblem['part'],
+  out: FlowProblem[],
+): void {
+  const push = (message: string): void => {
+    out.push(
+      part === 'definition'
+        ? { part, nodeId, live: true, incomplete: false, message }
+        : { part, index: 0, nodeId, live: true, incomplete: false, message },
+    )
+  }
+  if (ref.kind === 'call_result') {
+    if (!isValidRhaiBindingName(ref.alias.trim())) {
+      push(`Invalid result alias "${ref.alias}"`)
+    }
+    if (ref.field && !isValidRhaiIdentifier(ref.field.trim())) {
+      push(`Invalid field name "${ref.field}"`)
+    }
+    return
+  }
+  if (ref.kind === 'page_value') {
+    if (ref.path) {
+      for (const seg of ref.path) {
+        if (!isValidRhaiIdentifier(seg.trim())) {
+          push(`Invalid path field "${seg}"`)
+        }
+      }
+    }
+    if (ref.field && !isValidRhaiIdentifier(ref.field.trim())) {
+      push(`Invalid field name "${ref.field}"`)
+    }
+    return
+  }
+  if (
+    (ref.kind === 'item_field' ||
+      ref.kind === 'map_input' ||
+      ref.kind === 'trigger_payload' ||
+      ref.kind === 'transform_output') &&
+    ref.field &&
+    !isValidRhaiIdentifier(ref.field.trim())
+  ) {
+    push(`Invalid field name "${ref.field}"`)
+  }
+}
+
+function validateSlotIdentifiersAndTemplates(
+  slot: SlotValue | undefined,
+  graph: FlowGraph,
+  nodeId: string,
+  part: FlowProblem['part'],
+  out: FlowProblem[],
+  values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
+): void {
+  if (!slot) return
+  const effectiveValues = values ?? EMPTY_EXPR_VALUES
+  const push = (message: string, portId?: string): void => {
+    out.push(
+      part === 'definition'
+        ? {
+            part,
+            nodeId,
+            ...(portId ? { portId } : {}),
+            live: true,
+            incomplete: false,
+            message,
+          }
+        : {
+            part,
+            index: 0,
+            nodeId,
+            ...(portId ? { portId } : {}),
+            live: true,
+            incomplete: false,
+            message,
+          },
+    )
+  }
+  switch (slot.kind) {
+    case 'ref':
+      validateRefIdentifiers(slot.ref, nodeId, part, out)
+      break
+    case 'template':
+      for (const seg of slot.segments) {
+        if (seg.kind === 'ref') {
+          validateRefIdentifiers(seg.ref, nodeId, part, out)
+          const ty = resolveValueRefType(
+            seg.ref,
+            graph,
+            effectiveValues,
+            catalog,
+          )
+          if (isNonInterpolatableType(ty)) {
+            push(
+              `Text template cannot interpolate ${flowTypeLabel(ty)} (only text, number, boolean, date, duration, or user)`,
+            )
+          }
+        } else if (seg.kind === 'input') {
+          const bound = slot.resolvedInputs?.[seg.inputId]
+          if (bound) {
+            validateSlotIdentifiersAndTemplates(
+              bound,
+              graph,
+              nodeId,
+              part,
+              out,
+              values,
+              catalog,
+            )
+            const ty = resolveSlotValueType(
+              bound,
+              graph,
+              effectiveValues,
+              catalog,
+            )
+            if (isNonInterpolatableType(ty)) {
+              push(
+                `Text template cannot interpolate ${flowTypeLabel(ty)} (only text, number, boolean, date, duration, or user)`,
+                `input:${seg.inputId}`,
+              )
+            }
+          }
+        }
+      }
+      break
+    case 'record':
+      for (const [k, v] of Object.entries(slot.fields)) {
+        if (!isValidRhaiIdentifier(k)) {
+          push(`Object value: "${k}" is not a valid field name`)
+        }
+        validateSlotIdentifiersAndTemplates(
+          v,
+          graph,
+          nodeId,
+          part,
+          out,
+          values,
+          catalog,
+        )
+      }
+      break
+    case 'list':
+      for (const item of slot.items) {
+        validateSlotIdentifiersAndTemplates(
+          item,
+          graph,
+          nodeId,
+          part,
+          out,
+          values,
+          catalog,
+        )
+      }
+      break
+    case 'conditional':
+      for (const row of slot.condition.rows) {
+        if (row.kind !== 'compare') continue
+        validateSlotIdentifiersAndTemplates(
+          row.left,
+          graph,
+          nodeId,
+          part,
+          out,
+          values,
+          catalog,
+        )
+        validateSlotIdentifiersAndTemplates(
+          row.right,
+          graph,
+          nodeId,
+          part,
+          out,
+          values,
+          catalog,
+        )
+      }
+      validateSlotIdentifiersAndTemplates(
+        slot.whenTrue,
+        graph,
+        nodeId,
+        part,
+        out,
+        values,
+        catalog,
+      )
+      validateSlotIdentifiersAndTemplates(
+        slot.whenFalse,
+        graph,
+        nodeId,
+        part,
+        out,
+        values,
+        catalog,
+      )
+      break
+    default:
+      break
+  }
+}
+
+type IteratedRoot =
+  | { kind: 'page_value'; attrs: Readonly<Record<string, string>>; label: string }
+  | { kind: 'transform_output'; nodeId: string; label: string }
+
+function resolveIteratedListRoot(
+  slot: SlotValue,
+  graph: FlowGraph,
+  values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
+  visited: Set<string> = new Set(),
+): IteratedRoot | null {
+  if (slot.kind !== 'ref') return null
+  const ref = slot.ref
+  if (ref.kind === 'page_value') {
+    return {
+      kind: 'page_value',
+      attrs: ref.attrs,
+      label: valueRefLabel(ref, values),
+    }
+  }
+  if (ref.kind === 'map_input') {
+    const key = `mi:${ref.mapNodeId}:${ref.inputId}`
+    if (visited.has(key)) return null
+    visited.add(key)
+    const passSlot = effectivePortSlot(
+      graph,
+      ref.mapNodeId,
+      `pass:${ref.inputId}`,
+      { kind: 'empty' },
+    )
+    return resolveIteratedListRoot(passSlot, graph, values, catalog, visited)
+  }
+  if (ref.kind === 'transform_output') {
+    if (visited.has(ref.nodeId)) return null
+    visited.add(ref.nodeId)
+    const tx = graph.nodes[ref.nodeId]
+    if (!tx) return null
+    if (!tx.parentLoopId && nodeHasUpstreamFlowRoot(graph, tx.id)) {
+      const label =
+        tx.kind === 'transform'
+          ? tx.label?.trim() ||
+            transformDefaultLabel(tx, values, graph, undefined, catalog)
+          : isLoopContainerNode(tx)
+            ? tx.label?.trim() || mapListDefaultLabel(tx, values, graph)
+            : tx.id
+      return { kind: 'transform_output', nodeId: tx.id, label }
+    }
+    if (tx.kind === 'transform') {
+      if (
+        tx.config.kind === 'filter_rows' ||
+        tx.config.kind === 'column_aggregate' ||
+        tx.config.kind === 'list_item'
+      ) {
+        const src = effectiveTransformSource(graph, tx)
+        return src
+          ? resolveIteratedListRoot(
+              { kind: 'ref', ref: src },
+              graph,
+              values,
+              catalog,
+              visited,
+            )
+          : null
+      }
+      if (
+        tx.config.kind === 'object_transform' &&
+        (tx.config.mode === 'extract' || tx.config.mode === 'merge')
+      ) {
+        return resolveIteratedListRoot(
+          effectiveObjectSourceSlot(graph, tx),
+          graph,
+          values,
+          catalog,
+          visited,
+        )
+      }
+    } else if (isLoopContainerNode(tx)) {
+      return resolveIteratedListRoot(
+        effectivePortSlot(graph, tx.id, 'list', tx.list),
+        graph,
+        values,
+        catalog,
+        visited,
+      )
+    }
+  }
+  return null
+}
+
+function refReadsIteratedRoot(
+  ref: ValueRef,
+  iterRoot: IteratedRoot,
+  graph: FlowGraph,
+  enclosingLoopId: string,
+  visited: Set<string> = new Set(),
+): boolean {
+  if (ref.kind === 'page_value') {
+    return (
+      iterRoot.kind === 'page_value' &&
+      sameValueAttrs(ref.attrs, iterRoot.attrs)
+    )
+  }
+  if (ref.kind === 'map_input') {
+    const key = `mi:${ref.mapNodeId}:${ref.inputId}`
+    if (visited.has(key)) return false
+    visited.add(key)
+    const passSlot = effectivePortSlot(
+      graph,
+      ref.mapNodeId,
+      `pass:${ref.inputId}`,
+      { kind: 'empty' },
+    )
+    if (passSlot.kind === 'ref') {
+      return refReadsIteratedRoot(
+        passSlot.ref,
+        iterRoot,
+        graph,
+        enclosingLoopId,
+        visited,
+      )
+    }
+    return false
+  }
+  if (ref.kind === 'transform_output') {
+    if (
+      iterRoot.kind === 'transform_output' &&
+      ref.nodeId === iterRoot.nodeId
+    ) {
+      return true
+    }
+    if (visited.has(ref.nodeId)) return false
+    visited.add(ref.nodeId)
+    const tx = graph.nodes[ref.nodeId]
+    if (!tx) return false
+    if (mapAncestorIds(graph, tx.id).includes(enclosingLoopId)) {
+      return false
+    }
+    if (!tx.parentLoopId && nodeHasUpstreamFlowRoot(graph, tx.id)) {
+      return false
+    }
+    for (const sub of collectDirectConsumedRefs(graph, tx)) {
+      if (
+        refReadsIteratedRoot(sub, iterRoot, graph, enclosingLoopId, visited)
+      ) {
+        return true
+      }
+    }
+  }
+  return false
+}
 
 function isHttpUrl(raw: string): boolean {
   const trimmed = raw.trim()
@@ -455,7 +834,12 @@ export function graphProblems(
   catalog?: PluginCatalog | null,
 ): FlowProblem[] {
   const problems: FlowProblem[] = []
-  const { draft, ruleNodeMap } = compileFlowWithMap(graph, values, catalog)
+  const { draft, ruleNodeMap, compileProblems } = compileFlowWithMap(
+    graph,
+    values,
+    catalog,
+  )
+  problems.push(...compileProblems)
   for (const cid of cycleNodeIds(graph)) {
     problems.push({
       part: 'definition',
@@ -630,6 +1014,16 @@ export function graphProblems(
 
     if (isLoopContainerNode(node)) {
       const label = node.kind === 'filter_list' ? 'Filter List' : 'Map List'
+      const trimmedItem = node.itemName.trim()
+      if (trimmedItem !== '' && !isValidRhaiBindingName(trimmedItem)) {
+        problems.push({
+          part: 'definition',
+          nodeId: node.id,
+          live: true,
+          incomplete: false,
+          message: `${label}: item name "${trimmedItem}" is not a valid identifier`,
+        })
+      }
       const listSlot = effectivePortSlot(graph, node.id, 'list', node.list)
       if (!isSlotComplete(listSlot, graph)) {
         problems.push({
@@ -639,6 +1033,43 @@ export function graphProblems(
           incomplete: true,
           message: `${label}: connect or pick a list`,
         })
+      } else {
+        validateSlotIdentifiersAndTemplates(
+          listSlot,
+          graph,
+          node.id,
+          'definition',
+          problems,
+          values,
+          catalog,
+        )
+        const iterRoot = resolveIteratedListRoot(listSlot, graph, values, catalog)
+        if (iterRoot) {
+          for (const candidate of Object.values(graph.nodes)) {
+            if (!active.has(candidate.id)) continue
+            if (!mapAncestorIds(graph, candidate.id).includes(node.id)) {
+              continue
+            }
+            if (
+              candidate.kind === 'loop_start' ||
+              candidate.kind === 'map_input'
+            ) {
+              continue
+            }
+            const refs = collectDirectConsumedRefs(graph, candidate)
+            if (
+              refs.some((r) => refReadsIteratedRoot(r, iterRoot, graph, node.id))
+            ) {
+              problems.push({
+                part: 'definition',
+                nodeId: candidate.id,
+                live: true,
+                incomplete: false,
+                message: `${label} cannot read ${iterRoot.label}, which it goes through`,
+              })
+            }
+          }
+        }
       }
       const endNode = findLoopEndNode(graph, node.id)
       if (node.kind === 'filter_list') {
@@ -688,13 +1119,23 @@ export function graphProblems(
             incomplete: true,
             message: 'Map List: connect a value or transform to Mapped item',
           })
+        } else {
+          validateSlotIdentifiersAndTemplates(
+            resultSlot,
+            graph,
+            endNode?.id ?? node.id,
+            'definition',
+            problems,
+            values,
+            catalog,
+          )
         }
       }
       const passInputs = node.passInputs ?? []
       const seenPassKeys = new Set<string>()
       for (const inp of passInputs) {
         const trimmed = inp.key.trim()
-        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(trimmed)) {
+        if (!isValidRhaiBindingName(trimmed)) {
           problems.push({
             part: 'definition',
             nodeId: node.id,
@@ -732,11 +1173,11 @@ export function graphProblems(
         }
       }
     } else if (node.kind === 'trigger') {
+      const ruleIdx = Math.max(
+        0,
+        ruleNodeMap.findIndex((r) => r.triggerIds.includes(node.id)),
+      )
       if (graph.mode === 'rules' && node.events.length === 0) {
-        const ruleIdx = Math.max(
-          0,
-          ruleNodeMap.findIndex((r) => r.triggerIds.includes(node.id)),
-        )
         problems.push({
           part: 'header',
           rule: ruleIdx,
@@ -744,75 +1185,146 @@ export function graphProblems(
           incomplete: true,
           message: 'Pick a trigger event or schedule',
         })
-      } else if (
-        graph.mode === 'rules' &&
-        node.events.length === 1 &&
-        node.events[0].kind === 'plugin_trigger'
-      ) {
-        const ev = node.events[0]
-        const ruleIdx = Math.max(
-          0,
-          ruleNodeMap.findIndex((r) => r.triggerIds.includes(node.id)),
-        )
-        if (!ev.pluginInstallationId.trim() || !ev.triggerName.trim()) {
-          problems.push({
-            part: 'header',
-            rule: ruleIdx,
-            nodeId: node.id,
-            incomplete: true,
-            message: 'Pick a plugin trigger',
-          })
-        } else if (
-          catalog &&
-          !catalog.plugins.some((p) => p.id === ev.pluginInstallationId.trim())
-        ) {
-          problems.push({
-            part: 'header',
-            rule: ruleIdx,
-            nodeId: node.id,
-            live: true,
-            incomplete: false,
-            message: 'This plugin is not installed or is turned off',
-          })
-        } else {
-          const info = resolvePluginTriggerPayload(node, catalog)
-          const pluginLabel = pluginDisplayName(
-            ev.pluginInstallationId,
-            catalog,
-          )
-          const params = info?.trigger.params ?? []
-          for (let i = 0; i < params.length; i += 1) {
-            const param = params[i]
-            const portId = `arg:${i}`
-            const wiredEdges = incomingDataEdges(graph, node.id, portId)
-            if (wiredEdges.length > 0) {
-              for (const wiredEdge of wiredEdges) {
-                const badReason = invalidTriggerInputReason(
-                  graph,
-                  wiredEdge.fromNodeId,
-                )
-                if (badReason) {
+      } else if (graph.mode === 'rules') {
+        for (const ev of node.events) {
+          if (ev.kind === 'schedule') {
+            const schedErr = scheduleProblem(ev.schedule)
+            if (schedErr) {
+              problems.push({
+                part: 'header',
+                rule: ruleIdx,
+                nodeId: node.id,
+                live: true,
+                incomplete: false,
+                message: `Schedule: ${schedErr}`,
+              })
+            }
+          } else if (ev.kind === 'value_change') {
+            if (!isValidRhaiIdentifier(ev.event.trim())) {
+              problems.push({
+                part: 'header',
+                rule: ruleIdx,
+                nodeId: node.id,
+                live: true,
+                incomplete: false,
+                message: `Trigger event "${ev.event}" is not a valid identifier`,
+              })
+            }
+            if (ev.field && !isValidRhaiIdentifier(ev.field.trim())) {
+              problems.push({
+                part: 'header',
+                rule: ruleIdx,
+                nodeId: node.id,
+                live: true,
+                incomplete: false,
+                message: `Trigger field "${ev.field}" is not a valid identifier`,
+              })
+            }
+            if (ev.keys) {
+              for (const k of ev.keys) {
+                if (!isValidRhaiIdentifier(k.trim())) {
                   problems.push({
                     part: 'header',
                     rule: ruleIdx,
                     nodeId: node.id,
-                    portId,
                     live: true,
                     incomplete: false,
-                    message: badReason,
+                    message: `Trigger key "${k}" is not a valid identifier`,
                   })
-                  continue
                 }
-                const srcNode = graph.nodes[wiredEdge.fromNodeId]
-                if (srcNode && values) {
-                  const srcType = resolvePortOutputType(
-                    srcNode,
-                    wiredEdge.fromPortId,
-                    graph,
-                    values,
-                    catalog,
-                  )
-                  if (srcType && !isTypeCompatible(srcType, param.type)) {
+              }
+            }
+          } else if (ev.kind === 'plugin_trigger') {
+            if (!ev.pluginInstallationId.trim() || !ev.triggerName.trim()) {
+              problems.push({
+                part: 'header',
+                rule: ruleIdx,
+                nodeId: node.id,
+                incomplete: true,
+                message: 'Pick a plugin trigger',
+              })
+            } else if (!isValidRhaiIdentifier(ev.triggerName.trim())) {
+              problems.push({
+                part: 'header',
+                rule: ruleIdx,
+                nodeId: node.id,
+                live: true,
+                incomplete: false,
+                message: `Plugin trigger name "${ev.triggerName.trim()}" is not a valid identifier`,
+              })
+            } else if (
+              catalog &&
+              !catalog.plugins.some(
+                (p) => p.id === ev.pluginInstallationId.trim(),
+              )
+            ) {
+              problems.push({
+                part: 'header',
+                rule: ruleIdx,
+                nodeId: node.id,
+                live: true,
+                incomplete: false,
+                message: 'This plugin is not installed or is turned off',
+              })
+            } else if (node.events.length === 1) {
+              const info = resolvePluginTriggerPayload(node, catalog)
+              const pluginLabel = pluginDisplayName(
+                ev.pluginInstallationId,
+                catalog,
+              )
+              const params = info?.trigger.params ?? []
+              for (let i = 0; i < params.length; i += 1) {
+                const param = params[i]
+                const portId = `arg:${i}`
+                const wiredEdges = incomingDataEdges(graph, node.id, portId)
+                if (wiredEdges.length > 0) {
+                  for (const wiredEdge of wiredEdges) {
+                    const badReason = invalidTriggerInputReason(
+                      graph,
+                      wiredEdge.fromNodeId,
+                    )
+                    if (badReason) {
+                      problems.push({
+                        part: 'header',
+                        rule: ruleIdx,
+                        nodeId: node.id,
+                        portId,
+                        live: true,
+                        incomplete: false,
+                        message: badReason,
+                      })
+                      continue
+                    }
+                    const srcNode = graph.nodes[wiredEdge.fromNodeId]
+                    if (srcNode && values) {
+                      const srcType = resolvePortOutputType(
+                        srcNode,
+                        wiredEdge.fromPortId,
+                        graph,
+                        values,
+                        catalog,
+                      )
+                      if (srcType && !isTypeCompatible(srcType, param.type)) {
+                        problems.push({
+                          part: 'header',
+                          rule: ruleIdx,
+                          nodeId: node.id,
+                          portId,
+                          live: true,
+                          incomplete: false,
+                          message: `Type mismatch: ${param.name} expects ${flowTypeLabel(param.type)}, got ${flowTypeLabel(srcType)}`,
+                        })
+                      }
+                    }
+                  }
+                } else {
+                  const slot = ev.args?.[i] ?? { kind: 'empty' as const }
+                  if (
+                    slot.kind === 'literal' &&
+                    slot.valueType === 'url' &&
+                    String(slot.value).trim() !== '' &&
+                    !isHttpUrl(String(slot.value))
+                  ) {
                     problems.push({
                       part: 'header',
                       rule: ruleIdx,
@@ -820,37 +1332,19 @@ export function graphProblems(
                       portId,
                       live: true,
                       incomplete: false,
-                      message: `Type mismatch: ${param.name} expects ${flowTypeLabel(param.type)}, got ${flowTypeLabel(srcType)}`,
+                      message: `${pluginLabel}.${ev.triggerName}: "${param.name}" must start with http:// or https://`,
+                    })
+                  } else if (!isSlotComplete(slot, graph)) {
+                    problems.push({
+                      part: 'header',
+                      rule: ruleIdx,
+                      nodeId: node.id,
+                      portId,
+                      incomplete: true,
+                      message: `${pluginLabel}.${ev.triggerName}: connect "${param.name}"`,
                     })
                   }
                 }
-              }
-            } else {
-              const slot = ev.args?.[i] ?? { kind: 'empty' as const }
-              if (
-                slot.kind === 'literal' &&
-                slot.valueType === 'url' &&
-                String(slot.value).trim() !== '' &&
-                !isHttpUrl(String(slot.value))
-              ) {
-                problems.push({
-                  part: 'header',
-                  rule: ruleIdx,
-                  nodeId: node.id,
-                  portId,
-                  live: true,
-                  incomplete: false,
-                  message: `${pluginLabel}.${ev.triggerName}: "${param.name}" must start with http:// or https://`,
-                })
-              } else if (!isSlotComplete(slot, graph)) {
-                problems.push({
-                  part: 'header',
-                  rule: ruleIdx,
-                  nodeId: node.id,
-                  portId,
-                  incomplete: true,
-                  message: `${pluginLabel}.${ev.triggerName}: connect "${param.name}"`,
-                })
               }
             }
           }
@@ -860,6 +1354,7 @@ export function graphProblems(
     }
 
     if (node.kind === 'value_source' && !node.value) {
+      validateRefIdentifiers(node.ref, node.id, 'definition', problems)
       if (isReferenceWriteGate(graph, node, values)) {
         const writeKind = referenceWriteActionKind(graph, node)
         if (
@@ -894,6 +1389,15 @@ export function graphProblems(
             })
           } else {
             collectConditionalSlotProblems(val, graph, node.id, problems)
+            validateSlotIdentifiersAndTemplates(
+              val,
+              graph,
+              node.id,
+              'action',
+              problems,
+              values,
+              catalog,
+            )
           }
         }
       }
@@ -905,7 +1409,7 @@ export function graphProblems(
         const seenKeys = new Set<string>()
         for (const inp of inputs) {
           const trimmed = inp.key.trim()
-          if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(trimmed)) {
+          if (!isValidRhaiIdentifier(trimmed)) {
             problems.push({
               part: 'definition',
               nodeId: node.id,
@@ -928,14 +1432,36 @@ export function graphProblems(
             seenKeys.add(trimmed)
           }
         }
+        const effectiveValues = values ?? EMPTY_EXPR_VALUES
         const flaggedInputs = new Set<string>()
         for (const seg of node.value.segments) {
+          if (seg.kind === 'ref') {
+            validateRefIdentifiers(seg.ref, node.id, 'definition', problems)
+            const refType = resolveValueRefType(
+              seg.ref,
+              graph,
+              effectiveValues,
+              catalog,
+            )
+            if (isNonInterpolatableType(refType)) {
+              problems.push({
+                part: 'definition',
+                nodeId: node.id,
+                live: true,
+                incomplete: false,
+                message: `Text template cannot interpolate ${flowTypeLabel(refType)} (only text, number, boolean, date, duration, or user)`,
+              })
+            }
+            continue
+          }
           if (seg.kind !== 'input' || flaggedInputs.has(seg.inputId)) continue
           const inp = inputs.find((i) => i.id === seg.inputId)
-          if (
-            !inp ||
-            !incomingDataEdge(graph, node.id, `input:${seg.inputId}`)
-          ) {
+          const wiredEdge = incomingDataEdge(
+            graph,
+            node.id,
+            `input:${seg.inputId}`,
+          )
+          if (!inp || !wiredEdge) {
             flaggedInputs.add(seg.inputId)
             problems.push({
               part: 'definition',
@@ -944,11 +1470,44 @@ export function graphProblems(
               incomplete: true,
               message: `Text template: connect a value to "#${inp?.key.trim() || seg.inputId}" or remove it`,
             })
+          } else {
+            const boundSlot = effectivePortSlot(
+              graph,
+              node.id,
+              `input:${seg.inputId}`,
+              node.value.resolvedInputs?.[seg.inputId],
+            )
+            const boundType = resolveSlotValueType(
+              boundSlot,
+              graph,
+              effectiveValues,
+              catalog,
+            )
+            if (isNonInterpolatableType(boundType)) {
+              flaggedInputs.add(seg.inputId)
+              problems.push({
+                part: 'definition',
+                nodeId: node.id,
+                portId: `input:${seg.inputId}`,
+                live: true,
+                incomplete: false,
+                message: `Text template cannot interpolate ${flowTypeLabel(boundType)} (only text, number, boolean, date, duration, or user)`,
+              })
+            }
           }
         }
         continue
       }
       const effSlot = effectiveValueSourceSlot(graph, node)
+      validateSlotIdentifiersAndTemplates(
+        effSlot,
+        graph,
+        node.id,
+        'definition',
+        problems,
+        values,
+        catalog,
+      )
       if (
         effSlot.kind === 'literal' &&
         effSlot.valueType === 'url' &&
@@ -988,6 +1547,17 @@ export function graphProblems(
           node.row.left,
         )
         if (!isSlotComplete(leftSlot, graph)) missingPorts.push('left')
+        else {
+          validateSlotIdentifiersAndTemplates(
+            leftSlot,
+            graph,
+            node.id,
+            'condition',
+            problems,
+            values,
+            catalog,
+          )
+        }
         if (operatorSpec(node.row.operator).takesRight) {
           const rightSlot = effectivePortSlot(
             graph,
@@ -996,6 +1566,33 @@ export function graphProblems(
             node.row.right,
           )
           if (!isSlotComplete(rightSlot, graph)) missingPorts.push('right')
+          else {
+            validateSlotIdentifiersAndTemplates(
+              rightSlot,
+              graph,
+              node.id,
+              'condition',
+              problems,
+              values,
+              catalog,
+            )
+          }
+        }
+        if (
+          node.row.operator === 'list_any' ||
+          node.row.operator === 'list_all'
+        ) {
+          const itemTrimmed = (node.row.itemName ?? '').trim()
+          if (itemTrimmed !== '' && !isValidRhaiBindingName(itemTrimmed)) {
+            problems.push({
+              part: 'condition',
+              index: 0,
+              nodeId: node.id,
+              live: true,
+              incomplete: false,
+              message: `Condition: item name "${itemTrimmed}" is not a valid identifier`,
+            })
+          }
         }
       }
       for (const message of conditionRowMessages(
@@ -1019,6 +1616,18 @@ export function graphProblems(
         })
       }
     } else if (node.kind === 'logic_gate') {
+      if (
+        countExpandedConditionNodes(graph, node.id) > MAX_CONDITION_EXPR_NODES
+      ) {
+        problems.push({
+          part: 'condition',
+          index: 0,
+          nodeId: node.id,
+          live: true,
+          incomplete: false,
+          message: `Condition logic exceeds maximum complexity of ${MAX_CONDITION_EXPR_NODES} expanded checks`,
+        })
+      }
       const allBoolInputs = incomingBoolEdges(graph, node.id).filter((e) =>
         /^in:\d+$/.test(e.toPortId),
       )
@@ -1052,7 +1661,18 @@ export function graphProblems(
       const cfg = node.config
       switch (cfg.kind) {
         case 'filter_rows': {
-          if (!effectiveTransformSource(graph, node)) {
+          const itemTrimmed = cfg.itemName.trim()
+          if (itemTrimmed !== '' && !isValidRhaiBindingName(itemTrimmed)) {
+            problems.push({
+              part: 'definition',
+              nodeId: node.id,
+              live: true,
+              incomplete: false,
+              message: `Filter Rows: item name "${itemTrimmed}" is not a valid identifier`,
+            })
+          }
+          const src = effectiveTransformSource(graph, node)
+          if (!src) {
             problems.push({
               part: 'definition',
               nodeId: node.id,
@@ -1061,6 +1681,8 @@ export function graphProblems(
               message:
                 'Filter Rows: connect or pick a table, checklist, or list',
             })
+          } else {
+            validateRefIdentifiers(src, node.id, 'definition', problems)
           }
           for (const message of conditionGroupMessages(
             cfg.predicate,
@@ -1078,6 +1700,53 @@ export function graphProblems(
         }
         case 'column_aggregate': {
           const src = effectiveTransformSource(graph, node)
+          if (cfg.field !== undefined && cfg.field !== '') {
+            if (!isValidRhaiIdentifier(cfg.field.trim())) {
+              problems.push({
+                part: 'definition',
+                nodeId: node.id,
+                live: true,
+                incomplete: false,
+                message: `Aggregate: field name "${cfg.field}" is not a valid identifier`,
+              })
+            }
+          }
+          if (cfg.op === 'percentile' && cfg.param !== undefined) {
+            const parsed =
+              typeof cfg.param === 'number'
+                ? cfg.param
+                : String(cfg.param).trim() === ''
+                  ? Number.NaN
+                  : Number(String(cfg.param).trim())
+            if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100) {
+              problems.push({
+                part: 'definition',
+                nodeId: node.id,
+                live: true,
+                incomplete: false,
+                message:
+                  'Aggregate: percentile must be a number between 0 and 100',
+              })
+            }
+          }
+          if (cfg.op === 'take' && cfg.param !== undefined) {
+            const parsed =
+              typeof cfg.param === 'number'
+                ? cfg.param
+                : String(cfg.param).trim() === ''
+                  ? Number.NaN
+                  : Number(String(cfg.param).trim())
+            if (!Number.isSafeInteger(parsed) || parsed < 0) {
+              problems.push({
+                part: 'definition',
+                nodeId: node.id,
+                live: true,
+                incomplete: false,
+                message:
+                  'Aggregate: take count must be a non-negative whole number',
+              })
+            }
+          }
           if (!src) {
             problems.push({
               part: 'definition',
@@ -1086,18 +1755,81 @@ export function graphProblems(
               incomplete: true,
               message: 'Aggregate: connect or pick a table, checklist, or list',
             })
-          } else if (values && isPositionalAggregateOp(cfg.op)) {
-            const srcType = resolveValueRefType(src, graph, values, catalog)
-            if (srcType.type === 'list' && srcType.unordered === true) {
-              problems.push({
-                part: 'definition',
-                nodeId: node.id,
-                portId: 'source',
-                live: true,
-                incomplete: false,
-                message:
-                  'Table rows have no fixed order: sort before using positional operations',
-              })
+          } else {
+            validateRefIdentifiers(src, node.id, 'definition', problems)
+            if (values) {
+              const srcType = resolveValueRefType(src, graph, values, catalog)
+              if (
+                isPositionalAggregateOp(cfg.op) &&
+                srcType.type === 'list' &&
+                srcType.unordered === true
+              ) {
+                problems.push({
+                  part: 'definition',
+                  nodeId: node.id,
+                  portId: 'source',
+                  live: true,
+                  incomplete: false,
+                  message:
+                    'Table rows have no fixed order: sort before using positional operations',
+                })
+              }
+              const elementType =
+                cfg.column || cfg.field
+                  ? fieldTypeOnListOrRecord(
+                      srcType,
+                      values,
+                      cfg.column,
+                      cfg.field,
+                    )
+                  : srcType.type === 'list' && srcType.item
+                    ? srcType.item
+                    : ({ type: 'any' } as DslType)
+              if (elementType.type !== 'any') {
+                const isAmount =
+                  elementType.type === 'integer' ||
+                  elementType.type === 'float' ||
+                  elementType.type === 'duration'
+                const isOrdered = isAmount || elementType.type === 'time'
+                const isText =
+                  elementType.type === 'string' ||
+                  elementType.type === 'url' ||
+                  elementType.type === 'color'
+                if (
+                  (cfg.op === 'sum' ||
+                    cfg.op === 'avg' ||
+                    cfg.op === 'median' ||
+                    cfg.op === 'percentile') &&
+                  !isAmount
+                ) {
+                  problems.push({
+                    part: 'definition',
+                    nodeId: node.id,
+                    portId: 'source',
+                    live: true,
+                    incomplete: false,
+                    message: `Aggregate: "${cfg.op}" requires numbers or durations, got ${flowTypeLabel(elementType)}`,
+                  })
+                } else if ((cfg.op === 'min' || cfg.op === 'max') && !isOrdered) {
+                  problems.push({
+                    part: 'definition',
+                    nodeId: node.id,
+                    portId: 'source',
+                    live: true,
+                    incomplete: false,
+                    message: `Aggregate: "${cfg.op}" requires numbers, dates, or durations, got ${flowTypeLabel(elementType)}`,
+                  })
+                } else if (cfg.op === 'join' && !isText) {
+                  problems.push({
+                    part: 'definition',
+                    nodeId: node.id,
+                    portId: 'source',
+                    live: true,
+                    incomplete: false,
+                    message: `Aggregate: "join" requires text items, got ${flowTypeLabel(elementType)}`,
+                  })
+                }
+              }
             }
           }
           break
@@ -1112,18 +1844,21 @@ export function graphProblems(
               incomplete: true,
               message: 'Get List Item: connect a list or checklist',
             })
-          } else if (values) {
-            const srcType = resolveValueRefType(src, graph, values, catalog)
-            if (srcType.type === 'list' && srcType.unordered === true) {
-              problems.push({
-                part: 'definition',
-                nodeId: node.id,
-                portId: 'source',
-                live: true,
-                incomplete: false,
-                message:
-                  'Table rows have no fixed order: sort before picking an item by position',
-              })
+          } else {
+            validateRefIdentifiers(src, node.id, 'definition', problems)
+            if (values) {
+              const srcType = resolveValueRefType(src, graph, values, catalog)
+              if (srcType.type === 'list' && srcType.unordered === true) {
+                problems.push({
+                  part: 'definition',
+                  nodeId: node.id,
+                  portId: 'source',
+                  live: true,
+                  incomplete: false,
+                  message:
+                    'Table rows have no fixed order: sort before picking an item by position',
+                })
+              }
             }
           }
           if (cfg.mode === 'index') {
@@ -1141,13 +1876,44 @@ export function graphProblems(
                 incomplete: true,
                 message: 'Get List Item: connect a 0-based index',
               })
+            } else {
+              validateSlotIdentifiersAndTemplates(
+                idxSlot,
+                graph,
+                node.id,
+                'definition',
+                problems,
+                values,
+                catalog,
+              )
             }
           }
           break
         }
         case 'object_transform': {
+          const itemTrimmed = cfg.itemName.trim()
+          if (itemTrimmed !== '' && !isValidRhaiBindingName(itemTrimmed)) {
+            problems.push({
+              part: 'definition',
+              nodeId: node.id,
+              live: true,
+              incomplete: false,
+              message: `Object transform: item name "${itemTrimmed}" is not a valid identifier`,
+            })
+          }
           const srcSlot = effectiveObjectSourceSlot(graph, node)
           const hasSource = srcSlot.kind !== 'empty'
+          if (hasSource) {
+            validateSlotIdentifiersAndTemplates(
+              srcSlot,
+              graph,
+              node.id,
+              'definition',
+              problems,
+              values,
+              catalog,
+            )
+          }
           if ((cfg.mode === 'merge' || cfg.mode === 'extract') && !hasSource) {
             problems.push({
               part: 'definition',
@@ -1161,6 +1927,57 @@ export function graphProblems(
             })
           }
           if (cfg.mode === 'extract') {
+            if (!cfg.extractColumn && cfg.extractField !== undefined) {
+              const trimmedField = cfg.extractField.trim()
+              if (trimmedField === '') {
+                problems.push({
+                  part: 'definition',
+                  nodeId: node.id,
+                  live: true,
+                  incomplete: false,
+                  message: 'Unpack Fields: field name cannot be empty',
+                })
+              } else if (!isValidRhaiIdentifier(trimmedField)) {
+                problems.push({
+                  part: 'definition',
+                  nodeId: node.id,
+                  live: true,
+                  incomplete: false,
+                  message: `Unpack Fields: "${trimmedField}" is not a valid field name`,
+                })
+              }
+            } else if (!cfg.extractColumn) {
+              const outDataEdges = graph.edges.filter(
+                (e) => e.kind === 'data' && e.fromNodeId === node.id,
+              )
+              let hasPerFieldOut = false
+              for (const oe of outDataEdges) {
+                if (oe.fromPortId.startsWith('field_out:')) {
+                  hasPerFieldOut = true
+                  const fld = oe.fromPortId.slice('field_out:'.length)
+                  if (!isValidRhaiIdentifier(fld)) {
+                    problems.push({
+                      part: 'definition',
+                      nodeId: node.id,
+                      live: true,
+                      incomplete: false,
+                      message: `Unpack Fields: "${fld}" is not a valid field name`,
+                    })
+                  }
+                } else if (oe.fromPortId.startsWith('col_out:')) {
+                  hasPerFieldOut = true
+                }
+              }
+              if (!hasPerFieldOut) {
+                problems.push({
+                  part: 'definition',
+                  nodeId: node.id,
+                  incomplete: true,
+                  message:
+                    'Unpack Fields: pick a field to extract or connect a field output',
+                })
+              }
+            }
           } else if (cfg.mode === 'list') {
             if (cfg.fields.length === 0) {
               problems.push({
@@ -1172,6 +1989,20 @@ export function graphProblems(
               })
             } else {
               cfg.fields.forEach((row, idx) => {
+                if (
+                  row.fromField &&
+                  row.fromField !== '$self' &&
+                  !isValidRhaiIdentifier(row.fromField.trim())
+                ) {
+                  problems.push({
+                    part: 'definition',
+                    nodeId: node.id,
+                    portId: `field:${row.id}`,
+                    live: true,
+                    incomplete: false,
+                    message: `Compose List: "${row.fromField}" is not a valid field name`,
+                  })
+                }
                 const wired = incomingDataEdge(
                   graph,
                   node.id,
@@ -1181,6 +2012,17 @@ export function graphProblems(
                   hasSource && (row.fromField || row.fromColumn),
                 )
                 if (!wired && !fromSrc) {
+                  if (row.value.kind !== 'empty') {
+                    validateSlotIdentifiersAndTemplates(
+                      row.value,
+                      graph,
+                      node.id,
+                      'definition',
+                      problems,
+                      values,
+                      catalog,
+                    )
+                  }
                   problems.push({
                     part: 'definition',
                     nodeId: node.id,
@@ -1192,12 +2034,9 @@ export function graphProblems(
               })
             }
           } else {
-            const validFields = cfg.fields.filter(
-              (f) =>
-                Boolean(f.keyColumn) ||
-                /^[A-Za-z_][A-Za-z0-9_]*$/.test(f.key.trim()),
-            )
-            if (validFields.length === 0) {
+            const title =
+              cfg.mode === 'merge' ? 'Update Object' : 'Compose Object'
+            if (cfg.fields.length === 0) {
               problems.push({
                 part: 'definition',
                 nodeId: node.id,
@@ -1206,7 +2045,73 @@ export function graphProblems(
                 message: 'Compose Object: drop or add at least one named field',
               })
             } else {
-              for (const row of validFields) {
+              const seenKeys = new Set<string>()
+              let validRowCount = 0
+              for (const row of cfg.fields) {
+                let rowKeyValid = false
+                if (row.keyColumn) {
+                  const colKey = `col:${row.keyColumn}`
+                  if (seenKeys.has(colKey)) {
+                    problems.push({
+                      part: 'definition',
+                      nodeId: node.id,
+                      portId: `field:${row.id}`,
+                      live: true,
+                      incomplete: false,
+                      message: `${title}: duplicate field column`,
+                    })
+                  } else {
+                    seenKeys.add(colKey)
+                    rowKeyValid = true
+                  }
+                } else {
+                  const trimmedKey = row.key.trim()
+                  if (trimmedKey === '') {
+                    problems.push({
+                      part: 'definition',
+                      nodeId: node.id,
+                      portId: `field:${row.id}`,
+                      live: true,
+                      incomplete: false,
+                      message: `${title}: field name cannot be empty`,
+                    })
+                  } else if (!isValidRhaiIdentifier(trimmedKey)) {
+                    problems.push({
+                      part: 'definition',
+                      nodeId: node.id,
+                      portId: `field:${row.id}`,
+                      live: true,
+                      incomplete: false,
+                      message: `${title}: "${trimmedKey}" is not a valid field name`,
+                    })
+                  } else if (seenKeys.has(trimmedKey)) {
+                    problems.push({
+                      part: 'definition',
+                      nodeId: node.id,
+                      portId: `field:${row.id}`,
+                      live: true,
+                      incomplete: false,
+                      message: `${title}: duplicate field name "${trimmedKey}"`,
+                    })
+                  } else {
+                    seenKeys.add(trimmedKey)
+                    rowKeyValid = true
+                  }
+                }
+                if (
+                  row.fromField &&
+                  row.fromField !== '$self' &&
+                  !isValidRhaiIdentifier(row.fromField.trim())
+                ) {
+                  problems.push({
+                    part: 'definition',
+                    nodeId: node.id,
+                    portId: `field:${row.id}`,
+                    live: true,
+                    incomplete: false,
+                    message: `${title}: "${row.fromField}" is not a valid source field name`,
+                  })
+                }
                 const wired = incomingDataEdge(
                   graph,
                   node.id,
@@ -1215,23 +2120,46 @@ export function graphProblems(
                 const fromSrc = Boolean(
                   hasSource && (row.fromField || row.fromColumn),
                 )
-                if (!wired && !fromSrc) {
-                  const title =
-                    cfg.mode === 'merge' ? 'Update Object' : 'Compose Object'
-                  problems.push({
-                    part: 'definition',
-                    nodeId: node.id,
-                    portId: `field:${row.id}`,
-                    incomplete: true,
-                    message: `${title}: connect a value block for "${row.key.trim()}"`,
-                  })
+                if (!wired && !fromSrc && row.value.kind !== 'empty') {
+                  validateSlotIdentifiersAndTemplates(
+                    row.value,
+                    graph,
+                    node.id,
+                    'definition',
+                    problems,
+                    values,
+                    catalog,
+                  )
                 }
+                if (rowKeyValid) {
+                  validRowCount += 1
+                  if (!wired && !fromSrc) {
+                    problems.push({
+                      part: 'definition',
+                      nodeId: node.id,
+                      portId: `field:${row.id}`,
+                      incomplete: true,
+                      message: `${title}: connect a value block for "${row.key.trim()}"`,
+                    })
+                  }
+                }
+              }
+              if (validRowCount === 0) {
+                problems.push({
+                  part: 'definition',
+                  nodeId: node.id,
+                  portId: 'field:__add__',
+                  incomplete: true,
+                  message:
+                    'Compose Object: drop or add at least one named field',
+                })
               }
             }
           }
           break
         }
         case 'math': {
+          const effectiveValues = values ?? EMPTY_EXPR_VALUES
           const left = effectivePortSlot(graph, node.id, 'left', cfg.left)
           if (!isSlotComplete(left, graph)) {
             problems.push({
@@ -1241,6 +2169,32 @@ export function graphProblems(
               incomplete: true,
               message: 'Math: connect the left value',
             })
+          } else {
+            validateSlotIdentifiersAndTemplates(
+              left,
+              graph,
+              node.id,
+              'definition',
+              problems,
+              values,
+              catalog,
+            )
+            const leftType = resolveSlotValueType(
+              left,
+              graph,
+              effectiveValues,
+              catalog,
+            )
+            if (leftType.type === 'duration' && cfg.op !== 'abs') {
+              problems.push({
+                part: 'definition',
+                nodeId: node.id,
+                portId: 'left',
+                live: true,
+                incomplete: false,
+                message: `Math: "${mathOpSpec(cfg.op).shortLabel}" does not support duration values`,
+              })
+            }
           }
           const arity = mathOpSpec(cfg.op).arity
           if (arity === 'binary') {
@@ -1253,6 +2207,32 @@ export function graphProblems(
                 incomplete: true,
                 message: 'Math: connect the right value',
               })
+            } else {
+              validateSlotIdentifiersAndTemplates(
+                right,
+                graph,
+                node.id,
+                'definition',
+                problems,
+                values,
+                catalog,
+              )
+              const rightType = resolveSlotValueType(
+                right,
+                graph,
+                effectiveValues,
+                catalog,
+              )
+              if (rightType.type === 'duration') {
+                problems.push({
+                  part: 'definition',
+                  nodeId: node.id,
+                  portId: 'right',
+                  live: true,
+                  incomplete: false,
+                  message: `Math: "${mathOpSpec(cfg.op).shortLabel}" does not support duration values`,
+                })
+              }
             }
           }
           if (arity === 'ternary') {
@@ -1260,7 +2240,55 @@ export function graphProblems(
             const max = effectivePortSlot(graph, node.id, 'max', cfg.max)
             const missingBounds: string[] = []
             if (!isSlotComplete(min, graph)) missingBounds.push('min')
+            else {
+              validateSlotIdentifiersAndTemplates(
+                min,
+                graph,
+                node.id,
+                'definition',
+                problems,
+                values,
+                catalog,
+              )
+              if (
+                resolveSlotValueType(min, graph, effectiveValues, catalog)
+                  .type === 'duration'
+              ) {
+                problems.push({
+                  part: 'definition',
+                  nodeId: node.id,
+                  portId: 'min',
+                  live: true,
+                  incomplete: false,
+                  message: 'Clamp: does not support duration values',
+                })
+              }
+            }
             if (!isSlotComplete(max, graph)) missingBounds.push('max')
+            else {
+              validateSlotIdentifiersAndTemplates(
+                max,
+                graph,
+                node.id,
+                'definition',
+                problems,
+                values,
+                catalog,
+              )
+              if (
+                resolveSlotValueType(max, graph, effectiveValues, catalog)
+                  .type === 'duration'
+              ) {
+                problems.push({
+                  part: 'definition',
+                  nodeId: node.id,
+                  portId: 'max',
+                  live: true,
+                  incomplete: false,
+                  message: 'Clamp: does not support duration values',
+                })
+              }
+            }
             if (missingBounds.length > 0) {
               problems.push({
                 part: 'definition',
@@ -1285,6 +2313,29 @@ export function graphProblems(
               incomplete: true,
               message: 'Date calculation: connect a date value',
             })
+          } else {
+            validateSlotIdentifiersAndTemplates(
+              base,
+              graph,
+              node.id,
+              'definition',
+              problems,
+              values,
+              catalog,
+            )
+          }
+          if (
+            cfg.op === 'format' &&
+            cfg.format !== undefined &&
+            cfg.format.trim() === ''
+          ) {
+            problems.push({
+              part: 'definition',
+              nodeId: node.id,
+              live: true,
+              incomplete: false,
+              message: 'Date format: enter a date layout (e.g. 2006-01-02)',
+            })
           }
           if (dateOpSpec(cfg.op).takesAmount) {
             const amt = effectivePortSlot(graph, node.id, 'amount', cfg.amount)
@@ -1296,6 +2347,16 @@ export function graphProblems(
                 incomplete: true,
                 message: 'Date calculation: connect an amount',
               })
+            } else {
+              validateSlotIdentifiersAndTemplates(
+                amt,
+                graph,
+                node.id,
+                'definition',
+                problems,
+                values,
+                catalog,
+              )
             }
           }
           break
@@ -1310,6 +2371,16 @@ export function graphProblems(
               incomplete: true,
               message: 'Text transform: connect a text value',
             })
+          } else {
+            validateSlotIdentifiersAndTemplates(
+              inp,
+              graph,
+              node.id,
+              'definition',
+              problems,
+              values,
+              catalog,
+            )
           }
           break
         }
@@ -1410,6 +2481,17 @@ export function graphProblems(
           break
         }
         case 'plugin_query': {
+          if (cfg.field !== undefined && cfg.field !== '') {
+            if (!isValidRhaiIdentifier(cfg.field.trim())) {
+              problems.push({
+                part: 'definition',
+                nodeId: node.id,
+                live: true,
+                incomplete: false,
+                message: `Plugin query: field name "${cfg.field}" is not a valid identifier`,
+              })
+            }
+          }
           if (!cfg.pluginInstallationId.trim() || !cfg.functionName.trim()) {
             problems.push({
               part: 'definition',
@@ -1418,6 +2500,15 @@ export function graphProblems(
               message: 'Pick a plugin query',
             })
           } else {
+            if (!isValidRhaiIdentifier(cfg.functionName.trim())) {
+              problems.push({
+                part: 'definition',
+                nodeId: node.id,
+                live: true,
+                incomplete: false,
+                message: `Plugin query: function name "${cfg.functionName}" is not a valid identifier`,
+              })
+            }
             const plugin = catalog?.plugins.find(
               (p) => p.id === cfg.pluginInstallationId,
             )
@@ -1460,6 +2551,16 @@ export function graphProblems(
                   incomplete: true,
                   message: `Plugin query: connect ${paramName}`,
                 })
+              } else {
+                validateSlotIdentifiersAndTemplates(
+                  argSlot,
+                  graph,
+                  node.id,
+                  'definition',
+                  problems,
+                  values,
+                  catalog,
+                )
               }
             }
           }
@@ -1527,6 +2628,15 @@ export function graphProblems(
         })
       } else {
         collectConditionalSlotProblems(val, graph, node.id, problems)
+        validateSlotIdentifiersAndTemplates(
+          val,
+          graph,
+          node.id,
+          'action',
+          problems,
+          values,
+          catalog,
+        )
       }
     } else if (node.kind === 'notify') {
       const titleSlot = effectivePortSlot(graph, node.id, 'title', node.title)
@@ -1547,10 +2657,28 @@ export function graphProblems(
         })
       } else {
         collectConditionalSlotProblems(titleSlot, graph, node.id, problems)
+        validateSlotIdentifiersAndTemplates(
+          titleSlot,
+          graph,
+          node.id,
+          'action',
+          problems,
+          values,
+          catalog,
+        )
       }
       const bodySlot = effectivePortSlot(graph, node.id, 'body', node.body)
       if (bodySlot.kind !== 'empty') {
         collectConditionalSlotProblems(bodySlot, graph, node.id, problems)
+        validateSlotIdentifiersAndTemplates(
+          bodySlot,
+          graph,
+          node.id,
+          'action',
+          problems,
+          values,
+          catalog,
+        )
       }
       const recipientSlot = effectivePortSlot(
         graph,
@@ -1560,6 +2688,15 @@ export function graphProblems(
       )
       if (recipientSlot.kind !== 'empty') {
         collectConditionalSlotProblems(recipientSlot, graph, node.id, problems)
+        validateSlotIdentifiersAndTemplates(
+          recipientSlot,
+          graph,
+          node.id,
+          'action',
+          problems,
+          values,
+          catalog,
+        )
       }
       const actionLabelSlot = effectivePortSlot(
         graph,
@@ -1569,12 +2706,40 @@ export function graphProblems(
       )
       if (actionLabelSlot.kind !== 'empty') {
         collectConditionalSlotProblems(actionLabelSlot, graph, node.id, problems)
+        validateSlotIdentifiersAndTemplates(
+          actionLabelSlot,
+          graph,
+          node.id,
+          'action',
+          problems,
+          values,
+          catalog,
+        )
       }
       const linkSlot = effectivePortSlot(graph, node.id, 'link', node.link)
       if (linkSlot.kind !== 'empty') {
         collectConditionalSlotProblems(linkSlot, graph, node.id, problems)
+        validateSlotIdentifiersAndTemplates(
+          linkSlot,
+          graph,
+          node.id,
+          'action',
+          problems,
+          values,
+          catalog,
+        )
       }
     } else if (node.kind === 'call') {
+      if (node.as.trim() !== '' && !isValidRhaiBindingName(node.as.trim())) {
+        problems.push({
+          part: 'action',
+          index: 0,
+          nodeId: node.id,
+          live: true,
+          incomplete: false,
+          message: `Plugin command: result alias "${node.as}" is not a valid identifier`,
+        })
+      }
       if (
         node.rawXml === undefined &&
         (!node.pluginInstallationId.trim() || !node.functionName.trim())
@@ -1587,6 +2752,16 @@ export function graphProblems(
           message: 'Pick a plugin command',
         })
       } else if (node.rawXml === undefined) {
+        if (!isValidRhaiIdentifier(node.functionName.trim())) {
+          problems.push({
+            part: 'action',
+            index: 0,
+            nodeId: node.id,
+            live: true,
+            incomplete: false,
+            message: `Plugin command: function name "${node.functionName}" is not a valid identifier`,
+          })
+        }
         const plugin = catalog?.plugins.find(
           (p) => p.id === node.pluginInstallationId,
         )
@@ -1629,6 +2804,15 @@ export function graphProblems(
             })
           } else {
             collectConditionalSlotProblems(eff, graph, node.id, problems)
+            validateSlotIdentifiersAndTemplates(
+              eff,
+              graph,
+              node.id,
+              'action',
+              problems,
+              values,
+              catalog,
+            )
           }
         }
       }
@@ -2155,6 +3339,16 @@ function isDataEdgeInvalid(
         : false,
     })
     return resolvedTarget === null
+  }
+
+  if (
+    toNode.kind === 'value_source' &&
+    toNode.value?.kind === 'template' &&
+    edge.toPortId.startsWith('input:') &&
+    fromType &&
+    isNonInterpolatableType(fromType)
+  ) {
+    return true
   }
 
   const toExpected = resolvePortExpectedType(
