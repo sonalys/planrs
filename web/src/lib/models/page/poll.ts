@@ -3,11 +3,10 @@ import {
   type DocumentId,
   newSectionId,
   type SectionId,
-  tryDocumentId,
-  tryUserId,
   type UserId,
 } from '@/lib/models/ids'
 import type { CoreBlock } from '@/lib/models/types'
+import { requireWasmBridge } from '@/lib/models/wasmBridge'
 
 export const POLL_OPTION_BLOCK_TYPE = 'poll_option' as const
 
@@ -65,17 +64,8 @@ export interface FormattedPollDeadline {
   expired: boolean
 }
 
-const MAX_POLL_REF_PROPERTY_LENGTH = 256
-
-const DATE_ONLY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/
-const ISO_DATETIME_PATTERN =
-  /^(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(?:(Z|z)|([+-])(\d{2}):(\d{2}))?$/
 const LOCAL_INPUT_PATTERN =
   /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
 
 function daysInMonth(year: number, month: number): number {
   const date = new Date(0)
@@ -101,80 +91,22 @@ function utcEpochMs(
 export function parsePollDeadlineReference(
   raw: unknown,
 ): PollDeadlineReference | undefined {
-  if (!isRecord(raw)) return undefined
-  const id = tryDocumentId(raw.$ref)
-  if (!id || typeof raw.property !== 'string') return undefined
-  const property = raw.property.trim()
-  if (
-    property === '' ||
-    property.length > MAX_POLL_REF_PROPERTY_LENGTH ||
-    /\p{Cc}/u.test(property)
-  ) {
-    return undefined
-  }
-  return { $ref: id, property }
+  const json = JSON.stringify(raw)
+  if (json === undefined) return undefined
+  return (
+    (JSON.parse(
+      requireWasmBridge('parsePollDeadlineReference').parsePollDeadlineReference(
+        json,
+      ),
+    ) as PollDeadlineReference | null) ?? undefined
+  )
 }
 
 export function parsePollDeadline(value: unknown): ParsedPollDeadline | null {
   if (typeof value !== 'string') return null
-  const trimmed = value.trim()
-  if (trimmed === '') return null
-
-  const dateMatch = DATE_ONLY_PATTERN.exec(trimmed)
-  if (dateMatch) {
-    const year = Number(dateMatch[1])
-    const month = Number(dateMatch[2])
-    const day = Number(dateMatch[3])
-    if (month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) {
-      return null
-    }
-    const ms = utcEpochMs(year, month, day + 1)
-    if (!Number.isFinite(ms)) return null
-    return {
-      ms,
-      dateOnly: true,
-      calendarDate: { year, month, day },
-      iso: new Date(ms).toISOString(),
-    }
-  }
-
-  const match = ISO_DATETIME_PATTERN.exec(trimmed)
-  if (!match) return null
-  const year = Number(match[1])
-  const month = Number(match[2])
-  const day = Number(match[3])
-  const hour = Number(match[4])
-  const minute = Number(match[5])
-  const second = match[6] === undefined ? 0 : Number(match[6])
-  const msPart =
-    match[7] === undefined ? 0 : Number(match[7].slice(0, 3).padEnd(3, '0'))
-  const tzSign = match[9]
-  const tzHour = match[10] === undefined ? 0 : Number(match[10])
-  const tzMinute = match[11] === undefined ? 0 : Number(match[11])
-  if (
-    month < 1 ||
-    month > 12 ||
-    day < 1 ||
-    day > daysInMonth(year, month) ||
-    hour > 23 ||
-    minute > 59 ||
-    second > 59 ||
-    tzHour > 23 ||
-    tzMinute > 59
-  ) {
-    return null
-  }
-  let ms = utcEpochMs(year, month, day, hour, minute, second, msPart)
-  if (tzSign !== undefined) {
-    const offsetMs = (tzHour * 60 + tzMinute) * 60_000
-    ms += tzSign === '+' ? -offsetMs : offsetMs
-  }
-  if (!Number.isFinite(ms)) return null
-  return {
-    ms,
-    dateOnly: false,
-    iso: new Date(ms).toISOString(),
-  }
+  return JSON.parse(
+    requireWasmBridge('parsePollDeadline').parsePollDeadline(value),
+  ) as ParsedPollDeadline | null
 }
 
 export function parsePollDeadlineMs(value: unknown): number | null {
@@ -182,22 +114,13 @@ export function parsePollDeadlineMs(value: unknown): number | null {
 }
 
 export function parsePollConfig(raw: unknown): PollBlockConfig | undefined {
-  if (!isRecord(raw)) return undefined
-  const question = typeof raw.question === 'string' ? raw.question : ''
-  const deadlineRef = parsePollDeadlineReference(raw.deadlineRef)
-  const deadline =
-    !deadlineRef &&
-    typeof raw.deadline === 'string' &&
-    parsePollDeadlineMs(raw.deadline) !== null
-      ? raw.deadline.trim()
-      : undefined
-  return {
-    question,
-    ...(raw.multiple === true ? { multiple: true } : {}),
-    ...(deadline !== undefined ? { deadline } : {}),
-    ...(deadlineRef !== undefined ? { deadlineRef } : {}),
-    ...(raw.closed === true ? { closed: true } : {}),
-  }
+  const json = JSON.stringify(raw)
+  if (json === undefined) return undefined
+  return (
+    (JSON.parse(
+      requireWasmBridge('parsePollConfig').parsePollConfig(json),
+    ) as PollBlockConfig | null) ?? undefined
+  )
 }
 
 export function pollVoteFieldKey(userId: UserId): string {
@@ -209,43 +132,31 @@ export function isPollOptionBlock(block: CoreBlock): boolean {
 }
 
 export function normalizePollOption(block: CoreBlock): PollOptionState {
-  const voters: UserId[] = []
-  for (const [key, value] of Object.entries(block)) {
-    if (!key.startsWith(POLL_VOTE_FIELD_PREFIX) || value !== true) continue
-    const voter = tryUserId(key.slice(POLL_VOTE_FIELD_PREFIX.length))
-    if (voter) voters.push(voter)
-  }
-  voters.sort()
-  return {
-    id: block.id as SectionId,
-    label: typeof block.label === 'string' ? block.label : '',
-    voters,
-  }
+  return JSON.parse(
+    requireWasmBridge('normalizePollOption').normalizePollOption(
+      JSON.stringify(block),
+    ),
+  ) as PollOptionState
 }
 
 export function pollOptionsFromBlocks(
   blocks: readonly CoreBlock[],
 ): PollOptionState[] {
-  const options: PollOptionState[] = []
-  for (const block of blocks) {
-    if (isPollOptionBlock(block)) {
-      options.push(normalizePollOption(block))
-    }
-  }
-  return options
+  return JSON.parse(
+    requireWasmBridge('pollOptionsFromBlocks').pollOptionsFromBlocks(
+      JSON.stringify(blocks),
+    ),
+  ) as PollOptionState[]
 }
 
 export function effectivePollDeadline(
   poll: PollBlockConfig,
   resolvedDeadline?: string | null,
 ): string | undefined {
-  if (poll.deadlineRef) {
-    return typeof resolvedDeadline === 'string' &&
-      parsePollDeadlineMs(resolvedDeadline) !== null
-      ? resolvedDeadline.trim()
-      : undefined
-  }
-  return poll.deadline
+  return requireWasmBridge('effectivePollDeadline').effectivePollDeadline(
+    JSON.stringify(poll),
+    resolvedDeadline ?? undefined,
+  )
 }
 
 export function isPollClosed(
@@ -253,33 +164,17 @@ export function isPollClosed(
   now: number = Date.now(),
   resolvedDeadline?: string | null,
 ): boolean {
-  if (poll.closed === true) return true
-  const deadline = effectivePollDeadline(poll, resolvedDeadline)
-  if (deadline !== undefined) {
-    const deadlineMs = parsePollDeadlineMs(deadline)
-    if (deadlineMs !== null && deadlineMs <= now) return true
-  }
-  return false
+  return requireWasmBridge('isPollClosed').isPollClosed(
+    JSON.stringify(poll),
+    now,
+    resolvedDeadline ?? undefined,
+  )
 }
 
 export function pollTotals(options: readonly PollOptionState[]): PollTotals {
-  let totalVotes = 0
-  const unique = new Set<UserId>()
-  for (const option of options) {
-    totalVotes += option.voters.length
-    for (const voter of option.voters) unique.add(voter)
-  }
-  const byOption: Record<string, PollOptionTotals> = {}
-  for (const option of options) {
-    const votes = option.voters.length
-    const percent = totalVotes > 0 ? Math.round((votes / totalVotes) * 100) : 0
-    byOption[option.id] = { votes, percent }
-  }
-  return {
-    totalVotes,
-    uniqueVoters: unique.size,
-    byOption,
-  }
+  return JSON.parse(
+    requireWasmBridge('pollTotals').pollTotals(JSON.stringify(options)),
+  ) as PollTotals
 }
 
 interface DurationParts {

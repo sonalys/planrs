@@ -38,23 +38,7 @@ impl Schedule {
         }
     }
     pub fn rule(&self) -> Result<Rule<'_>, String> {
-        let zone = || -> Result<&str, String> {
-            let zone = self
-                .time_zone
-                .as_deref()
-                .map(str::trim)
-                .filter(|zone| !zone.is_empty())
-                .ok_or("needs a time zone")?;
-            if zone.len() > MAX_ZONE_BYTES
-                || !zone
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '-' | '+'))
-            {
-                return Err(format!("'{zone}' is not a time zone"));
-            }
-            times::zone(zone)?;
-            Ok(zone)
-        };
+        let zone = || validate_zone(self.time_zone.as_deref());
         match (&self.every_minutes, &self.cron, &self.at) {
             (Some(minutes), None, None) => {
                 if self.time_zone.is_some() {
@@ -144,6 +128,297 @@ pub fn parse_cron(pattern: &str) -> Result<croner::Cron, String> {
         return Err(format!("'{pattern}' never matches a calendar date"));
     }
     Ok(cron)
+}
+
+pub fn validate_zone(time_zone: Option<&str>) -> Result<&str, String> {
+    let zone = time_zone
+        .map(str::trim)
+        .filter(|zone| !zone.is_empty())
+        .ok_or("needs a time zone")?;
+    if zone.len() > MAX_ZONE_BYTES
+        || !zone
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '-' | '+'))
+    {
+        return Err(format!("'{zone}' is not a time zone"));
+    }
+    times::zone(zone)?;
+    Ok(zone)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum ScheduleBlockInput {
+    Interval {
+        #[serde(default)]
+        every: String,
+        #[serde(default)]
+        unit: String,
+    },
+    Daily {
+        #[serde(default)]
+        time: String,
+        #[serde(default)]
+        time_zone: String,
+    },
+    Weekly {
+        #[serde(default)]
+        days: Vec<i64>,
+        #[serde(default)]
+        time: String,
+        #[serde(default)]
+        time_zone: String,
+    },
+    Monthly {
+        #[serde(default)]
+        day: String,
+        #[serde(default)]
+        time: String,
+        #[serde(default)]
+        time_zone: String,
+    },
+    Once {
+        #[serde(default)]
+        date: String,
+        #[serde(default)]
+        time: String,
+        #[serde(default)]
+        time_zone: String,
+    },
+    Cron {
+        #[serde(default)]
+        cron: String,
+        #[serde(default)]
+        time_zone: String,
+    },
+}
+
+fn parse_two_digits(bytes: &[u8]) -> Option<u32> {
+    if bytes.len() != 2 || !bytes[0].is_ascii_digit() || !bytes[1].is_ascii_digit() {
+        return None;
+    }
+    Some(u32::from(bytes[0] - b'0') * 10 + u32::from(bytes[1] - b'0'))
+}
+
+fn parse_four_digits(bytes: &[u8]) -> Option<i32> {
+    if bytes.len() != 4 || !bytes.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let value = u32::from(bytes[0] - b'0') * 1000
+        + u32::from(bytes[1] - b'0') * 100
+        + u32::from(bytes[2] - b'0') * 10
+        + u32::from(bytes[3] - b'0');
+    i32::try_from(value).ok()
+}
+
+fn parse_hhmm(time: &str) -> Option<(u32, u32)> {
+    let bytes = time.as_bytes();
+    if bytes.len() != 5 || bytes[2] != b':' {
+        return None;
+    }
+    let hour = parse_two_digits(&bytes[0..2])?;
+    let minute = parse_two_digits(&bytes[3..5])?;
+    (hour <= 23 && minute <= 59).then_some((hour, minute))
+}
+
+enum DateParseError {
+    Format,
+    InvalidCalendar,
+}
+
+fn parse_ymd(date: &str) -> Result<chrono::NaiveDate, DateParseError> {
+    let bytes = date.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return Err(DateParseError::Format);
+    }
+    let year = parse_four_digits(&bytes[0..4]).ok_or(DateParseError::Format)?;
+    let month = parse_two_digits(&bytes[5..7]).ok_or(DateParseError::Format)?;
+    let day = parse_two_digits(&bytes[8..10]).ok_or(DateParseError::Format)?;
+    if !(1..=9999).contains(&year) {
+        return Err(DateParseError::InvalidCalendar);
+    }
+    chrono::NaiveDate::from_ymd_opt(year, month, day).ok_or(DateParseError::InvalidCalendar)
+}
+
+fn parse_interval_minutes(every: &str, unit: &str) -> Option<u64> {
+    let multiplier = match unit {
+        "minutes" => 1_u64,
+        "hours" => 60_u64,
+        "days" => 1_440_u64,
+        _ => return None,
+    };
+    let trimmed = every.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed = trimmed.parse::<f64>().ok()?;
+    if !parsed.is_finite() || parsed.fract() != 0.0 || parsed <= 0.0 || parsed > f64::from(u32::MAX)
+    {
+        return None;
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "parsed is verified to be a finite positive integer within u32 range"
+    )]
+    let whole = parsed as u64;
+    whole.checked_mul(multiplier)
+}
+
+#[must_use]
+pub fn validate_schedule_block(block: &ScheduleBlockInput, now_ms: Option<i64>) -> Option<String> {
+    match block {
+        ScheduleBlockInput::Interval { every, unit } => {
+            let Some(minutes) = parse_interval_minutes(every, unit) else {
+                return Some("needs how often, in whole units".to_owned());
+            };
+            if !(u64::from(MIN_SCHEDULE_MINUTES)..=u64::from(MAX_SCHEDULE_MINUTES))
+                .contains(&minutes)
+            {
+                return Some(format!(
+                    "runs every {MIN_SCHEDULE_MINUTES} to {MAX_SCHEDULE_MINUTES} minutes"
+                ));
+            }
+            None
+        }
+        ScheduleBlockInput::Cron { cron, time_zone } => {
+            let trimmed = cron.trim();
+            if trimmed.is_empty() {
+                return Some("needs a cron pattern".to_owned());
+            }
+            if let Err(err) = parse_cron(trimmed) {
+                return Some(err);
+            }
+            validate_zone(Some(time_zone)).err()
+        }
+        ScheduleBlockInput::Daily { time, time_zone } => {
+            if parse_hhmm(time).is_none() {
+                return Some("needs a time".to_owned());
+            }
+            validate_zone(Some(time_zone)).err()
+        }
+        ScheduleBlockInput::Weekly {
+            days,
+            time,
+            time_zone,
+        } => {
+            if parse_hhmm(time).is_none() {
+                return Some("needs a time".to_owned());
+            }
+            if days.is_empty() {
+                return Some("needs a day of the week".to_owned());
+            }
+            validate_zone(Some(time_zone)).err()
+        }
+        ScheduleBlockInput::Monthly {
+            day,
+            time,
+            time_zone,
+        } => {
+            if parse_hhmm(time).is_none() {
+                return Some("needs a time".to_owned());
+            }
+            let valid_day = day == "L" || day.parse::<u32>().is_ok_and(|d| (1..=31).contains(&d));
+            if !valid_day {
+                return Some("needs a day of the month".to_owned());
+            }
+            validate_zone(Some(time_zone)).err()
+        }
+        ScheduleBlockInput::Once {
+            date,
+            time,
+            time_zone,
+        } => {
+            if parse_hhmm(time).is_none() {
+                return Some("needs a time".to_owned());
+            }
+            if let Err(err) = parse_ymd(date) {
+                return Some(match err {
+                    DateParseError::Format => "needs a date".to_owned(),
+                    DateParseError::InvalidCalendar => "is not a valid calendar date".to_owned(),
+                });
+            }
+            let tz = match validate_zone(Some(time_zone)) {
+                Ok(tz) => tz,
+                Err(err) => return Some(err),
+            };
+            if let Some(now) = now_ms {
+                let schedule = Schedule {
+                    at: Some(format!("{date}T{time}")),
+                    time_zone: Some(tz.to_owned()),
+                    ..Schedule::default()
+                };
+                match next_occurrence(&schedule, now, now) {
+                    Ok(None) => {
+                        return Some("date and time is in the past and will not run".to_owned());
+                    }
+                    Err(err) => return Some(err),
+                    Ok(Some(_)) => {}
+                }
+            }
+            None
+        }
+    }
+}
+
+#[must_use]
+pub fn schedule_dst_shift_notice(
+    block: &ScheduleBlockInput,
+    resolved_iso: Option<&str>,
+) -> Option<String> {
+    let ScheduleBlockInput::Once {
+        date,
+        time,
+        time_zone,
+    } = block
+    else {
+        return None;
+    };
+    let resolved_iso = resolved_iso?.trim();
+    if resolved_iso.is_empty() {
+        return None;
+    }
+    let tz_name = time_zone.trim();
+    if tz_name.is_empty() {
+        return None;
+    }
+    let (hour, minute) = parse_hhmm(time)?;
+    let naive_date = parse_ymd(date).ok()?;
+    let tz = times::zone(tz_name).ok()?;
+    let resolved_ts: jiff::Timestamp = resolved_iso.parse().ok()?;
+    let civil = jiff::civil::DateTime::new(
+        i16::try_from(chrono::Datelike::year(&naive_date)).ok()?,
+        i8::try_from(chrono::Datelike::month(&naive_date)).ok()?,
+        i8::try_from(chrono::Datelike::day(&naive_date)).ok()?,
+        i8::try_from(hour).ok()?,
+        i8::try_from(minute).ok()?,
+        0,
+        0,
+    )
+    .ok()?;
+    let ambiguous = tz.to_ambiguous_timestamp(civil);
+    let jiff::tz::AmbiguousOffset::Gap { before, after } = ambiguous.offset() else {
+        return None;
+    };
+    let cand_before = before.to_timestamp(civil).ok()?;
+    let cand_after = after.to_timestamp(civil).ok()?;
+    if resolved_ts < cand_after || resolved_ts > cand_before {
+        return None;
+    }
+    let actual = tz.to_datetime(resolved_ts);
+    let actual_date = format!(
+        "{:04}-{:02}-{:02}",
+        actual.year(),
+        actual.month(),
+        actual.day()
+    );
+    let actual_time = format!("{:02}:{:02}", actual.hour(), actual.minute());
+    if (actual_date.as_str(), actual_time.as_str()) <= (date.as_str(), time.as_str()) {
+        return None;
+    }
+    Some(format!(
+        "{time} does not exist on {date} in {tz_name} due to daylight saving time; runs at {actual_time}"
+    ))
 }
 
 pub use times::{next_occurrence, next_run, next_runs};
@@ -673,6 +948,133 @@ mod tests {
             assert_eq!(
                 runs(&cron("0 14 L * *", "UTC"), "2028-02-01T00:00:00Z", 2),
                 ["2028-02-29T14:00:00Z", "2028-03-31T14:00:00Z"]
+            );
+        }
+        #[test]
+        fn validate_schedule_block_and_dst_shift_notice_match_runtime_rules() {
+            assert_eq!(
+                validate_schedule_block(
+                    &ScheduleBlockInput::Interval {
+                        every: "15".into(),
+                        unit: "minutes".into(),
+                    },
+                    None,
+                ),
+                None
+            );
+            assert_eq!(
+                validate_schedule_block(
+                    &ScheduleBlockInput::Interval {
+                        every: "0".into(),
+                        unit: "minutes".into(),
+                    },
+                    None,
+                ),
+                Some("needs how often, in whole units".into())
+            );
+            assert_eq!(
+                validate_schedule_block(
+                    &ScheduleBlockInput::Weekly {
+                        days: vec![],
+                        time: "09:00".into(),
+                        time_zone: "UTC".into(),
+                    },
+                    None,
+                ),
+                Some("needs a day of the week".into())
+            );
+            assert_eq!(
+                validate_schedule_block(
+                    &ScheduleBlockInput::Cron {
+                        cron: "0 9 * * *".into(),
+                        time_zone: String::new(),
+                    },
+                    None,
+                ),
+                Some("needs a time zone".into())
+            );
+            assert!(
+                validate_schedule_block(
+                    &ScheduleBlockInput::Cron {
+                        cron: "0 0 30 2 *".into(),
+                        time_zone: "UTC".into(),
+                    },
+                    None,
+                )
+                .is_some()
+            );
+            assert_eq!(
+                validate_schedule_block(
+                    &ScheduleBlockInput::Once {
+                        date: "2026-02-30".into(),
+                        time: "09:00".into(),
+                        time_zone: "UTC".into(),
+                    },
+                    None,
+                ),
+                Some("is not a valid calendar date".into())
+            );
+            let now = ms("2026-12-20T12:00:00Z");
+            assert_eq!(
+                validate_schedule_block(
+                    &ScheduleBlockInput::Once {
+                        date: "2020-01-01".into(),
+                        time: "09:00".into(),
+                        time_zone: "UTC".into(),
+                    },
+                    Some(now),
+                ),
+                Some("date and time is in the past and will not run".into())
+            );
+            assert_eq!(
+                validate_schedule_block(
+                    &ScheduleBlockInput::Once {
+                        date: "2027-01-15".into(),
+                        time: "09:00".into(),
+                        time_zone: "UTC".into(),
+                    },
+                    Some(now),
+                ),
+                None
+            );
+            let dst_once = ScheduleBlockInput::Once {
+                date: "2027-03-14".into(),
+                time: "02:30".into(),
+                time_zone: "America/New_York".into(),
+            };
+            assert_eq!(validate_schedule_block(&dst_once, None), None);
+            assert_eq!(
+                schedule_dst_shift_notice(&dst_once, Some("2027-03-14T07:00:00.000Z")),
+                Some(
+                    "02:30 does not exist on 2027-03-14 in America/New_York due to daylight saving time; runs at 03:00"
+                        .into()
+                )
+            );
+            assert_eq!(
+                schedule_dst_shift_notice(&dst_once, Some("2027-03-15T07:30:00.000Z")),
+                None
+            );
+            assert_eq!(
+                schedule_dst_shift_notice(
+                    &ScheduleBlockInput::Once {
+                        date: "2027-03-14".into(),
+                        time: "02:30".into(),
+                        time_zone: "Mars/Olympus".into(),
+                    },
+                    Some("2027-03-14T07:30:00.000Z"),
+                ),
+                None
+            );
+            assert_eq!(
+                schedule_dst_shift_notice(
+                    &ScheduleBlockInput::Once {
+                        date: "2027-03-14".into(),
+                        time: "02:30".into(),
+                        time_zone: "Pacific/Kiritimati".into(),
+                    },
+                    Some("2027-03-13T12:30:00.000Z"),
+                ),
+                None
             );
         }
     }

@@ -464,3 +464,49 @@ pub fn complete_expression(
     );
     serde_json::to_string(&completions).map_err(js_error)
 }
+#[wasm_bindgen(js_name = scheduleProblem)]
+pub fn schedule_problem(block_json: &str, now_ms: Option<f64>) -> Result<Option<String>, JsValue> {
+    let block: planrs_automation::ScheduleBlockInput =
+        serde_json::from_str(block_json).map_err(js_error)?;
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "JS timestamps fit i64 milliseconds"
+    )]
+    let now = now_ms.map(|ms| ms as i64);
+    Ok(planrs_automation::validate_schedule_block(&block, now))
+}
+#[wasm_bindgen(js_name = scheduleDstShiftNotice)]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "wasm-bindgen hands an optional string over by value"
+)]
+pub fn schedule_dst_shift_notice(
+    block_json: &str,
+    resolved_iso: Option<String>,
+) -> Result<Option<String>, JsValue> {
+    let block: planrs_automation::ScheduleBlockInput =
+        serde_json::from_str(block_json).map_err(js_error)?;
+    Ok(planrs_automation::schedule_dst_shift_notice(
+        &block,
+        resolved_iso.as_deref(),
+    ))
+}
+#[wasm_bindgen(js_name = sanitizeFlowGraph)]
+pub fn sanitize_flow_graph(raw_json: &str) -> Result<String, JsValue> {
+    let raw: serde_json::Value = serde_json::from_str(raw_json).map_err(js_error)?;
+    let sanitized = planrs_automation::sanitize_flow_graph(&raw);
+    serde_json::to_string(&sanitized).map_err(js_error)
+}
+#[wasm_bindgen(js_name = sanitizeFlowUi)]
+pub fn sanitize_flow_ui(raw_json: &str) -> Result<String, JsValue> {
+    let raw: serde_json::Value = serde_json::from_str(raw_json).map_err(js_error)?;
+    let sanitized = planrs_automation::sanitize_flow_ui(&raw);
+    serde_json::to_string(&sanitized).map_err(js_error)
+}
+#[wasm_bindgen(js_name = flowCycleNodeIds)]
+pub fn flow_cycle_node_ids(node_ids_json: &str, edges_json: &str) -> Result<String, JsValue> {
+    let node_ids: Vec<String> = serde_json::from_str(node_ids_json).map_err(js_error)?;
+    let edges: Vec<(String, String)> = serde_json::from_str(edges_json).map_err(js_error)?;
+    let cycle_nodes = planrs_automation::flow_cycle_node_ids(&node_ids, &edges);
+    serde_json::to_string(&cycle_nodes).map_err(js_error)
+}

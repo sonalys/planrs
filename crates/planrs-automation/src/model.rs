@@ -5,6 +5,7 @@ pub use flow::{
     FLOW_FIELD, FLOW_SCHEMA_VERSION, FlowNodeData, FlowUi, MAX_FLOW_EDGES, MAX_FLOW_JSON_BYTES,
     MAX_FLOW_NESTING_DEPTH, MAX_FLOW_NODES, MAX_UI_COORD, MAX_UI_NODE_KEY_BYTES, MAX_UI_NODES,
     MIN_UI_COORD, NodePosition, StoredFlowEdge, StoredFlowGraph, StoredFlowNode, UI_FIELD,
+    flow_cycle_node_ids, sanitize_flow_graph, sanitize_flow_ui,
 };
 pub(crate) use rules_storage::{ConditionBoundError, read_rules, trace_meta_holds_nul};
 pub use rules_storage::{
