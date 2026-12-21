@@ -11,7 +11,7 @@ import {
   simplifyEdgePath,
 } from './flowLod'
 
-describe('flowLod screen-space pixel thresholds and hysteresis', () => {
+describe('flowLod single-threshold screen-space pixel tiers and zoom burst deferral', () => {
   it('adapts naturally across small mobile (414x896), desktop (1440x900), and 4K (3840x2160) viewports', () => {
     const stressBounds = { x: 40, y: 40, width: 3100, height: 2100 }
     const origin = { x: 0, y: 0, zoom: 1 }
@@ -43,8 +43,8 @@ describe('flowLod screen-space pixel thresholds and hysteresis', () => {
       rootFontSizePx: 16,
       devicePixelRatio: 1,
     })
-    expect(desktopLod.nodeLod).toBe('skeleton')
-    expect(desktopLod.edgeLod).toBe('minimal')
+    expect(desktopLod.nodeLod).toBe('compact')
+    expect(desktopLod.edgeLod).toBe('simplified')
 
     const fourKFit = revealViewport(
       origin,
@@ -62,27 +62,60 @@ describe('flowLod screen-space pixel thresholds and hysteresis', () => {
     expect(fourKLod.edgeLod).toBe('full')
   })
 
-  it('keeps low zoom readable on 4K scaled typography/HiDPI where standard 1x desktop collapses to skeleton', () => {
-    const desktopLowZoom = resolveFlowLod({
-      zoom: 0.31,
+  it('keeps 0.22x desktop in compact, drops to skeleton below ~0.17x, holds full down to 0.42x, and keeps 4K readable even deeper', () => {
+    const desktopFullEdge = resolveFlowLod({
+      zoom: 0.42,
       rootFontSizePx: 16,
       devicePixelRatio: 1,
     })
-    expect(desktopLowZoom.nodeLod).toBe('skeleton')
-    expect(desktopLowZoom.edgeLod).toBe('minimal')
+    expect(desktopFullEdge.nodeLod).toBe('full')
+    expect(desktopFullEdge.edgeLod).toBe('full')
+
+    const desktopCompactHigh = resolveFlowLod({
+      zoom: 0.41,
+      rootFontSizePx: 16,
+      devicePixelRatio: 1,
+    })
+    expect(desktopCompactHigh.nodeLod).toBe('compact')
+    expect(desktopCompactHigh.edgeLod).toBe('simplified')
+
+    const desktopOverview = resolveFlowLod({
+      zoom: 0.22,
+      rootFontSizePx: 16,
+      devicePixelRatio: 1,
+    })
+    expect(desktopOverview.nodeLod).toBe('compact')
+    expect(desktopOverview.edgeLod).toBe('simplified')
+
+    const desktopCompactLow = resolveFlowLod({
+      zoom: 0.17,
+      rootFontSizePx: 16,
+      devicePixelRatio: 1,
+    })
+    expect(desktopCompactLow.nodeLod).toBe('compact')
+    expect(desktopCompactLow.edgeLod).toBe('simplified')
+
+    const desktopSkeleton = resolveFlowLod({
+      zoom: 0.16,
+      rootFontSizePx: 16,
+      devicePixelRatio: 1,
+    })
+    expect(desktopSkeleton.nodeLod).toBe('skeleton')
+    expect(desktopSkeleton.edgeLod).toBe('minimal')
 
     const fourKScaledLowZoom = resolveFlowLod({
-      zoom: 0.31,
+      zoom: 0.17,
       rootFontSizePx: 22,
       devicePixelRatio: 2,
       nodeWidthPx: 264,
       nodeHeightPx: 96,
     })
-    expect(fourKScaledLowZoom.metrics.titlePx).toBeGreaterThan(5.0)
+    expect(fourKScaledLowZoom.metrics.titlePx).toBeGreaterThan(3.0)
     expect(fourKScaledLowZoom.nodeLod).toBe('compact')
+    expect(fourKScaledLowZoom.edgeLod).toBe('simplified')
 
     const fourKMidZoom = resolveFlowLod({
-      zoom: 0.56,
+      zoom: 0.42,
       rootFontSizePx: 22,
       devicePixelRatio: 2,
       nodeWidthPx: 264,
@@ -100,71 +133,105 @@ describe('flowLod screen-space pixel thresholds and hysteresis', () => {
     expect(fourKDeepZoomOut.edgeLod).toBe('minimal')
   })
 
-  it('prevents boundary flicker via hysteresis deadbands on both node and edge LOD transitions', () => {
-    let nodeLod: FlowNodeLod = 'full'
-    let edgeLod: FlowEdgeLod = 'full'
+  it('transitions symmetrically on zoom-out and zoom-in at identical pixel thresholds without hysteresis deadbands', () => {
+    const samples = [0.12, 0.16, 0.17, 0.22, 0.35, 0.41, 0.42, 0.65, 1.0]
 
-    const enterCompact = resolveFlowLod(
-      { zoom: 0.48, rootFontSizePx: 16, devicePixelRatio: 1 },
-      { nodeLod, edgeLod },
-    )
-    nodeLod = enterCompact.nodeLod
-    edgeLod = enterCompact.edgeLod
-    expect(nodeLod).toBe('compact')
-    expect(edgeLod).toBe('simplified')
-
-    for (const z of [0.51, 0.54, 0.52, 0.55, 0.53]) {
+    let downNode: FlowNodeLod = 'full'
+    let downEdge: FlowEdgeLod = 'full'
+    const descending = new Map<
+      number,
+      { nodeLod: FlowNodeLod; edgeLod: FlowEdgeLod }
+    >()
+    for (const zoom of [...samples].reverse()) {
       const m = computeFlowLodMetrics({
-        zoom: z,
+        zoom,
         rootFontSizePx: 16,
         devicePixelRatio: 1,
       })
-      nodeLod = resolveNodeLod(m, nodeLod)
-      edgeLod = resolveEdgeLod(m, edgeLod)
-      expect(nodeLod).toBe('compact')
-      expect(edgeLod).toBe('simplified')
+      downNode = resolveNodeLod(m, downNode)
+      downEdge = resolveEdgeLod(m, downEdge)
+      descending.set(zoom, { nodeLod: downNode, edgeLod: downEdge })
     }
 
-    const promoteToFull = resolveFlowLod(
-      { zoom: 0.65, rootFontSizePx: 16, devicePixelRatio: 1 },
-      { nodeLod, edgeLod },
-    )
-    nodeLod = promoteToFull.nodeLod
-    edgeLod = promoteToFull.edgeLod
-    expect(nodeLod).toBe('full')
-    expect(edgeLod).toBe('full')
-
-    const enterSkeleton = resolveFlowLod(
-      { zoom: 0.28, rootFontSizePx: 16, devicePixelRatio: 1 },
-      { nodeLod, edgeLod },
-    )
-    nodeLod = enterSkeleton.nodeLod
-    edgeLod = enterSkeleton.edgeLod
-    expect(nodeLod).toBe('skeleton')
-    expect(edgeLod).toBe('minimal')
-
-    for (const z of [0.33, 0.35, 0.34, 0.36]) {
+    let upNode: FlowNodeLod = 'skeleton'
+    let upEdge: FlowEdgeLod = 'minimal'
+    for (const zoom of samples) {
       const m = computeFlowLodMetrics({
-        zoom: z,
+        zoom,
         rootFontSizePx: 16,
         devicePixelRatio: 1,
       })
-      nodeLod = resolveNodeLod(m, nodeLod)
-      edgeLod = resolveEdgeLod(m, edgeLod)
-      expect(nodeLod).toBe('skeleton')
-      expect(edgeLod).toBe('minimal')
+      upNode = resolveNodeLod(m, upNode)
+      upEdge = resolveEdgeLod(m, upEdge)
+      expect({ nodeLod: upNode, edgeLod: upEdge }).toEqual(
+        descending.get(zoom),
+      )
     }
+  })
 
-    const promoteToCompact = resolveFlowLod(
-      { zoom: 0.4, rootFontSizePx: 16, devicePixelRatio: 1 },
-      { nodeLod, edgeLod },
+  it('defers only expensive -> full upgrades during active zoom bursts while keeping downgrades and skeleton -> compact immediate', () => {
+    const outToCompact = resolveFlowLod(
+      { zoom: 0.3, rootFontSizePx: 16, devicePixelRatio: 1 },
+      { nodeLod: 'full', edgeLod: 'full' },
+      true,
     )
-    expect(promoteToCompact.nodeLod).toBe('compact')
-    expect(promoteToCompact.edgeLod).toBe('simplified')
+    expect(outToCompact.nodeLod).toBe('compact')
+    expect(outToCompact.edgeLod).toBe('simplified')
+
+    const outToSkeleton = resolveFlowLod(
+      { zoom: 0.14, rootFontSizePx: 16, devicePixelRatio: 1 },
+      { nodeLod: 'compact', edgeLod: 'simplified' },
+      true,
+    )
+    expect(outToSkeleton.nodeLod).toBe('skeleton')
+    expect(outToSkeleton.edgeLod).toBe('minimal')
+
+    const inToCompact = resolveFlowLod(
+      { zoom: 0.25, rootFontSizePx: 16, devicePixelRatio: 1 },
+      { nodeLod: 'skeleton', edgeLod: 'minimal' },
+      true,
+    )
+    expect(inToCompact.nodeLod).toBe('compact')
+    expect(inToCompact.edgeLod).toBe('simplified')
+
+    const deferredFromCompact = resolveFlowLod(
+      { zoom: 0.9, rootFontSizePx: 16, devicePixelRatio: 1 },
+      { nodeLod: 'compact', edgeLod: 'simplified' },
+      true,
+    )
+    expect(deferredFromCompact.nodeLod).toBe('compact')
+    expect(deferredFromCompact.edgeLod).toBe('simplified')
+
+    const deferredFromSkeleton = resolveFlowLod(
+      { zoom: 0.9, rootFontSizePx: 16, devicePixelRatio: 1 },
+      { nodeLod: 'skeleton', edgeLod: 'minimal' },
+      true,
+    )
+    expect(deferredFromSkeleton.nodeLod).toBe('compact')
+    expect(deferredFromSkeleton.edgeLod).toBe('simplified')
+
+    const settledFull = resolveFlowLod(
+      { zoom: 0.9, rootFontSizePx: 16, devicePixelRatio: 1 },
+      {
+        nodeLod: deferredFromCompact.nodeLod,
+        edgeLod: deferredFromCompact.edgeLod,
+      },
+      false,
+    )
+    expect(settledFull.nodeLod).toBe('full')
+    expect(settledFull.edgeLod).toBe('full')
+
+    const alreadyFull = resolveFlowLod(
+      { zoom: 1.5, rootFontSizePx: 16, devicePixelRatio: 1 },
+      { nodeLod: 'full', edgeLod: 'full' },
+      true,
+    )
+    expect(alreadyFull.nodeLod).toBe('full')
+    expect(alreadyFull.edgeLod).toBe('full')
   })
 
   it('always promotes interacted nodes to full detail and builds exact straight simplified paths', () => {
-    const base = { zoom: 0.25, rootFontSizePx: 16, devicePixelRatio: 1 }
+    const base = { zoom: 0.14, rootFontSizePx: 16, devicePixelRatio: 1 }
     expect(resolveEffectiveNodeLod('skeleton', base)).toBe('skeleton')
     expect(resolveEffectiveNodeLod('compact', base)).toBe('compact')
     expect(resolveEffectiveNodeLod('skeleton', { ...base, selected: true })).toBe('full')
