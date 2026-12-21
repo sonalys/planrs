@@ -78,6 +78,7 @@
     type Rect,
     recenter,
     rectFromPoints,
+    rectsIntersect,
     resolveArrowElbowSimplified,
     resolveBlockSkeleton,
     resolveCachedArrowRoutes,
@@ -1074,12 +1075,27 @@
     for (const object of prevVisibleShown) {
       if (object.shape !== "block" || !object.block) continue;
       if (zoomPinnedBlockIds.has(object.id)) continue;
+      if (
+        object.block.type !== "image" &&
+        richBlockViewportIds !== null &&
+        !richBlockViewportIds.has(object.id)
+      ) {
+        continue;
+      }
       const preserveDetail =
         focusedEmbedId === object.id ||
         pendingFocusId === object.id ||
         editing?.id === object.id;
+      const prevSkeleton = readCanvasLodBit(
+        lodCache,
+        object.id,
+        CANVAS_LOD_BIT.blockSkeleton,
+      );
+      if (prevSkeleton && object.block.type !== "image" && !preserveDetail) {
+        continue;
+      }
       const isSkeleton = resolveBlockSkeleton(
-        readCanvasLodBit(lodCache, object.id, CANVAS_LOD_BIT.blockSkeleton),
+        prevSkeleton,
         object.block.type,
         object.width,
         object.height,
@@ -1397,6 +1413,34 @@
     if (sameStringSet(prevInViewportIds, next)) return prevInViewportIds;
     prevInViewportIds = next;
     return next;
+  });
+  let prevRichBlockViewportIds: ReadonlySet<string> | null = EMPTY_IDS;
+  const richBlockViewportIds = $derived.by<ReadonlySet<string> | null>(() => {
+    if (surfaceHidden) {
+      prevRichBlockViewportIds = EMPTY_IDS;
+      return EMPTY_IDS;
+    }
+    const mountRect = canvasViewportRect(viewport, viewSize, 24);
+    const keepRect = canvasViewportRect(viewport, viewSize, 96);
+    if (!mountRect || !keepRect) {
+      prevRichBlockViewportIds = null;
+      return null;
+    }
+    let next: Set<string> | null = null;
+    for (const block of visibleBlocks) {
+      const wasInView = prevRichBlockViewportIds?.has(block.id) ?? false;
+      const activeRect = wasInView ? keepRect : mountRect;
+      if (rectsIntersect(block, activeRect)) {
+        if (!next) next = new Set<string>();
+        next.add(block.id);
+      }
+    }
+    const resolved = next ?? EMPTY_IDS;
+    if (sameStringSet(prevRichBlockViewportIds, resolved)) {
+      return prevRichBlockViewportIds;
+    }
+    prevRichBlockViewportIds = resolved;
+    return resolved;
   });
   const shapeTool = $derived(
     tool !== "hand" && tool !== "select" && tool !== "arrow",
@@ -2562,6 +2606,8 @@
           {lodCache}
           {detailObjectIds}
           {zoomPinnedBlockIds}
+          {zoomActive}
+          {richBlockViewportIds}
           focusedBlockId={focusedEmbedId}
           pendingBlockId={pendingFocusId}
           {moveOffset}

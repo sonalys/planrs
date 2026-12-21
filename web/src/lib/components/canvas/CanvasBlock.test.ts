@@ -6277,4 +6277,122 @@ describe('CanvasBlock virtualization and viewport-gated embeds', () => {
       ).toBeNull()
     }
   })
+
+  it('keeps off-screen overscan rich blocks skeletonized and unpinned during wheel zoom, mounts on pan with edge hysteresis, and promotes on Enter', async () => {
+    const widthSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientWidth', 'get')
+      .mockReturnValue(800)
+    const heightSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientHeight', 'get')
+      .mockReturnValue(420)
+    try {
+      const overscanTable = canvasObjectId(
+        '0190a000-0000-7000-8000-00000000f701',
+      )
+      const farBottomTable = canvasObjectId(
+        '0190a000-0000-7000-8000-00000000f702',
+      )
+      const content = embeds()
+      const { container, surface, pointer, rerender } = setup({
+        fitOnMount: false,
+        objects: [
+          shape(first, { x: 350, y: 170, width: 100, height: 60 }),
+          blockObject(overscanTable, {
+            x: 920,
+            y: 80,
+            width: 320,
+            height: 200,
+            block: { type: 'table' },
+          }),
+          blockObject(farBottomTable, {
+            x: 180,
+            y: 1600,
+            width: 460,
+            height: 220,
+            block: { type: 'table' },
+          }),
+        ],
+        blockContent: content.blockContent,
+      })
+      await tick()
+
+      const overscanContent = () =>
+        container.querySelector<HTMLElement>(
+          `[data-canvas-block-content="${overscanTable}"]`,
+        )
+      expect(overscanContent()?.dataset.canvasBlockSkeleton).toBe('table')
+      expect(overscanContent()?.querySelector('.test-embed')).toBeNull()
+
+      await pointer('pointerdown', 400, 200, { button: 1, buttons: 4 })
+      await pointer('pointermove', 200, 200, { button: 1, buttons: 4 })
+      await nextFrame()
+      await pointer('pointerup', 200, 200, { button: 1, buttons: 0 })
+      await tick()
+      expect(overscanContent()?.dataset.canvasBlockSkeleton).toBeUndefined()
+      expect(overscanContent()?.querySelector('.test-embed')).not.toBeNull()
+
+      await pointer('pointerdown', 200, 200, { button: 1, buttons: 4 })
+      await pointer('pointermove', 300, 200, { button: 1, buttons: 4 })
+      await nextFrame()
+      await pointer('pointerup', 300, 200, { button: 1, buttons: 0 })
+      await tick()
+      expect(overscanContent()?.dataset.canvasBlockSkeleton).toBeUndefined()
+      expect(overscanContent()?.querySelector('.test-embed')).not.toBeNull()
+
+      await pointer('pointerdown', 300, 200, { button: 1, buttons: 4 })
+      await pointer('pointermove', 420, 200, { button: 1, buttons: 4 })
+      await nextFrame()
+      await pointer('pointerup', 420, 200, { button: 1, buttons: 0 })
+      await tick()
+      expect(overscanContent()?.dataset.canvasBlockSkeleton).toBe('table')
+      expect(overscanContent()?.querySelector('.test-embed')).toBeNull()
+
+      await rerender({
+        selectRequest: { ids: [overscanTable], key: 1, reveal: false },
+      })
+      await tick()
+      await fireEvent.keyDown(surface, { key: 'Enter' })
+      await tick()
+      expect(overscanContent()?.dataset.canvasBlockSkeleton).toBeUndefined()
+      expect(overscanContent()?.querySelector('.test-embed')).not.toBeNull()
+
+      await fireEvent.keyDown(surface, { key: 'Escape' })
+      await tick()
+      const zoomOut = within(container).getByRole('button', {
+        name: 'Zoom out',
+      })
+      for (let i = 0; i < 8; i += 1) {
+        await fireEvent.click(zoomOut)
+      }
+      await tick()
+      const farContentBefore = container.querySelector<HTMLElement>(
+        `[data-canvas-block-content="${farBottomTable}"]`,
+      )
+      expect(farContentBefore?.dataset.canvasBlockSkeleton).toBe('table')
+      expect(farContentBefore?.querySelector('.test-embed')).toBeNull()
+
+      for (let i = 0; i < 10; i += 1) {
+        surface.dispatchEvent(
+          new WheelEvent('wheel', {
+            bubbles: true,
+            cancelable: true,
+            ctrlKey: true,
+            deltaY: -120,
+          }),
+        )
+        await tick()
+        expect(
+          container.querySelector(
+            `[data-canvas-block-content="${farBottomTable}"] .test-embed`,
+          ),
+        ).toBeNull()
+      }
+      expect(
+        container.querySelector(`[data-canvas-object="${farBottomTable}"]`),
+      ).toBeNull()
+    } finally {
+      widthSpy.mockRestore()
+      heightSpy.mockRestore()
+    }
+  })
 })

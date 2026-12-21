@@ -84,6 +84,8 @@
     lodCache?: CanvasLodCache;
     detailObjectIds?: ReadonlySet<string>;
     zoomPinnedBlockIds?: ReadonlySet<string>;
+    zoomActive?: boolean;
+    richBlockViewportIds?: ReadonlySet<string> | null;
     focusedBlockId?: CanvasObjectId | null;
     pendingBlockId?: CanvasObjectId | null;
     moveOffset?: { dx: number; dy: number } | null;
@@ -126,6 +128,8 @@
     lodCache,
     detailObjectIds,
     zoomPinnedBlockIds,
+    zoomActive = false,
+    richBlockViewportIds = null,
     focusedBlockId = null,
     pendingBlockId = null,
     moveOffset = null,
@@ -352,27 +356,32 @@
       focusedBlockId === object.id ||
       pendingBlockId === object.id ||
       (zoomPinnedBlockIds?.has(object.id) ?? false);
+    if (preserveDetail) return false;
     const prev = readCanvasLodBit(
       lodCache,
       object.id,
       CANVAS_LOD_BIT.blockSkeleton,
     );
+    if (
+      block.type !== "image" &&
+      richBlockViewportIds !== null &&
+      !richBlockViewportIds.has(object.id)
+    ) {
+      writeCanvasLodBit(lodCache, object.id, CANVAS_LOD_BIT.blockSkeleton, true);
+      return true;
+    }
+    if (prev && zoomActive && block.type !== "image") {
+      return true;
+    }
     const next = resolveBlockSkeleton(
       prev,
       block.type,
       object.width,
       object.height,
       viewportZoom,
-      preserveDetail,
+      false,
     );
-    if (!preserveDetail) {
-      writeCanvasLodBit(
-        lodCache,
-        object.id,
-        CANVAS_LOD_BIT.blockSkeleton,
-        next,
-      );
-    }
+    writeCanvasLodBit(lodCache, object.id, CANVAS_LOD_BIT.blockSkeleton, next);
     return next;
   }
 
