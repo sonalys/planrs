@@ -41,6 +41,7 @@ export const CANVAS_LOD_BIT = {
   arrowDashHidden: 1 << 3,
   arrowElbowSimplified: 1 << 4,
   arrowBendCollapsed: 1 << 5,
+  blockOffscreenSkeleton: 1 << 6,
 } as const
 
 export type CanvasLodCache = Map<string, number>

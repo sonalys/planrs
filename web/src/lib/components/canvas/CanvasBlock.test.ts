@@ -6332,14 +6332,14 @@ describe('CanvasBlock virtualization and viewport-gated embeds', () => {
       expect(overscanContent()?.querySelector('.test-embed')).not.toBeNull()
 
       await pointer('pointerdown', 200, 200, { button: 1, buttons: 4 })
-      await pointer('pointermove', 300, 200, { button: 1, buttons: 4 })
+      await pointer('pointermove', 340, 200, { button: 1, buttons: 4 })
       await nextFrame()
-      await pointer('pointerup', 300, 200, { button: 1, buttons: 0 })
+      await pointer('pointerup', 340, 200, { button: 1, buttons: 0 })
       await tick()
       expect(overscanContent()?.dataset.canvasBlockSkeleton).toBeUndefined()
       expect(overscanContent()?.querySelector('.test-embed')).not.toBeNull()
 
-      await pointer('pointerdown', 300, 200, { button: 1, buttons: 4 })
+      await pointer('pointerdown', 340, 200, { button: 1, buttons: 4 })
       await pointer('pointermove', 420, 200, { button: 1, buttons: 4 })
       await nextFrame()
       await pointer('pointerup', 420, 200, { button: 1, buttons: 0 })
@@ -6393,6 +6393,103 @@ describe('CanvasBlock virtualization and viewport-gated embeds', () => {
     } finally {
       widthSpy.mockRestore()
       heightSpy.mockRestore()
+    }
+  })
+
+  it('remounts 120x72 min-size rich blocks after off-screen pan and upgrades skeletonized blocks after wheel zoom settles', async () => {
+    vi.useFakeTimers()
+    const widthSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientWidth', 'get')
+      .mockReturnValue(800)
+    const heightSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientHeight', 'get')
+      .mockReturnValue(420)
+    try {
+      const minBlock = canvasObjectId('0190a000-0000-7000-8000-00000000f801')
+      const zoomTable = canvasObjectId('0190a000-0000-7000-8000-00000000f802')
+      const content = embeds()
+      const { container, surface, pointer } = setup({
+        fitOnMount: false,
+        objects: [
+          blockObject(minBlock, {
+            x: 680,
+            y: 80,
+            width: 120,
+            height: 72,
+            block: { type: 'table' },
+          }),
+          blockObject(zoomTable, {
+            x: 240,
+            y: 120,
+            width: 320,
+            height: 200,
+            block: { type: 'table' },
+          }),
+        ],
+        blockContent: content.blockContent,
+      })
+      await tick()
+
+      const minContent = () =>
+        container.querySelector<HTMLElement>(
+          `[data-canvas-block-content="${minBlock}"]`,
+        )
+      const zoomContent = () =>
+        container.querySelector<HTMLElement>(
+          `[data-canvas-block-content="${zoomTable}"]`,
+        )
+
+      expect(minContent()?.dataset.canvasBlockSkeleton).toBeUndefined()
+      expect(minContent()?.querySelector('.test-embed')).not.toBeNull()
+
+      await pointer('pointerdown', 200, 200, { button: 1, buttons: 4 })
+      await pointer('pointermove', 440, 200, { button: 1, buttons: 4 })
+      vi.advanceTimersByTime(20)
+      await pointer('pointerup', 440, 200, { button: 1, buttons: 0 })
+      await tick()
+      expect(minContent()?.dataset.canvasBlockSkeleton).toBe('table')
+      expect(minContent()?.querySelector('.test-embed')).toBeNull()
+
+      await pointer('pointerdown', 440, 200, { button: 1, buttons: 4 })
+      await pointer('pointermove', 200, 200, { button: 1, buttons: 4 })
+      vi.advanceTimersByTime(20)
+      await pointer('pointerup', 200, 200, { button: 1, buttons: 0 })
+      await tick()
+      expect(minContent()?.dataset.canvasBlockSkeleton).toBeUndefined()
+      expect(minContent()?.querySelector('.test-embed')).not.toBeNull()
+
+      const zoomOut = within(container).getByRole('button', {
+        name: 'Zoom out',
+      })
+      for (let i = 0; i < 8; i += 1) {
+        await fireEvent.click(zoomOut)
+      }
+      await tick()
+      expect(zoomContent()?.dataset.canvasBlockSkeleton).toBe('table')
+      expect(zoomContent()?.querySelector('.test-embed')).toBeNull()
+
+      for (let i = 0; i < 10; i += 1) {
+        surface.dispatchEvent(
+          new WheelEvent('wheel', {
+            bubbles: true,
+            cancelable: true,
+            ctrlKey: true,
+            deltaY: -120,
+          }),
+        )
+      }
+      await tick()
+      expect(zoomContent()?.dataset.canvasBlockSkeleton).toBe('table')
+      expect(zoomContent()?.querySelector('.test-embed')).toBeNull()
+
+      vi.advanceTimersByTime(150)
+      await tick()
+      expect(zoomContent()?.dataset.canvasBlockSkeleton).toBeUndefined()
+      expect(zoomContent()?.querySelector('.test-embed')).not.toBeNull()
+    } finally {
+      widthSpy.mockRestore()
+      heightSpy.mockRestore()
+      vi.useRealTimers()
     }
   })
 })

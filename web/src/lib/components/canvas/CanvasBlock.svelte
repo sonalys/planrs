@@ -1086,16 +1086,25 @@
         focusedEmbedId === object.id ||
         pendingFocusId === object.id ||
         editing?.id === object.id;
-      const prevSkeleton = readCanvasLodBit(
+      const prevSize = readCanvasLodBit(
         lodCache,
         object.id,
         CANVAS_LOD_BIT.blockSkeleton,
       );
-      if (prevSkeleton && object.block.type !== "image" && !preserveDetail) {
+      const prevOffscreen = readCanvasLodBit(
+        lodCache,
+        object.id,
+        CANVAS_LOD_BIT.blockOffscreenSkeleton,
+      );
+      if (
+        (prevSize || prevOffscreen) &&
+        object.block.type !== "image" &&
+        !preserveDetail
+      ) {
         continue;
       }
       const isSkeleton = resolveBlockSkeleton(
-        prevSkeleton,
+        prevSize,
         object.block.type,
         object.width,
         object.height,

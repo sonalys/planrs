@@ -357,24 +357,40 @@
       pendingBlockId === object.id ||
       (zoomPinnedBlockIds?.has(object.id) ?? false);
     if (preserveDetail) return false;
-    const prev = readCanvasLodBit(
-      lodCache,
-      object.id,
-      CANVAS_LOD_BIT.blockSkeleton,
-    );
     if (
       block.type !== "image" &&
       richBlockViewportIds !== null &&
       !richBlockViewportIds.has(object.id)
     ) {
-      writeCanvasLodBit(lodCache, object.id, CANVAS_LOD_BIT.blockSkeleton, true);
+      writeCanvasLodBit(
+        lodCache,
+        object.id,
+        CANVAS_LOD_BIT.blockOffscreenSkeleton,
+        true,
+      );
       return true;
     }
-    if (prev && zoomActive && block.type !== "image") {
+    const prevSize = readCanvasLodBit(
+      lodCache,
+      object.id,
+      CANVAS_LOD_BIT.blockSkeleton,
+    );
+    const prevOffscreen = readCanvasLodBit(
+      lodCache,
+      object.id,
+      CANVAS_LOD_BIT.blockOffscreenSkeleton,
+    );
+    if ((prevSize || prevOffscreen) && zoomActive && block.type !== "image") {
       return true;
     }
+    writeCanvasLodBit(
+      lodCache,
+      object.id,
+      CANVAS_LOD_BIT.blockOffscreenSkeleton,
+      false,
+    );
     const next = resolveBlockSkeleton(
-      prev,
+      prevSize,
       block.type,
       object.width,
       object.height,
