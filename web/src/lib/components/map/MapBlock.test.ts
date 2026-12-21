@@ -2185,4 +2185,208 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
     ).toBeNull()
     localStorage.clear()
   })
+
+  it('toggles pin labels in place without rebuilding pin shape or body SVGs', async () => {
+    const { container, rerender } = render(MapBlock, {
+      sectionId: 'map-label-surgical',
+      objects: [PIN_AMS, PIN_RTM],
+      display: { ...DEFAULT_MAP_DISPLAY, pinLabels: true },
+      canWrite: true,
+      networkOnline: true,
+    })
+    await waitFor(() => expect(mapMocks.maps).toHaveLength(1))
+
+    const amsBtn = must(
+      container.querySelector<HTMLButtonElement>(
+        `[data-map-pin-id="${PIN_AMS.id}"]`,
+      ),
+      'Amsterdam pin button',
+    )
+    const bodyBefore = must(amsBtn.querySelector('.map-pin-body'), 'pin body')
+    const shapeBefore = must(
+      amsBtn.querySelector('.map-pin-shape'),
+      'pin shape',
+    )
+    expect(amsBtn.querySelector('.map-pin-label')?.textContent).toBe(
+      'Amsterdam',
+    )
+
+    await rerender({
+      sectionId: 'map-label-surgical',
+      objects: [PIN_AMS, PIN_RTM],
+      display: { ...DEFAULT_MAP_DISPLAY, pinLabels: false },
+      canWrite: true,
+      networkOnline: true,
+    })
+
+    expect(amsBtn.querySelector('.map-pin-label')).toBeNull()
+    expect(amsBtn.querySelector('.map-pin-body')).toBe(bodyBefore)
+    expect(amsBtn.querySelector('.map-pin-shape')).toBe(shapeBefore)
+
+    await rerender({
+      sectionId: 'map-label-surgical',
+      objects: [PIN_AMS, PIN_RTM],
+      display: { ...DEFAULT_MAP_DISPLAY, pinLabels: true },
+      canWrite: true,
+      networkOnline: true,
+    })
+
+    expect(amsBtn.querySelector('.map-pin-label')?.textContent).toBe(
+      'Amsterdam',
+    )
+    expect(amsBtn.querySelector('.map-pin-body')).toBe(bodyBefore)
+    expect(amsBtn.querySelector('.map-pin-shape')).toBe(shapeBefore)
+  })
+
+  it('clips long links to viewport overscan, preserves dash phase, suppresses clipped arrowheads, and positions labels with transform', async () => {
+    const widthSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientWidth', 'get')
+      .mockReturnValue(600)
+    const heightSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientHeight', 'get')
+      .mockReturnValue(420)
+    try {
+      const pinFar: MapPinObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000001901'),
+        kind: 'pin',
+        coordinates: { lat: 35.6762, lng: 139.6503 },
+        coordinatesStatus: 'resolved',
+        name: 'Tokyo',
+        icon: 'pin',
+        color: 'blue',
+        links: {},
+        locked: [],
+      }
+      const linkOut: MapLinkObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000002901'),
+        kind: 'link',
+        start: PIN_AMS.id,
+        end: pinFar.id,
+        name: '',
+        color: 'red',
+        stroke_style: 'dashed',
+        arrow: 'end',
+        links: {},
+        locked: [],
+      }
+      const linkIn: MapLinkObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000002902'),
+        kind: 'link',
+        start: pinFar.id,
+        end: PIN_AMS.id,
+        name: '',
+        color: 'purple',
+        stroke_style: 'dotted',
+        arrow: 'both',
+        links: {},
+        locked: [],
+      }
+      const { container } = render(MapBlock, {
+        sectionId: 'map-clip-links',
+        objects: [PIN_AMS, PIN_RTM, pinFar, LINK_TRAIN, linkOut, linkIn],
+        canWrite: true,
+        networkOnline: true,
+      })
+      await waitFor(() => expect(mapMocks.maps).toHaveLength(1))
+      const map = must(mapMocks.maps[0], 'map')
+
+      map.emit('dragstart')
+      map.center = { lat: 52.3702, lng: 4.8952 }
+      map.zoom = 13
+      map.emit('moveend')
+
+      await waitFor(() => {
+        const outGroup = container.querySelector<SVGGElement>(
+          `[data-map-link-id="${linkOut.id}"]`,
+        )
+        const inGroup = container.querySelector<SVGGElement>(
+          `[data-map-link-id="${linkIn.id}"]`,
+        )
+        expect(outGroup).not.toBeNull()
+        expect(inGroup).not.toBeNull()
+
+        const outLine = must(
+          outGroup?.querySelector<SVGLineElement>('.map-link-stroke'),
+          'out stroke',
+        )
+        const outCoords = [
+          Number(outLine.getAttribute('x1')),
+          Number(outLine.getAttribute('y1')),
+          Number(outLine.getAttribute('x2')),
+          Number(outLine.getAttribute('y2')),
+        ]
+        expect(outCoords[0]).toBeGreaterThanOrEqual(-96.1)
+        expect(outCoords[0]).toBeLessThanOrEqual(696.1)
+        expect(outCoords[2]).toBeGreaterThanOrEqual(-96.1)
+        expect(outCoords[2]).toBeLessThanOrEqual(696.1)
+        expect(outCoords[1]).toBeGreaterThanOrEqual(-96.1)
+        expect(outCoords[1]).toBeLessThanOrEqual(516.1)
+        expect(outCoords[3]).toBeGreaterThanOrEqual(-96.1)
+        expect(outCoords[3]).toBeLessThanOrEqual(516.1)
+        expect(outGroup?.querySelectorAll('.map-link-arrow')).toHaveLength(0)
+
+        const inLine = must(
+          inGroup?.querySelector<SVGLineElement>('.map-link-stroke'),
+          'in stroke',
+        )
+        const inX1 = Number(inLine.getAttribute('x1'))
+        const inX2 = Number(inLine.getAttribute('x2'))
+        expect(inX1).toBeGreaterThanOrEqual(-96.1)
+        expect(inX1).toBeLessThanOrEqual(696.1)
+        expect(inX2).toBeGreaterThanOrEqual(-96.1)
+        expect(inX2).toBeLessThanOrEqual(696.1)
+        const dashOffset = inLine.getAttribute('stroke-dashoffset')
+        expect(dashOffset).not.toBeNull()
+        expect(Number.isFinite(Number(dashOffset))).toBe(true)
+        expect(inGroup?.querySelectorAll('.map-link-arrow')).toHaveLength(1)
+
+        const labelPos = must(
+          container.querySelector<HTMLDivElement>('.map-link-label-pos'),
+          'link label wrapper',
+        )
+        expect(labelPos.style.transform).toContain('translate3d(')
+      })
+    } finally {
+      widthSpy.mockRestore()
+      heightSpy.mockRestore()
+    }
+  })
+
+  it('debounces viewport persistence during wheel zoom and flushes cleanly on unmount', async () => {
+    localStorage.clear()
+    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem')
+    try {
+      const { container, unmount } = render(MapBlock, {
+        sectionId: 'map-wheel-debounce',
+        objects: [PIN_AMS, PIN_RTM, LINK_TRAIN],
+        canWrite: true,
+        networkOnline: true,
+      })
+      await waitFor(() => expect(mapMocks.maps).toHaveLength(1))
+      const map = must(mapMocks.maps[0], 'map')
+      const viewport = must(
+        container.querySelector<HTMLElement>('.map-card-viewport'),
+        'map viewport',
+      )
+      setItemSpy.mockClear()
+
+      for (let i = 0; i < 3; i += 1) {
+        await fireEvent.wheel(viewport, {
+          deltaY: -120,
+          ctrlKey: true,
+          clientX: 200,
+          clientY: 200,
+        })
+      }
+
+      expect(map.easeTo).toHaveBeenCalledTimes(3)
+      expect(setItemSpy).not.toHaveBeenCalled()
+
+      unmount()
+      expect(setItemSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      setItemSpy.mockRestore()
+      localStorage.clear()
+    }
+  })
 })

@@ -1,3 +1,10 @@
+import {
+  isCanvasInk,
+  MAP_INK_HEX,
+  type MapColor,
+  type MapInk,
+} from './mapTypes'
+
 const MAP_BASEMAP_STYLES = [
   'bright',
   'liberty',
@@ -5,6 +12,25 @@ const MAP_BASEMAP_STYLES = [
   'dark',
   'fiord',
 ] as const
+
+const WCAG_CONTRAST_Y_THRESHOLD = 0.17913
+
+const MAP_INK_DARK_HEX: Record<MapInk, `#${string}`> = {
+  ink: '#e3e3e8',
+  grey: '#adb5bd',
+  red: '#ff8787',
+  pink: '#f783ac',
+  purple: '#da77f2',
+  violet: '#9775fa',
+  indigo: '#748ffc',
+  blue: '#4dabf7',
+  cyan: '#3bc9db',
+  teal: '#38d9a9',
+  green: '#69db7c',
+  lime: '#a9e34b',
+  yellow: '#ffd43b',
+  orange: '#ffa94d',
+}
 
 type MapBasemapStyle = (typeof MAP_BASEMAP_STYLES)[number]
 
@@ -176,6 +202,95 @@ function normalizeMapColor(
   }
 
   return null
+}
+
+function linearizeSrgbChannel(channel255: number): number {
+  const s = channel255 / 255
+  return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4
+}
+
+function parseRgbChannels(raw: string): [number, number, number] | null {
+  const trimmed = raw.trim()
+  if (trimmed.startsWith('#')) {
+    const hex = trimmed.slice(1)
+    if (hex.length === 3 || hex.length === 4) {
+      const r = Number.parseInt((hex[0] ?? '') + (hex[0] ?? ''), 16)
+      const g = Number.parseInt((hex[1] ?? '') + (hex[1] ?? ''), 16)
+      const b = Number.parseInt((hex[2] ?? '') + (hex[2] ?? ''), 16)
+      if (!Number.isNaN(r) && !Number.isNaN(g) && !Number.isNaN(b)) {
+        return [r, g, b]
+      }
+      return null
+    }
+    if (hex.length === 6 || hex.length === 8) {
+      const r = Number.parseInt(hex.slice(0, 2), 16)
+      const g = Number.parseInt(hex.slice(2, 4), 16)
+      const b = Number.parseInt(hex.slice(4, 6), 16)
+      if (!Number.isNaN(r) && !Number.isNaN(g) && !Number.isNaN(b)) {
+        return [r, g, b]
+      }
+      return null
+    }
+    return null
+  }
+  const rgbMatch =
+    /^rgba?\(\s*([\d.]+)(?:\s*,\s*|\s+)([\d.]+)(?:\s*,\s*|\s+)([\d.]+)/i.exec(
+      trimmed,
+    )
+  if (rgbMatch) {
+    const r = Number(rgbMatch[1])
+    const g = Number(rgbMatch[2])
+    const b = Number(rgbMatch[3])
+    if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+      return [r, g, b]
+    }
+  }
+  return null
+}
+
+export function contrastInkForColor(color: string): '#000000' | '#ffffff' {
+  const rgb = parseRgbChannels(color)
+  if (!rgb) return '#ffffff'
+  const y =
+    0.2126 * linearizeSrgbChannel(rgb[0]) +
+    0.7152 * linearizeSrgbChannel(rgb[1]) +
+    0.0722 * linearizeSrgbChannel(rgb[2])
+  return y < WCAG_CONTRAST_Y_THRESHOLD ? '#ffffff' : '#000000'
+}
+
+export function resolvePinContrastInk(
+  color: MapColor,
+  element: Element | null,
+  darkTheme: boolean,
+  computedStyle?: CSSStyleDeclaration | null,
+): '#000000' | '#ffffff' {
+  if (!isCanvasInk(color)) {
+    return contrastInkForColor(color)
+  }
+  const computed =
+    computedStyle !== undefined
+      ? computedStyle
+      : element && typeof getComputedStyle === 'function'
+        ? getComputedStyle(element)
+        : null
+  const raw = computed?.getPropertyValue(`--ink-${color}-stroke`).trim() ?? ''
+  if (raw !== '') {
+    const lightDark = splitLightDark(raw)
+    const candidate = lightDark
+      ? darkTheme
+        ? lightDark[1]
+        : lightDark[0]
+      : raw
+    if (parseRgbChannels(candidate)) {
+      return contrastInkForColor(candidate)
+    }
+    const normalized = normalizeMapColor(candidate, element, darkTheme)
+    if (normalized) {
+      return contrastInkForColor(normalized)
+    }
+  }
+  const fallback = darkTheme ? MAP_INK_DARK_HEX[color] : MAP_INK_HEX[color]
+  return contrastInkForColor(fallback)
 }
 
 function isMapBasemapStyle(value: string): value is MapBasemapStyle {

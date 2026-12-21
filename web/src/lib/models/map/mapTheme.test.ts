@@ -1,11 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   applyMapThemeToStyle,
+  contrastInkForColor,
   MAP_STYLE_URLS,
   type MapLibreStyleLayerLike,
   type OriginalLayerPaints,
   readMapThemeFromElement,
   resolveMapStyleName,
+  resolvePinContrastInk,
 } from './mapTheme'
 describe('mapTheme', () => {
   it('resolves allowlisted OpenFreeMap styles and falls back to positron/dark', () => {
@@ -253,5 +255,31 @@ describe('mapTheme', () => {
     expect(currentPaints.get('place_city')?.['text-color']).toBe('#111')
     expect(currentPaints.get('place_city')?.['text-halo-color']).toBe('#fff')
     expect(originals.size).toBe(0)
+  })
+
+  it('computes WCAG D65 contrast ink for hex, rgb, light/dark built-in inks, and theme overrides', () => {
+    expect(contrastInkForColor('#000000')).toBe('#ffffff')
+    expect(contrastInkForColor('#ffffff')).toBe('#000000')
+    expect(contrastInkForColor('#1971c2')).toBe('#ffffff')
+    expect(contrastInkForColor('#ffd43b')).toBe('#000000')
+    expect(contrastInkForColor('rgb(255, 255, 255)')).toBe('#000000')
+    expect(contrastInkForColor('rgb(15, 23, 42)')).toBe('#ffffff')
+
+    const el = document.createElement('div')
+    document.body.append(el)
+    try {
+      expect(resolvePinContrastInk('ink', el, false)).toBe('#ffffff')
+      expect(resolvePinContrastInk('ink', el, true)).toBe('#000000')
+      expect(resolvePinContrastInk('blue', el, false)).toBe('#ffffff')
+      expect(resolvePinContrastInk('blue', el, true)).toBe('#000000')
+      expect(resolvePinContrastInk('#f8fafc', el, false)).toBe('#000000')
+      expect(resolvePinContrastInk('#1e293b', el, true)).toBe('#ffffff')
+
+      el.style.setProperty('--ink-blue-stroke', 'light-dark(#f8fafc, #111827)')
+      expect(resolvePinContrastInk('blue', el, false)).toBe('#000000')
+      expect(resolvePinContrastInk('blue', el, true)).toBe('#ffffff')
+    } finally {
+      el.remove()
+    }
   })
 })
