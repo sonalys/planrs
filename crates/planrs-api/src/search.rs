@@ -1712,6 +1712,451 @@ pub fn extract_search_snippet(
     extract_search_snippet_resolved(body, query, max_chars, |_| None, |_| None)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HighlightSegment {
+    pub text: String,
+    pub r#match: bool,
+}
+
+fn tokenize_unique_terms(raw: &str) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let mut tokens = Vec::new();
+    for part in raw.trim().to_lowercase().split_whitespace() {
+        if part.is_empty() || !seen.insert(part.to_owned()) {
+            continue;
+        }
+        tokens.push(part.to_owned());
+        if tokens.len() >= MAX_DOCUMENT_SEARCH_TOKENS {
+            break;
+        }
+    }
+    tokens
+}
+
+fn is_ordered_subsequence(needle: &[char], haystack: &[char]) -> bool {
+    let mut cursor = 0usize;
+    for &ch in needle {
+        let Some(offset) = haystack[cursor..].iter().position(|&c| c == ch) else {
+            return false;
+        };
+        cursor += offset + 1;
+    }
+    true
+}
+
+fn candidate_max_fuzzy_distance(char_len: usize) -> usize {
+    if char_len >= 7 {
+        2
+    } else {
+        usize::from(char_len >= 4)
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "reuses scratch buffers across tokens without allocating per call"
+)]
+fn score_candidate_token(
+    token: &str,
+    token_chars: &[char],
+    field_lower: &str,
+    field_chars: &[char],
+    words: &[(usize, usize)],
+    allow_subsequence: bool,
+    word_chars: &mut Vec<char>,
+    scratch: &mut DlScratch,
+) -> Option<i32> {
+    if field_lower.is_empty() {
+        return None;
+    }
+    if field_lower == token {
+        return Some(120);
+    }
+    if field_lower.starts_with(token) {
+        return Some(100);
+    }
+    let mut has_word_prefix = false;
+    for &(start, end) in words {
+        let word = &field_lower[start..end];
+        if word == token {
+            return Some(95);
+        }
+        if word.starts_with(token) {
+            has_word_prefix = true;
+        }
+    }
+    if has_word_prefix {
+        return Some(85);
+    }
+    if field_lower.contains(token) {
+        return Some(70);
+    }
+    let max_dist = candidate_max_fuzzy_distance(token_chars.len());
+    if max_dist > 0 {
+        let mut best_dist: Option<usize> = None;
+        for &(start, end) in words {
+            let word = &field_lower[start..end];
+            let dist = if token.is_ascii() && word.is_ascii() {
+                damerau_levenshtein_bounded_slice(
+                    token.as_bytes(),
+                    word.as_bytes(),
+                    max_dist,
+                    scratch,
+                )
+            } else {
+                word_chars.clear();
+                word_chars.extend(word.chars());
+                damerau_levenshtein_bounded_slice(token_chars, word_chars, max_dist, scratch)
+            };
+            if let Some(d) = dist
+                && best_dist.is_none_or(|prev| d < prev)
+            {
+                best_dist = Some(d);
+                if d == 1 {
+                    break;
+                }
+            }
+        }
+        if let Some(d) = best_dist {
+            return Some(if d == 1 { 52 } else { 36 });
+        }
+    }
+    if allow_subsequence
+        && token_chars.len() >= 3
+        && is_ordered_subsequence(token_chars, field_chars)
+    {
+        return Some(26);
+    }
+    None
+}
+
+#[must_use]
+pub fn fuzzy_score_candidate(query: &str, title: &str, extra: &str) -> Option<i32> {
+    let tokens = tokenize_unique_terms(query);
+    if tokens.is_empty() {
+        return Some(0);
+    }
+    let title_lower = title.to_lowercase();
+    let extra_lower = extra.to_lowercase();
+    let title_chars: Vec<char> = title_lower.chars().collect();
+    let extra_chars: Vec<char> = extra_lower.chars().collect();
+    let mut title_words = Vec::new();
+    let mut extra_words = Vec::new();
+    collect_word_ranges(&title_lower, &mut title_words);
+    collect_word_ranges(&extra_lower, &mut extra_words);
+    let mut word_chars = Vec::new();
+    let mut scratch = DlScratch::default();
+    let mut token_chars = Vec::new();
+
+    let mut total: i32 = 0;
+    for token in &tokens {
+        token_chars.clear();
+        token_chars.extend(token.chars());
+        let title_score = score_candidate_token(
+            token,
+            &token_chars,
+            &title_lower,
+            &title_chars,
+            &title_words,
+            true,
+            &mut word_chars,
+            &mut scratch,
+        );
+        let extra_score = score_candidate_token(
+            token,
+            &token_chars,
+            &extra_lower,
+            &extra_chars,
+            &extra_words,
+            false,
+            &mut word_chars,
+            &mut scratch,
+        );
+        if title_score.is_none() && extra_score.is_none() {
+            return None;
+        }
+        total += title_score.unwrap_or(0) * 3 + extra_score.unwrap_or(0);
+    }
+
+    let trimmed = query.trim().to_lowercase();
+    if title_lower == trimmed {
+        total += 180;
+    } else if title_lower.starts_with(&trimmed) {
+        total += 110;
+    } else if title_lower.contains(&trimmed) {
+        total += 60;
+    }
+
+    Some(total)
+}
+
+#[must_use]
+pub fn resolve_search_highlight_terms(
+    query: &str,
+    users: &[SearchableUser<'_>],
+    groups: &[&str],
+    docs: &[SearchableDocument<'_>],
+    current_user_id: Option<UserId>,
+) -> Vec<String> {
+    fn trim_tag(raw: &str) -> &str {
+        raw.trim_end_matches(|ch: char| !(ch.is_alphanumeric() || matches!(ch, '_' | ':' | '-')))
+    }
+    let parts = tokenize_unique_terms(query);
+    let mut extra = BTreeSet::new();
+    let mut known_groups = BTreeSet::new();
+    known_groups.insert("member".to_owned());
+    for group in groups {
+        if let Some(canonical) = canonical_search_group_name(group) {
+            known_groups.insert(canonical);
+        }
+    }
+    for user in users {
+        for group in user.groups {
+            if let Some(canonical) = canonical_search_group_name(group) {
+                known_groups.insert(canonical);
+            }
+        }
+    }
+    let add_user_highlights = |target: &mut BTreeSet<String>, user: &SearchableUser<'_>| {
+        let username = user.username.trim().to_lowercase();
+        if !username.is_empty() {
+            target.insert(format!("@{username}"));
+        }
+        target.insert("@member".to_owned());
+        for group in user.groups {
+            if let Some(canonical) = canonical_search_group_name(group) {
+                target.insert(format!("@{canonical}"));
+            }
+        }
+    };
+    for part in &parts {
+        if let Some(rest) = part.strip_prefix('@')
+            && !rest.is_empty()
+        {
+            let term = trim_tag(rest);
+            if term.is_empty() {
+                continue;
+            }
+            if let Some(raw_id) = term.strip_prefix("u:") {
+                if let Ok(uid) = UserId::parse(raw_id)
+                    && let Some(user) = users.iter().find(|u| u.id == uid)
+                {
+                    add_user_highlights(&mut extra, user);
+                }
+                continue;
+            }
+            if let Some(raw_group) = term.strip_prefix("g:") {
+                if let Some(canonical) = canonical_search_group_name(raw_group) {
+                    extra.insert(format!("@{canonical}"));
+                }
+                continue;
+            }
+            if term == "me"
+                && let Some(me_id) = current_user_id
+                && let Some(me) = users.iter().find(|u| u.id == me_id)
+            {
+                add_user_highlights(&mut extra, me);
+            }
+            if term == "all" {
+                extra.insert("@member".to_owned());
+            }
+            let parsed_uid = UserId::parse(term).ok();
+            for user in users {
+                if parsed_uid == Some(user.id) || user_matches_search_term(user, term, false) {
+                    add_user_highlights(&mut extra, user);
+                }
+            }
+            let allow_partial = term.chars().count() >= 2;
+            for group in &known_groups {
+                if group == term
+                    || (allow_partial && group.contains(term))
+                    || (group == "member" && allow_partial && "all".starts_with(term))
+                {
+                    extra.insert(format!("@{group}"));
+                }
+            }
+        } else if let Some(rest) = part.strip_prefix('#')
+            && !rest.is_empty()
+        {
+            let term = trim_tag(rest);
+            if term.is_empty() {
+                continue;
+            }
+            let explicit_id = term
+                .strip_prefix("d:")
+                .and_then(|raw_id| DocumentId::parse(raw_id).ok())
+                .or_else(|| DocumentId::parse(term).ok());
+            if let Some(did) = explicit_id
+                && let Some(doc) = docs.iter().find(|d| d.id == did)
+            {
+                let title_lower = doc.title.trim().to_lowercase();
+                if !title_lower.is_empty() {
+                    extra.insert(format!("#{title_lower}"));
+                }
+                continue;
+            }
+            for doc in docs {
+                let title_lower = doc.title.trim().to_lowercase();
+                if !title_lower.is_empty() && title_lower.contains(term) {
+                    extra.insert(format!("#{title_lower}"));
+                }
+            }
+        }
+    }
+    extra.into_iter().collect()
+}
+
+#[must_use]
+pub fn highlight_query_segments(
+    text: &str,
+    query: &str,
+    extra_terms: &[String],
+) -> Vec<HighlightSegment> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let raw_base = tokenize_unique_terms(query);
+    let single_base = raw_base.len() == 1;
+    let mut combined = BTreeSet::new();
+    for token in raw_base {
+        if single_base || token.chars().count() >= 2 {
+            combined.insert(token);
+        }
+    }
+    for term in extra_terms {
+        let normalized = term.trim().to_lowercase();
+        if normalized.chars().count() >= 2 {
+            combined.insert(normalized);
+        }
+    }
+    let mut tokens: Vec<String> = combined.into_iter().collect();
+    tokens.sort_by_key(|left| std::cmp::Reverse(left.chars().count()));
+    if tokens.is_empty() {
+        return vec![HighlightSegment {
+            text: text.to_owned(),
+            r#match: false,
+        }];
+    }
+
+    let mut lower_chars: Vec<char> = Vec::with_capacity(text.len());
+    let mut char_byte_spans: Vec<(usize, usize)> = Vec::with_capacity(text.len());
+    for (byte_idx, ch) in text.char_indices() {
+        let next_byte = byte_idx + ch.len_utf8();
+        for lower_ch in ch.to_lowercase() {
+            lower_chars.push(lower_ch);
+            char_byte_spans.push((byte_idx, next_byte));
+        }
+    }
+
+    let mut word_spans: Vec<(usize, usize, Vec<char>)> = Vec::new();
+    let mut word_start: Option<usize> = None;
+    for (byte_idx, ch) in text.char_indices() {
+        if ch.is_alphanumeric() {
+            if word_start.is_none() {
+                word_start = Some(byte_idx);
+            }
+        } else if let Some(start) = word_start.take() {
+            let chars: Vec<char> = text[start..byte_idx].to_lowercase().chars().collect();
+            word_spans.push((start, byte_idx, chars));
+        }
+    }
+    if let Some(start) = word_start {
+        let chars: Vec<char> = text[start..].to_lowercase().chars().collect();
+        word_spans.push((start, text.len(), chars));
+    }
+
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    let mut scratch = DlScratch::default();
+    for token in &tokens {
+        let needle: Vec<char> = token.chars().collect();
+        let needle_len = needle.len();
+        if needle_len == 0 {
+            continue;
+        }
+        let mut matched_literal = false;
+        let mut pos = 0usize;
+        while pos + needle_len <= lower_chars.len() {
+            if lower_chars[pos..pos + needle_len] == needle[..] {
+                matched_literal = true;
+                let byte_start = char_byte_spans[pos].0;
+                let byte_end = char_byte_spans[pos + needle_len - 1].1;
+                ranges.push((byte_start, byte_end));
+                pos += 1;
+            } else {
+                pos += 1;
+            }
+        }
+        if !matched_literal {
+            let max_dist = candidate_max_fuzzy_distance(needle_len);
+            if max_dist > 0 {
+                let mut best_range: Option<(usize, usize)> = None;
+                let mut best_dist = max_dist + 1;
+                for (start, end, word_chars) in &word_spans {
+                    if let Some(dist) = damerau_levenshtein_bounded_slice(
+                        &needle,
+                        word_chars,
+                        max_dist,
+                        &mut scratch,
+                    ) && dist < best_dist
+                    {
+                        best_dist = dist;
+                        best_range = Some((*start, *end));
+                        if dist == 1 {
+                            break;
+                        }
+                    }
+                }
+                if let Some(range) = best_range {
+                    ranges.push(range);
+                }
+            }
+        }
+    }
+
+    if ranges.is_empty() {
+        return vec![HighlightSegment {
+            text: text.to_owned(),
+            r#match: false,
+        }];
+    }
+    ranges.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| right.1.cmp(&left.1)));
+    let mut merged: Vec<(usize, usize)> = Vec::new();
+    for (start, end) in ranges {
+        if let Some(prev) = merged.last_mut()
+            && start <= prev.1
+        {
+            if end > prev.1 {
+                prev.1 = end;
+            }
+        } else {
+            merged.push((start, end));
+        }
+    }
+
+    let mut segments = Vec::new();
+    let mut cursor = 0usize;
+    for (start, end) in merged {
+        if start > cursor {
+            segments.push(HighlightSegment {
+                text: text[cursor..start].to_owned(),
+                r#match: false,
+            });
+        }
+        segments.push(HighlightSegment {
+            text: text[start..end].to_owned(),
+            r#match: true,
+        });
+        cursor = end;
+    }
+    if cursor < text.len() {
+        segments.push(HighlightSegment {
+            text: text[cursor..].to_owned(),
+            r#match: false,
+        });
+    }
+    segments
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1925,5 +2370,57 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn scores_candidates_resolves_highlight_terms_and_segments_unicode_safely() {
+        assert!(fuzzy_score_candidate("quaterly budgt", "Quarterly Budget Plan", "").is_some());
+        assert!(fuzzy_score_candidate("aprn", "Appearance", "").is_some());
+        assert!(fuzzy_score_candidate("nonexistent", "Quarterly Budget Plan", "").is_none());
+        let title_hit = fuzzy_score_candidate("budget", "Quarterly Budget", "").unwrap();
+        let extra_hit =
+            fuzzy_score_candidate("budget", "Notes", "Quarterly budget review").unwrap();
+        assert!(title_hit > extra_hit);
+
+        let uid = UserId::parse("0190a000-0000-7000-8000-000000000002").unwrap();
+        let did = DocumentId::parse("0190b000-0000-7000-8000-000000000010").unwrap();
+        let groups_vec = vec!["engineering".to_owned(), "member".to_owned()];
+        let users = [SearchableUser {
+            id: uid,
+            username: "robert",
+            first_name: None,
+            last_name: None,
+            groups: &groups_vec,
+        }];
+        let docs = [SearchableDocument {
+            id: did,
+            title: "2027 Strategy",
+        }];
+        let extra = resolve_search_highlight_terms(
+            "@robert #strategy",
+            &users,
+            &["engineering", "member"],
+            &docs,
+            None,
+        );
+        assert!(extra.contains(&"@robert".to_owned()));
+        assert!(extra.contains(&"@engineering".to_owned()));
+        assert!(extra.contains(&"@member".to_owned()));
+        assert!(extra.contains(&"#2027 strategy".to_owned()));
+
+        let unicode_segs = highlight_query_segments("İstanbul Budget", "budget", &[]);
+        assert_eq!(
+            unicode_segs,
+            vec![
+                HighlightSegment {
+                    text: "İstanbul ".to_owned(),
+                    r#match: false,
+                },
+                HighlightSegment {
+                    text: "Budget".to_owned(),
+                    r#match: true,
+                },
+            ]
+        );
     }
 }

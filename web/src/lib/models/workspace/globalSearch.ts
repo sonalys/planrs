@@ -10,6 +10,7 @@ import type {
   SettingsTab,
 } from '@/lib/navigation/router'
 import type { ThemePreference } from '@/lib/storage/jsonCache'
+import { requireWasmBridge } from '@/lib/models/wasmBridge'
 import type { ResolvedFolder } from './folders'
 import { isCollectionNode } from './indexTree'
 
@@ -106,145 +107,17 @@ interface HighlightSegment {
   match: boolean
 }
 
-const MAX_TOKENS = 8
-
-function tokenizeSearchQuery(raw: string): string[] {
-  const seen = new Set<string>()
-  const tokens: string[] = []
-  for (const part of raw.trim().toLowerCase().split(/\s+/)) {
-    if (!part || seen.has(part)) continue
-    seen.add(part)
-    tokens.push(part)
-    if (tokens.length >= MAX_TOKENS) break
-  }
-  return tokens
-}
-
-function maxFuzzyDistance(charLen: number): number {
-  if (charLen >= 7) return 2
-  if (charLen >= 4) return 1
-  return 0
-}
-
-function boundedOsaDistance(
-  left: string,
-  right: string,
-  maxDistance: number,
-): number | null {
-  const a = [...left]
-  const b = [...right]
-  const n = a.length
-  const m = b.length
-  if (Math.abs(n - m) > maxDistance) return null
-  if (n === 0) return m <= maxDistance ? m : null
-  if (m === 0) return n <= maxDistance ? n : null
-
-  const inf = maxDistance + 1
-  let prevPrev = new Array<number>(m + 1).fill(inf)
-  let prev = Array.from({ length: m + 1 }, (_, index) => index)
-  let curr = new Array<number>(m + 1).fill(inf)
-
-  for (let i = 1; i <= n; i += 1) {
-    curr.fill(inf)
-    const from = Math.max(1, i - maxDistance)
-    const to = Math.min(m, i + maxDistance)
-    if (i <= maxDistance) curr[0] = i
-    let rowMin = curr[0]
-    for (let j = from; j <= to; j += 1) {
-      const cost = a[i - 1] === b[j - 1] ? 0 : 1
-      let best = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost)
-      if (
-        i > 1 &&
-        j > 1 &&
-        a[i - 1] === b[j - 2] &&
-        a[i - 2] === b[j - 1]
-      ) {
-        best = Math.min(best, prevPrev[j - 2] + 1)
-      }
-      curr[j] = best
-      if (best < rowMin) rowMin = best
-    }
-    if (rowMin > maxDistance) return null
-    ;[prevPrev, prev, curr] = [prev, curr, prevPrev]
-  }
-
-  return prev[m] <= maxDistance ? prev[m] : null
-}
-
-function isOrderedSubsequence(needle: string, haystack: string): boolean {
-  let cursor = 0
-  for (const ch of needle) {
-    const found = haystack.indexOf(ch, cursor)
-    if (found < 0) return false
-    cursor = found + 1
-  }
-  return true
-}
-
-function splitWords(text: string): string[] {
-  return text.split(/[^a-z0-9\p{L}\p{N}]+/iu).filter(Boolean)
-}
-
-function scoreTokenInField(
-  token: string,
-  fieldLower: string,
-  words: readonly string[],
-  allowSubsequence: boolean,
-): number | null {
-  if (!fieldLower) return null
-  if (fieldLower === token) return 120
-  if (fieldLower.startsWith(token)) return 100
-  for (const word of words) {
-    if (word === token) return 95
-    if (word.startsWith(token)) return 85
-  }
-  if (fieldLower.includes(token)) return 70
-  const maxDist = maxFuzzyDistance([...token].length)
-  if (maxDist > 0) {
-    let bestDist: number | null = null
-    for (const word of words) {
-      const dist = boundedOsaDistance(token, word, maxDist)
-      if (dist !== null && (bestDist === null || dist < bestDist)) {
-        bestDist = dist
-      }
-      if (bestDist === 1) break
-    }
-    if (bestDist !== null) {
-      return bestDist === 1 ? 52 : 36
-    }
-  }
-  if (allowSubsequence && [...token].length >= 3) {
-    if (isOrderedSubsequence(token, fieldLower)) return 26
-  }
-  return null
-}
-
 export function fuzzyScore(
   query: string,
   title: string,
   extra = '',
 ): number | null {
-  const tokens = tokenizeSearchQuery(query)
-  if (tokens.length === 0) return 0
-  const titleLower = title.toLowerCase()
-  const extraLower = extra.toLowerCase()
-  const titleWords = splitWords(titleLower)
-  const extraWords = splitWords(extraLower)
-
-  let total = 0
-  for (const token of tokens) {
-    const titleScore = scoreTokenInField(token, titleLower, titleWords, true)
-    const extraScore = scoreTokenInField(token, extraLower, extraWords, false)
-    if (titleScore === null && extraScore === null) return null
-    total += (titleScore ?? 0) * 3 + (extraScore ?? 0)
-  }
-
-  const trimmed = query.trim().toLowerCase()
-  if (titleLower === trimmed) total += 180
-  else if (titleLower.startsWith(trimmed)) total += 110
-  else if (titleLower.includes(trimmed)) total += 60
-
-  return total
+  const score = requireWasmBridge('fuzzyScore').fuzzyScoreCandidate(
+    query,
+    title,
+    extra,
+  )
+  return score < 0 ? null : score
 }
 
 export function fuzzyMatch(query: string, title: string, extra = ''): boolean {
@@ -284,100 +157,19 @@ export function resolveSearchHighlightTerms(
   docs: readonly HighlightDocument[],
   currentUserId: string | null | undefined,
 ): string[] {
-  const parts = tokenizeSearchQuery(query)
-  const extra = new Set<string>()
-  const knownGroups = new Set<string>(['member'])
-  for (const group of groups) {
-    const name = group.name.trim().toLowerCase()
-    if (name) knownGroups.add(name)
-  }
-  for (const user of users) {
-    for (const group of user.groups ?? []) {
-      const name = group.trim().toLowerCase()
-      if (name) knownGroups.add(name)
-    }
-  }
-  const addUserHighlights = (user: HighlightUser) => {
-    const username = user.username.trim().toLowerCase()
-    if (username) extra.add(`@${username}`)
-    extra.add('@member')
-    for (const group of user.groups ?? []) {
-      const name = group.trim().toLowerCase()
-      if (name) extra.add(`@${name}`)
-    }
-  }
-  for (const part of parts) {
-    if (part.startsWith('@') && part.length > 1) {
-      const term = part
-        .slice(1)
-        .replace(/[^a-z0-9\p{L}\p{N}_:-]+$/iu, '')
-      if (!term) continue
-      if (term.startsWith('u:')) {
-        const uid = term.slice(2)
-        const user = users.find((u) => u.id.toLowerCase() === uid)
-        if (user) addUserHighlights(user)
-        continue
-      }
-      if (term.startsWith('g:')) {
-        const name = term.slice(2) === 'all' ? 'member' : term.slice(2)
-        if (name) extra.add(`@${name}`)
-        continue
-      }
-      if (term === 'me' && currentUserId) {
-        const me = users.find(
-          (u) => u.id.toLowerCase() === currentUserId.toLowerCase(),
-        )
-        if (me) addUserHighlights(me)
-      }
-      if (term === 'all') {
-        extra.add('@member')
-      }
-      for (const user of users) {
-        const fields = [
-          user.username,
-          user.first_name ?? '',
-          user.last_name ?? '',
-          `${user.first_name ?? ''} ${user.last_name ?? ''}`.trim(),
-        ]
-          .map((f) => f.trim().toLowerCase())
-          .filter(Boolean)
-        const matched =
-          user.id.toLowerCase() === term ||
-          fields.some(
-            (field) => field === term || (term.length >= 2 && field.includes(term)),
-          )
-        if (matched) addUserHighlights(user)
-      }
-      for (const group of knownGroups) {
-        if (
-          group === term ||
-          (term.length >= 2 && group.includes(term)) ||
-          (group === 'member' && term.length >= 2 && 'all'.startsWith(term))
-        ) {
-          extra.add(`@${group}`)
-        }
-      }
-    } else if (part.startsWith('#') && part.length > 1) {
-      const term = part
-        .slice(1)
-        .replace(/[^a-z0-9\p{L}\p{N}_:-]+$/iu, '')
-      if (!term) continue
-      const explicitId = term.startsWith('d:') ? term.slice(2) : term
-      const exactDoc = docs.find((d) => d.id.toLowerCase() === explicitId)
-      if (exactDoc?.title.trim()) {
-        extra.add(`#${exactDoc.title.trim().toLowerCase()}`)
-        continue
-      }
-      for (const doc of docs) {
-        const titleLower = doc.title.trim().toLowerCase()
-        if (!titleLower) continue
-        if (titleLower.includes(term)) {
-          extra.add(`#${titleLower}`)
-        }
-      }
-    }
-  }
-  return [...extra]
+  return JSON.parse(
+    requireWasmBridge(
+      'resolveSearchHighlightTerms',
+    ).resolveSearchHighlightTerms(
+      JSON.stringify({
+        query,
+        users,
+        groups,
+        docs,
+        current_user_id: currentUserId ?? null,
+      }),
+    ),
+  ) as string[]
 }
 
 export function highlightQuerySegments(
@@ -386,77 +178,13 @@ export function highlightQuerySegments(
   extraTerms: readonly string[] = [],
 ): HighlightSegment[] {
   if (!text) return []
-  const baseTokens = tokenizeSearchQuery(query).filter(
-    (token, _, list) => list.length === 1 || token.length >= 2,
-  )
-  const combined = new Set<string>(baseTokens)
-  for (const term of extraTerms) {
-    const normalized = term.trim().toLowerCase()
-    if (normalized.length >= 2) combined.add(normalized)
-  }
-  const tokens = [...combined].toSorted(
-    (left, right) => right.length - left.length,
-  )
-  if (tokens.length === 0) return [{ text, match: false }]
-
-  const lower = text.toLowerCase()
-  const ranges: Array<[number, number]> = []
-
-  for (const token of tokens) {
-    let matchedLiteral = false
-    let pos = 0
-    while (pos < lower.length) {
-      const idx = lower.indexOf(token, pos)
-      if (idx < 0) break
-      matchedLiteral = true
-      ranges.push([idx, idx + token.length])
-      pos = idx + Math.max(1, token.length)
-    }
-    if (!matchedLiteral) {
-      const maxDist = maxFuzzyDistance([...token].length)
-      if (maxDist > 0) {
-        const wordRegex = /[a-z0-9\p{L}\p{N}]+/giu
-        let bestRange: [number, number] | null = null
-        let bestDist = maxDist + 1
-        for (const match of text.matchAll(wordRegex)) {
-          const word = match[0].toLowerCase()
-          const dist = boundedOsaDistance(token, word, maxDist)
-          if (dist !== null && dist < bestDist) {
-            bestDist = dist
-            bestRange = [match.index, match.index + match[0].length]
-            if (dist === 1) break
-          }
-        }
-        if (bestRange) ranges.push(bestRange)
-      }
-    }
-  }
-
-  if (ranges.length === 0) return [{ text, match: false }]
-  ranges.sort((left, right) => left[0] - right[0] || right[1] - left[1])
-  const merged: Array<[number, number]> = []
-  for (const [start, end] of ranges) {
-    const prev = merged.at(-1)
-    if (!prev || start > prev[1]) {
-      merged.push([start, end])
-    } else if (end > prev[1]) {
-      prev[1] = end
-    }
-  }
-
-  const segments: HighlightSegment[] = []
-  let cursor = 0
-  for (const [start, end] of merged) {
-    if (start > cursor) {
-      segments.push({ text: text.slice(cursor, start), match: false })
-    }
-    segments.push({ text: text.slice(start, end), match: true })
-    cursor = end
-  }
-  if (cursor < text.length) {
-    segments.push({ text: text.slice(cursor), match: false })
-  }
-  return segments
+  return JSON.parse(
+    requireWasmBridge('highlightQuerySegments').highlightQuerySegments(
+      text,
+      query,
+      extraTerms.length > 0 ? JSON.stringify(extraTerms) : '',
+    ),
+  ) as HighlightSegment[]
 }
 
 interface SearchableSettingsOptions {

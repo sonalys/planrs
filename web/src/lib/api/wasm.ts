@@ -1,14 +1,33 @@
 import init, {
+  defaultSchemaValue as defaultSchemaValueWasm,
   derivedPropertyId,
+  documentNameGroup as documentNameGroupWasm,
+  effectiveSchemaVersionFor as effectiveSchemaVersionForWasm,
+  filterCollectionIndices as filterCollectionIndicesWasm,
+  folderAncestorsChain as folderAncestorsChainWasm,
+  fuzzyScoreCandidate as fuzzyScoreCandidateWasm,
+  highlightQuerySegments as highlightQuerySegmentsWasm,
   initSync,
   localCredentialVerifier,
+  matchesCollectionFilter as matchesCollectionFilterWasm,
+  matchesFilterRules as matchesFilterRulesWasm,
+  matchesRawFilterRule as matchesRawFilterRuleWasm,
   mergeTwoUpdates,
   mergeUpdatesPacked,
+  normalizeSortName as normalizeSortNameWasm,
   pagesById,
+  parseCollectionFilterGroup as parseCollectionFilterGroupWasm,
+  projectPropertyValue as projectPropertyValueWasm,
+  propertyValueMatchesSchemaEntry as propertyValueMatchesSchemaEntryWasm,
+  resolveFolderPropertySchema as resolveFolderPropertySchemaWasm,
   resolveInheritedRelations as resolveInheritedRelationsWasm,
+  resolveSearchHighlightTerms as resolveSearchHighlightTermsWasm,
   skimPropertySchemaVersions as skimPropertySchemaVersionsWasm,
   trimPropertyName,
   updateId,
+  validateEnumOptionDraft as validateEnumOptionDraftWasm,
+  validateFolderMoveCompatibility as validateFolderMoveCompatibilityWasm,
+  validateNewSchemaEntry as validateNewSchemaEntryWasm,
   verifyLocalCredential,
   WasmAccessControl,
   WasmCrdtDocument,
@@ -17,6 +36,7 @@ import init, {
   WasmYrsDoc,
   WorkspaceCore,
 } from '@/wasm/planrs.js'
+import { registerWasmBridge } from '@/lib/models/wasmBridge'
 import type {
   AccessRelation,
   CoreBlock,
@@ -34,10 +54,49 @@ import { refreshTriggerCatalog } from './wasmExpressions'
 let ready: Promise<void> | null = null
 let loaded = false
 
+function installWasmBridge(): void {
+  registerWasmBridge({
+    folderAncestorsChain: (folderKey) => folderAncestorsChainWasm(folderKey),
+    resolveFolderPropertySchema: (folderKey, recordsJson) =>
+      resolveFolderPropertySchemaWasm(folderKey, recordsJson),
+    effectiveSchemaVersionFor: (folderKey, recordsJson) =>
+      Number(effectiveSchemaVersionForWasm(folderKey, recordsJson)),
+    defaultSchemaValue: (entryJson) => defaultSchemaValueWasm(entryJson),
+    propertyValueMatchesSchemaEntry: (valueJson, entryJson) =>
+      propertyValueMatchesSchemaEntryWasm(valueJson, entryJson),
+    validateEnumOptionDraft: (raw, existingJson) =>
+      validateEnumOptionDraftWasm(raw, existingJson),
+    validateNewSchemaEntry: (inputJson) =>
+      validateNewSchemaEntryWasm(inputJson),
+    validateFolderMoveCompatibility: (inputJson) =>
+      validateFolderMoveCompatibilityWasm(inputJson),
+    normalizeSortName: (title) => normalizeSortNameWasm(title),
+    documentNameGroup: (title) => documentNameGroupWasm(title),
+    parseCollectionFilterGroup: (rawJson) =>
+      parseCollectionFilterGroupWasm(rawJson),
+    matchesCollectionFilter: (docJson, groupJson) =>
+      matchesCollectionFilterWasm(docJson, groupJson),
+    filterCollectionIndices: (docsJson, groupJson) =>
+      filterCollectionIndicesWasm(docsJson, groupJson),
+    matchesFilterRules: (docJson, rulesJson, titleOverride) =>
+      matchesFilterRulesWasm(docJson, rulesJson, titleOverride),
+    matchesRawFilterRule: (rawValueJson, ruleJson) =>
+      matchesRawFilterRuleWasm(rawValueJson, ruleJson),
+    projectPropertyValue: (rawJson) => projectPropertyValueWasm(rawJson),
+    fuzzyScoreCandidate: (query, title, extra) =>
+      fuzzyScoreCandidateWasm(query, title, extra),
+    resolveSearchHighlightTerms: (inputJson) =>
+      resolveSearchHighlightTermsWasm(inputJson),
+    highlightQuerySegments: (text, query, extraTermsJson) =>
+      highlightQuerySegmentsWasm(text, query, extraTermsJson),
+  })
+}
+
 export function initWasm(): Promise<void> {
   if (!ready) {
     ready = init().then(() => {
       loaded = true
+      installWasmBridge()
       refreshTriggerCatalog()
     })
   }
@@ -49,6 +108,7 @@ export function initWasmSync(module: BufferSource): void {
   initSync({ module })
   loaded = true
   ready = Promise.resolve()
+  installWasmBridge()
   refreshTriggerCatalog()
 }
 

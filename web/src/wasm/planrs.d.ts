@@ -266,9 +266,15 @@ export function completeExpressionDocument(pm_json: string, position: number, en
 
 export function completeRuleExpressionDocument(pm_json: string, position: number, env_json: string, expected_json: string, item: string, labels_json: string, rule_json: string): string;
 
+export function defaultSchemaValue(entry_json: string): string;
+
 export function derivedPropertyId(page_id: string, name: string): string;
 
 export function deterministicRecurringHash(input: string): number;
+
+export function documentNameGroup(title: string): string;
+
+export function effectiveSchemaVersionFor(folder_key: string, records_json: string): bigint;
 
 export function evaluateRecurringTask(input_json: string): string;
 
@@ -278,29 +284,53 @@ export function expressionRhai(pm_json: string, item: string): string;
 
 export function expressionToPm(xml: string): string;
 
+export function filterCollectionIndices(docs_json: string, group_json: string): string;
+
+export function folderAncestorsChain(folder_key: string): string;
+
 export function formatEnumOptions(options_json: string): string;
 
 export function formatRecurringDueBody(task_title: string): string;
 
 export function formatRecurringScheduleSummary(schedule_json: string): string;
 
+export function fuzzyScoreCandidate(query: string, title: string, extra: string): number;
+
+export function highlightQuerySegments(text: string, query: string, extra_terms_json: string): string;
+
 export function importExpression(text: string, item: string, template: boolean): string;
 
 export function localCredentialVerifier(password: string, salt: string): string;
+
+export function matchesCollectionFilter(doc_json: string, group_json: string): boolean;
+
+export function matchesFilterRules(doc_json: string, rules_json: string, title_override?: string | null): boolean;
+
+export function matchesRawFilterRule(raw_value_json: string, rule_json: string): boolean;
 
 export function mergeTwoUpdates(first: Uint8Array | number[], second: Uint8Array | number[]): Uint8Array;
 
 export function mergeUpdatesPacked(packed: Uint8Array | number[]): Uint8Array;
 
+export function normalizeSortName(title: string): string;
+
 export function pagesById(): boolean;
 
+export function parseCollectionFilterGroup(raw_json: string): string;
+
 export function parseEnumOptions(raw: string): string;
+
+export function projectPropertyValue(raw_json: string): string;
+
+export function propertyValueMatchesSchemaEntry(value_json: string, entry_json: string): boolean;
 
 export function reconcileTriggersJson(existing_owners_json: string, existing_triggers_json: string, derived_json: string, now_ms: number, suppress_past: boolean): string;
 
 export function recurringTaskTargetsUser(input_json: string): boolean;
 
 export function resolveAutomation(definition_json: string, page: string, handles_json: string): string;
+
+export function resolveFolderPropertySchema(folder_key: string, records_json: string): string;
 
 export function resolveInheritedRelations(chain_json: string, folder_relations_json: string, system_relations_json: string): string;
 
@@ -311,6 +341,8 @@ export function resolveRecurringCompletions(blocks_json: string): string;
 export function resolveRecurringEligibleAssignees(input_json: string): string;
 
 export function resolveRecurringTaskAssignee(input_json: string): string;
+
+export function resolveSearchHighlightTerms(input_json: string): string;
 
 export function richTextConform(tree_json: string): string;
 
@@ -344,6 +376,12 @@ export function trimPropertyName(name: string): string;
 
 export function updateId(update: Uint8Array | number[]): string;
 
+export function validateEnumOptionDraft(raw: string, existing_json: string): string;
+
+export function validateFolderMoveCompatibility(input_json: string): string;
+
+export function validateNewSchemaEntry(input_json: string): string;
+
 export function verifyLocalCredential(password: string, salt: string, verifier: string): boolean;
 
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
@@ -372,29 +410,45 @@ export interface InitOutput {
     readonly completeRuleExpressionDocument: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number) => [number, number, number, number];
     readonly createdproperty_id: (a: number) => [number, number];
     readonly createdproperty_update: (a: number) => [number, number];
+    readonly defaultSchemaValue: (a: number, b: number) => [number, number, number, number];
     readonly derivedPropertyId: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly deterministicRecurringHash: (a: number, b: number) => number;
+    readonly documentNameGroup: (a: number, b: number) => [number, number];
+    readonly effectiveSchemaVersionFor: (a: number, b: number, c: number, d: number) => [bigint, number, number];
     readonly evaluateRecurringTask: (a: number, b: number) => [number, number, number, number];
     readonly expressionFromPm: (a: number, b: number) => [number, number];
     readonly expressionRhai: (a: number, b: number, c: number, d: number) => [number, number];
     readonly expressionToPm: (a: number, b: number) => [number, number];
+    readonly filterCollectionIndices: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly folderAncestorsChain: (a: number, b: number) => [number, number, number, number];
     readonly formatEnumOptions: (a: number, b: number) => [number, number, number, number];
     readonly formatRecurringDueBody: (a: number, b: number) => [number, number];
     readonly formatRecurringScheduleSummary: (a: number, b: number) => [number, number, number, number];
+    readonly fuzzyScoreCandidate: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
+    readonly highlightQuerySegments: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly importExpression: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly localCredentialVerifier: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly matchesCollectionFilter: (a: number, b: number, c: number, d: number) => [number, number, number];
+    readonly matchesFilterRules: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
+    readonly matchesRawFilterRule: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly mergeTwoUpdates: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly mergeUpdatesPacked: (a: number, b: number) => [number, number, number, number];
+    readonly normalizeSortName: (a: number, b: number) => [number, number];
     readonly pagesById: () => number;
+    readonly parseCollectionFilterGroup: (a: number, b: number) => [number, number];
     readonly parseEnumOptions: (a: number, b: number) => [number, number, number, number];
+    readonly projectPropertyValue: (a: number, b: number) => [number, number, number, number];
+    readonly propertyValueMatchesSchemaEntry: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly reconcileTriggersJson: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
     readonly recurringTaskTargetsUser: (a: number, b: number) => [number, number, number];
     readonly resolveAutomation: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
+    readonly resolveFolderPropertySchema: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly resolveInheritedRelations: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly resolvePollDeadlineJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly resolveRecurringCompletions: (a: number, b: number) => [number, number, number, number];
     readonly resolveRecurringEligibleAssignees: (a: number, b: number) => [number, number, number, number];
     readonly resolveRecurringTaskAssignee: (a: number, b: number) => [number, number, number, number];
+    readonly resolveSearchHighlightTerms: (a: number, b: number) => [number, number, number, number];
     readonly richTextConform: (a: number, b: number) => [number, number];
     readonly richTextFromPmJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly richTextIsCanonicalV1: (a: number, b: number, c: number, d: number) => [number, number, number];
@@ -411,6 +465,9 @@ export interface InitOutput {
     readonly triggerCatalog: () => [number, number, number, number];
     readonly trimPropertyName: (a: number, b: number) => [number, number];
     readonly updateId: (a: number, b: number) => [number, number];
+    readonly validateEnumOptionDraft: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly validateFolderMoveCompatibility: (a: number, b: number) => [number, number, number, number];
+    readonly validateNewSchemaEntry: (a: number, b: number) => [number, number, number, number];
     readonly verifyLocalCredential: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
     readonly wasmaccesscontrol_canCreateFolder: (a: number, b: number, c: number) => number;
     readonly wasmaccesscontrol_canManageFolders: (a: number) => number;

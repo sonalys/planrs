@@ -6,7 +6,7 @@ import {
   type FolderKey,
 } from '@/lib/models/ids'
 import {
-  matchesCollectionFilter,
+  filterCollectionDocs,
   normalizeSortName,
 } from './collectionRules'
 import {
@@ -176,14 +176,13 @@ function populateCollectionNodes(
 ): void {
   for (const folder of folders) {
     if (isCollectionNode(folder)) {
-      folder.pages = allPages
-        .filter((page) =>
-          matchesCollectionFilter(page, folder.collectionFilter),
-        )
-        .sort(
-          (left, right) =>
-            Date.parse(right.updated_at) - Date.parse(left.updated_at),
-        )
+      folder.pages = filterCollectionDocs(
+        allPages,
+        folder.collectionFilter,
+      ).sort(
+        (left, right) =>
+          Date.parse(right.updated_at) - Date.parse(left.updated_at),
+      )
     } else if (folder.children.length > 0) {
       populateCollectionNodes(folder.children, allPages)
     }
