@@ -105,6 +105,63 @@
   --node-accent-bg: var(--flow-cat-plugin-bg);
 }
 
+.flow-node[data-lod="compact"],
+.flow-node[data-lod="skeleton"] {
+  box-shadow: none;
+  background: var(--node-accent-bg, var(--flow-card-bg));
+}
+
+.flow-node[data-lod="compact"] .flow-node-compact-body {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  height: 100%;
+  padding: 6px 12px;
+  border-bottom: none;
+}
+
+.flow-node[data-lod="compact"] .flow-node-title {
+  font-size: var(--text-md);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.flow-node[data-lod="skeleton"] {
+  border-width: 2px;
+  border-inline-start-width: 8px;
+  border-color: color-mix(
+    in oklab,
+    var(--node-accent, var(--border-strong)) 45%,
+    var(--border-strong)
+  );
+  border-inline-start-color: var(--node-accent, var(--border-strong));
+}
+
+.flow-node[data-lod="skeleton"] .flow-node-skeleton-body {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 100%;
+  padding: 10px 14px;
+  border-bottom: none;
+}
+
+.flow-node-skeleton-bar {
+  display: block;
+  width: 68%;
+  height: 14px;
+  border-radius: 4px;
+  background: color-mix(
+    in oklab,
+    var(--node-accent, var(--border-strong)) 32%,
+    transparent
+  );
+}
+
 .flow-node.selected {
   border-color: var(--accent);
   border-inline-start-color: var(--node-accent, var(--accent));
@@ -933,70 +990,16 @@
   }
 }
 
-.flow-node[data-lod="compact"],
-.flow-node[data-lod="skeleton"] {
-  box-shadow: none;
-  background: var(--node-accent-bg, var(--flow-card-bg));
-}
-
-.flow-node[data-lod="compact"] .flow-node-compact-body {
-  flex: 1 1 auto;
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  height: 100%;
-  padding: 6px 12px;
-  border-bottom: none;
-}
-
-.flow-node[data-lod="compact"] .flow-node-title {
-  font-size: var(--text-md);
-  font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.flow-node[data-lod="skeleton"] {
-  border-width: 2px;
-  border-inline-start-width: 8px;
-  border-color: color-mix(
-    in oklab,
-    var(--node-accent, var(--border-strong)) 45%,
-    var(--border-strong)
-  );
-  border-inline-start-color: var(--node-accent, var(--border-strong));
-}
-
 .flow-node[data-lod="skeleton"].has-error,
-.flow-node[data-lod="compact"].has-error {
+.flow-node[data-lod="compact"].has-error,
+.flow-node[data-lod="skeleton"].collision,
+.flow-node[data-lod="compact"].collision {
   border-color: var(--bad);
   border-inline-start-color: var(--bad);
 }
 
-.flow-node[data-lod="skeleton"] .flow-node-skeleton-body {
-  flex: 1 1 auto;
-  display: flex;
-  align-items: center;
-  width: 100%;
-  height: 100%;
-  padding: 10px 14px;
-  border-bottom: none;
-}
-
-.flow-node-skeleton-bar {
-  display: block;
-  width: 68%;
-  height: 14px;
-  border-radius: 4px;
-  background: color-mix(
-    in oklab,
-    var(--node-accent, var(--border-strong)) 32%,
-    transparent
-  );
-}
-
-.flow-node[data-lod="skeleton"].has-error .flow-node-skeleton-bar {
+.flow-node[data-lod="skeleton"].has-error .flow-node-skeleton-bar,
+.flow-node[data-lod="skeleton"].collision .flow-node-skeleton-bar {
   background: color-mix(in oklab, var(--bad) 45%, transparent);
 }
 

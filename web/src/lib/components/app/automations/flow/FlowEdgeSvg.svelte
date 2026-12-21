@@ -117,6 +117,7 @@
   }
 
   function setHoveredEdge(edgeId: string): void {
+    if (edgeLod === "minimal") return;
     cancelLeaveTimer();
     hoveredEdgeId = edgeId;
   }
@@ -129,10 +130,19 @@
     }, 120);
   }
   $effect(() => {
-    const validIds = new Set(edges.map((e) => e.id));
-    if (hoveredEdgeId && !validIds.has(hoveredEdgeId)) hoveredEdgeId = null;
-    if (selectedEdgeId && !validIds.has(selectedEdgeId)) selectedEdgeId = null;
-    if (focusedEdgeId && !validIds.has(focusedEdgeId)) focusedEdgeId = null;
+    void edges;
+    if (!hoveredEdgeId && !selectedEdgeId && !focusedEdgeId) return;
+    if (hoveredEdgeId && !edgeCellMap.has(hoveredEdgeId)) hoveredEdgeId = null;
+    if (selectedEdgeId && !edgeCellMap.has(selectedEdgeId))
+      selectedEdgeId = null;
+    if (focusedEdgeId && !edgeCellMap.has(focusedEdgeId)) focusedEdgeId = null;
+  });
+
+  $effect(() => {
+    if (edgeLod === "minimal") {
+      cancelLeaveTimer();
+      hoveredEdgeId = null;
+    }
   });
 
   $effect(() => {
@@ -782,7 +792,9 @@
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <g
       onpointerenter={(event) => {
-        if (event.pointerType !== "touch") setHoveredEdge(cell.id);
+        if (event.pointerType !== "touch" && edgeLod !== "minimal") {
+          setHoveredEdge(cell.id);
+        }
       }}
       onpointerleave={(event) => {
         if (event.pointerType !== "touch") scheduleHoverClear(cell.id);

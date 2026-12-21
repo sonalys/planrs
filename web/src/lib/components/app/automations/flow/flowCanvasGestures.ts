@@ -581,7 +581,7 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
   function getSurfaceRect(surface: HTMLDivElement, refresh = false): DOMRect {
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
     const inActiveGesture = Boolean(
-      panStart || host.getWireDrag() || host.getDraggingNode(),
+      panStart || pinch || host.getWireDrag() || host.getDraggingNode(),
     )
     if (
       !refresh &&
@@ -707,9 +707,9 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
     host.announce('Zoom 100%')
   }
 
-  function screenPoint(event: PointerEvent): Point {
+  function screenPoint(event: PointerEvent, refresh = false): Point {
     const surface = host.getSurface()
-    const rect = surface ? getSurfaceRect(surface) : null
+    const rect = surface ? getSurfaceRect(surface, refresh) : null
     return {
       x: event.clientX - (rect?.left ?? 0),
       y: event.clientY - (rect?.top ?? 0),
@@ -800,7 +800,7 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
     const viewport = host.getViewport()
     if (event.pointerType === 'touch') {
       if (event.isPrimary) touches.clear()
-      touches.set(event.pointerId, screenPoint(event))
+      touches.set(event.pointerId, screenPoint(event, true))
       if (touches.size >= 2) {
         if (!pinch) startPinch()
         return

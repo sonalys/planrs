@@ -1162,6 +1162,7 @@
 
   $effect.pre(() => {
     const nodes = layout.nodes;
+    const graphNodes = graph.nodes;
     for (const [id, nextRect] of Object.entries(nodes)) {
       const cell = nodeRectCellMap.get(id);
       if (!cell) {
@@ -1171,7 +1172,7 @@
       }
     }
     for (const id of nodeRectCellMap.keys()) {
-      if (!(id in nodes)) {
+      if (!(id in nodes) && !(id in graphNodes)) {
         nodeRectCellMap.delete(id);
       }
     }
@@ -2280,6 +2281,7 @@
           {@const isNodeSelected = !traceOverlay && selectedNodeId === node.id}
           {@const isNodeFocused = activeFocusId === node.id}
           {@const isNodeTraceFocused = traceFocusedNodeId === node.id}
+          {@const isNodeErrorFocused = focusedErrorNodeIds.has(node.id)}
           {@const nodeLod =
             baseNodeLod === "full"
               ? "full"
@@ -2292,6 +2294,7 @@
                     wireAnchorNodeId === node.id ||
                     wireHoverNodeId === node.id,
                   traceFocused: isNodeTraceFocused,
+                  errorFocused: isNodeErrorFocused,
                   widthPx: rect.width,
                   heightPx: rect.height,
                   zoom: currentZoom,
@@ -2334,7 +2337,7 @@
             errorSummary={problemSummary(problems)}
             errorRelated={errorNodeIds.has(node.id) ||
               (isMapNode && problems.length > 0)}
-            errorFocused={focusedErrorNodeIds.has(node.id)}
+            errorFocused={isNodeErrorFocused}
             collisionText={collisionNodeIds.has(node.id)
               ? "Multiple branches write this same target"
               : null}

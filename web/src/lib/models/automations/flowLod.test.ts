@@ -172,6 +172,7 @@ describe('flowLod screen-space pixel thresholds and hysteresis', () => {
     expect(resolveEffectiveNodeLod('skeleton', { ...base, dragging: true })).toBe('full')
     expect(resolveEffectiveNodeLod('skeleton', { ...base, wireAnchor: true })).toBe('full')
     expect(resolveEffectiveNodeLod('compact', { ...base, traceFocused: true })).toBe('full')
+    expect(resolveEffectiveNodeLod('skeleton', { ...base, errorFocused: true })).toBe('full')
 
     expect(simplifyEdgePath(100.14, 50.26, 420.0, 180.78)).toBe(
       'M 100.1 50.3 L 420 180.8',

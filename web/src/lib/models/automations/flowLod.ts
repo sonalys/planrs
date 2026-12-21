@@ -39,6 +39,7 @@ export interface FlowEffectiveNodeLodOptions {
   dragging?: boolean
   wireAnchor?: boolean
   traceFocused?: boolean
+  errorFocused?: boolean
   widthPx?: number
   heightPx?: number
   zoom: number
@@ -280,7 +281,8 @@ export function resolveEffectiveNodeLod(
     opts.focused ||
     opts.dragging ||
     opts.wireAnchor ||
-    opts.traceFocused
+    opts.traceFocused ||
+    opts.errorFocused
   ) {
     return 'full'
   }

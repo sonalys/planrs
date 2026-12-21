@@ -3262,6 +3262,7 @@ describe('FlowCanvas', () => {
         catalog: CATALOG,
         problemsByNode: {},
         errorEdgeIds: new Set([errEdge.id]),
+        focusedErrorNodeIds: new Set([errAct.nodeId]),
         collisionNodeIds: new Set<string>(),
         selectedNodeId: null,
         canEdit: true,
@@ -3276,8 +3277,11 @@ describe('FlowCanvas', () => {
     const setCard = container.querySelector<HTMLElement>(
       `[data-node-id="${CSS.escape(setAct.nodeId)}"]`,
     )
-    if (!surface || !trigCard || !setCard) {
-      throw new Error('expected surface, trigger card, and set card')
+    const errCard = container.querySelector<HTMLElement>(
+      `[data-node-id="${CSS.escape(errAct.nodeId)}"]`,
+    )
+    if (!surface || !trigCard || !setCard || !errCard) {
+      throw new Error('expected surface, trigger card, set card, and error card')
     }
 
     expect(surface.dataset.nodeLod).toBe('full')
@@ -3312,6 +3316,7 @@ describe('FlowCanvas', () => {
     expect(surface.dataset.nodeLod).toBe('skeleton')
     expect(surface.dataset.edgeLod).toBe('minimal')
     expect(trigCard.dataset.lod).toBe('full')
+    expect(errCard.dataset.lod).toBe('full')
     expect(setCard.dataset.lod).toBe('skeleton')
     expect(setCard.querySelector('.flow-node-skeleton-bar')).not.toBeNull()
     expect(setCard.querySelector('.flow-node-header')).not.toBeNull()
@@ -3320,11 +3325,27 @@ describe('FlowCanvas', () => {
     const okPath = container.querySelector<SVGPathElement>(
       `path.flow-edge-path[data-edge-id="${CSS.escape(okEdge.id)}"]`,
     )
+    const okHit = container.querySelector<SVGPathElement>(
+      `path.flow-edge-hit[data-edge-hit-id="${CSS.escape(okEdge.id)}"]`,
+    )
     const errPath = container.querySelector<SVGPathElement>(
       `path.flow-edge-path[data-edge-id="${CSS.escape(errEdge.id)}"]`,
     )
-    expect(okPath?.getAttribute('d')).toMatch(/^M [\d.-]+ [\d.-]+ L [\d.-]+ [\d.-]+$/)
+    const okGroup = okPath?.parentElement
+    if (!okPath || !okHit || !okGroup) {
+      throw new Error('expected ok edge path, hit target, and group')
+    }
+    expect(okPath.getAttribute('d')).toMatch(/^M [\d.-]+ [\d.-]+ L [\d.-]+ [\d.-]+$/)
     expect(errPath?.getAttribute('d')).toContain('C ')
+
+    await fireEvent.pointerEnter(okGroup, { pointerType: 'mouse' })
+    expect(okPath.getAttribute('d')).toMatch(/^M [\d.-]+ [\d.-]+ L [\d.-]+ [\d.-]+$/)
+
+    await fireEvent.pointerDown(okHit, { button: 0, pointerType: 'mouse' })
+    expect(okPath.getAttribute('d')).toContain('C ')
+
+    await fireEvent.keyDown(window, { key: 'Escape' })
+    expect(okPath.getAttribute('d')).toMatch(/^M [\d.-]+ [\d.-]+ L [\d.-]+ [\d.-]+$/)
 
     await fireEvent.mouseEnter(setCard)
     expect(setCard.dataset.lod).toBe('full')
