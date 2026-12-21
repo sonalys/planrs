@@ -8,7 +8,7 @@ use crate::{
 };
 use axum::extract::Extension;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::{Arc, Mutex, PoisonError},
 };
 use tokio::sync::OnceCell;
@@ -1236,6 +1236,30 @@ pub(crate) async fn document_writers(
     Ok(Some(
         document_writers_with_principal(state, principal, &summary).await?,
     ))
+}
+
+pub(crate) fn group_members_from_users(
+    users: &[crate::ports::repository::UserSummary],
+) -> BTreeMap<String, Vec<String>> {
+    let mut by_group: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for user in users {
+        let uid = user.id.to_string();
+        by_group
+            .entry(crate::auth::MEMBER_GROUP.to_owned())
+            .or_default()
+            .push(uid.clone());
+        for group in &user.groups {
+            let normalized = group.trim().to_ascii_lowercase();
+            if !normalized.is_empty() {
+                by_group.entry(normalized).or_default().push(uid.clone());
+            }
+        }
+    }
+    for members in by_group.values_mut() {
+        members.sort();
+        members.dedup();
+    }
+    by_group
 }
 
 pub(crate) async fn document_writers_for_summary(

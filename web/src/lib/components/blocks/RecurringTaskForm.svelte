@@ -81,7 +81,7 @@
   import SegmentedControl, {
     type SegmentedOption,
   } from "@/lib/components/forms/SegmentedControl.svelte";
-  import Select from "@/lib/components/forms/Select.svelte";
+  import Select, { type SelectOption } from "@/lib/components/forms/Select.svelte";
   import {
     formatRunTime,
     type SchedulePreview,
@@ -112,7 +112,15 @@
     type ScheduleNextOccurrenceFn,
   } from "@/lib/models/page/recurring";
   import type { UserDirectoryEntry } from "@/lib/models/types";
-  import { isDeletedUser, memberDisplayName } from "@/lib/models/workspace/users";
+  import {
+    ADMIN_GROUP,
+    groupLabel,
+    isDeletedUser,
+    MEMBER_GROUP,
+    memberDisplayName,
+    type MentionGroup,
+    sortGroups,
+  } from "@/lib/models/workspace/users";
   import { avatarColor } from "@/lib/utils/avatar";
 
   const SCHEDULE_MODE_OPTIONS: readonly SegmentedOption<RecurringScheduleMode>[] =
@@ -139,6 +147,7 @@
     initial?: RecurringTaskState | null;
     initialDueAtMs?: number | null;
     users?: readonly UserDirectoryEntry[];
+    groups?: readonly MentionGroup[];
     writableUserIds?: readonly UserId[] | null;
     busy?: boolean;
     nextOccurrence?: ScheduleNextOccurrenceFn;
@@ -153,6 +162,7 @@
     initial = null,
     initialDueAtMs = null,
     users = [],
+    groups = [],
     writableUserIds = null,
     busy = false,
     nextOccurrence = fallbackNextOccurrence,
@@ -178,6 +188,7 @@
     rotationMode: RecurringRotationMode;
     poolMode: RecurringPoolMode;
     assignees: UserId[];
+    assigneeGroups: string[];
     rotateAfter: string;
   }
 
@@ -198,6 +209,7 @@
         rotationMode: "unassigned",
         poolMode: "include",
         assignees: [],
+        assigneeGroups: [],
         rotateAfter: "1",
       };
     }
@@ -214,6 +226,7 @@
       rotationMode: source.rotationMode,
       poolMode: source.poolMode,
       assignees: [...source.assignees],
+      assigneeGroups: [...(source.assigneeGroups ?? [])],
       rotateAfter: String(source.rotateAfter),
     };
     if (typeof source.schedule.every_minutes === "number") {
@@ -310,8 +323,9 @@
   let rotationMode = $state<RecurringRotationMode>(init.rotationMode);
   let poolMode = $state<RecurringPoolMode>(init.poolMode);
   let assignees = $state<UserId[]>(init.assignees);
+  let assigneeGroups = $state<string[]>(init.assigneeGroups);
   let rotateAfter = $state(init.rotateAfter);
-  let addMemberValue = $state("");
+  let addTargetValue = $state("");
   type FormErrorField =
     | "title"
     | "interval"
@@ -355,8 +369,59 @@
     ),
   );
 
+  function userInGroup(member: UserDirectoryEntry, groupName: string): boolean {
+    if (groupName === MEMBER_GROUP) return true;
+    return (member.groups ?? []).some(
+      (group) => group.trim().toLowerCase() === groupName,
+    );
+  }
+
+  function groupEligibleCount(groupName: string): number {
+    let count = 0;
+    for (const member of eligibleUsers) {
+      if (userInGroup(member, groupName)) count += 1;
+    }
+    return count;
+  }
+
+  const knownGroupNames = $derived(
+    sortGroups([
+      ADMIN_GROUP,
+      MEMBER_GROUP,
+      ...groups.map((entry) => entry.name.trim().toLowerCase()),
+      ...users.flatMap((member) =>
+        isDeletedUser(member)
+          ? []
+          : (member.groups ?? []).map((group) => group.trim().toLowerCase()),
+      ),
+      ...assigneeGroups,
+    ]),
+  );
+
+  const availableGroups = $derived(
+    knownGroupNames.filter((name) => !assigneeGroups.includes(name)),
+  );
+
+  const targetedGroupEligibleCount = $derived(
+    eligibleUsers.filter((member) =>
+      assigneeGroups.some((groupName) => userInGroup(member, groupName)),
+    ).length,
+  );
+
+  const includedPoolCount = $derived(
+    eligibleUsers.filter(
+      (member) =>
+        assignees.includes(member.id) ||
+        assigneeGroups.some((groupName) => userInGroup(member, groupName)),
+    ).length,
+  );
+
   const remainingExcludedCount = $derived(
-    eligibleUsers.filter((member) => !assignees.includes(member.id)).length,
+    eligibleUsers.filter(
+      (member) =>
+        !assignees.includes(member.id) &&
+        !assigneeGroups.some((groupName) => userInGroup(member, groupName)),
+    ).length,
   );
 
   const zoneOptions = $derived.by(() => {
@@ -373,20 +438,41 @@
     eligibleUsers.filter((member) => !assignees.includes(member.id)),
   );
 
-  const memberSelectOptions = $derived([
+  const unassignedGroupOptions = $derived<SelectOption[]>([
+    {
+      value: "",
+      label:
+        assigneeGroups.length === 0
+          ? "Target a group (e.g. Admin, Member)…"
+          : "Add another group…",
+      disabled: true,
+    },
+    ...availableGroups.map((name) => ({
+      value: `group:${name}`,
+      label: groupLabel(name),
+    })),
+  ]);
+
+  const memberSelectOptions = $derived<SelectOption[]>([
     {
       value: "",
       label:
         poolMode === "exclude"
-          ? "Exclude an editor…"
-          : assignees.length === 0
-            ? "Limit to specific editors…"
-            : "Add editor to rotation…",
+          ? "Exclude a group or editor…"
+          : assignees.length === 0 && assigneeGroups.length === 0
+            ? "Limit to groups or editors…"
+            : "Add group or editor…",
       disabled: true,
     },
+    ...availableGroups.map((name) => ({
+      value: `group:${name}`,
+      label: groupLabel(name),
+      group: "Groups",
+    })),
     ...availableMembers.map((member) => ({
       value: member.id,
       label: memberDisplayName(member) || member.username,
+      group: "Editors",
     })),
   ]);
 
@@ -463,14 +549,30 @@
     }
   }
 
-  function addMember(rawId: string): void {
-    const found = eligibleUsers.find((entry) => entry.id === rawId);
+  function addTarget(rawValue: string): void {
+    if (rawValue.startsWith("group:")) {
+      const normalized = rawValue.slice("group:".length).trim().toLowerCase();
+      if (normalized !== "" && !assigneeGroups.includes(normalized)) {
+        interacted = true;
+        assigneeGroups = [...assigneeGroups, normalized];
+      }
+      addTargetValue = "";
+      return;
+    }
+    const found = eligibleUsers.find((entry) => entry.id === rawValue);
     if (!found || assignees.includes(found.id)) return;
+    interacted = true;
     assignees = [...assignees, found.id];
-    addMemberValue = "";
+    addTargetValue = "";
+  }
+
+  function removeGroup(groupName: string): void {
+    interacted = true;
+    assigneeGroups = assigneeGroups.filter((name) => name !== groupName);
   }
 
   function removeMember(userId: UserId): void {
+    interacted = true;
     assignees = assignees.filter((id) => id !== userId);
   }
 
@@ -926,6 +1028,9 @@
       rotationMode,
       poolMode: rotationMode === "unassigned" ? "include" : poolMode,
       assignees: rotationMode === "unassigned" ? [] : [...assignees],
+      ...(assigneeGroups.length > 0
+        ? { assigneeGroups: [...assigneeGroups] }
+        : {}),
       rotateAfter: rotationMode === "unassigned" ? 1 : parsedRotateAfter,
       ...(nextDueAt !== undefined ? { nextDueAt } : {}),
     });
@@ -1307,7 +1412,75 @@
         />
       </div>
 
-      {#if rotationMode !== "unassigned"}
+      {#if rotationMode === "unassigned"}
+        <label class="recurring-form-label" for={`${uid}-target-group`}>
+          Groups
+        </label>
+        <div class="recurring-form-control recurring-form-stack">
+          {#if assigneeGroups.length > 0}
+            <div
+              class="recurring-member-chips"
+              role="list"
+              aria-label="Target groups"
+            >
+              {#each assigneeGroups as groupName (groupName)}
+                {@const groupCount = groupEligibleCount(groupName)}
+                {@const lacksWriters =
+                  (users.length > 0 || writableSet !== null) &&
+                  groupCount === 0}
+                <div
+                  class="recurring-member-chip"
+                  class:is-ineligible={lacksWriters}
+                  role="listitem"
+                >
+                  <span class="recurring-chip-group-icon" aria-hidden="true">
+                    <Icon name="users" size={11} />
+                  </span>
+                  <span class="recurring-chip-name">
+                    {groupLabel(groupName)}
+                  </span>
+                  {#if lacksWriters}
+                    <span
+                      class="recurring-chip-warning"
+                      title="No members of this group currently have write access to this page"
+                    >
+                      No editors
+                    </span>
+                  {/if}
+                  <button
+                    type="button"
+                    class="recurring-chip-btn"
+                    aria-label={`Remove ${groupLabel(groupName)} group`}
+                    onclick={() => removeGroup(groupName)}
+                  >
+                    <Icon name="close" size={11} />
+                  </button>
+                </div>
+              {/each}
+            </div>
+          {/if}
+
+          <span class="recurring-field-hint" id={`${uid}-target-group-hint`}>
+            {#if assigneeGroups.length === 0}
+              Empty notifies all editors with write access.
+            {:else if targetedGroupEligibleCount === 0 && (users.length > 0 || writableSet !== null)}
+              No editors in the selected groups have write access.
+            {:else}
+              Notifies {targetedGroupEligibleCount} {targetedGroupEligibleCount === 1 ? "editor" : "editors"} with write access.
+            {/if}
+          </span>
+
+          {#if availableGroups.length > 0}
+            <Select
+              id={`${uid}-target-group`}
+              ariaDescribedby={`${uid}-target-group-hint`}
+              value={addTargetValue}
+              options={unassignedGroupOptions}
+              onchange={(next) => addTarget(next)}
+            />
+          {/if}
+        </div>
+      {:else}
         <label class="recurring-form-label" for={`${uid}-rotate-after`}>
           {rotationMode === "rotate" ? "Rotate after" : "Re-pick after"}
         </label>
@@ -1347,14 +1520,52 @@
             onchange={(next) => (poolMode = next)}
           />
 
-          {#if assignees.length > 0}
+          {#if assigneeGroups.length > 0 || assignees.length > 0}
             <div
               class="recurring-member-chips"
               role="list"
               aria-label={poolMode === "exclude"
-                ? "Excluded editors"
-                : "Selected members"}
+                ? "Excluded groups and editors"
+                : "Selected groups and members"}
             >
+              {#each assigneeGroups as groupName (groupName)}
+                {@const groupCount = groupEligibleCount(groupName)}
+                {@const lacksWriters =
+                  poolMode === "include" &&
+                  (users.length > 0 || writableSet !== null) &&
+                  groupCount === 0}
+                <div
+                  class="recurring-member-chip"
+                  class:is-ineligible={lacksWriters}
+                  class:is-excluded={poolMode === "exclude"}
+                  role="listitem"
+                >
+                  <span class="recurring-chip-group-icon" aria-hidden="true">
+                    <Icon name="users" size={11} />
+                  </span>
+                  <span class="recurring-chip-name">
+                    {groupLabel(groupName)}
+                  </span>
+                  {#if lacksWriters}
+                    <span
+                      class="recurring-chip-warning"
+                      title="No members of this group currently have write access to this page"
+                    >
+                      No editors
+                    </span>
+                  {/if}
+                  <button
+                    type="button"
+                    class="recurring-chip-btn"
+                    aria-label={poolMode === "exclude"
+                      ? `Re-include ${groupLabel(groupName)} group in rotation`
+                      : `Remove ${groupLabel(groupName)} group from rotation`}
+                    onclick={() => removeGroup(groupName)}
+                  >
+                    <Icon name="close" size={11} />
+                  </button>
+                </div>
+              {/each}
               {#each assignees as userId, idx (userId)}
                 {@const member = memberInfo(userId)}
                 {@const lacksWrite =
@@ -1428,11 +1639,19 @@
                   Rotates across {remainingExcludedCount} remaining {remainingExcludedCount === 1 ? "editor" : "editors"} with write access.
                 {/if}
               </span>
+            {:else if assigneeGroups.length > 0}
+              <span class="recurring-field-hint">
+                {#if includedPoolCount === 0 && (users.length > 0 || writableSet !== null)}
+                  No editors in the selected targets have write access.
+                {:else}
+                  Rotates across {includedPoolCount} {includedPoolCount === 1 ? "editor" : "editors"} with write access.
+                {/if}
+              </span>
             {/if}
           {:else if eligibleUsers.length > 0}
             <span class="recurring-field-hint">
               {#if poolMode === "exclude"}
-                All {eligibleUsers.length} {eligibleUsers.length === 1 ? "editor" : "editors"} with write access rotate. Pick editors to exclude.
+                All {eligibleUsers.length} {eligibleUsers.length === 1 ? "editor" : "editors"} with write access rotate. Pick groups or editors to exclude.
               {:else}
                 Empty uses all {eligibleUsers.length} {eligibleUsers.length === 1 ? "editor" : "editors"} with write access.
               {/if}
@@ -1445,18 +1664,20 @@
                 ? "No members currently have write access to this page."
                 : "No workspace members available yet."}
             </span>
-          {:else if availableMembers.length > 0}
+          {/if}
+
+          {#if availableGroups.length > 0 || availableMembers.length > 0}
             <Select
               ariaLabel={poolMode === "exclude"
                 ? "Exclude editor from rotation"
                 : "Add member to rotation"}
-              value={addMemberValue}
+              value={addTargetValue}
               options={memberSelectOptions}
-              onchange={(next) => addMember(next)}
+              onchange={(next) => addTarget(next)}
             />
-          {:else if poolMode !== "exclude"}
+          {:else if poolMode !== "exclude" && eligibleUsers.length > 0}
             <span class="recurring-field-hint">
-              All editors with write access are selected.
+              All groups and editors with write access are selected.
             </span>
           {/if}
         </div>

@@ -557,6 +557,7 @@ fn recurring_due_notification_spec_retained_for_writer_pool_when_writers_unknown
             now_ms: 0,
             document_id: None,
             writers: None,
+            group_members: None,
             external_properties: None,
         },
     );
@@ -591,6 +592,7 @@ fn recurring_due_notification_spec_retained_for_writer_pool_when_writers_unknown
             now_ms: 0,
             document_id: None,
             writers: Some(&empty_writers),
+            group_members: None,
             external_properties: None,
         },
     );
@@ -609,6 +611,7 @@ fn recurring_due_notification_spec_retained_for_writer_pool_when_writers_unknown
             now_ms: 0,
             document_id: None,
             writers: Some(&live_writers),
+            group_members: None,
             external_properties: None,
         },
     );
@@ -631,8 +634,8 @@ fn recurring_due_notification_spec_retained_for_writer_pool_when_writers_unknown
 #[test]
 fn indexed_recurring_metadata_matches_full_evaluation() {
     use crate::recurring::{
-        RecurringTaskIndexMetadata, evaluate_indexed_recurring_task, evaluate_recurring_task,
-        parse_recurring_task_block,
+        RecurringTaskIndexMetadata, evaluate_indexed_recurring_task_with_groups,
+        evaluate_recurring_task_with_groups, parse_recurring_task_block,
     };
 
     let alice = "0190a000-0000-7000-8000-0000000000a1".to_owned();
@@ -729,7 +732,41 @@ fn indexed_recurring_metadata_matches_full_evaluation() {
             }),
             vec![],
         ),
+        (
+            json!({
+                "id": "t-group-admin-shared",
+                "type": "recurring_task",
+                "title": "Audit access",
+                "schedule": { "every_minutes": 60 },
+                "scheduleMode": "fixed",
+                "rotationMode": "unassigned",
+                "poolMode": "include",
+                "assignees": [],
+                "assigneeGroups": ["admin"],
+                "createdAt": "2026-12-16T08:00:00.000Z"
+            }),
+            vec![],
+        ),
+        (
+            json!({
+                "id": "t-group-exclude-admin",
+                "type": "recurring_task",
+                "title": "Take out bins",
+                "schedule": { "every_minutes": 60 },
+                "scheduleMode": "fixed",
+                "rotationMode": "rotate",
+                "poolMode": "exclude",
+                "assignees": [],
+                "assigneeGroups": ["admin"],
+                "createdAt": "2026-12-16T08:00:00.000Z"
+            }),
+            vec![],
+        ),
     ];
+
+    let mut group_members = BTreeMap::new();
+    group_members.insert("admin".to_owned(), vec![alice.clone()]);
+    group_members.insert("member".to_owned(), vec![alice, bob, carol]);
 
     let probe_times = [
         chrono::DateTime::parse_from_rfc3339("2026-12-16T08:30:00Z")
@@ -745,26 +782,33 @@ fn indexed_recurring_metadata_matches_full_evaluation() {
 
     for (task_json, completions) in cases {
         let task = parse_recurring_task_block(&task_json, "rec-parent", &completions).unwrap();
-        let derived_eval = evaluate_recurring_task(&task, 0, None);
+        let derived_eval = evaluate_recurring_task_with_groups(&task, 0, None, None);
         let fire_at_ms = derived_eval.trigger_due_at_ms.unwrap();
         let meta = RecurringTaskIndexMetadata::from_task(&task, &derived_eval);
         let roundtrip: RecurringTaskIndexMetadata =
             serde_json::from_value(serde_json::to_value(&meta).unwrap()).unwrap();
         for now_ms in probe_times {
-            let direct = evaluate_recurring_task(&task, now_ms, Some(&writers));
-            let indexed = evaluate_indexed_recurring_task(
+            let direct = evaluate_recurring_task_with_groups(
+                &task,
+                now_ms,
+                Some(&writers),
+                Some(&group_members),
+            );
+            let indexed = evaluate_indexed_recurring_task_with_groups(
                 &task.id,
                 &task.block_id,
                 fire_at_ms,
                 &roundtrip,
                 now_ms,
                 Some(&writers),
+                Some(&group_members),
             );
             assert_eq!(indexed.title, direct.title);
             assert_eq!(indexed.status, direct.status);
             assert_eq!(indexed.assignee, direct.assignee);
             assert_eq!(indexed.next_assignee, direct.next_assignee);
             assert_eq!(indexed.eligible_assignees, direct.eligible_assignees);
+            assert_eq!(indexed.assignee_groups, direct.assignee_groups);
             assert_eq!(indexed.schedule_summary, direct.schedule_summary);
             assert_eq!(indexed.due_at_ms, direct.due_at_ms);
             assert_eq!(indexed.due_at, direct.due_at);

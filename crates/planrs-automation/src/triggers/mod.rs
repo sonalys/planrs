@@ -460,6 +460,7 @@ pub struct TriggerDerivationContext<'a> {
     pub now_ms: i64,
     pub document_id: Option<&'a str>,
     pub writers: Option<&'a [String]>,
+    pub group_members: Option<&'a BTreeMap<String, Vec<String>>>,
     pub external_properties: Option<&'a BTreeMap<String, Map<String, Value>>>,
 }
 
@@ -468,6 +469,7 @@ pub struct TriggerFireContext<'a> {
     pub now_ms: i64,
     pub document_id: Option<&'a str>,
     pub writers: Option<&'a [String]>,
+    pub group_members: Option<&'a BTreeMap<String, Vec<String>>>,
     pub external_properties: Option<&'a BTreeMap<String, Map<String, Value>>>,
     pub expected_occurrence_key: Option<&'a str>,
 }

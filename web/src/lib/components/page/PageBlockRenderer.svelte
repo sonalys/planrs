@@ -1530,6 +1530,7 @@
             canWrite={pageCanWrite && !pageReorderMode}
             currentUserId={currentUserSummary?.id ?? null}
             users={userDirectory}
+            {groups}
             writableUserIds={recurringWritableUserIds}
             nextOccurrence={nextRecurringOccurrence}
             previewSchedule={previewRecurringSchedule}

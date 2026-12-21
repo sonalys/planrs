@@ -14,6 +14,7 @@ import {
   RECURRING_TASK_BLOCK_TYPE,
   type RecurringTaskState,
   recurringScheduleSummary,
+  recurringTaskTargetsUser,
   resolveDueDateTimeInZone,
   resolveEligibleAssignees,
   resolveRecurringCompletions,
@@ -673,5 +674,122 @@ describe('recurring task model', () => {
     const parsed = normalizeRecurringTask(taskBlock, [])
     expect(parsed?.title).toBe('Clean cat bowl')
     expect(parsed?.assignees).toEqual([ALICE, BOB])
+  })
+
+  it('targets groups across unassigned, rotate, exclude, and sorts group-targeted tasks by membership', () => {
+    const users = [
+      { id: ALICE, username: 'alice', groups: ['admin', 'member'] },
+      { id: BOB, username: 'bob', groups: ['member'] },
+      { id: CAROL, username: 'carol', groups: ['ops'] },
+      {
+        id: DAVE,
+        username: 'dave',
+        groups: ['admin'],
+        deleted_at: '2026-12-01T00:00:00.000Z',
+      },
+    ]
+
+    const normalizedInput = normalizeRecurringTaskInput({
+      title: 'Audit keys',
+      schedule: { every_minutes: 1440 },
+      scheduleMode: 'fixed',
+      rotationMode: 'unassigned',
+      assignees: [ALICE],
+      assigneeGroups: [' Admin ', 'admin', ''],
+      rotateAfter: 1,
+    })
+    expect(normalizedInput).toMatchObject({
+      assignees: [],
+      assigneeGroups: ['admin'],
+    })
+
+    const created = newRecurringTaskBlock(normalizedInput!, T0)
+    expect(created.block.assigneeGroups).toEqual(['admin'])
+    const parsedShared = normalizeRecurringTask(created.block, [])!
+    const sharedEval = evaluateRecurringTask(
+      parsedShared,
+      T0 + 86_400_000,
+      fallbackNextOccurrence,
+      [ALICE, BOB, DAVE],
+      users,
+    )
+    expect(sharedEval.currentAssignee).toBeNull()
+    expect(sharedEval.eligibleAssignees).toEqual([ALICE])
+    expect(recurringTaskTargetsUser(parsedShared, sharedEval, ALICE)).toBe(true)
+    expect(recurringTaskTargetsUser(parsedShared, sharedEval, BOB)).toBe(false)
+    expect(recurringTaskTargetsUser(parsedShared, sharedEval, DAVE)).toBe(false)
+
+    const memberRotate = makeTask({
+      title: 'Member rotation',
+      rotationMode: 'rotate',
+      poolMode: 'include',
+      assignees: [],
+      assigneeGroups: ['member'],
+    })
+    const memberEval = resolveTaskAssignee(
+      memberRotate,
+      0,
+      [ALICE, BOB, CAROL],
+      users,
+    )
+    expect(memberEval.eligibleAssignees).toEqual([ALICE, BOB, CAROL])
+    expect(memberEval.currentAssignee).toBe(ALICE)
+    expect(memberEval.nextAssignee).toBe(BOB)
+
+    const excludeAdmin = makeTask({
+      title: 'Exclude admins',
+      rotationMode: 'rotate',
+      poolMode: 'exclude',
+      assignees: [],
+      assigneeGroups: ['admin'],
+    })
+    expect(
+      resolveTaskAssignee(excludeAdmin, 0, [ALICE, BOB], users).eligibleAssignees,
+    ).toEqual([BOB])
+
+    const emptyGroupRotate = makeTask({
+      title: 'Empty ops group',
+      rotationMode: 'rotate',
+      poolMode: 'include',
+      assignees: [],
+      assigneeGroups: ['ops'],
+    })
+    expect(
+      resolveTaskAssignee(emptyGroupRotate, 0, [ALICE, BOB], users),
+    ).toMatchObject({
+      currentAssignee: null,
+      eligibleAssignees: [],
+      ineligibleAssignees: [CAROL],
+    })
+
+    const bobTask = makeTask({
+      title: 'Bobs own task',
+      rotationMode: 'rotate',
+      assignees: [BOB],
+      createdAtMs: T0 + 3_600_000,
+    })
+    const rows = [
+      { task: parsedShared, evaluation: sharedEval },
+      {
+        task: bobTask,
+        evaluation: evaluateRecurringTask(
+          bobTask,
+          T0 + 86_400_000,
+          fallbackNextOccurrence,
+          [ALICE, BOB],
+          users,
+        ),
+      },
+    ]
+    expect(
+      sortEvaluatedRecurringTasks(rows, BOB, T0 + 86_400_000).map(
+        (r) => r.task.title,
+      ),
+    ).toEqual(['Bobs own task', 'Audit keys'])
+    expect(
+      sortEvaluatedRecurringTasks(rows, ALICE, T0 + 86_400_000).map(
+        (r) => r.task.title,
+      ),
+    ).toEqual(['Audit keys', 'Bobs own task'])
   })
 })

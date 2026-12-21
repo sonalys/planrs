@@ -51,7 +51,11 @@
   } from "@/lib/models/page/recurring";
   import type { UserDirectoryEntry } from "@/lib/models/types";
   import type { ArrowAxis } from "@/lib/navigation/pageSectionFocus";
-  import { memberDisplayName } from "@/lib/models/workspace/users";
+  import {
+    groupLabel,
+    memberDisplayName,
+    type MentionGroup,
+  } from "@/lib/models/workspace/users";
   import { avatarColor } from "@/lib/utils/avatar";
   import RecurringTaskForm from "./RecurringTaskForm.svelte";
 
@@ -61,6 +65,7 @@
     canWrite?: boolean;
     currentUserId?: UserId | null;
     users?: readonly UserDirectoryEntry[];
+    groups?: readonly MentionGroup[];
     writableUserIds?: readonly UserId[] | null;
     nextOccurrence?: ScheduleNextOccurrenceFn;
     previewSchedule?: (
@@ -84,6 +89,7 @@
     canWrite = false,
     currentUserId = null,
     users = [],
+    groups = [],
     writableUserIds = null,
     nextOccurrence = fallbackNextOccurrence,
     previewSchedule,
@@ -254,9 +260,14 @@
         now,
         cachedNextOccurrence,
         writableUserIds,
+        users,
       ),
     }));
   });
+
+  function formatGroupTargets(targetGroups?: readonly string[]): string {
+    return (targetGroups ?? []).map(groupLabel).join(", ");
+  }
 
   function matchesRecurringFilter(
     row: EvaluatedTaskRow,
@@ -272,6 +283,16 @@
       );
     }
     if (rule.property === "assignee") {
+      if (
+        row.evaluation.currentAssignee === null &&
+        row.task.rotationMode === "unassigned" &&
+        (row.task.assigneeGroups?.length ?? 0) > 0 &&
+        row.evaluation.eligibleAssignees.length > 0
+      ) {
+        return row.evaluation.eligibleAssignees.some((id) =>
+          matchesRawFilterRule(id, rule),
+        );
+      }
       return matchesRawFilterRule(
         row.evaluation.currentAssignee ?? undefined,
         rule,
@@ -318,10 +339,14 @@
       } else if (column === "assignee") {
         const leftName = left.evaluation.currentAssignee
           ? resolveMember(left.evaluation.currentAssignee).name
-          : null;
+          : (left.task.assigneeGroups?.length ?? 0) > 0
+            ? formatGroupTargets(left.task.assigneeGroups)
+            : null;
         const rightName = right.evaluation.currentAssignee
           ? resolveMember(right.evaluation.currentAssignee).name
-          : null;
+          : (right.task.assigneeGroups?.length ?? 0) > 0
+            ? formatGroupTargets(right.task.assigneeGroups)
+            : null;
         if (leftName === null && rightName === null) cmp = 0;
         else if (leftName === null) return 1;
         else if (rightName === null) return -1;
@@ -810,6 +835,8 @@
             {@const nextAssignee = ev.nextAssignee
               ? resolveMember(ev.nextAssignee)
               : null}
+            {@const taskGroups = task.assigneeGroups ?? []}
+            {@const groupTargetLabel = formatGroupTargets(taskGroups)}
             {@const isDoneCycle = ev.status === "done"}
             {@const isExpanded = expandedTaskId === task.id}
             {@const isEditingRow = editingTaskId === task.id}
@@ -927,6 +954,8 @@
                       {#if task.rotationMode === "random"}
                         Random{ev.turnTotal > 1
                           ? ` · ${ev.turnIndex}/${ev.turnTotal}`
+                          : ""}{taskGroups.length > 0 && task.poolMode === "include"
+                          ? ` · ${groupTargetLabel}`
                           : ""}{ev.eligibleAssignees.length > 1
                           ? ` · ${ev.eligibleAssignees.length} editors`
                           : ""}
@@ -939,6 +968,11 @@
                         {:else if nextAssignee}
                           Next: {nextAssignee.name}
                         {/if}
+                        {#if taskGroups.length > 0 && task.poolMode === "include"}
+                          · {groupTargetLabel}
+                        {/if}
+                      {:else if taskGroups.length > 0 && task.poolMode === "include"}
+                        {groupTargetLabel} (1)
                       {:else if task.assignees.length === 0 || task.poolMode === "exclude"}
                         All editors (1)
                       {:else}
@@ -951,6 +985,31 @@
                         title={`Skipped (no write access): ${ev.ineligibleAssignees.map((id) => resolveMember(id).name).join(", ")}`}
                       >
                         {ev.ineligibleAssignees.length} without write access
+                      </span>
+                    {/if}
+                  {:else if task.rotationMode === "unassigned" && taskGroups.length > 0}
+                    <div class="recurring-assignee-row recurring-group-target">
+                      <span
+                        class="recurring-group-badge-icon"
+                        aria-hidden="true"
+                      >
+                        <Icon name="users" size={11} />
+                      </span>
+                      <span class="recurring-assignee-name">
+                        {groupTargetLabel}
+                      </span>
+                    </div>
+                    {#if ev.eligibleAssignees.length > 0}
+                      <span class="recurring-rotation-meta">
+                        Shared · {ev.eligibleAssignees.length} {ev.eligibleAssignees.length === 1 ? "editor" : "editors"}
+                      </span>
+                    {:else if writableUserIds !== null || users.length > 0}
+                      <span
+                        class="recurring-ineligible-note"
+                        title="No members of the selected groups currently have write access to this page"
+                      >
+                        <Icon name="alert-triangle" size={11} />
+                        No eligible editor
                       </span>
                     {/if}
                   {:else if task.rotationMode !== "unassigned" && ev.ineligibleAssignees.length > 0}
@@ -968,6 +1027,14 @@
                     >
                       <Icon name="alert-triangle" size={11} />
                       All editors excluded
+                    </span>
+                  {:else if task.rotationMode !== "unassigned" && task.poolMode === "include" && taskGroups.length > 0 && (writableUserIds !== null || users.length > 0)}
+                    <span
+                      class="recurring-ineligible-note"
+                      title="No members of the selected groups currently have write access to this page"
+                    >
+                      <Icon name="alert-triangle" size={11} />
+                      No eligible editor
                     </span>
                   {:else if task.rotationMode !== "unassigned" && writableUserIds !== null && writableUserIds.length === 0}
                     <span
@@ -1176,6 +1243,7 @@
   {#if canWrite && addingTask}
     <RecurringTaskForm
       {users}
+      {groups}
       {writableUserIds}
       busy={submitBusy}
       nextOccurrence={cachedNextOccurrence}
@@ -1190,6 +1258,7 @@
         initial={editingTask}
         initialDueAtMs={editingRow?.evaluation.dueAtMs ?? null}
         {users}
+        {groups}
         {writableUserIds}
         busy={submitBusy}
         nextOccurrence={cachedNextOccurrence}

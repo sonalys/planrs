@@ -1282,12 +1282,20 @@ impl CrdtDocument {
                     .declared_page()
                     .or(self.automation_page.as_deref())
                     .map(str::to_owned);
+                let group_members = if !plugins.answers.group_members().is_empty() {
+                    Some(plugins.answers.group_members())
+                } else if !self.automation_groups.is_empty() {
+                    Some(&self.automation_groups)
+                } else {
+                    None
+                };
                 let Some(fired_payload) = self.evaluate_due_trigger(
                     &key,
                     &planrs_automation::TriggerFireContext {
                         now_ms: now,
                         document_id: doc_id.as_deref(),
                         writers,
+                        group_members,
                         external_properties,
                         expected_occurrence_key,
                     },
@@ -2315,6 +2323,8 @@ impl CrdtDocument {
                 ]
             };
             let writers = self.document_writers.as_deref();
+            let group_members =
+                (!self.automation_groups.is_empty()).then_some(&self.automation_groups);
             for task_id in &recurring_task_blocks {
                 let parent_id = match self.block_parents.get(&txn, task_id) {
                     Some(yrs::Out::Any(Any::String(parent))) => parent.to_string(),
@@ -2357,7 +2367,12 @@ impl CrdtDocument {
                         &now_completions,
                     )
                     .map(|task| {
-                        let eval = planrs_automation::evaluate_recurring_task(&task, now, writers);
+                        let eval = planrs_automation::evaluate_recurring_task_with_groups(
+                            &task,
+                            now,
+                            writers,
+                            group_members,
+                        );
                         snapshot_fields(task_id, &parent_id, &task, &eval)
                     });
                 if let Some(ref fields) = now_fields {
@@ -2411,8 +2426,12 @@ impl CrdtDocument {
                             &was_completions,
                         )
                         .map(|task| {
-                            let eval =
-                                planrs_automation::evaluate_recurring_task(&task, now, writers);
+                            let eval = planrs_automation::evaluate_recurring_task_with_groups(
+                                &task,
+                                now,
+                                writers,
+                                group_members,
+                            );
                             snapshot_fields(task_id, &parent_id, &task, &eval)
                         });
                     match (&now_fields, &was_fields) {
@@ -2470,6 +2489,11 @@ impl CrdtDocument {
     }
     pub fn set_automation_groups(&mut self, groups: BTreeMap<String, Vec<String>>) {
         self.automation_groups = groups;
+    }
+
+    #[must_use]
+    pub fn automation_groups(&self) -> &BTreeMap<String, Vec<String>> {
+        &self.automation_groups
     }
     fn labels_for(&self, automation: &planrs_automation::Automation) -> BTreeMap<String, String> {
         let mut labels = planrs_automation::labels_of(automation);

@@ -26,10 +26,15 @@ import {
   normalizeRecurringTask,
   RECURRING_REMINDER_TITLE,
   recurringScheduleSummary,
+  recurringTaskTargetsUser,
   type RecurringTaskEvaluation,
   type RecurringTaskState,
 } from '@/lib/models/page/recurring'
-import type { CoreBlock, Snapshot } from '@/lib/models/types'
+import type {
+  CoreBlock,
+  Snapshot,
+  UserDirectoryEntry,
+} from '@/lib/models/types'
 import {
   compareNotificationDesc,
   cursorThroughAll,
@@ -1227,6 +1232,19 @@ function notificationActionUrl(notification: UserNotification): string {
   return `/${notificationsRouteHash()}`
 }
 
+function localEvaluationUsers(): UserDirectoryEntry[] {
+  const users = [...membersState.userDirectory]
+  const session = authState.session
+  if (session?.user_id && !users.some((entry) => entry.id === session.user_id)) {
+    users.push({
+      id: session.user_id,
+      username: session.username ?? '',
+      groups: session.groups,
+    })
+  }
+  return users
+}
+
 function resolveLocalTaskWriters(
   docId: string,
   task: RecurringTaskState,
@@ -1238,7 +1256,8 @@ function resolveLocalTaskWriters(
   if (
     currentUserId &&
     task.rotationMode !== 'unassigned' &&
-    (task.poolMode === 'exclude' || task.assignees.length === 0)
+    (task.poolMode === 'exclude' ||
+      (task.assignees.length === 0 && (task.assigneeGroups?.length ?? 0) === 0))
   ) {
     return [currentUserId as UserId]
   }
@@ -1282,6 +1301,7 @@ export function collectScheduledRecurringTasksFromSnapshot(
       authState.session.username.trim(),
     )
   }
+  const evaluationUsers = localEvaluationUsers()
   const out: ScheduledRecurringTask[] = []
   for (const block of blocks) {
     if (block?.type !== 'recurring') continue
@@ -1296,12 +1316,15 @@ export function collectScheduledRecurringTasksFromSnapshot(
         nowMs,
         nextRecurringOccurrence,
         resolveLocalTaskWriters(docId, task, currentUserId),
+        evaluationUsers,
       )
       const triggerDueAtMs = effectiveTriggerDueAtMs(task, evaluated)
       if (triggerDueAtMs === null) continue
-      const assignedToUser = evaluated.currentAssignee
-        ? evaluated.currentAssignee === currentUserId
-        : task.rotationMode === 'unassigned'
+      const assignedToUser = recurringTaskTargetsUser(
+        task,
+        evaluated,
+        currentUserId as UserId,
+      )
       if (!assignedToUser) continue
       const userStatus =
         evaluated.status === 'done' &&
@@ -1967,6 +1990,7 @@ export function collectDueRecurringNotificationsFromSnapshot(
   const blocks = snapshot.blocks
   const inside = snapshot.inside
   if (!Array.isArray(blocks) || !inside) return []
+  const evaluationUsers = localEvaluationUsers()
   const out: UserNotification[] = []
   for (const block of blocks) {
     if (block?.type !== 'recurring') continue
@@ -1981,6 +2005,7 @@ export function collectDueRecurringNotificationsFromSnapshot(
         nowMs,
         nextRecurringOccurrence,
         resolveLocalTaskWriters(docId, task, currentUserId),
+        evaluationUsers,
       )
       const triggerDueAtMs = effectiveTriggerDueAtMs(task, evaluated)
       if (
@@ -1991,13 +2016,12 @@ export function collectDueRecurringNotificationsFromSnapshot(
         continue
       }
       if (
-        evaluated.currentAssignee &&
-        currentUserId &&
-        evaluated.currentAssignee !== currentUserId
+        !recurringTaskTargetsUser(
+          task,
+          evaluated,
+          (currentUserId as UserId | null) ?? null,
+        )
       ) {
-        continue
-      }
-      if (!evaluated.currentAssignee && !currentUserId) {
         continue
       }
       const dueIso = new Date(triggerDueAtMs).toISOString()

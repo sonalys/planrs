@@ -53,6 +53,7 @@ pub fn projected_triggers(
         now_ms: 0,
         document_id,
         writers: None,
+        group_members: None,
         external_properties: None,
     })
 }

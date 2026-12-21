@@ -9,7 +9,10 @@ use std::{
 
 use tracing::Instrument as _;
 
-use super::access::{document_writers_for_summary, filter_readable_users_for_document};
+use super::access::{
+    document_writers_for_summary, document_writers_for_summary_with_users,
+    filter_readable_users_for_document, group_members_from_users,
+};
 use super::events::{NotificationEvent, publish_notification_event};
 use super::router::AppState;
 use crate::{
@@ -728,16 +731,27 @@ async fn dispatch_recurring_trigger_notification(state: &AppState, item: &Claime
     let Ok(snapshot) = loaded.document().snapshot() else {
         return;
     };
-    let writers = document_writers_for_summary(state, &summary)
+    let all_users = state
+        .dependencies
+        .user_repository
+        .list_users()
+        .await
+        .unwrap_or_default();
+    let writers = document_writers_for_summary_with_users(state, &summary, &all_users)
         .await
         .unwrap_or_default();
     let writer_ids: Vec<String> = writers.iter().map(ToString::to_string).collect();
+    let group_members = group_members_from_users(&all_users);
     let eval_now_ms = chrono::Utc::now()
         .timestamp_millis()
         .max(item.fire_at.timestamp_millis());
-    let Some((rotation_mode, eval)) =
-        super::push::find_and_evaluate_task(&snapshot, &item.owner_id, eval_now_ms, &writer_ids)
-    else {
+    let Some((rotation_mode, eval)) = super::push::find_and_evaluate_task_with_groups(
+        &snapshot,
+        &item.owner_id,
+        eval_now_ms,
+        &writer_ids,
+        Some(&group_members),
+    ) else {
         let has_recurring_blocks = snapshot.blocks.iter().any(|block| {
             block.get("type").and_then(serde_json::Value::as_str) == Some("recurring")
         });
@@ -767,7 +781,15 @@ async fn dispatch_recurring_trigger_notification(state: &AppState, item: &Claime
             .into_iter()
             .collect()
     } else if rotation_mode == "unassigned" {
-        writers
+        if eval.assignee_groups.is_empty() {
+            writers
+        } else {
+            eval.eligible_assignees
+                .iter()
+                .filter_map(|id| UserId::parse(id).ok())
+                .filter(|uid| writers.contains(uid))
+                .collect()
+        }
     } else {
         Vec::new()
     };

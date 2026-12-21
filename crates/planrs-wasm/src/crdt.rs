@@ -998,6 +998,8 @@ impl WasmCrdtDocument {
             #[serde(default)]
             writers: Option<Vec<String>>,
             #[serde(default)]
+            group_members: Option<BTreeMap<String, Vec<String>>>,
+            #[serde(default)]
             external_properties:
                 Option<BTreeMap<String, serde_json::Map<String, serde_json::Value>>>,
         }
@@ -1006,10 +1008,16 @@ impl WasmCrdtDocument {
         } else {
             serde_json::from_str(ctx_json).map_err(js_error)?
         };
+        let doc_groups = self.document.automation_groups();
+        let group_members = parsed
+            .group_members
+            .as_ref()
+            .or_else(|| (!doc_groups.is_empty()).then_some(doc_groups));
         let ctx = planrs_automation::TriggerDerivationContext {
             now_ms: parsed.now_ms,
             document_id: parsed.document_id.as_deref(),
             writers: parsed.writers.as_deref(),
+            group_members,
             external_properties: parsed.external_properties.as_ref(),
         };
         serde_json::to_string(&self.document.derive_triggers(&ctx)).map_err(js_error)
@@ -1034,6 +1042,8 @@ impl WasmCrdtDocument {
             #[serde(default)]
             writers: Option<Vec<String>>,
             #[serde(default)]
+            group_members: Option<BTreeMap<String, Vec<String>>>,
+            #[serde(default)]
             external_properties:
                 Option<BTreeMap<String, serde_json::Map<String, serde_json::Value>>>,
             #[serde(default)]
@@ -1051,10 +1061,16 @@ impl WasmCrdtDocument {
             reason = "JS timestamps fit i64 milliseconds"
         )]
         let now = now_ms as i64;
+        let doc_groups = self.document.automation_groups();
+        let group_members = parsed
+            .group_members
+            .as_ref()
+            .or_else(|| (!doc_groups.is_empty()).then_some(doc_groups));
         let ctx = planrs_automation::TriggerFireContext {
             now_ms: now,
             document_id: parsed.document_id.as_deref(),
             writers: parsed.writers.as_deref(),
+            group_members,
             external_properties: parsed.external_properties.as_ref(),
             expected_occurrence_key: parsed.expected_occurrence_key.as_deref(),
         };

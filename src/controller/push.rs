@@ -1,7 +1,7 @@
 #[cfg(test)]
 use std::time::Duration;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::{
         Arc, Mutex, OnceLock, PoisonError,
         atomic::{AtomicUsize, Ordering},
@@ -16,7 +16,8 @@ use axum::{
 };
 use chrono::{DateTime, Utc};
 use planrs_automation::recurring::{
-    RecurringTaskIndexMetadata, evaluate_indexed_recurring_task, resolve_completions,
+    RecurringTaskIndexMetadata, evaluate_indexed_recurring_task_with_groups,
+    recurring_eval_targets_user, resolve_completions,
 };
 use serde::{Deserialize, Serialize};
 use tracing::Instrument as _;
@@ -24,15 +25,15 @@ use uuid::Uuid;
 
 use super::access::{
     AccessPrincipal, document_access_contexts_with_relations, document_with_access,
-    document_writers_for_summaries_with_users, document_writers_for_summary,
-    document_writers_for_summary_with_users, effective_access, effective_relations,
+    document_writers_for_summaries_with_users, document_writers_for_summary_with_users,
+    effective_access, effective_relations, group_members_from_users,
 };
 use super::error::{ApiErrorCode, HandlerError, HttpApiError, client_message};
 use super::events::{NotificationEvent, publish_notification_event};
 use super::router::AppState;
 use super::session::AuthenticatedUser;
 use super::ws_session::{Persisted, publish_outcome};
-pub(crate) use crate::ports::repository::find_and_evaluate_task;
+pub(crate) use crate::ports::repository::find_and_evaluate_task_with_groups;
 use crate::{
     ports::repository::{
         DocumentCommand, DocumentId, NewUserNotification, NotificationAction, NotificationKind,
@@ -539,21 +540,29 @@ pub(super) async fn mark_push_notification_read(
         {
             let now = Utc::now();
             let now_ms = now.timestamp_millis();
-            let writers = document_writers_for_summary(&state, &summary)
+            let all_users = state
+                .dependencies
+                .user_repository
+                .list_users()
                 .await
                 .map_err(internal_error)?;
+            let writers = document_writers_for_summary_with_users(&state, &summary, &all_users)
+                .await
+                .map_err(internal_error)?;
+            let group_members = group_members_from_users(&all_users);
             let user_can_write = writers.contains(&user.user_id);
             let writer_ids: Vec<String> = writers.into_iter().map(|id| id.to_string()).collect();
             let user_id_str = user.user_id.to_string();
-            if let Some((rotation_mode, eval)) =
-                find_and_evaluate_task(&snapshot, task_id, now_ms, &writer_ids)
-                && let Some(due_ms) = eval.trigger_due_at_ms.filter(|&ms| ms <= now_ms)
+            if let Some((_, eval)) = find_and_evaluate_task_with_groups(
+                &snapshot,
+                task_id,
+                now_ms,
+                &writer_ids,
+                Some(&group_members),
+            ) && let Some(due_ms) = eval.trigger_due_at_ms.filter(|&ms| ms <= now_ms)
                 && matches!(eval.status, "due" | "overdue")
             {
-                let eligible = match eval.assignee.as_deref() {
-                    Some(assignee) => assignee == user_id_str,
-                    None => rotation_mode == "unassigned" && user_can_write,
-                };
+                let eligible = recurring_eval_targets_user(&eval, &user_id_str, user_can_write);
                 let doc_str = doc_id.to_string();
                 let occurrence_key = format!("count:{}@{due_ms}", eval.next_count);
                 let server_dedup_key = recurring_dedup_key(&doc_str, task_id, &occurrence_key);
@@ -906,6 +915,7 @@ pub(super) async fn list_user_recurring_tasks(
         .limit
         .unwrap_or(DEFAULT_RECURRING_TASKS_LIMIT)
         .clamp(1, MAX_RECURRING_TASKS_LIMIT);
+    let user_groups = user.groups.clone();
     let principal = AccessPrincipal::authenticated(SubjectId::user(user.user_id), user.groups);
     let user_id_str = user.user_id.to_string();
 
@@ -943,6 +953,7 @@ pub(super) async fn list_user_recurring_tasks(
     let mut checked_docs: HashMap<DocumentId, Option<crate::ports::repository::DocumentSummary>> =
         HashMap::new();
     let mut cached_users: Option<Vec<crate::ports::repository::UserSummary>> = None;
+    let mut cached_group_members: Option<BTreeMap<String, Vec<String>>> = None;
     let mut user_names: Option<HashMap<String, String>> = None;
     let mut cached_writers: HashMap<DocumentId, Vec<String>> = HashMap::new();
     let mut fallback_snapshots: HashMap<DocumentId, Option<crate::crdt::CrdtSnapshot>> =
@@ -1016,42 +1027,60 @@ pub(super) async fn list_user_recurring_tasks(
                 .and_then(|value| serde_json::from_value(value).ok());
 
             let evaluated = if let Some(meta) = meta {
-                if meta.rotation_mode != "unassigned" {
-                    if meta.pool_mode == "include"
-                        && !meta.assignees.is_empty()
-                        && !meta.assignees.iter().any(|id| id == &user_id_str)
+                let matches_any_group = |target_groups: &[String]| {
+                    target_groups.iter().any(|group| {
+                        group == crate::auth::MEMBER_GROUP
+                            || user_groups.iter().any(|ug| ug.eq_ignore_ascii_case(group))
+                    })
+                };
+                if meta.rotation_mode == "unassigned" {
+                    if !meta.assignee_groups.is_empty() && !matches_any_group(&meta.assignee_groups)
                     {
                         continue;
                     }
-                    if meta.pool_mode == "exclude"
-                        && meta.assignees.iter().any(|id| id == &user_id_str)
+                } else {
+                    let in_targets = meta.assignees.iter().any(|id| id == &user_id_str)
+                        || matches_any_group(&meta.assignee_groups);
+                    if meta.pool_mode == "include"
+                        && (!meta.assignees.is_empty() || !meta.assignee_groups.is_empty())
+                        && !in_targets
                     {
+                        continue;
+                    }
+                    if meta.pool_mode == "exclude" && in_targets {
                         continue;
                     }
                 }
-                let eval = if meta.rotation_mode == "unassigned" {
-                    evaluate_indexed_recurring_task(
+                let eval = if meta.rotation_mode == "unassigned" && meta.assignee_groups.is_empty()
+                {
+                    evaluate_indexed_recurring_task_with_groups(
                         &entry.task_id,
                         entry.parent_block_id.as_deref().unwrap_or(""),
                         entry.fire_at.timestamp_millis(),
                         &meta,
                         now_ms,
                         None,
+                        None,
                     )
                 } else {
+                    if cached_users.is_none() {
+                        cached_users = Some(
+                            state
+                                .dependencies
+                                .user_repository
+                                .list_users()
+                                .await
+                                .map_err(internal_error)?,
+                        );
+                    }
+                    if cached_group_members.is_none() {
+                        cached_group_members = Some(group_members_from_users(
+                            cached_users.as_deref().unwrap_or(&[]),
+                        ));
+                    }
                     if let std::collections::hash_map::Entry::Vacant(slot) =
                         cached_writers.entry(entry.document.id)
                     {
-                        if cached_users.is_none() {
-                            cached_users = Some(
-                                state
-                                    .dependencies
-                                    .user_repository
-                                    .list_users()
-                                    .await
-                                    .map_err(internal_error)?,
-                            );
-                        }
                         let writers = document_writers_for_summary_with_users(
                             &state,
                             summary,
@@ -1064,30 +1093,36 @@ pub(super) async fn list_user_recurring_tasks(
                     let writer_ids = cached_writers
                         .get(&entry.document.id)
                         .map_or(&[][..], Vec::as_slice);
-                    evaluate_indexed_recurring_task(
+                    evaluate_indexed_recurring_task_with_groups(
                         &entry.task_id,
                         entry.parent_block_id.as_deref().unwrap_or(""),
                         entry.fire_at.timestamp_millis(),
                         &meta,
                         now_ms,
                         Some(writer_ids),
+                        cached_group_members.as_ref(),
                     )
                 };
                 Some((meta.rotation_mode, eval, meta.last_completion_id))
             } else {
+                if cached_users.is_none() {
+                    cached_users = Some(
+                        state
+                            .dependencies
+                            .user_repository
+                            .list_users()
+                            .await
+                            .map_err(internal_error)?,
+                    );
+                }
+                if cached_group_members.is_none() {
+                    cached_group_members = Some(group_members_from_users(
+                        cached_users.as_deref().unwrap_or(&[]),
+                    ));
+                }
                 if let std::collections::hash_map::Entry::Vacant(slot) =
                     cached_writers.entry(entry.document.id)
                 {
-                    if cached_users.is_none() {
-                        cached_users = Some(
-                            state
-                                .dependencies
-                                .user_repository
-                                .list_users()
-                                .await
-                                .map_err(internal_error)?,
-                        );
-                    }
                     let writers = document_writers_for_summary_with_users(
                         &state,
                         summary,
@@ -1116,8 +1151,13 @@ pub(super) async fn list_user_recurring_tasks(
                     .get(&entry.document.id)
                     .and_then(Option::as_ref)
                     .and_then(|snapshot| {
-                        let (rotation_mode, eval) =
-                            find_and_evaluate_task(snapshot, &entry.task_id, now_ms, writer_ids)?;
+                        let (rotation_mode, eval) = find_and_evaluate_task_with_groups(
+                            snapshot,
+                            &entry.task_id,
+                            now_ms,
+                            writer_ids,
+                            cached_group_members.as_ref(),
+                        )?;
                         let last_id = find_task_last_completion_id(snapshot, &entry.task_id);
                         Some((rotation_mode, eval, last_id))
                     })
@@ -1126,10 +1166,7 @@ pub(super) async fn list_user_recurring_tasks(
             let Some((rotation_mode, eval, last_completion_id)) = evaluated else {
                 continue;
             };
-            let assigned_to_user = match eval.assignee.as_deref() {
-                Some(assignee) => assignee == user_id_str,
-                None => rotation_mode == "unassigned",
-            };
+            let assigned_to_user = recurring_eval_targets_user(&eval, &user_id_str, true);
             if !assigned_to_user {
                 continue;
             }
@@ -1323,6 +1360,7 @@ pub(super) async fn verify_due_recurring(
 
     let mut snapshots: HashMap<DocumentId, (crate::crdt::CrdtSnapshot, Vec<String>, bool)> =
         HashMap::new();
+    let mut verify_group_members: Option<BTreeMap<String, Vec<String>>> = None;
     if !doc_ids.is_empty() {
         let summaries = state
             .dependencies
@@ -1365,6 +1403,7 @@ pub(super) async fn verify_due_recurring(
                     state.dependencies.user_repository.list_users(),
                 )
                 .map_err(internal_error)?;
+                verify_group_members = Some(group_members_from_users(&all_users));
                 let writers_by_doc = document_writers_for_summaries_with_users(
                     &state,
                     &readable_summaries,
@@ -1408,8 +1447,14 @@ pub(super) async fn verify_due_recurring(
             });
             continue;
         };
-        let evaluated = find_and_evaluate_task(snapshot, &task_id, now_ms, writer_ids);
-        let Some((task_rotation_mode, eval)) = evaluated else {
+        let evaluated = find_and_evaluate_task_with_groups(
+            snapshot,
+            &task_id,
+            now_ms,
+            writer_ids,
+            verify_group_members.as_ref(),
+        );
+        let Some((_, eval)) = evaluated else {
             legacy_keys.push(None);
             results.push(VerifyDueResult {
                 document_id: doc_str,
@@ -1425,10 +1470,7 @@ pub(super) async fn verify_due_recurring(
             });
             continue;
         };
-        let eligible = match eval.assignee.as_deref() {
-            Some(assignee) => assignee == user_id_str,
-            None => task_rotation_mode == "unassigned" && *user_can_write,
-        };
+        let eligible = recurring_eval_targets_user(&eval, &user_id_str, *user_can_write);
         let due_ms = eval.trigger_due_at_ms;
         let occurrence_key = due_ms.map(|ms| format!("count:{}@{ms}", eval.next_count));
         let title = planrs_automation::RECURRING_REMINDER_TITLE.to_owned();
@@ -1621,6 +1663,7 @@ pub(super) async fn complete_recurring_task(
         .await
         .map_err(internal_error)?;
     let user_names = build_user_name_map(&all_users);
+    let group_members = group_members_from_users(&all_users);
     let writers = document_writers_for_summary_with_users(&state, &summary, &all_users)
         .await
         .map_err(internal_error)?;
@@ -1630,9 +1673,13 @@ pub(super) async fn complete_recurring_task(
         .document()
         .snapshot()
         .map_err(|error| internal_error(error.to_string()))?;
-    let Some((_, initial_eval)) =
-        find_and_evaluate_task(&initial_snapshot, &task_id, now_ms, &writer_ids)
-    else {
+    let Some((_, initial_eval)) = find_and_evaluate_task_with_groups(
+        &initial_snapshot,
+        &task_id,
+        now_ms,
+        &writer_ids,
+        Some(&group_members),
+    ) else {
         return Err(HttpApiError::new(
             StatusCode::NOT_FOUND,
             ApiErrorCode::NotFound,
@@ -1747,19 +1794,20 @@ pub(super) async fn complete_recurring_task(
         .document()
         .snapshot()
         .map_err(|error| internal_error(error.to_string()))?;
-    let Some((next_rotation_mode, next_eval)) =
-        find_and_evaluate_task(&updated_snapshot, &task_id, now_ms, &writer_ids)
-    else {
+    let Some((next_rotation_mode, next_eval)) = find_and_evaluate_task_with_groups(
+        &updated_snapshot,
+        &task_id,
+        now_ms,
+        &writer_ids,
+        Some(&group_members),
+    ) else {
         return Err(HttpApiError::new(
             StatusCode::NOT_FOUND,
             ApiErrorCode::NotFound,
             "Recurring task not found",
         ));
     };
-    let assigned_to_user = match next_eval.assignee.as_deref() {
-        Some(assignee) => assignee == user_id_str,
-        None => next_rotation_mode == "unassigned",
-    };
+    let assigned_to_user = recurring_eval_targets_user(&next_eval, &user_id_str, true);
     let display =
         build_recurring_display_meta(&next_eval, &next_rotation_mode, &user_id_str, &user_names);
     let next_due_at_ms = next_eval.trigger_due_at_ms;
@@ -1892,6 +1940,7 @@ pub(super) async fn undo_recurring_task(
         .await
         .map_err(internal_error)?;
     let user_names = build_user_name_map(&all_users);
+    let group_members = group_members_from_users(&all_users);
     let writers = document_writers_for_summary_with_users(&state, &summary, &all_users)
         .await
         .map_err(internal_error)?;
@@ -1954,19 +2003,20 @@ pub(super) async fn undo_recurring_task(
         .document()
         .snapshot()
         .map_err(|error| internal_error(error.to_string()))?;
-    let Some((next_rotation_mode, next_eval)) =
-        find_and_evaluate_task(&updated_snapshot, &task_id, now_ms, &writer_ids)
-    else {
+    let Some((next_rotation_mode, next_eval)) = find_and_evaluate_task_with_groups(
+        &updated_snapshot,
+        &task_id,
+        now_ms,
+        &writer_ids,
+        Some(&group_members),
+    ) else {
         return Err(HttpApiError::new(
             StatusCode::NOT_FOUND,
             ApiErrorCode::NotFound,
             "Recurring task not found",
         ));
     };
-    let assigned_to_user = match next_eval.assignee.as_deref() {
-        Some(assignee) => assignee == user_id_str,
-        None => next_rotation_mode == "unassigned",
-    };
+    let assigned_to_user = recurring_eval_targets_user(&next_eval, &user_id_str, true);
     let display =
         build_recurring_display_meta(&next_eval, &next_rotation_mode, &user_id_str, &user_names);
     let next_due_at_ms = next_eval.trigger_due_at_ms;

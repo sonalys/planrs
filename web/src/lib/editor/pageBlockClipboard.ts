@@ -344,6 +344,9 @@ export function createPageBlockClipboard(deps: PageBlockClipboardDeps) {
               rotationMode: task.rotationMode,
               ...(task.poolMode === 'exclude' ? { poolMode: task.poolMode } : {}),
               assignees: [...task.assignees],
+              ...(task.assigneeGroups && task.assigneeGroups.length > 0
+                ? { assigneeGroups: [...task.assigneeGroups] }
+                : {}),
               rotateAfter: task.rotateAfter,
               rotationSeed: task.rotationSeed,
               createdAt: task.createdAt,

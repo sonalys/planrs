@@ -16,6 +16,7 @@ import {
 import { requirePageWrite } from '@/lib/app/core/access.svelte'
 import { authState } from '@/lib/app/core/auth.svelte'
 import { documentsState } from '@/lib/app/core/documents.svelte'
+import { coreLifecycle } from '@/lib/app/core/lifecycle'
 import { routingState } from '@/lib/app/core/routing.svelte'
 import type {
   SchedulePreview,
@@ -35,6 +36,7 @@ import {
   newRecurringTaskBlock,
   normalizeRecurringTask,
   normalizeRecurringTaskInput,
+  parseAssigneeGroups,
   RECURRING_COMPLETION_BLOCK_TYPE,
   RECURRING_TASK_BLOCK_TYPE,
   type RecurringSchedule,
@@ -346,6 +348,10 @@ export async function updateRecurringTask(
       prevNextDueCount !== null ||
       nextDueAtValue !== null ||
       nextDueCountValue !== null
+    const prevAssigneeGroups = parseAssigneeGroups(existing.assigneeGroups)
+    const nextAssigneeGroups = parseAssigneeGroups(normalized.assigneeGroups)
+    const includeAssigneeGroups =
+      prevAssigneeGroups.length > 0 || nextAssigneeGroups.length > 0
     const fields: Record<string, unknown> = {
       title: normalized.title,
       schedule: normalized.schedule,
@@ -353,6 +359,7 @@ export async function updateRecurringTask(
       rotationMode: normalized.rotationMode,
       poolMode: normalized.poolMode ?? 'include',
       assignees: normalized.assignees,
+      ...(includeAssigneeGroups ? { assigneeGroups: nextAssigneeGroups } : {}),
       rotateAfter: normalized.rotateAfter,
       ...(normalized.rotationSeed !== undefined
         ? { rotationSeed: normalized.rotationSeed }
@@ -372,6 +379,7 @@ export async function updateRecurringTask(
       assignees: Array.isArray(existing.assignees)
         ? [...existing.assignees]
         : [],
+      ...(includeAssigneeGroups ? { assigneeGroups: prevAssigneeGroups } : {}),
       rotateAfter: existing.rotateAfter ?? 1,
       ...(prevSeed !== undefined ? { rotationSeed: prevSeed } : {}),
       ...(includeNextDueFields
@@ -512,6 +520,7 @@ export async function completeRecurringTask(
       nowMs,
       nextRecurringOccurrence,
       documentsState.pageWriters,
+      coreLifecycle.getUserDirectory(),
     )
     const scheduledFor =
       task.scheduleMode === 'fixed' && evaluation.dueAtMs !== null

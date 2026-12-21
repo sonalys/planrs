@@ -856,4 +856,128 @@ describe('RecurringTasksBlock', () => {
       nextDueAt: null,
     })
   })
+
+  it('allows targeting built-in and custom groups in unassigned, rotate, and exclude modes and displays group badges', async () => {
+    const onAddTask = vi.fn<(input: RecurringTaskInput) => void>()
+    const onUpdateTask =
+      vi.fn<(taskId: SectionId, input: RecurringTaskInput) => void>()
+    const groupUsers: UserDirectoryEntry[] = [
+      {
+        id: ALICE_ID,
+        username: 'alice',
+        first_name: 'Alice',
+        last_name: null,
+        groups: ['admin', 'member'],
+      },
+      {
+        id: BOB_ID,
+        username: 'bob',
+        first_name: 'Bob',
+        last_name: null,
+        groups: ['member'],
+      },
+      {
+        id: CAROL_ID,
+        username: 'carol',
+        first_name: 'Carol',
+        last_name: null,
+        groups: ['ops'],
+      },
+    ]
+    const sharedAdminTask = makeTask({
+      title: 'Rotate API keys',
+      rotationMode: 'unassigned',
+      assignees: [],
+      assigneeGroups: ['admin'],
+    })
+    const emptyGroupTask = makeTask({
+      title: 'Deploy cluster',
+      rotationMode: 'rotate',
+      poolMode: 'include',
+      assignees: [],
+      assigneeGroups: ['ops'],
+    })
+
+    const { container } = render(RecurringTasksBlock, {
+      tasks: [sharedAdminTask, emptyGroupTask],
+      canWrite: true,
+      currentUserId: ALICE_ID,
+      users: groupUsers,
+      groups: [
+        { name: 'admin', builtin: true },
+        { name: 'member', builtin: true },
+        { name: 'ops', builtin: false },
+      ],
+      writableUserIds: [ALICE_ID, BOB_ID],
+      onAddTask,
+      onUpdateTask,
+    })
+
+    const sharedRow = container.querySelector(
+      `tr[data-task-id="${sharedAdminTask.id}"]`,
+    ) as HTMLElement
+    expect(sharedRow.textContent).toContain('Admin')
+    expect(sharedRow.textContent).toContain('Shared · 1 editor')
+
+    const emptyRow = container.querySelector(
+      `tr[data-task-id="${emptyGroupTask.id}"]`,
+    ) as HTMLElement
+    expect(emptyRow.textContent).toContain('No eligible editor')
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Add task' }))
+    const addForm = screen.getByRole('form', { name: 'Add recurring task' })
+    await fireEvent.input(within(addForm).getByLabelText('Task name'), {
+      target: { value: 'Audit backups' },
+    })
+    const groupSelect = within(addForm).getByLabelText(
+      'Groups',
+    ) as HTMLSelectElement
+    expect(within(groupSelect).getByRole('option', { name: 'Admin' })).toBeTruthy()
+    expect(within(groupSelect).getByRole('option', { name: 'Member' })).toBeTruthy()
+    expect(within(groupSelect).getByRole('option', { name: 'Ops' })).toBeTruthy()
+
+    await fireEvent.change(groupSelect, { target: { value: 'group:admin' } })
+    expect(
+      within(addForm).getByText('Notifies 1 editor with write access.'),
+    ).toBeTruthy()
+
+    await fireEvent.click(within(addForm).getByRole('button', { name: 'Rotate' }))
+    expect(
+      within(addForm).getByText('Rotates across 1 editor with write access.'),
+    ).toBeTruthy()
+
+    const poolSelect = within(addForm).getByRole('combobox', {
+      name: 'Add member to rotation',
+    }) as HTMLSelectElement
+    await fireEvent.change(poolSelect, { target: { value: 'group:member' } })
+    expect(
+      within(addForm).getByText('Rotates across 2 editors with write access.'),
+    ).toBeTruthy()
+
+    await fireEvent.click(within(addForm).getByRole('button', { name: 'Add task' }))
+    expect(onAddTask).toHaveBeenCalledTimes(1)
+    expect(onAddTask.mock.calls[0]?.[0]).toMatchObject({
+      title: 'Audit backups',
+      rotationMode: 'rotate',
+      poolMode: 'include',
+      assignees: [],
+      assigneeGroups: ['admin', 'member'],
+    })
+
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Edit Rotate API keys' }),
+    )
+    const editForm = screen.getByRole('form', { name: 'Edit recurring task' })
+    expect(
+      within(editForm).getByRole('button', { name: 'Remove Admin group' }),
+    ).toBeTruthy()
+    await fireEvent.click(
+      within(editForm).getByRole('button', { name: 'Remove Admin group' }),
+    )
+    await fireEvent.click(
+      within(editForm).getByRole('button', { name: 'Save task' }),
+    )
+    expect(onUpdateTask).toHaveBeenCalledTimes(1)
+    expect(onUpdateTask.mock.calls[0]?.[1].assigneeGroups).toBeUndefined()
+  })
 })

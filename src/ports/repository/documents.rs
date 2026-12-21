@@ -9,7 +9,7 @@ use planrs_automation::{
     AutomationTrace, AutomationTriggerSubscription, ConcurrencyPolicy, TriggerNotificationSpec,
     TriggerOwnerKind,
     recurring::{
-        RecurringTaskEvaluation, evaluate_recurring_task, format_utc_millis,
+        RecurringTaskEvaluation, evaluate_recurring_task_with_groups, format_utc_millis,
         parse_completion_block, parse_recurring_task_block,
     },
 };
@@ -822,6 +822,16 @@ pub fn find_and_evaluate_task(
     now_ms: i64,
     writer_ids: &[String],
 ) -> Option<(String, RecurringTaskEvaluation)> {
+    find_and_evaluate_task_with_groups(snapshot, task_id, now_ms, writer_ids, None)
+}
+
+pub fn find_and_evaluate_task_with_groups(
+    snapshot: &crate::crdt::CrdtSnapshot,
+    task_id: &str,
+    now_ms: i64,
+    writer_ids: &[String],
+    group_members: Option<&BTreeMap<String, Vec<String>>>,
+) -> Option<(String, RecurringTaskEvaluation)> {
     for block in &snapshot.blocks {
         if block.get("type").and_then(Value::as_str) != Some("recurring") {
             continue;
@@ -841,7 +851,8 @@ pub fn find_and_evaluate_task(
             }
             let completions = snapshot.inside.get(task_id).map_or(&[][..], Vec::as_slice);
             let task = parse_recurring_task_block(child, parent_id, completions)?;
-            let eval = evaluate_recurring_task(&task, now_ms, Some(writer_ids));
+            let eval =
+                evaluate_recurring_task_with_groups(&task, now_ms, Some(writer_ids), group_members);
             return Some((task.rotation_mode, eval));
         }
     }

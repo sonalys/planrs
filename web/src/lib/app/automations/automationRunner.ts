@@ -51,6 +51,7 @@ import {
   documentsState,
   isDocumentTrashed,
 } from '@/lib/app/core/documents.svelte'
+import { coreLifecycle } from '@/lib/app/core/lifecycle'
 import { nextRecurringOccurrence } from '@/lib/app/page/blockRecurring.svelte'
 import {
   automationValuesFor,
@@ -1559,6 +1560,7 @@ async function run(
         startedAtMs,
         nextRecurringOccurrence,
         documentsState.pageWriters,
+        coreLifecycle.getUserDirectory(),
       )
       const historyStart = Math.max(0, task.completions.length - MAX_MEMBERS)
       const history = task.completions.slice(historyStart).map((entry) => ({

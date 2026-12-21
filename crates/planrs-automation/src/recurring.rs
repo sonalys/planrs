@@ -56,6 +56,7 @@ pub struct RecurringTaskRecord {
     pub rotation_mode: String,
     pub pool_mode: String,
     pub assignees: Vec<String>,
+    pub assignee_groups: Vec<String>,
     pub rotate_after: u64,
     pub rotation_seed: u32,
     pub created_at: String,
@@ -76,6 +77,8 @@ pub struct RecurringTaskIndexMetadata {
     pub pool_mode: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assignees: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assignee_groups: Vec<String>,
     pub rotate_after: u64,
     pub rotation_seed: u32,
     pub completed_count: u64,
@@ -118,6 +121,7 @@ impl RecurringTaskIndexMetadata {
             rotation_mode: task.rotation_mode.clone(),
             pool_mode: task.pool_mode.clone(),
             assignees: task.assignees.clone(),
+            assignee_groups: task.assignee_groups.clone(),
             rotate_after: task.rotate_after,
             rotation_seed: task.rotation_seed,
             completed_count: eval.completed_count,
@@ -139,6 +143,7 @@ pub struct RecurringTaskEvaluation {
     pub assignee: Option<String>,
     pub next_assignee: Option<String>,
     pub eligible_assignees: Vec<String>,
+    pub assignee_groups: Vec<String>,
     pub due_at_ms: Option<i64>,
     pub due_at: String,
     pub trigger_due_at_ms: Option<i64>,
@@ -470,6 +475,24 @@ pub fn parse_recurring_task_block(
             }
         }
     }
+    let mut seen_groups = BTreeSet::new();
+    let mut assignee_groups = Vec::new();
+    if let Some(items) = object.get("assigneeGroups").and_then(Value::as_array) {
+        for item in items {
+            if assignee_groups.len() >= MAX_RECURRING_ASSIGNEES {
+                break;
+            }
+            if let Some(group) = item
+                .as_str()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_ascii_lowercase)
+                && seen_groups.insert(group.clone())
+            {
+                assignee_groups.push(group);
+            }
+        }
+    }
     let rotate_after = object
         .get("rotateAfter")
         .and_then(Value::as_u64)
@@ -508,6 +531,7 @@ pub fn parse_recurring_task_block(
         rotation_mode,
         pool_mode,
         assignees,
+        assignee_groups,
         rotate_after,
         rotation_seed,
         created_at,
@@ -519,37 +543,101 @@ pub fn parse_recurring_task_block(
     })
 }
 
+fn expand_group_members(
+    assignee_groups: &[String],
+    group_members: Option<&BTreeMap<String, Vec<String>>>,
+) -> Vec<String> {
+    let Some(groups) = group_members else {
+        return Vec::new();
+    };
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for raw_group in assignee_groups {
+        let needle = raw_group.trim().to_ascii_lowercase();
+        if needle.is_empty() {
+            continue;
+        }
+        let members = groups.get(&needle).or_else(|| {
+            groups
+                .iter()
+                .find(|(key, _)| key.trim().eq_ignore_ascii_case(&needle))
+                .map(|(_, value)| value)
+        });
+        let Some(members) = members else {
+            continue;
+        };
+        let mut sorted: Vec<&str> = members
+            .iter()
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .collect();
+        sorted.sort_unstable();
+        for id in sorted {
+            if seen.insert(id.to_owned()) {
+                out.push(id.to_owned());
+            }
+        }
+    }
+    out
+}
+
 fn resolve_eligible_assignees_from_parts(
     rotation_mode: &str,
     pool_mode: &str,
     assignees: &[String],
+    assignee_groups: &[String],
     writable_user_ids: Option<&[String]>,
+    group_members: Option<&BTreeMap<String, Vec<String>>>,
 ) -> Vec<String> {
     if rotation_mode == "unassigned" {
-        return Vec::new();
+        if assignee_groups.is_empty() {
+            return Vec::new();
+        }
+        let group_targets = expand_group_members(assignee_groups, group_members);
+        let Some(writers) = writable_user_ids else {
+            return group_targets;
+        };
+        let writable_set: BTreeSet<&str> = writers.iter().map(String::as_str).collect();
+        return group_targets
+            .into_iter()
+            .filter(|id| writable_set.contains(id.as_str()))
+            .collect();
+    }
+    let group_targets = expand_group_members(assignee_groups, group_members);
+    let has_explicit_targets = !assignees.is_empty() || !assignee_groups.is_empty();
+    let mut combined_targets = Vec::with_capacity(assignees.len() + group_targets.len());
+    let mut seen_targets = BTreeSet::new();
+    for id in assignees {
+        if seen_targets.insert(id.as_str()) {
+            combined_targets.push(id.clone());
+        }
+    }
+    for id in &group_targets {
+        if seen_targets.insert(id.as_str()) {
+            combined_targets.push(id.clone());
+        }
     }
     let Some(writers) = writable_user_ids else {
         if pool_mode == "exclude" {
             return Vec::new();
         }
-        return assignees.to_vec();
+        return combined_targets;
     };
     let writable_set: BTreeSet<&str> = writers.iter().map(String::as_str).collect();
     if pool_mode == "exclude" {
-        let excluded: BTreeSet<&str> = assignees.iter().map(String::as_str).collect();
         return writable_set
             .into_iter()
-            .filter(|id| !excluded.contains(*id))
+            .filter(|id| !seen_targets.contains(*id))
             .map(str::to_owned)
             .collect();
     }
-    if assignees.is_empty() {
+    if !has_explicit_targets {
         return writable_set.into_iter().map(str::to_owned).collect();
     }
-    assignees
-        .iter()
+    combined_targets
+        .into_iter()
         .filter(|id| writable_set.contains(id.as_str()))
-        .cloned()
         .collect()
 }
 
@@ -562,19 +650,26 @@ fn resolve_assignees_from_parts<'a>(
     rotation_mode: &str,
     pool_mode: &str,
     assignees: &[String],
+    assignee_groups: &[String],
     rotate_after: u64,
     rotation_seed: u32,
     completed_count: u64,
     completion_actors: impl Iterator<Item = &'a str>,
     writable_user_ids: Option<&[String]>,
+    group_members: Option<&BTreeMap<String, Vec<String>>>,
 ) -> (Option<String>, Option<String>, Vec<String>) {
     let pool = resolve_eligible_assignees_from_parts(
         rotation_mode,
         pool_mode,
         assignees,
+        assignee_groups,
         writable_user_ids,
+        group_members,
     );
-    if rotation_mode == "unassigned" || pool.is_empty() {
+    if rotation_mode == "unassigned" {
+        return (None, None, pool);
+    }
+    if pool.is_empty() {
         return (None, None, Vec::new());
     }
     let rotate_after = rotate_after.max(1);
@@ -638,12 +733,14 @@ fn resolve_assignees(
     task: &RecurringTaskRecord,
     completed_count: u64,
     writable_user_ids: Option<&[String]>,
+    group_members: Option<&BTreeMap<String, Vec<String>>>,
 ) -> (Option<String>, Option<String>, Vec<String>) {
     resolve_assignees_from_parts(
         &task.id,
         &task.rotation_mode,
         &task.pool_mode,
         &task.assignees,
+        &task.assignee_groups,
         task.rotate_after,
         task.rotation_seed,
         completed_count,
@@ -651,7 +748,25 @@ fn resolve_assignees(
             .iter()
             .map(|entry| entry.completed_by.as_str()),
         writable_user_ids,
+        group_members,
     )
+}
+
+#[must_use]
+pub fn recurring_eval_targets_user(
+    eval: &RecurringTaskEvaluation,
+    user_id: &str,
+    user_can_write: bool,
+) -> bool {
+    match eval.assignee.as_deref() {
+        Some(assignee) => assignee == user_id,
+        None => {
+            eval.rotation_mode == "unassigned"
+                && user_can_write
+                && (eval.assignee_groups.is_empty()
+                    || eval.eligible_assignees.iter().any(|id| id == user_id))
+        }
+    }
 }
 
 #[must_use]
@@ -663,6 +778,27 @@ pub fn evaluate_indexed_recurring_task(
     now_ms: i64,
     writable_user_ids: Option<&[String]>,
 ) -> RecurringTaskEvaluation {
+    evaluate_indexed_recurring_task_with_groups(
+        task_id,
+        block_id,
+        fire_at_ms,
+        meta,
+        now_ms,
+        writable_user_ids,
+        None,
+    )
+}
+
+#[must_use]
+pub fn evaluate_indexed_recurring_task_with_groups(
+    task_id: &str,
+    block_id: &str,
+    fire_at_ms: i64,
+    meta: &RecurringTaskIndexMetadata,
+    now_ms: i64,
+    writable_user_ids: Option<&[String]>,
+    group_members: Option<&BTreeMap<String, Vec<String>>>,
+) -> RecurringTaskEvaluation {
     const MINUTE_MS: i64 = 60_000;
     let next_count = meta.completed_count.saturating_add(1);
     let (assignee, next_assignee, eligible_assignees) = resolve_assignees_from_parts(
@@ -670,6 +806,7 @@ pub fn evaluate_indexed_recurring_task(
         &meta.rotation_mode,
         &meta.pool_mode,
         &meta.assignees,
+        &meta.assignee_groups,
         meta.rotate_after,
         meta.rotation_seed,
         meta.completed_count,
@@ -682,6 +819,7 @@ pub fn evaluate_indexed_recurring_task(
             })
             .map(String::as_str),
         writable_user_ids,
+        group_members,
     );
     let ms = meta.due_at_ms.unwrap_or(fire_at_ms);
     let status = if now_ms < ms {
@@ -705,6 +843,7 @@ pub fn evaluate_indexed_recurring_task(
         assignee,
         next_assignee,
         eligible_assignees,
+        assignee_groups: meta.assignee_groups.clone(),
         due_at_ms,
         due_at,
         trigger_due_at_ms: Some(fire_at_ms),
@@ -729,12 +868,22 @@ pub fn evaluate_recurring_task(
     now_ms: i64,
     writable_user_ids: Option<&[String]>,
 ) -> RecurringTaskEvaluation {
+    evaluate_recurring_task_with_groups(task, now_ms, writable_user_ids, None)
+}
+
+#[must_use]
+pub fn evaluate_recurring_task_with_groups(
+    task: &RecurringTaskRecord,
+    now_ms: i64,
+    writable_user_ids: Option<&[String]>,
+    group_members: Option<&BTreeMap<String, Vec<String>>>,
+) -> RecurringTaskEvaluation {
     const MINUTE_MS: i64 = 60_000;
     let last_completion = task.completions.last();
     let completed_count = last_completion.map_or(0, |entry| entry.count);
     let next_count = completed_count.saturating_add(1);
     let (assignee, next_assignee, eligible_assignees) =
-        resolve_assignees(task, completed_count, writable_user_ids);
+        resolve_assignees(task, completed_count, writable_user_ids, group_members);
     let last_completed_by = last_completion.map(|entry| entry.completed_by.clone());
     let last_completed_at = last_completion.map_or_default(|entry| entry.completed_at.clone());
 
@@ -800,6 +949,7 @@ pub fn evaluate_recurring_task(
         assignee,
         next_assignee,
         eligible_assignees,
+        assignee_groups: task.assignee_groups.clone(),
         due_at_ms,
         due_at,
         trigger_due_at_ms,
@@ -1282,6 +1432,7 @@ mod tests {
             rotation_mode: "rotate".to_owned(),
             pool_mode: "include".to_owned(),
             assignees: vec!["u1".to_owned()],
+            assignee_groups: vec![],
             rotate_after: 1,
             rotation_seed: 0,
             completed_count: u64::MAX,
@@ -1312,6 +1463,7 @@ mod tests {
             rotation_mode: "none".to_owned(),
             pool_mode: "include".to_owned(),
             assignees: vec!["u1".to_owned()],
+            assignee_groups: vec![],
             rotate_after: 1,
             rotation_seed: 0,
             created_at: "2026-01-01T00:00:00Z".to_owned(),
@@ -1492,5 +1644,128 @@ mod tests {
             .expect("explicit null every_minutes must fall through to cron");
         assert_eq!(parsed.schedule.cron.as_deref(), Some("0 9 * * 1"));
         assert_eq!(parsed.schedule.time_zone.as_deref(), Some("UTC"));
+    }
+
+    #[test]
+    fn resolves_group_targets_across_unassigned_rotate_and_exclude_pools() {
+        let mut group_members = BTreeMap::new();
+        group_members.insert("admin".to_owned(), vec!["alice".to_owned()]);
+        group_members.insert(
+            "member".to_owned(),
+            vec!["alice".to_owned(), "bob".to_owned(), "carol".to_owned()],
+        );
+        group_members.insert("ops".to_owned(), vec!["carol".to_owned()]);
+        let writers = vec!["alice".to_owned(), "bob".to_owned()];
+        let now_ms = chrono::DateTime::parse_from_rfc3339("2026-12-02T09:00:00.000Z")
+            .unwrap()
+            .timestamp_millis();
+
+        let admin_unassigned = parse_recurring_task_block(
+            &json!({
+                "id": "t-admin-shared",
+                "type": "recurring_task",
+                "title": "Rotate keys",
+                "schedule": { "every_minutes": 1440 },
+                "scheduleMode": "fixed",
+                "rotationMode": "unassigned",
+                "assignees": [],
+                "assigneeGroups": [" Admin ", "admin"],
+                "createdAt": "2026-12-01T09:00:00.000Z"
+            }),
+            "r-1",
+            &[],
+        )
+        .unwrap();
+        assert_eq!(admin_unassigned.assignee_groups, vec!["admin"]);
+        let eval_shared = evaluate_recurring_task_with_groups(
+            &admin_unassigned,
+            now_ms,
+            Some(&writers),
+            Some(&group_members),
+        );
+        assert_eq!(eval_shared.assignee, None);
+        assert_eq!(eval_shared.eligible_assignees, vec!["alice"]);
+        assert!(recurring_eval_targets_user(&eval_shared, "alice", true));
+        assert!(!recurring_eval_targets_user(&eval_shared, "bob", true));
+        assert!(!recurring_eval_targets_user(&eval_shared, "alice", false));
+
+        let member_rotate = parse_recurring_task_block(
+            &json!({
+                "id": "t-member-rotate",
+                "type": "recurring_task",
+                "title": "Water plants",
+                "schedule": { "every_minutes": 1440 },
+                "scheduleMode": "fixed",
+                "rotationMode": "rotate",
+                "poolMode": "include",
+                "assignees": [],
+                "assigneeGroups": ["member"],
+                "createdAt": "2026-12-01T09:00:00.000Z"
+            }),
+            "r-1",
+            &[],
+        )
+        .unwrap();
+        let eval_member = evaluate_recurring_task_with_groups(
+            &member_rotate,
+            now_ms,
+            Some(&writers),
+            Some(&group_members),
+        );
+        assert_eq!(eval_member.eligible_assignees, vec!["alice", "bob"]);
+        assert_eq!(eval_member.assignee.as_deref(), Some("alice"));
+        assert_eq!(eval_member.next_assignee.as_deref(), Some("bob"));
+
+        let exclude_admin = parse_recurring_task_block(
+            &json!({
+                "id": "t-exclude-admin",
+                "type": "recurring_task",
+                "title": "Empty trash",
+                "schedule": { "every_minutes": 1440 },
+                "scheduleMode": "fixed",
+                "rotationMode": "rotate",
+                "poolMode": "exclude",
+                "assignees": [],
+                "assigneeGroups": ["admin"],
+                "createdAt": "2026-12-01T09:00:00.000Z"
+            }),
+            "r-1",
+            &[],
+        )
+        .unwrap();
+        let eval_exclude = evaluate_recurring_task_with_groups(
+            &exclude_admin,
+            now_ms,
+            Some(&writers),
+            Some(&group_members),
+        );
+        assert_eq!(eval_exclude.eligible_assignees, vec!["bob"]);
+        assert_eq!(eval_exclude.assignee.as_deref(), Some("bob"));
+
+        let no_writer_group = parse_recurring_task_block(
+            &json!({
+                "id": "t-ops-only",
+                "type": "recurring_task",
+                "title": "Deploy",
+                "schedule": { "every_minutes": 1440 },
+                "scheduleMode": "fixed",
+                "rotationMode": "rotate",
+                "poolMode": "include",
+                "assignees": [],
+                "assigneeGroups": ["ops"],
+                "createdAt": "2026-12-01T09:00:00.000Z"
+            }),
+            "r-1",
+            &[],
+        )
+        .unwrap();
+        let eval_empty = evaluate_recurring_task_with_groups(
+            &no_writer_group,
+            now_ms,
+            Some(&writers),
+            Some(&group_members),
+        );
+        assert!(eval_empty.eligible_assignees.is_empty());
+        assert_eq!(eval_empty.assignee, None);
     }
 }
