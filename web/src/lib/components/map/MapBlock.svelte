@@ -1324,16 +1324,19 @@
     }
 
     const size = getCachedViewportSize();
+    const hasTerrain =
+      effectiveDisplay.terrain || Boolean(instance.getTerrain?.());
     const camera =
       !isGlobe &&
+      !hasTerrain &&
       size.width > 0 &&
       size.height > 0 &&
       activeDragCount === 0 &&
-      pendingLinkPreview === null &&
+      linkStartPinId === null &&
       fallbackAnchorPinId === null
         ? readCurrentCameraSnapshot(instance, size)
         : null;
-    if (camera) {
+    if (camera && Math.abs(camera.pitch) <= 1e-3) {
       const screen = instance.project([camera.center.lng, camera.center.lat]);
       panAnchor =
         screen && Number.isFinite(screen.x) && Number.isFinite(screen.y)
@@ -1352,32 +1355,37 @@
     }
   }
 
-  function tryUpdatePurePanOffset(instance: MapLibreMap): boolean {
+  function tryUpdatePurePanOffset(
+    instance: MapLibreMap,
+  ): "applied" | "rebase" | "ineligible" {
     if (
       !panAnchor ||
       links.length === 0 ||
       mapProjection !== "mercator" ||
+      effectiveDisplay.terrain ||
+      Boolean(instance.getTerrain?.()) ||
       activeDragCount > 0 ||
-      pendingLinkPreview !== null ||
+      linkStartPinId !== null ||
       fallbackAnchorPinId !== null ||
       typeof instance.project !== "function"
     ) {
-      return false;
+      return "ineligible";
     }
     const size = getCachedViewportSize();
     if (size.width !== panAnchor.width || size.height !== panAnchor.height) {
-      return false;
+      return "ineligible";
     }
     const camera = readCurrentCameraSnapshot(instance, size);
-    if (!camera) return false;
+    if (!camera) return "ineligible";
     if (
+      Math.abs(camera.pitch) > 1e-3 ||
       Math.abs(camera.zoom - panAnchor.zoom) > 1e-6 ||
       Math.abs(((camera.bearing - panAnchor.bearing + 540) % 360) - 180) >
         1e-4 ||
       Math.abs(camera.pitch - panAnchor.pitch) > 1e-4 ||
       Math.abs(camera.center.lng - panAnchor.center.lng) >= 90
     ) {
-      return false;
+      return "ineligible";
     }
     const projected = instance.project([
       panAnchor.center.lng,
@@ -1388,7 +1396,7 @@
       !Number.isFinite(projected.x) ||
       !Number.isFinite(projected.y)
     ) {
-      return false;
+      return "ineligible";
     }
     const dx = projected.x - panAnchor.screen.x;
     const dy = projected.y - panAnchor.screen.y;
@@ -1396,14 +1404,14 @@
       Math.abs(dx) >= MAP_LINK_PAN_REBASE_PX ||
       Math.abs(dy) >= MAP_LINK_PAN_REBASE_PX
     ) {
-      return false;
+      return "rebase";
     }
     const rx = Math.round(dx * 10) / 10;
     const ry = Math.round(dy * 10) / 10;
     if (rx !== linkPanOffset.x || ry !== linkPanOffset.y) {
       linkPanOffset = { x: rx, y: ry };
     }
-    return true;
+    return "applied";
   }
 
   function updateSingleProjectedPin(pinId: MapObjectId): void {
@@ -1411,7 +1419,8 @@
     if (!instance || typeof instance.project !== "function") return;
     panAnchor = null;
     if (linkPanOffset.x !== 0 || linkPanOffset.y !== 0) {
-      linkPanOffset = ZERO_PAN_OFFSET;
+      syncProjectedPoints();
+      return;
     }
     if (surfaceHidden) {
       if (pinPoints.size > 0) pinPoints = EMPTY_PIN_POINTS;
@@ -1603,12 +1612,11 @@
     const nextPitch = instance.getPitch?.() ?? 0;
     if (nextPitch !== livePitch) livePitch = nextPitch;
     const { updated: lodUpdated, projectedPins } = reconcileMarkers(forceCull);
-    if (
-      !forceCull &&
-      cameraInteracting &&
-      !lodUpdated &&
-      tryUpdatePurePanOffset(instance)
-    ) {
+    const panStatus =
+      !forceCull && cameraInteracting && !lodUpdated
+        ? tryUpdatePurePanOffset(instance)
+        : "ineligible";
+    if (panStatus === "applied") {
       if (!skipGlobeCoverSchedule) {
         scheduleGlobeCoverCheck();
       }
@@ -1618,7 +1626,9 @@
       !forceCull &&
       cameraInteracting &&
       !lodUpdated &&
-      (linkPanOffset.x !== 0 || linkPanOffset.y !== 0)
+      (panStatus === "rebase" ||
+        linkPanOffset.x !== 0 ||
+        linkPanOffset.y !== 0)
     ) {
       linkMountEpoch += 1;
     }
@@ -4360,6 +4370,9 @@
       camera !== null &&
       mapProjection === "mercator" &&
       lastLodProjection === "mercator" &&
+      !effectiveDisplay.terrain &&
+      !instance.getTerrain?.() &&
+      Math.abs(camera.pitch) < 0.5 &&
       Number.isFinite(lastLodZoom) &&
       Math.abs(camera.zoom - lastLodZoom) < 0.05 &&
       Math.abs(((camera.bearing - lastLodBearing + 540) % 360) - 180) < 0.5 &&
