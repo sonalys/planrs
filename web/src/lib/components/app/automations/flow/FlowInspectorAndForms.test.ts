@@ -1325,9 +1325,11 @@ describe('Wave 2A automation UI fixes', () => {
         },
       })
 
-      await flushRaf()
       const aside = container.querySelector<HTMLElement>('.flow-inspector')
       if (!aside) throw new Error('expected flow-inspector')
+      expect(aside.style.left).not.toBe('')
+      expect(aside.style.top).not.toBe('')
+      await flushRaf()
       const trigRect = layout.nodes[trigId]
       const trigLeft = 20 + trigRect.x
       const trigRight = trigLeft + trigRect.width

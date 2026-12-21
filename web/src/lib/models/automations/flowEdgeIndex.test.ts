@@ -174,4 +174,73 @@ describe('getFlowEdgeIndex', () => {
     expect(probsB).toEqual(probsA)
     expect(probsB).not.toBe(probsA)
   })
+
+  it('matches computeFlowLayout when freeing a detour lane or unblocking an alternate detour side', () => {
+    let graph = createEmptyFlowGraph('detour-lane-free')
+    graph = setNodePosition(graph, 'n1', { x: 40, y: 120 })
+    const cond1 = addNode(graph, 'condition', {
+      afterNodeId: 'n1',
+      pos: { x: 800, y: 120 },
+    })
+    if (!cond1) throw new Error('expected cond1')
+    const cond2 = addNode(cond1.graph, 'condition', {
+      afterNodeId: 'n1',
+      pos: { x: 800, y: 140 },
+    })
+    if (!cond2) throw new Error('expected cond2')
+    const blocker = addNode(cond2.graph, 'set', {
+      pos: { x: 420, y: 120 },
+    })
+    if (!blocker) throw new Error('expected blocker')
+    graph = blocker.graph
+
+    const structure = computeFlowLayoutStructure(graph)
+    const initial = computeFlowLayoutWithStructure(structure, graph)
+    expect(initial).toEqual(computeFlowLayout(graph))
+
+    const freedLane = setNodePosition(graph, cond1.nodeId, { x: 800, y: 520 })
+    const afterFreedLane = computeFlowLayoutWithStructure(
+      structure,
+      freedLane,
+      initial,
+    )
+    expect(afterFreedLane).toEqual(computeFlowLayout(freedLane))
+
+    const topBlocker = addNode(graph, 'set', {
+      pos: { x: 420, y: 0 },
+    })
+    if (!topBlocker) throw new Error('expected topBlocker')
+    const sideGraph = setNodePosition(topBlocker.graph, 'n1', { x: 40, y: 140 })
+    const sideGraph2 = setNodePosition(sideGraph, cond1.nodeId, {
+      x: 800,
+      y: 140,
+    })
+    const sideGraph3 = setNodePosition(sideGraph2, cond2.nodeId, {
+      x: 800,
+      y: 520,
+    })
+    const sideGraph4 = setNodePosition(sideGraph3, blocker.nodeId, {
+      x: 420,
+      y: 120,
+    })
+
+    const sideStructure = computeFlowLayoutStructure(sideGraph4)
+    const blockedSide = computeFlowLayoutWithStructure(
+      sideStructure,
+      sideGraph4,
+    )
+    expect(blockedSide).toEqual(computeFlowLayout(sideGraph4))
+
+    const unblockedSideGraph = setNodePosition(
+      sideGraph4,
+      topBlocker.nodeId,
+      { x: 1600, y: 1000 },
+    )
+    const afterUnblock = computeFlowLayoutWithStructure(
+      sideStructure,
+      unblockedSideGraph,
+      blockedSide,
+    )
+    expect(afterUnblock).toEqual(computeFlowLayout(unblockedSideGraph))
+  })
 })

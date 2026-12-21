@@ -15,7 +15,7 @@
   box-shadow: var(--popover-shadow);
   color: var(--text);
   overflow: hidden;
-  contain: layout style;
+  contain: style;
   z-index: var(--z-drawer);
   -webkit-user-select: text;
   user-select: text;

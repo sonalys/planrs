@@ -5601,4 +5601,109 @@ describe('AutomationFlowEditor', () => {
 
     unmount()
   })
+
+  it('commits undo history and fires onchange when window blur or lostpointercapture interrupts a node drag', async () => {
+    const onchange = vi.fn((_edited: RulesDraft | null) => {})
+    const baseDraft: RulesDraft = {
+      id: 'drag-interrupt-regression',
+      name: 'Drag Interrupt Flow',
+      enabled: true,
+      rules: [
+        {
+          on: 'change(property(score))',
+          if: [],
+          actions: [
+            {
+              kind: 'set',
+              target: { property: 'summary' },
+              value: '<expression>"ok"</expression>',
+            },
+          ],
+        },
+      ],
+    }
+
+    const { container, unmount } = render(AutomationFlowEditor, {
+      props: {
+        draft: baseDraft,
+        page: DOC,
+        pageTitle: 'Launch plan',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave: vi.fn(() => true),
+        onchange,
+        oncancel: vi.fn(),
+      },
+    })
+
+    const surface = container.querySelector<HTMLElement>('.flow-canvas-surface')
+    const triggerCard = container.querySelector<HTMLElement>(
+      '[data-category="trigger"]',
+    )
+    const header = triggerCard?.querySelector<HTMLElement>('.flow-node-header')
+    if (!surface || !triggerCard || !header) {
+      throw new Error('expected canvas surface and trigger card header')
+    }
+    const triggerId = triggerCard.dataset.nodeId
+    if (!triggerId) throw new Error('expected trigger node id')
+
+    await fireEvent.pointerDown(header, {
+      button: 0,
+      buttons: 1,
+      pointerId: 61,
+      clientX: 100,
+      clientY: 100,
+    })
+    await fireEvent.pointerMove(surface, {
+      buttons: 1,
+      pointerId: 61,
+      clientX: 180,
+      clientY: 140,
+    })
+    expect(onchange).not.toHaveBeenCalled()
+
+    window.dispatchEvent(new Event('blur'))
+    await waitFor(() => expect(onchange).toHaveBeenCalledTimes(1))
+    expect(
+      onchange.mock.calls
+        .at(-1)?.[0]
+        ?.flow?.nodes.find((n) => n.id === triggerId)?.pos,
+    ).toEqual({ x: 120, y: 80 })
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    expect(onchange.mock.calls.at(-1)?.[0]).toBeNull()
+
+    onchange.mockClear()
+    await fireEvent.pointerDown(header, {
+      button: 0,
+      buttons: 1,
+      pointerId: 62,
+      clientX: 100,
+      clientY: 100,
+    })
+    await fireEvent.pointerMove(surface, {
+      buttons: 1,
+      pointerId: 62,
+      clientX: 200,
+      clientY: 160,
+    })
+    expect(onchange).not.toHaveBeenCalled()
+
+    await fireEvent(
+      surface,
+      new PointerEvent('lostpointercapture', { pointerId: 62 }),
+    )
+    await waitFor(() => expect(onchange).toHaveBeenCalledTimes(1))
+    expect(
+      onchange.mock.calls
+        .at(-1)?.[0]
+        ?.flow?.nodes.find((n) => n.id === triggerId)?.pos,
+    ).toEqual({ x: 140, y: 100 })
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    expect(onchange.mock.calls.at(-1)?.[0]).toBeNull()
+
+    unmount()
+  })
 })

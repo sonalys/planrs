@@ -2827,7 +2827,6 @@ describe('FlowCanvas', () => {
             color: '#2563eb',
             x: 120,
             y: 80,
-            scope: null,
           },
         ],
         remoteSelections: [

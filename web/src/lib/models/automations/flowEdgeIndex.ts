@@ -1,6 +1,6 @@
 import type { FlowEdge } from './flowTypes'
 
-export const EMPTY_FLOW_EDGES: readonly FlowEdge[] = []
+export const EMPTY_FLOW_EDGES: readonly FlowEdge[] = Object.freeze([])
 
 export interface FlowEdgeIndex {
   readonly length: number

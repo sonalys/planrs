@@ -896,6 +896,7 @@ function directUpstreamCausalProducers(
 }
 
 interface CachedGraphProblemsEntry {
+  mode: FlowGraph['mode']
   nodes: FlowGraph['nodes']
   nodeCount: number
   edges: FlowGraph['edges']
@@ -924,6 +925,7 @@ function getCachedGraphProblemsEntry(
     for (let i = 0; i < entries.length; i += 1) {
       const entry = entries[i]
       if (
+        entry.mode === graph.mode &&
         entry.nodes === graph.nodes &&
         entry.nodeCount === nodeCount &&
         entry.edges === graph.edges &&
@@ -932,7 +934,7 @@ function getCachedGraphProblemsEntry(
         entry.catalog === catalog &&
         entry.explicitNow === explicitNow &&
         (explicitNow !== undefined ||
-          Math.abs(nowMs - entry.computedAt) < 60_000)
+          Math.floor(nowMs / 60_000) === Math.floor(entry.computedAt / 60_000))
       ) {
         return entry
       }
@@ -945,6 +947,7 @@ function getCachedGraphProblemsEntry(
     explicitNow ?? nowMs,
   )
   const entry: CachedGraphProblemsEntry = {
+    mode: graph.mode,
     nodes: graph.nodes,
     nodeCount,
     edges: graph.edges,

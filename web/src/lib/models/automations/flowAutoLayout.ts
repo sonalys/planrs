@@ -389,23 +389,6 @@ function routeIntersectsAnyRect(
   return false
 }
 
-function detourChannelConflicts(
-  used: readonly EdgeDetourChannel[],
-  candidate: EdgeDetourChannel,
-): boolean {
-  for (let i = 0; i < used.length; i += 1) {
-    const ch = used[i]
-    if (
-      ch.minX <= candidate.maxX &&
-      ch.maxX >= candidate.minX &&
-      Math.abs(ch.y - candidate.y) < 16
-    ) {
-      return true
-    }
-  }
-  return false
-}
-
 export function computeFlowLayoutWithStructure(
   structure: FlowLayoutStructure,
   graph: FlowGraph,
@@ -494,9 +477,8 @@ export function computeFlowLayoutWithStructure(
       if (
         cached &&
         (changedRects.length === 0 ||
-          !routeIntersectsAnyRect(cached, changedRects)) &&
-        (!cached.channel ||
-          !detourChannelConflicts(usedDetourChannels, cached.channel))
+          (cached.channel === null &&
+            !routeIntersectsAnyRect(cached, changedRects)))
       ) {
         if (cached.channel) usedDetourChannels.push(cached.channel)
         laidEdges.push(prev)

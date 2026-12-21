@@ -280,9 +280,9 @@
   }: Props = $props();
 
   let surface = $state<HTMLDivElement | null>(null);
-  let worldEl = $state<HTMLDivElement | null>(null);
   let toolbarRef = $state<FlowToolbar | null>(null);
   let surfaceSize = $state({ width: 960, height: 560 });
+  let hasMeasuredSurfaceSize = false;
   let viewport = $state<Viewport>({ x: 32, y: 40, zoom: 1 });
   const inverseZoom = $derived(1 / viewport.zoom);
   const gridStep = $derived(
@@ -1093,6 +1093,7 @@
         const prevWidth = surfaceSize.width;
         const prevHeight = surfaceSize.height;
         surfaceSize = { width: rect.width, height: rect.height };
+        hasMeasuredSurfaceSize = true;
         if (!hasInitialFit) {
           hasInitialFit = true;
           if (!followed) fitToView();
@@ -1191,10 +1192,11 @@
     void tick().then(() => {
       if (!surface || followed || draggingNode || selectedNodeId !== sel)
         return;
-      if (surfaceSize.width <= 0 || surfaceSize.height <= 0) {
+      if (!hasMeasuredSurfaceSize) {
         const box = surface.getBoundingClientRect();
         if (box.width > 0 && box.height > 0) {
           surfaceSize = { width: box.width, height: box.height };
+          hasMeasuredSurfaceSize = true;
         }
       }
       if (surfaceSize.width <= 639 && !addedNode) return;
@@ -2137,7 +2139,6 @@
     ></div>
     <div
       class="flow-world"
-      bind:this={worldEl}
       style:transform={`translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.zoom})`}
     >
       <div

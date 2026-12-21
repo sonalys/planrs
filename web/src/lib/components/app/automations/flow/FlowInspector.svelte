@@ -618,9 +618,13 @@
       schedulePlace(true);
     };
     const scheduleWorldPlace = (): void => schedulePlace(false);
+    const scheduleScrollPlace = (): void => {
+      if (!layout || !getViewport) wsMetricsDirty = true;
+      schedulePlace(false);
+    };
     triggerPlace = scheduleFullPlace;
 
-    schedulePlace(true);
+    place();
 
     const resizeObserver =
       typeof ResizeObserver !== "undefined"
@@ -689,7 +693,7 @@
     observeActiveCard(untrack(() => node?.id ?? null));
 
     window.addEventListener("resize", scheduleResizePlace);
-    window.addEventListener("scroll", scheduleWorldPlace, true);
+    window.addEventListener("scroll", scheduleScrollPlace, true);
     const isOwnedTarget = (target: Node | null): boolean => {
       if (!target) return false;
       if (el.contains(target)) return true;
@@ -788,7 +792,7 @@
       worldMutationObserver?.disconnect();
       cardMutationObserver?.disconnect();
       window.removeEventListener("resize", scheduleResizePlace);
-      window.removeEventListener("scroll", scheduleWorldPlace, true);
+      window.removeEventListener("scroll", scheduleScrollPlace, true);
       window.removeEventListener("pointerdown", onWindowPointerDown, true);
       document.removeEventListener("focusin", onDocumentFocusIn, true);
       el.removeEventListener("focusout", onInspectorFocusOut);

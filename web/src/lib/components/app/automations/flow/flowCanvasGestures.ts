@@ -568,6 +568,7 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
   let cachedSurfaceEl: HTMLDivElement | null = null
   let wireHoverCache: {
     graph: FlowGraph
+    layout: FlowLayout
     values: ExpressionValues
     catalog: PluginCatalog | null
     direction: 'in' | 'out'
@@ -624,6 +625,26 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
     panStart = null
     if (host.getPanning()) host.setPanning(false)
     if (activePointerId !== undefined) releasePointer(activePointerId)
+  }
+
+  function endNodeDrag(): void {
+    const drag = host.getDraggingNode()
+    if (!drag) return
+    const wasMoved = drag.moved
+    const nodeId = drag.nodeId
+    const pointerId = drag.pointerId
+    host.setDraggingNode(null)
+    releasePointer(pointerId)
+    if (wasMoved) host.onMoveNodeEnd?.(nodeId)
+  }
+
+  function endWireDrag(): void {
+    wireHoverCache = null
+    const wire = host.getWireDrag()
+    if (!wire) return
+    const pointerId = wire.pointerId
+    host.setWireDrag(null)
+    releasePointer(pointerId)
   }
 
   function invalidatePanRect(): void {
@@ -1256,6 +1277,7 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
         const hoverTarget = hit
           ? wireHoverCache &&
             wireHoverCache.graph === graph &&
+            wireHoverCache.layout === layout &&
             wireHoverCache.values === values &&
             wireHoverCache.catalog === catalog &&
             wireHoverCache.direction === 'out' &&
@@ -1307,6 +1329,7 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
                 }
                 wireHoverCache = {
                   graph,
+                  layout,
                   values,
                   catalog,
                   direction: 'out',
@@ -1332,6 +1355,7 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
         const hoverTarget = hit
           ? wireHoverCache &&
             wireHoverCache.graph === graph &&
+            wireHoverCache.layout === layout &&
             wireHoverCache.values === values &&
             wireHoverCache.catalog === catalog &&
             wireHoverCache.direction === 'in' &&
@@ -1369,6 +1393,7 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
                 }
                 wireHoverCache = {
                   graph,
+                  layout,
                   values,
                   catalog,
                   direction: 'in',
@@ -1699,6 +1724,12 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
   }
 
   function handleLostPointerCapture(event: PointerEvent): void {
+    if (host.getDraggingNode()?.pointerId === event.pointerId) {
+      endNodeDrag()
+    }
+    if (host.getWireDrag()?.pointerId === event.pointerId) {
+      endWireDrag()
+    }
     if (panStart?.pointerId === event.pointerId || host.getPanning()) {
       endPan(true)
     }
@@ -1913,7 +1944,8 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
 
   function handleWindowBlur(): void {
     cachedSurfaceRect = null
-    wireHoverCache = null
+    endNodeDrag()
+    endWireDrag()
     endPan(true)
     host.setSpaceHeld(false)
   }
@@ -1926,7 +1958,8 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
     invalidatePanRect,
     destroy: () => {
       cachedSurfaceRect = null
-      wireHoverCache = null
+      endNodeDrag()
+      endWireDrag()
       endPan(false)
     },
     zoomStep,
