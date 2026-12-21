@@ -4,23 +4,33 @@ import type { MapColor, MapLinkObject } from './mapTypes'
 import type { MapViewportSize } from './mapVirtualizer'
 
 export const MAP_LOD_CLUSTER_MIN_COUNT = 3
-export const MAP_LOD_CLUSTER_ENTER_RADIUS_PX = 32
-export const MAP_LOD_CLUSTER_EXIT_RADIUS_PX = 44
-export const MAP_LOD_DOT_ENTER_DISTANCE_PX = 32
-export const MAP_LOD_DOT_EXIT_DISTANCE_PX = 40
+export const MAP_LOD_CLUSTER_RADIUS_PX = 24
+export const MAP_LOD_DOT_DISTANCE_PX = 24
+export const MAP_LOD_LABEL_PADDING_PX = 3
+export const MAP_LOD_LINK_LABEL_MIN_SEGMENT_PX = 72
 
-const MAP_LOD_CLUSTER_MERGE_DISTANCE_PX = 42
-const MAP_LOD_CLUSTER_DOT_CLEARANCE_PX = 10
+const MAP_LOD_LINK_LABEL_SEGMENT_CLEARANCE_PX = 24
+
+const MAP_LOD_CLUSTER_MERGE_DISTANCE_PX = 34
+const MAP_LOD_CLUSTER_DOT_CLEARANCE_PX = 8
 
 const MAP_LOD_LABEL_HEIGHT_PX = 20
 const MAP_LOD_LABEL_OFFSET_Y_PX = 4
 const MAP_LOD_LABEL_MIN_WIDTH_PX = 34
 const MAP_LOD_LABEL_MAX_WIDTH_PX = 144
-const MAP_LOD_LABEL_CHAR_WIDTH_PX = 6.5
-const MAP_LOD_LABEL_HORIZONTAL_PADDING_PX = 14
-const MAP_LOD_LABEL_ENTER_PADDING_PX = 6
-const MAP_LOD_LABEL_KEEP_PADDING_PX = 1
-const MAP_LOD_CLUSTER_OBSTACLE_HALF_PX = 20
+const MAP_LOD_LABEL_CHAR_WIDTH_PX = 6.8
+const MAP_LOD_LABEL_HORIZONTAL_PADDING_PX = 16
+
+const MAP_LOD_LINK_LABEL_HEIGHT_PX = 22
+const MAP_LOD_LINK_LABEL_MIN_WIDTH_PX = 36
+const MAP_LOD_LINK_LABEL_MAX_WIDTH_PX = 156
+const MAP_LOD_LINK_LABEL_CHAR_WIDTH_PX = 7.2
+const MAP_LOD_LINK_LABEL_HORIZONTAL_PADDING_PX = 18
+
+const MAP_LOD_FULL_PIN_HALF_W_PX = 19
+const MAP_LOD_FULL_PIN_HEIGHT_PX = 42
+const MAP_LOD_DOT_HALF_PX = 10
+
 const MAP_LOD_LABEL_GRID_CELL_W = 160
 const MAP_LOD_LABEL_GRID_CELL_H = 36
 const GRID_KEY_OFFSET = 524_288
@@ -64,6 +74,36 @@ export interface MapLodResult extends MapLodState {
   readonly clustersById: ReadonlyMap<string, MapLodCluster>
 }
 
+export interface MapLodObstacle {
+  readonly minX: number
+  readonly minY: number
+  readonly maxX: number
+  readonly maxY: number
+}
+
+export interface MapLodObstaclePin {
+  readonly x: number
+  readonly y: number
+  readonly mode: MapPinRenderMode
+  readonly label: string
+}
+
+export interface MapLodObstacleCluster {
+  readonly x: number
+  readonly y: number
+  readonly count: number
+}
+
+export interface MapLodLinkLabelInput {
+  readonly key: string
+  readonly midX: number
+  readonly midY: number
+  readonly name: string
+  readonly fullLength: number
+  readonly clippedLength: number
+  readonly protected: boolean
+}
+
 export type MapLinkEndpointTarget =
   | { readonly kind: 'pin'; readonly id: MapObjectId }
   | { readonly kind: 'cluster'; readonly id: string }
@@ -86,7 +126,6 @@ export const EMPTY_MAP_LOD_STATE: MapLodState = {
 }
 
 interface RawCluster {
-  id: string | null
   indices: number[]
   cx: number
   cy: number
@@ -245,6 +284,35 @@ function buildCluster(
   }
 }
 
+function clusterObstacleRect(cluster: MapLodObstacleCluster): ScreenRect {
+  const halfW = cluster.count >= 100 ? 24 : cluster.count >= 10 ? 18 : 16
+  const halfH = cluster.count >= 100 ? 20 : cluster.count >= 10 ? 18 : 16
+  return {
+    minX: cluster.x - halfW,
+    minY: cluster.y - halfH,
+    maxX: cluster.x + halfW,
+    maxY: cluster.y + halfH,
+  }
+}
+
+function fullPinObstacleRect(x: number, y: number): ScreenRect {
+  return {
+    minX: x - MAP_LOD_FULL_PIN_HALF_W_PX,
+    minY: y - MAP_LOD_FULL_PIN_HEIGHT_PX,
+    maxX: x + MAP_LOD_FULL_PIN_HALF_W_PX,
+    maxY: y,
+  }
+}
+
+function dotPinObstacleRect(x: number, y: number): ScreenRect {
+  return {
+    minX: x - MAP_LOD_DOT_HALF_PX,
+    minY: y - MAP_LOD_DOT_HALF_PX,
+    maxX: x + MAP_LOD_DOT_HALF_PX,
+    maxY: y + MAP_LOD_DOT_HALF_PX,
+  }
+}
+
 function estimateLabelRect(x: number, y: number, name: string): ScreenRect {
   const rawWidth =
     Math.ceil(name.length * MAP_LOD_LABEL_CHAR_WIDTH_PX) +
@@ -260,6 +328,31 @@ function estimateLabelRect(x: number, y: number, name: string): ScreenRect {
     minY,
     maxX: x + halfW,
     maxY: minY + MAP_LOD_LABEL_HEIGHT_PX,
+  }
+}
+
+function estimateLinkLabelWidth(name: string): number {
+  const rawWidth =
+    Math.ceil(name.length * MAP_LOD_LINK_LABEL_CHAR_WIDTH_PX) +
+    MAP_LOD_LINK_LABEL_HORIZONTAL_PADDING_PX
+  return Math.max(
+    MAP_LOD_LINK_LABEL_MIN_WIDTH_PX,
+    Math.min(MAP_LOD_LINK_LABEL_MAX_WIDTH_PX, rawWidth),
+  )
+}
+
+function estimateLinkLabelRect(
+  midX: number,
+  midY: number,
+  width: number,
+): ScreenRect {
+  const halfW = width / 2
+  const halfH = MAP_LOD_LINK_LABEL_HEIGHT_PX / 2
+  return {
+    minX: midX - halfW,
+    minY: midY - halfH,
+    maxX: midX + halfW,
+    maxY: midY + halfH,
   }
 }
 
@@ -328,12 +421,34 @@ function isLabelCandidateOnScreen(
   )
 }
 
+export function buildMapLodLabelObstacles(
+  pins: readonly MapLodObstaclePin[],
+  clusters: readonly MapLodObstacleCluster[],
+): MapLodObstacle[] {
+  const obstacles: MapLodObstacle[] = []
+  for (const cluster of clusters) {
+    if (!Number.isFinite(cluster.x) || !Number.isFinite(cluster.y)) continue
+    obstacles.push(clusterObstacleRect(cluster))
+  }
+  for (const pin of pins) {
+    if (!Number.isFinite(pin.x) || !Number.isFinite(pin.y)) continue
+    if (pin.mode === 'dot') {
+      obstacles.push(dotPinObstacleRect(pin.x, pin.y))
+    } else {
+      obstacles.push(fullPinObstacleRect(pin.x, pin.y))
+      if (pin.label !== '') {
+        obstacles.push(estimateLabelRect(pin.x, pin.y, pin.label))
+      }
+    }
+  }
+  return obstacles
+}
+
 export function computeMapLodLabels(
   fullPins: readonly MapLodPinInput[],
   clusters: readonly MapLodCluster[],
   viewportSize: MapViewportSize,
   showPinLabels: boolean,
-  prevLabeledIds: ReadonlySet<MapObjectId> = EMPTY_MAP_LOD_STATE.labeledPinIds,
 ): Set<MapObjectId> {
   const labeled = new Set<MapObjectId>()
   if (!showPinLabels || fullPins.length === 0) return labeled
@@ -346,16 +461,10 @@ export function computeMapLodLabels(
 
   const grid = new Map<number, ScreenRect[]>()
   for (const cluster of clusters) {
-    insertRectInGrid(grid, {
-      minX: cluster.x - MAP_LOD_CLUSTER_OBSTACLE_HALF_PX,
-      minY: cluster.y - MAP_LOD_CLUSTER_OBSTACLE_HALF_PX,
-      maxX: cluster.x + MAP_LOD_CLUSTER_OBSTACLE_HALF_PX,
-      maxY: cluster.y + MAP_LOD_CLUSTER_OBSTACLE_HALF_PX,
-    })
+    insertRectInGrid(grid, clusterObstacleRect(cluster))
   }
 
-  const keptCandidates: MapLodPinInput[] = []
-  const newCandidates: MapLodPinInput[] = []
+  const normalCandidates: MapLodPinInput[] = []
 
   for (const pin of fullPins) {
     if (pin.name === '') continue
@@ -365,24 +474,12 @@ export function computeMapLodLabels(
       continue
     }
     if (!isLabelCandidateOnScreen(pin, viewportSize)) continue
-    if (prevLabeledIds.has(pin.id)) {
-      keptCandidates.push(pin)
-    } else {
-      newCandidates.push(pin)
-    }
+    normalCandidates.push(pin)
   }
 
-  for (const pin of keptCandidates) {
+  for (const pin of normalCandidates) {
     const rect = estimateLabelRect(pin.x, pin.y, pin.name)
-    if (!collidesInGrid(grid, rect, MAP_LOD_LABEL_KEEP_PADDING_PX)) {
-      labeled.add(pin.id)
-      insertRectInGrid(grid, rect)
-    }
-  }
-
-  for (const pin of newCandidates) {
-    const rect = estimateLabelRect(pin.x, pin.y, pin.name)
-    if (!collidesInGrid(grid, rect, MAP_LOD_LABEL_ENTER_PADDING_PX)) {
+    if (!collidesInGrid(grid, rect, MAP_LOD_LABEL_PADDING_PX)) {
       labeled.add(pin.id)
       insertRectInGrid(grid, rect)
     }
@@ -391,11 +488,77 @@ export function computeMapLodLabels(
   return labeled
 }
 
+export function computeMapLinkLabels(
+  candidates: readonly MapLodLinkLabelInput[],
+  obstacles: readonly MapLodObstacle[],
+  viewportSize: MapViewportSize,
+): Set<string> {
+  const visible = new Set<string>()
+  if (candidates.length === 0) return visible
+  if (viewportSize.width <= 0 || viewportSize.height <= 0) {
+    for (const candidate of candidates) {
+      if (candidate.name !== '') visible.add(candidate.key)
+    }
+    return visible
+  }
+
+  const grid = new Map<number, ScreenRect[]>()
+  for (const obstacle of obstacles) {
+    insertRectInGrid(grid, obstacle)
+  }
+
+  const normalCandidates: Array<{
+    readonly key: string
+    readonly rect: ScreenRect
+  }> = []
+
+  for (const candidate of candidates) {
+    if (candidate.name === '') continue
+    if (!Number.isFinite(candidate.midX) || !Number.isFinite(candidate.midY)) {
+      continue
+    }
+    const width = estimateLinkLabelWidth(candidate.name)
+    const rect = estimateLinkLabelRect(candidate.midX, candidate.midY, width)
+    if (candidate.protected) {
+      visible.add(candidate.key)
+      insertRectInGrid(grid, rect)
+      continue
+    }
+    if (
+      candidate.midX < 0 ||
+      candidate.midX > viewportSize.width ||
+      candidate.midY < 0 ||
+      candidate.midY > viewportSize.height
+    ) {
+      continue
+    }
+    const minSegmentLen = Math.max(
+      MAP_LOD_LINK_LABEL_MIN_SEGMENT_PX,
+      width + MAP_LOD_LINK_LABEL_SEGMENT_CLEARANCE_PX,
+    )
+    if (
+      candidate.fullLength < minSegmentLen ||
+      candidate.clippedLength < minSegmentLen
+    ) {
+      continue
+    }
+    normalCandidates.push({ key: candidate.key, rect })
+  }
+
+  for (const candidate of normalCandidates) {
+    if (!collidesInGrid(grid, candidate.rect, MAP_LOD_LABEL_PADDING_PX)) {
+      visible.add(candidate.key)
+      insertRectInGrid(grid, candidate.rect)
+    }
+  }
+
+  return visible
+}
+
 export function computeMapLod(
   pins: readonly MapLodPinInput[],
   viewportSize: MapViewportSize,
   showPinLabels: boolean,
-  prevState: MapLodState = EMPTY_MAP_LOD_STATE,
 ): MapLodResult {
   const finitePins = pins.filter(
     (pin) => Number.isFinite(pin.x) && Number.isFinite(pin.y),
@@ -425,19 +588,14 @@ export function computeMapLod(
   }
 
   const candidates: MapLodPinInput[] = []
-  const candidateIndexById = new Map<MapObjectId, number>()
   for (const pin of finitePins) {
     if (!pin.protected) {
-      candidateIndexById.set(pin.id, candidates.length)
       candidates.push(pin)
     }
   }
 
-  const enterRadiusSq =
-    MAP_LOD_CLUSTER_ENTER_RADIUS_PX * MAP_LOD_CLUSTER_ENTER_RADIUS_PX
-  const exitRadiusSq =
-    MAP_LOD_CLUSTER_EXIT_RADIUS_PX * MAP_LOD_CLUSTER_EXIT_RADIUS_PX
-  const clusterCellSize = MAP_LOD_CLUSTER_EXIT_RADIUS_PX
+  const clusterRadiusSq = MAP_LOD_CLUSTER_RADIUS_PX * MAP_LOD_CLUSTER_RADIUS_PX
+  const clusterCellSize = MAP_LOD_CLUSTER_RADIUS_PX
 
   const candidateGrid = new Map<number, number[]>()
   for (let i = 0; i < candidates.length; i += 1) {
@@ -448,58 +606,6 @@ export function computeMapLod(
 
   const assigned = new Uint8Array(candidates.length)
   const rawClusters: RawCluster[] = []
-
-  for (const prevCluster of prevState.clusters) {
-    const present: number[] = []
-    for (const pinId of prevCluster.pinIds) {
-      const idx = candidateIndexById.get(pinId)
-      if (idx !== undefined && !assigned[idx]) {
-        present.push(idx)
-      }
-    }
-    if (present.length < MAP_LOD_CLUSTER_MIN_COUNT) continue
-
-    const initialCenter = centroidOfIndices(candidates, present)
-    const kept: number[] = []
-    for (const idx of present) {
-      const p = candidates[idx]
-      if (!p) continue
-      const dx = p.x - initialCenter.cx
-      const dy = p.y - initialCenter.cy
-      if (dx * dx + dy * dy <= exitRadiusSq) {
-        kept.push(idx)
-      }
-    }
-    if (kept.length < MAP_LOD_CLUSTER_MIN_COUNT) continue
-
-    const keptSet = new Set(kept)
-    const keptCenter = centroidOfIndices(candidates, kept)
-    const nearby = queryRadiusIndices(
-      candidateGrid,
-      candidates,
-      assigned,
-      keptCenter.cx,
-      keptCenter.cy,
-      clusterCellSize,
-      enterRadiusSq,
-    )
-    for (const idx of nearby) {
-      if (!keptSet.has(idx)) {
-        keptSet.add(idx)
-        kept.push(idx)
-      }
-    }
-    if (kept.length < MAP_LOD_CLUSTER_MIN_COUNT) continue
-
-    for (const idx of kept) assigned[idx] = 1
-    const finalCenter = centroidOfIndices(candidates, kept)
-    rawClusters.push({
-      id: prevCluster.id,
-      indices: kept,
-      cx: finalCenter.cx,
-      cy: finalCenter.cy,
-    })
-  }
 
   for (let i = 0; i < candidates.length; i += 1) {
     if (assigned[i]) continue
@@ -512,7 +618,7 @@ export function computeMapLod(
       seed.x,
       seed.y,
       clusterCellSize,
-      enterRadiusSq,
+      clusterRadiusSq,
     )
     if (initial.length < MAP_LOD_CLUSTER_MIN_COUNT) continue
     const mid = centroidOfIndices(candidates, initial)
@@ -523,13 +629,12 @@ export function computeMapLod(
       mid.cx,
       mid.cy,
       clusterCellSize,
-      enterRadiusSq,
+      clusterRadiusSq,
     )
     if (refined.length < MAP_LOD_CLUSTER_MIN_COUNT) continue
     for (const idx of refined) assigned[idx] = 1
     const finalCenter = centroidOfIndices(candidates, refined)
     rawClusters.push({
-      id: null,
       indices: refined,
       cx: finalCenter.cx,
       cy: finalCenter.cy,
@@ -554,9 +659,6 @@ export function computeMapLod(
           const primary = keepA ? a : b
           const secondary = keepA ? b : a
           primary.indices.push(...secondary.indices)
-          if (!primary.id && secondary.id) {
-            primary.id = secondary.id
-          }
           const nextCenter = centroidOfIndices(candidates, primary.indices)
           primary.cx = nextCenter.cx
           primary.cy = nextCenter.cy
@@ -585,19 +687,16 @@ export function computeMapLod(
     }
     if (members.length < MAP_LOD_CLUSTER_MIN_COUNT) continue
 
-    let clusterId = raw.id
-    if (!clusterId || usedClusterIds.has(clusterId)) {
-      clusterId = null
-      for (const member of members) {
-        const candidateId = `cluster:${member.id}`
-        if (!usedClusterIds.has(candidateId)) {
-          clusterId = candidateId
-          break
-        }
+    let clusterId: string | null = null
+    for (const member of members) {
+      const candidateId = `cluster:${member.id}`
+      if (!usedClusterIds.has(candidateId)) {
+        clusterId = candidateId
+        break
       }
-      if (!clusterId) {
-        clusterId = `cluster:${members[0]?.id ?? cIdx}:${cIdx}`
-      }
+    }
+    if (!clusterId) {
+      clusterId = `cluster:${members[0]?.id ?? cIdx}:${cIdx}`
     }
     usedClusterIds.add(clusterId)
 
@@ -616,15 +715,11 @@ export function computeMapLod(
     }
   }
 
-  const dotCellSize =
-    MAP_LOD_DOT_EXIT_DISTANCE_PX + MAP_LOD_CLUSTER_DOT_CLEARANCE_PX
-  const dotEnterSq =
-    MAP_LOD_DOT_ENTER_DISTANCE_PX * MAP_LOD_DOT_ENTER_DISTANCE_PX
-  const dotExitSq = MAP_LOD_DOT_EXIT_DISTANCE_PX * MAP_LOD_DOT_EXIT_DISTANCE_PX
-  const clusterDotEnterSq =
-    (MAP_LOD_DOT_ENTER_DISTANCE_PX + MAP_LOD_CLUSTER_DOT_CLEARANCE_PX) *
-    (MAP_LOD_DOT_ENTER_DISTANCE_PX + MAP_LOD_CLUSTER_DOT_CLEARANCE_PX)
-  const clusterDotExitSq = dotCellSize * dotCellSize
+  const clusterDotDist =
+    MAP_LOD_DOT_DISTANCE_PX + MAP_LOD_CLUSTER_DOT_CLEARANCE_PX
+  const dotCellSize = clusterDotDist
+  const dotDistSq = MAP_LOD_DOT_DISTANCE_PX * MAP_LOD_DOT_DISTANCE_PX
+  const clusterDotDistSq = clusterDotDist * clusterDotDist
 
   interface ObstaclePoint {
     readonly tag: number
@@ -663,9 +758,6 @@ export function computeMapLod(
       fullPins.push(pin)
       continue
     }
-    const wasDot = prevState.dotPinIds.has(pin.id)
-    const pinThresholdSq = wasDot ? dotExitSq : dotEnterSq
-    const clusterThresholdSq = wasDot ? clusterDotExitSq : clusterDotEnterSq
     const cx = Math.floor(pin.x / dotCellSize)
     const cy = Math.floor(pin.y / dotCellSize)
     let isNearNeighbor = false
@@ -677,7 +769,7 @@ export function computeMapLod(
           if (other.tag === i) continue
           const dx = other.x - pin.x
           const dy = other.y - pin.y
-          const limitSq = other.tag < 0 ? clusterThresholdSq : pinThresholdSq
+          const limitSq = other.tag < 0 ? clusterDotDistSq : dotDistSq
           if (dx * dx + dy * dy < limitSq) {
             isNearNeighbor = true
             break
@@ -699,7 +791,6 @@ export function computeMapLod(
     clusters,
     viewportSize,
     showPinLabels,
-    prevState.labeledPinIds,
   )
 
   return {

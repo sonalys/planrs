@@ -1,14 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import { mapObjectId } from '@/lib/models/ids'
 import {
+  buildMapLodLabelObstacles,
+  computeMapLinkLabels,
   computeMapLod,
   computeMapLodLabels,
-  EMPTY_MAP_LOD_STATE,
-  MAP_LOD_CLUSTER_ENTER_RADIUS_PX,
-  MAP_LOD_CLUSTER_EXIT_RADIUS_PX,
   MAP_LOD_CLUSTER_MIN_COUNT,
-  MAP_LOD_DOT_ENTER_DISTANCE_PX,
-  MAP_LOD_DOT_EXIT_DISTANCE_PX,
+  MAP_LOD_CLUSTER_RADIUS_PX,
+  MAP_LOD_DOT_DISTANCE_PX,
+  MAP_LOD_LABEL_PADDING_PX,
+  MAP_LOD_LINK_LABEL_MIN_SEGMENT_PX,
+  type MapLodLinkLabelInput,
+  type MapLodObstacle,
   type MapLodPinInput,
   resolveMapLinksForLod,
 } from './mapLod'
@@ -56,6 +59,24 @@ function makeLink(
   }
 }
 
+function makeLinkLabelCandidate(
+  key: string,
+  midX: number,
+  midY: number,
+  name: string,
+  overrides: Partial<MapLodLinkLabelInput> = {},
+): MapLodLinkLabelInput {
+  return {
+    key,
+    midX,
+    midY,
+    name,
+    fullLength: overrides.fullLength ?? 220,
+    clippedLength: overrides.clippedLength ?? overrides.fullLength ?? 220,
+    protected: overrides.protected ?? false,
+  }
+}
+
 function projectWorldMercator(
   lat: number,
   lng: number,
@@ -67,6 +88,12 @@ function projectWorldMercator(
   const mercY = Math.log(Math.tan(Math.PI / 4 + rad / 2))
   const y = (0.5 - mercY / (2 * Math.PI)) * height
   return { x, y }
+}
+
+function rectsOverlap(a: MapLodObstacle, b: MapLodObstacle): boolean {
+  return (
+    a.minX < b.maxX && a.maxX > b.minX && a.minY < b.maxY && a.maxY > b.minY
+  )
 }
 
 describe('mapLod', () => {
@@ -120,7 +147,7 @@ describe('mapLod', () => {
     expect(fourK.clusters.length).toBeGreaterThanOrEqual(1)
   })
 
-  it('clusters >= 3 close pins with hysteresis, preserves IDs across pan, merges colliding clusters, and handles antimeridian', () => {
+  it('clusters >= 3 close pins with lowered single deterministic threshold, preserves IDs across pan, merges colliding clusters, and handles antimeridian', () => {
     const pairOnly = computeMapLod(
       [makePin(1, 100, 100), makePin(2, 112, 100)],
       VIEW_DESKTOP,
@@ -144,35 +171,24 @@ describe('mapLod', () => {
     expect(clustered.visiblePinModes.size).toBe(0)
 
     const panned = tight.map((p) => ({ ...p, x: p.x + 137, y: p.y - 89 }))
-    const afterPan = computeMapLod(panned, VIEW_DESKTOP, true, clustered)
+    const afterPan = computeMapLod(panned, VIEW_DESKTOP, true)
     expect(afterPan.clusters).toHaveLength(1)
     expect(afterPan.clusters[0]?.id).toBe(cluster?.id)
 
-    const spreadMidRadius =
-      (MAP_LOD_CLUSTER_ENTER_RADIUS_PX + MAP_LOD_CLUSTER_EXIT_RADIUS_PX) / 2
-    const bandPins = [
-      makePin(1, 200 - spreadMidRadius, 200),
-      makePin(2, 200 + spreadMidRadius, 200),
-      makePin(3, 200, 200 + spreadMidRadius),
+    const justPastRadius = MAP_LOD_CLUSTER_RADIUS_PX + 4
+    const spreadPins = [
+      makePin(1, 200 - justPastRadius, 200),
+      makePin(2, 200 + justPastRadius, 200),
+      makePin(3, 200, 200 + justPastRadius),
     ]
-    const heldInBand = computeMapLod(bandPins, VIEW_DESKTOP, true, clustered)
-    expect(heldInBand.clusters).toHaveLength(1)
-    expect(heldInBand.clusters[0]?.id).toBe(cluster?.id)
+    const expanded = computeMapLod(spreadPins, VIEW_DESKTOP, true)
+    expect(expanded.clusters).toHaveLength(0)
+    expect(expanded.visiblePinModes.size).toBe(3)
+    expect(expanded.dotPinIds.size).toBe(0)
 
-    const beyondExit = MAP_LOD_CLUSTER_EXIT_RADIUS_PX + 10
-    const expandedPins = [
-      makePin(1, 200 - beyondExit, 200),
-      makePin(2, 200 + beyondExit, 200),
-      makePin(3, 200, 200 + beyondExit),
-    ]
-    const dissolved = computeMapLod(
-      expandedPins,
-      VIEW_DESKTOP,
-      true,
-      heldInBand,
-    )
-    expect(dissolved.clusters).toHaveLength(0)
-    expect(dissolved.visiblePinModes.size).toBe(3)
+    const zoomedOutAgain = computeMapLod(tight, VIEW_DESKTOP, true)
+    expect(zoomedOutAgain.clusters).toHaveLength(1)
+    expect(zoomedOutAgain.clusters[0]?.id).toBe(cluster?.id)
 
     const twoClusters = computeMapLod(
       [
@@ -188,7 +204,7 @@ describe('mapLod', () => {
       true,
     )
     expect(twoClusters.clusters).toHaveLength(2)
-    const largerId = twoClusters.clusters.find((c) => c.count === 4)?.id
+    const firstClusterId = twoClusters.clusters.find((c) => c.count === 4)?.id
 
     const zoomedOutTwo = [
       makePin(10, 150, 100),
@@ -199,10 +215,10 @@ describe('mapLod', () => {
       makePin(21, 169, 100),
       makePin(22, 167, 104),
     ]
-    const merged = computeMapLod(zoomedOutTwo, VIEW_DESKTOP, true, twoClusters)
+    const merged = computeMapLod(zoomedOutTwo, VIEW_DESKTOP, true)
     expect(merged.clusters).toHaveLength(1)
     expect(merged.clusters[0]?.count).toBe(7)
-    expect(merged.clusters[0]?.id).toBe(largerId)
+    expect(merged.clusters[0]?.id).toBe(firstClusterId)
 
     const pacific = computeMapLod(
       [
@@ -235,39 +251,28 @@ describe('mapLod', () => {
     expect(result.clusters[0]?.count).toBe(3)
   })
 
-  it('applies nearest-neighbor dot tier with hysteresis and promotes protected pins', () => {
+  it('applies lowered single-threshold dot tier symmetrically without hysteresis deadband and promotes protected pins', () => {
     const p1 = makePin(1, 200, 200)
-    const p2Close = makePin(2, 200 + MAP_LOD_DOT_ENTER_DISTANCE_PX - 6, 200)
-    const dotState = computeMapLod([p1, p2Close], VIEW_DESKTOP, true)
+    const p2Below = makePin(2, 200 + MAP_LOD_DOT_DISTANCE_PX - 1, 200)
+    const p2At = makePin(2, 200 + MAP_LOD_DOT_DISTANCE_PX, 200)
+    const p2Mid = makePin(2, 200 + MAP_LOD_DOT_DISTANCE_PX + 4, 200)
+
+    const dotState = computeMapLod([p1, p2Below], VIEW_DESKTOP, true)
     expect(dotState.visiblePinModes.get(p1.id)).toBe('dot')
-    expect(dotState.visiblePinModes.get(p2Close.id)).toBe('dot')
+    expect(dotState.visiblePinModes.get(p2Below.id)).toBe('dot')
     expect(dotState.labeledPinIds.size).toBe(0)
 
-    const midDist =
-      (MAP_LOD_DOT_ENTER_DISTANCE_PX + MAP_LOD_DOT_EXIT_DISTANCE_PX) / 2
-    const p2Band = makePin(2, 200 + midDist, 200)
-    const heldDot = computeMapLod([p1, p2Band], VIEW_DESKTOP, true, dotState)
-    expect(heldDot.visiblePinModes.get(p1.id)).toBe('dot')
-    expect(heldDot.visiblePinModes.get(p2Band.id)).toBe('dot')
+    const atThreshold = computeMapLod([p1, p2At], VIEW_DESKTOP, true)
+    expect(atThreshold.visiblePinModes.get(p1.id)).toBe('full')
+    expect(atThreshold.visiblePinModes.get(p2At.id)).toBe('full')
 
-    const p2Wide = makePin(2, 200 + MAP_LOD_DOT_EXIT_DISTANCE_PX + 4, 200)
-    const restoredFull = computeMapLod(
-      [p1, p2Wide],
-      VIEW_DESKTOP,
-      true,
-      heldDot,
-    )
-    expect(restoredFull.visiblePinModes.get(p1.id)).toBe('full')
-    expect(restoredFull.visiblePinModes.get(p2Wide.id)).toBe('full')
+    const keepsFullAtOldDotBand = computeMapLod([p1, p2Mid], VIEW_DESKTOP, true)
+    expect(keepsFullAtOldDotBand.visiblePinModes.get(p1.id)).toBe('full')
+    expect(keepsFullAtOldDotBand.visiblePinModes.get(p2Mid.id)).toBe('full')
 
-    const heldFull = computeMapLod(
-      [p1, p2Band],
-      VIEW_DESKTOP,
-      true,
-      restoredFull,
-    )
-    expect(heldFull.visiblePinModes.get(p1.id)).toBe('full')
-    expect(heldFull.visiblePinModes.get(p2Band.id)).toBe('full')
+    const zoomBackOut = computeMapLod([p1, p2Below], VIEW_DESKTOP, true)
+    expect(zoomBackOut.visiblePinModes.get(p1.id)).toBe('dot')
+    expect(zoomBackOut.visiblePinModes.get(p2Below.id)).toBe('dot')
 
     const p1Protected = makePin(1, 200, 200, { protected: true })
     const p2Near = makePin(2, 215, 200)
@@ -280,7 +285,7 @@ describe('mapLod', () => {
     expect(protectedRes.visiblePinModes.get(p2Near.id)).toBe('dot')
   })
 
-  it('culls overlapping labels with priority for protected pins, hysteresis, and pinLabels toggle', () => {
+  it('culls overlapping pin labels deterministically without hysteresis, prioritizing protected pins and respecting pinLabels toggle', () => {
     const p1 = makePin(1, 200, 200, { name: 'Alpha Station' })
     const p2 = makePin(2, 250, 200, { name: 'Beta Station' })
     const p3 = makePin(3, 500, 200, { name: 'Gamma Station' })
@@ -299,30 +304,203 @@ describe('mapLod', () => {
     expect(prioritized.labeledPinIds.has(p1.id)).toBe(false)
 
     const a = makePin(4, 200, 200, { name: 'PinA' })
-    const bNear = makePin(5, 245, 200, { name: 'PinB' })
-    const withoutPrev = computeMapLodLabels(
-      [a, bNear],
-      [],
-      VIEW_DESKTOP,
-      true,
-      EMPTY_MAP_LOD_STATE.labeledPinIds,
+    const bTight = makePin(5, 245, 200, { name: 'PinB' })
+    const bClear = makePin(
+      5,
+      200 + 44 + MAP_LOD_LABEL_PADDING_PX + 2,
+      200,
+      { name: 'PinB' },
     )
-    const withPrev = computeMapLodLabels(
-      [a, bNear],
-      [],
-      VIEW_DESKTOP,
-      true,
-      new Set([a.id, bNear.id]),
-    )
-    expect(withoutPrev.has(a.id)).toBe(true)
-    expect(withoutPrev.has(bNear.id)).toBe(false)
-    expect(withPrev.has(a.id)).toBe(true)
-    expect(withPrev.has(bNear.id)).toBe(true)
+    const tightLabels = computeMapLodLabels([a, bTight], [], VIEW_DESKTOP, true)
+    const clearLabels = computeMapLodLabels([a, bClear], [], VIEW_DESKTOP, true)
+    const tightAgain = computeMapLodLabels([a, bTight], [], VIEW_DESKTOP, true)
+    expect(tightLabels.has(a.id)).toBe(true)
+    expect(tightLabels.has(bTight.id)).toBe(false)
+    expect(clearLabels.has(a.id)).toBe(true)
+    expect(clearLabels.has(bClear.id)).toBe(true)
+    expect(tightAgain.has(bTight.id)).toBe(false)
 
     const offscreen = makePin(6, -300, 200, { name: 'Offscreen' })
     const labels = computeMapLodLabels([p3, offscreen], [], VIEW_DESKTOP, true)
     expect(labels.has(p3.id)).toBe(true)
     expect(labels.has(offscreen.id)).toBe(false)
+  })
+
+  it('culls link labels on short segments, avoids pins/dots/clusters/pin-labels/other-link-labels, honors protected override, and scales across viewports', () => {
+    const shortSeg = makeLinkLabelCandidate('short', 300, 200, 'SAO-RIO', {
+      fullLength: MAP_LOD_LINK_LABEL_MIN_SEGMENT_PX - 10,
+    })
+    const clippedShortSeg = makeLinkLabelCandidate(
+      'clipped-short',
+      500,
+      200,
+      'AMS-RTM',
+      { fullLength: 260, clippedLength: 55 },
+    )
+    const longSeg = makeLinkLabelCandidate('long', 700, 200, 'NYC-LON', {
+      fullLength: 260,
+    })
+    const selectedShort = makeLinkLabelCandidate(
+      'selected-short',
+      300,
+      200,
+      'SAO-RIO',
+      {
+        fullLength: 36,
+        protected: true,
+      },
+    )
+
+    const lengthCulled = computeMapLinkLabels(
+      [shortSeg, clippedShortSeg, longSeg],
+      [],
+      VIEW_DESKTOP,
+    )
+    expect(lengthCulled.has('short')).toBe(false)
+    expect(lengthCulled.has('clipped-short')).toBe(false)
+    expect(lengthCulled.has('long')).toBe(true)
+
+    const protectedShort = computeMapLinkLabels(
+      [selectedShort, longSeg],
+      [],
+      VIEW_DESKTOP,
+    )
+    expect(protectedShort.has('selected-short')).toBe(true)
+    expect(protectedShort.has('long')).toBe(true)
+
+    const obstacles = buildMapLodLabelObstacles(
+      [
+        { x: 200, y: 200, mode: 'full', label: 'Sao Paulo Hub' },
+        { x: 400, y: 200, mode: 'dot', label: '' },
+      ],
+      [{ x: 600, y: 200, count: 14 }],
+    )
+    const onFullTeardrop = makeLinkLabelCandidate('hit-full', 200, 180, 'L1')
+    const onPinLabel = makeLinkLabelCandidate('hit-pin-lbl', 200, 214, 'L2')
+    const onDot = makeLinkLabelCandidate('hit-dot', 400, 200, 'L3')
+    const onCluster = makeLinkLabelCandidate('hit-cluster', 600, 200, 'L4')
+    const clearA = makeLinkLabelCandidate('clear-a', 300, 320, 'BUE-SCL')
+    const overlapA = makeLinkLabelCandidate('overlap-a', 320, 320, 'LIM-BOG')
+    const clearB = makeLinkLabelCandidate('clear-b', 700, 320, 'TYO-SEL')
+
+    const culled = computeMapLinkLabels(
+      [
+        onFullTeardrop,
+        onPinLabel,
+        onDot,
+        onCluster,
+        clearA,
+        overlapA,
+        clearB,
+      ],
+      obstacles,
+      VIEW_DESKTOP,
+    )
+    expect(culled.has('hit-full')).toBe(false)
+    expect(culled.has('hit-pin-lbl')).toBe(false)
+    expect(culled.has('hit-dot')).toBe(false)
+    expect(culled.has('hit-cluster')).toBe(false)
+    expect(culled.has('clear-a')).toBe(true)
+    expect(culled.has('overlap-a')).toBe(false)
+    expect(culled.has('clear-b')).toBe(true)
+
+    const protectedOverlap = computeMapLinkLabels(
+      [
+        clearA,
+        { ...overlapA, protected: true },
+        { ...onCluster, protected: true },
+      ],
+      obstacles,
+      VIEW_DESKTOP,
+    )
+    expect(protectedOverlap.has('overlap-a')).toBe(true)
+    expect(protectedOverlap.has('clear-a')).toBe(false)
+    expect(protectedOverlap.has('hit-cluster')).toBe(true)
+
+    const runCorridors = (size: { width: number; height: number }) => {
+      const pairs: Array<[number, number, number, number, string]> = [
+        [-23.55, -46.63, -22.9, -43.17, 'SAO-RIO'],
+        [52.37, 4.89, 51.92, 4.48, 'AMS-RTM'],
+        [-34.6, -58.38, -33.45, -70.66, 'BUE-SCL'],
+        [40.71, -74.0, 51.5, -0.12, 'NYC-LON'],
+        [48.85, 2.35, 52.52, 13.4, 'PAR-BER'],
+        [35.68, 139.65, -33.86, 151.2, 'TYO-SYD'],
+        [37.77, -122.41, 40.71, -74.0, 'SFO-NYC'],
+        [40.41, -3.7, 41.9, 12.49, 'MAD-ROM'],
+      ]
+      const pinInputs: MapLodPinInput[] = []
+      const linkInputs: MapLodLinkLabelInput[] = []
+      let idx = 1
+      for (const [lat1, lng1, lat2, lng2, name] of pairs) {
+        const p1 = projectWorldMercator(lat1, lng1, size.width, size.height)
+        const p2 = projectWorldMercator(lat2, lng2, size.width, size.height)
+        pinInputs.push(
+          makePin(idx++, p1.x, p1.y, { lat: lat1, lng: lng1, name: `P${idx}` }),
+          makePin(idx++, p2.x, p2.y, { lat: lat2, lng: lng2, name: `P${idx}` }),
+        )
+        const len = Math.hypot(p2.x - p1.x, p2.y - p1.y)
+        linkInputs.push(
+          makeLinkLabelCandidate(
+            name,
+            (p1.x + p2.x) / 2,
+            (p1.y + p2.y) / 2,
+            name,
+            { fullLength: len, clippedLength: len },
+          ),
+        )
+      }
+      const lod = computeMapLod(pinInputs, size, true)
+      const obsPins = pinInputs
+        .filter((p) => !lod.clusterPinIds.has(p.id))
+        .map((p) => {
+          const mode = lod.visiblePinModes.get(p.id) ?? 'full'
+          return {
+            x: p.x,
+            y: p.y,
+            mode,
+            label:
+              mode === 'full' && lod.labeledPinIds.has(p.id) ? p.name : '',
+          }
+        })
+      const obs = buildMapLodLabelObstacles(obsPins, lod.clusters)
+      const visible = computeMapLinkLabels(linkInputs, obs, size)
+      const placedRects: MapLodObstacle[] = []
+      for (const candidate of linkInputs) {
+        if (!visible.has(candidate.key)) continue
+        const w = Math.max(
+          36,
+          Math.min(156, Math.ceil(candidate.name.length * 7.2) + 18),
+        )
+        const rect: MapLodObstacle = {
+          minX: candidate.midX - w / 2,
+          minY: candidate.midY - 11,
+          maxX: candidate.midX + w / 2,
+          maxY: candidate.midY + 11,
+        }
+        for (const o of obs) {
+          expect(rectsOverlap(rect, o)).toBe(false)
+        }
+        for (const prev of placedRects) {
+          expect(rectsOverlap(rect, prev)).toBe(false)
+        }
+        placedRects.push(rect)
+      }
+      return visible
+    }
+
+    const smallVisible = runCorridors(VIEW_SMALL)
+    const desktopVisible = runCorridors(VIEW_DESKTOP)
+    const fourKVisible = runCorridors(VIEW_4K)
+    expect(fourKVisible.size).toBeGreaterThanOrEqual(desktopVisible.size)
+    expect(desktopVisible.size).toBeGreaterThanOrEqual(smallVisible.size)
+    expect(fourKVisible.size).toBeGreaterThan(smallVisible.size)
+
+    const unmeasured = computeMapLinkLabels(
+      [shortSeg, onFullTeardrop],
+      obstacles,
+      { width: 0, height: 0 },
+    )
+    expect(unmeasured.size).toBe(2)
   })
 
   it('hides intra-cluster links, reroutes cluster edges, deduplicates parallel bundles, and preserves selection', () => {
