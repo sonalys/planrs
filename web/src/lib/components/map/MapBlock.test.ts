@@ -3256,4 +3256,244 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
       heightSpy.mockRestore()
     }
   })
+
+  it('promotes dot pins on focus, demotes prior hover-promoted pins on direct A-to-B pointerenter, and keeps cluster links synced on blur', async () => {
+    const widthSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientWidth', 'get')
+      .mockReturnValue(640)
+    const heightSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientHeight', 'get')
+      .mockReturnValue(420)
+    try {
+      const pinA: MapPinObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000003501'),
+        kind: 'pin',
+        coordinates: { lat: 52.37, lng: 0 },
+        coordinatesStatus: 'resolved',
+        name: 'Dot A',
+        icon: 'pin',
+        color: 'blue',
+        links: {},
+        locked: [],
+      }
+      const pinB: MapPinObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000003502'),
+        kind: 'pin',
+        coordinates: { lat: 52.37, lng: 0.7 },
+        coordinatesStatus: 'resolved',
+        name: 'Dot B',
+        icon: 'star',
+        color: 'red',
+        links: {},
+        locked: [],
+      }
+      const pinC: MapPinObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000003503'),
+        kind: 'pin',
+        coordinates: { lat: 52.37, lng: 0.35 },
+        coordinatesStatus: 'resolved',
+        name: 'Dot C',
+        icon: 'flag',
+        color: 'teal',
+        links: {},
+        locked: [],
+      }
+      const pinFar: MapPinObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000003504'),
+        kind: 'pin',
+        coordinates: { lat: 52.37, lng: 14 },
+        coordinatesStatus: 'resolved',
+        name: 'Far Full Pin',
+        icon: 'home',
+        color: 'green',
+        links: {},
+        locked: [],
+      }
+      const edgeToFar: MapLinkObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000003511'),
+        kind: 'link',
+        start: pinA.id,
+        end: pinFar.id,
+        name: 'Cluster Corridor',
+        color: 'indigo',
+        stroke_style: 'solid',
+        arrow: 'end',
+        links: {},
+        locked: [],
+      }
+      const { container, rerender } = render(MapBlock, {
+        props: {
+          sectionId: 'map-lod-focus-hover',
+          objects: [pinA, pinB, pinFar],
+          canWrite: true,
+          networkOnline: true,
+        },
+      })
+      await waitFor(() => expect(mapMocks.maps).toHaveLength(1))
+
+      await waitFor(() => {
+        const aEl = container.querySelector<HTMLButtonElement>(
+          `[data-map-pin-id="${pinA.id}"]`,
+        )
+        const farEl = container.querySelector<HTMLButtonElement>(
+          `[data-map-pin-id="${pinFar.id}"]`,
+        )
+        expect(aEl?.dataset.lod).toBe('dot')
+        expect(farEl?.dataset.lod).toBe('full')
+      })
+
+      const aBtn = must(
+        container.querySelector<HTMLButtonElement>(
+          `[data-map-pin-id="${pinA.id}"]`,
+        ),
+        'pin A button',
+      )
+      const farBtn = must(
+        container.querySelector<HTMLButtonElement>(
+          `[data-map-pin-id="${pinFar.id}"]`,
+        ),
+        'far pin button',
+      )
+
+      await fireEvent.focus(aBtn)
+      await waitFor(() => {
+        expect(aBtn.dataset.lod).toBe('full')
+        expect(aBtn.querySelector('.map-pin-shape')).not.toBeNull()
+      })
+      await fireEvent.blur(aBtn)
+      await waitFor(() => {
+        expect(aBtn.dataset.lod).toBe('dot')
+        expect(aBtn.querySelector('.map-pin-shape')).toBeNull()
+      })
+
+      await fireEvent.pointerEnter(aBtn)
+      await waitFor(() => expect(aBtn.dataset.lod).toBe('full'))
+      await fireEvent.pointerEnter(farBtn)
+      await waitFor(() => {
+        expect(aBtn.dataset.lod).toBe('dot')
+        expect(farBtn.classList.contains('is-hovered')).toBe(true)
+      })
+      await fireEvent.pointerLeave(farBtn)
+
+      await fireEvent.focus(aBtn)
+      await waitFor(() => expect(aBtn.dataset.lod).toBe('full'))
+
+      await rerender({
+        sectionId: 'map-lod-focus-hover',
+        objects: [pinA, pinB, pinC, pinFar, edgeToFar],
+        canWrite: true,
+        networkOnline: true,
+      })
+      await waitFor(() => {
+        expect(container.querySelector('.map-cluster-marker')).toBeNull()
+        expect(
+          container.querySelector(`[data-map-link-id="${edgeToFar.id}"]`),
+        ).not.toBeNull()
+      })
+
+      await fireEvent.blur(aBtn)
+      await waitFor(() => {
+        const clusterBtn = container.querySelector<HTMLButtonElement>(
+          '.map-cluster-marker',
+        )
+        expect(clusterBtn?.textContent).toBe('3')
+        expect(
+          container.querySelector(`[data-map-link-id="${edgeToFar.id}"]`),
+        ).not.toBeNull()
+      })
+    } finally {
+      widthSpy.mockRestore()
+      heightSpy.mockRestore()
+    }
+  })
+
+  it('zooms into coincident clusters with easeTo and uses min-zoom-in fallback when cameraForBounds barely zooms', async () => {
+    const widthSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientWidth', 'get')
+      .mockReturnValue(640)
+    const heightSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientHeight', 'get')
+      .mockReturnValue(420)
+    try {
+      const coincidentPins: MapPinObject[] = [0, 1, 2].map((i) => ({
+        id: mapObjectId(`0190a000-0000-7000-8000-00000000360${i}`),
+        kind: 'pin',
+        coordinates: { lat: 52.37, lng: 4.89 },
+        coordinatesStatus: 'resolved',
+        name: `Same Spot ${i}`,
+        icon: 'pin',
+        color: 'blue',
+        links: {},
+        locked: [],
+      }))
+      const { container, rerender } = render(MapBlock, {
+        props: {
+          sectionId: 'map-lod-coincident-zoom',
+          objects: coincidentPins,
+          canWrite: true,
+          networkOnline: true,
+        },
+      })
+      await waitFor(() => expect(mapMocks.maps).toHaveLength(1))
+      const map = must(mapMocks.maps[0], 'map')
+
+      const clusterBtn = await waitFor(() =>
+        must(
+          container.querySelector<HTMLButtonElement>('.map-cluster-marker'),
+          'coincident cluster',
+        ),
+      )
+      map.easeTo.mockClear()
+      map.fitBounds.mockClear()
+      await fireEvent.click(clusterBtn)
+      expect(map.fitBounds).not.toHaveBeenCalled()
+      expect(map.easeTo).toHaveBeenCalledWith(
+        expect.objectContaining({
+          zoom: expect.any(Number),
+        }),
+      )
+      const easeArg = map.easeTo.mock.calls[0]?.[0] as { zoom?: number }
+      expect(easeArg.zoom).toBeGreaterThanOrEqual(13)
+
+      const spreadPins: MapPinObject[] = [0, 1, 2].map((i) => ({
+        id: mapObjectId(`0190a000-0000-7000-8000-00000000361${i}`),
+        kind: 'pin',
+        coordinates: { lat: 52.37 + i * 0.1, lng: 4.89 + i * 0.1 },
+        coordinatesStatus: 'resolved',
+        name: `Spread ${i}`,
+        icon: 'pin',
+        color: 'red',
+        links: {},
+        locked: [],
+      }))
+      await rerender({
+        sectionId: 'map-lod-coincident-zoom',
+        objects: spreadPins,
+        canWrite: true,
+        networkOnline: true,
+      })
+      const spreadCluster = await waitFor(() =>
+        must(
+          container.querySelector<HTMLButtonElement>('.map-cluster-marker'),
+          'spread cluster',
+        ),
+      )
+      map.zoom = 8
+      ;(
+        map as unknown as {
+          cameraForBounds?: ReturnType<typeof vi.fn>
+        }
+      ).cameraForBounds = vi.fn(() => ({ zoom: 8.2 }))
+      map.easeTo.mockClear()
+      map.fitBounds.mockClear()
+      await fireEvent.click(spreadCluster)
+      expect(map.fitBounds).not.toHaveBeenCalled()
+      expect(map.easeTo).toHaveBeenCalledWith(
+        expect.objectContaining({ zoom: 10 }),
+      )
+    } finally {
+      widthSpy.mockRestore()
+      heightSpy.mockRestore()
+    }
+  })
 })

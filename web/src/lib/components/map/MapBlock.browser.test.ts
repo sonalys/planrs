@@ -213,10 +213,23 @@ vi.mock('maplibre-gl', () => {
     onDown: ((e: MouseEvent) => void) | null = null
     onMove: ((e: MouseEvent) => void) | null = null
     onUp: (() => void) | null = null
-    constructor(options: { element?: HTMLElement; draggable?: boolean } = {}) {
+    anchor: string
+    constructor(
+      options: {
+        element?: HTMLElement
+        draggable?: boolean
+        anchor?: string
+      } = {},
+    ) {
       this.el = options.element ?? document.createElement('div')
       this.draggable = Boolean(options.draggable)
+      this.anchor = options.anchor ?? 'bottom'
       this.el.classList.add('maplibregl-marker')
+    }
+    anchorTransform(): string {
+      return this.anchor === 'center'
+        ? 'translate(-50%, -50%)'
+        : 'translate(-50%, -100%)'
     }
     emit(event: string): void {
       for (const handler of this.handlers.get(event) ?? []) {
@@ -228,7 +241,7 @@ vi.mock('maplibre-gl', () => {
       this.lng = lng
       if (this.map?.project) {
         const pos = this.map.project([this.lng, this.lat])
-        this.el.style.transform = `translate(-50%, -100%) translate(${Math.round(pos.x)}px, ${Math.round(pos.y)}px)`
+        this.el.style.transform = `${this.anchorTransform()} translate(${Math.round(pos.x)}px, ${Math.round(pos.y)}px)`
       }
       return this
     })
@@ -249,7 +262,7 @@ vi.mock('maplibre-gl', () => {
         this.el.style.top = '0'
         this.el.style.left = '0'
         const pos = map.project?.([this.lng, this.lat]) ?? { x: 220, y: 110 }
-        this.el.style.transform = `translate(-50%, -100%) translate(${Math.round(pos.x)}px, ${Math.round(pos.y)}px)`
+        this.el.style.transform = `${this.anchorTransform()} translate(${Math.round(pos.x)}px, ${Math.round(pos.y)}px)`
         map.container?.append(this.el)
         const container = map.container
         if (container) {
@@ -1598,6 +1611,72 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
       expect(committedIds).toEqual([pinEast.id])
       expect(eastTransformAfter).not.toBe(eastTransformBefore)
       expect(westTransformAfter).toBe(westTransformBefore)
+    } finally {
+      host.remove()
+    }
+  })
+
+  it('keeps cluster badge center stationary on hover without multiplying MapLibre translate', async () => {
+    await page.viewport(1280, 900)
+    const host = document.createElement('div')
+    host.style.width = '760px'
+    host.style.margin = '24px auto'
+    document.body.append(host)
+
+    const clusterPins: MapPinObject[] = [0, 1, 2, 3].map((i) => ({
+      id: mapObjectId(`0190a000-0000-7000-8000-00000000510${i}`),
+      kind: 'pin',
+      coordinates: { lat: 52.37 + i * 0.02, lng: 4.89 + i * 0.02 },
+      coordinatesStatus: 'resolved',
+      name: `Cluster Member ${i}`,
+      icon: 'pin',
+      color: 'blue',
+      links: {},
+      locked: [],
+    }))
+    const farPin: MapPinObject = {
+      id: mapObjectId('0190a000-0000-7000-8000-000000005199'),
+      kind: 'pin',
+      coordinates: { lat: 52.37, lng: 6.5 },
+      coordinatesStatus: 'resolved',
+      name: 'East Station',
+      icon: 'star',
+      color: 'red',
+      links: {},
+      locked: [],
+    }
+    const objects: MapObject[] = [...clusterPins, farPin]
+
+    try {
+      const { container } = render(MapBlock, {
+        target: host,
+        props: {
+          sectionId: 'map-browser-cluster-hover',
+          objects,
+          height: 440,
+          canWrite: true,
+          networkOnline: true,
+        },
+      })
+      const clusterBtn = await waitFor(() =>
+        must(
+          container.querySelector<HTMLButtonElement>('.map-cluster-marker'),
+          'cluster marker button',
+        ),
+      )
+      expect(clusterBtn.textContent).toBe('4')
+      const before = clusterBtn.getBoundingClientRect()
+      const beforeCx = before.left + before.width / 2
+      const beforeCy = before.top + before.height / 2
+
+      await userEvent.hover(clusterBtn)
+      await new Promise((resolve) => setTimeout(resolve, 60))
+
+      const after = clusterBtn.getBoundingClientRect()
+      const afterCx = after.left + after.width / 2
+      const afterCy = after.top + after.height / 2
+      expect(Math.abs(afterCx - beforeCx)).toBeLessThan(0.5)
+      expect(Math.abs(afterCy - beforeCy)).toBeLessThan(0.5)
     } finally {
       host.remove()
     }

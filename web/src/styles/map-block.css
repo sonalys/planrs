@@ -402,12 +402,13 @@
   inline-size: 20px;
   block-size: 20px;
   margin-block-start: 10px;
-  contain: layout style paint;
+  contain: layout style;
 }
 
 .map-pin-marker.is-dot::after {
   content: "";
   display: block;
+  box-sizing: border-box;
   inline-size: 12px;
   block-size: 12px;
   border: 2px solid var(--page);
@@ -438,7 +439,7 @@
   box-shadow: 0 2px 6px rgb(0 0 0 / 0.24);
   font: 600 var(--text-xs) / 1 var(--sans);
   font-variant-numeric: tabular-nums;
-  contain: layout style paint;
+  contain: layout style;
   cursor: pointer;
   outline: none;
   user-select: none;
@@ -585,7 +586,10 @@
 
   .map-cluster-marker:hover {
     z-index: 6;
-    scale: 1.08;
+    box-shadow:
+      0 0 0 3px var(--accent-soft),
+      0 3px 8px rgb(0 0 0 / 0.28);
+    filter: brightness(1.08);
   }
 }
 
@@ -595,10 +599,6 @@
   }
 
   .map-pin-marker.is-dot::after {
-    transition: scale 120ms ease-out;
-  }
-
-  .map-cluster-marker.maplibregl-marker {
     transition: scale 120ms ease-out;
   }
 

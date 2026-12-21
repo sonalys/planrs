@@ -1096,6 +1096,13 @@
     onstyle?.(next);
   }
 
+  function clusterHasLinkedPin(cluster: MapLodCluster): boolean {
+    for (const pinId of cluster.pinIds) {
+      if (linkedPinIds.has(pinId)) return true;
+    }
+    return false;
+  }
+
   function syncProjectedPoints(): void {
     const instance = mapInstance;
     if (!instance || typeof instance.project !== "function") return;
@@ -1106,7 +1113,8 @@
     }
     const targets = projectedPinIds;
     const clusters = lodState.clusters;
-    if (targets.size === 0 && clusters.length === 0) {
+    const projectClusters = linkedPinIds.size > 0 && clusters.length > 0;
+    if (targets.size === 0 && !projectClusters) {
       if (pinPoints.size > 0) pinPoints = EMPTY_PIN_POINTS;
       if (clusterPoints.size > 0) clusterPoints = EMPTY_CLUSTER_POINTS;
       return;
@@ -1150,12 +1158,13 @@
       pinPoints = next;
     }
 
-    if (clusters.length === 0) {
+    if (!projectClusters) {
       if (clusterPoints.size > 0) clusterPoints = EMPTY_CLUSTER_POINTS;
       return;
     }
     const nextClusters = new Map<string, ScreenPoint>();
     for (const cluster of clusters) {
+      if (!clusterHasLinkedPin(cluster)) continue;
       const coords = { lat: cluster.lat, lng: cluster.lng };
       if (isGlobe) {
         if (centerCoords && isGlobePointOccluded(centerCoords, coords)) {
@@ -1270,7 +1279,8 @@
     }
     const targets = projectedPinIds;
     const clusters = lodState.clusters;
-    if (targets.size === 0 && clusters.length === 0) return;
+    const projectClusters = linkedPinIds.size > 0 && clusters.length > 0;
+    if (targets.size === 0 && !projectClusters) return;
     const rawCenter = instance.getCenter?.();
     const centerCoords =
       rawCenter &&
@@ -1307,8 +1317,10 @@
       pinPoints = next;
     }
 
+    if (!projectClusters) return;
     let nextClusters: Map<string, ScreenPoint> | null = null;
     for (const cluster of clusters) {
+      if (!clusterHasLinkedPin(cluster)) continue;
       const clusterEl = clusterRecords.get(cluster.id)?.el;
       if (!clusterEl) continue;
       const covered = clusterEl.classList.contains("maplibregl-marker-covered");
@@ -4410,6 +4422,7 @@
         el.addEventListener("pointerenter", () => {
           if (destroyed || cameraInteracting || activeDragCount > 0) return;
           if (hoveredPinId === pinId) return;
+          const prevPromoted = hoverPromotedPinId;
           if (hoveredPinId !== null) {
             markerRecords.get(hoveredPinId)?.el.classList.remove("is-hovered");
           }
@@ -4422,9 +4435,14 @@
           if (needsPromote) {
             hoverPromotedPinId = pinId;
             reconcileMarkers(true);
+            syncProjectedPoints();
           } else {
             hoverPromotedPinId = null;
             currentRecord.el.classList.add("is-hovered");
+            if (prevPromoted !== null && prevPromoted !== pinId) {
+              reconcileMarkers(true);
+              syncProjectedPoints();
+            }
           }
         });
         el.addEventListener("pointerleave", () => {
@@ -4441,6 +4459,7 @@
             activeDragCount === 0
           ) {
             reconcileMarkers(true);
+            syncProjectedPoints();
           }
         });
         el.addEventListener("focus", () => {
@@ -4454,6 +4473,7 @@
                 currentRecord.labelEl === null))
           ) {
             reconcileMarkers(true);
+            syncProjectedPoints();
           }
         });
         el.addEventListener("blur", () => {
@@ -4461,6 +4481,7 @@
           focusedPinId = null;
           if (!destroyed && mapReady && !cameraInteracting) {
             reconcileMarkers(true);
+            syncProjectedPoints();
           }
         });
         el.addEventListener("click", (event) => {
@@ -4493,6 +4514,7 @@
           collapseAttributionOnInteraction?.();
           if (currentRecord.mode === "dot") {
             reconcileMarkers(true);
+            syncProjectedPoints();
           }
         });
         marker.on("drag", () => {
