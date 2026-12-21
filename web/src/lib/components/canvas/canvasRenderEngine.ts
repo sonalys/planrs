@@ -126,18 +126,19 @@ interface OffscreenSurface {
 function createOffscreenSurface(
   pixelW: number,
   pixelH: number,
+  alpha = false,
 ): OffscreenSurface | null {
   try {
     if (typeof OffscreenCanvas !== 'undefined') {
       const canvas = new OffscreenCanvas(pixelW, pixelH)
-      const ctx = canvas.getContext('2d', { alpha: false })
+      const ctx = canvas.getContext('2d', { alpha })
       if (ctx) return { canvas, ctx }
     }
     if (typeof document !== 'undefined') {
       const canvas = document.createElement('canvas')
       canvas.width = pixelW
       canvas.height = pixelH
-      const ctx = canvas.getContext('2d', { alpha: false })
+      const ctx = canvas.getContext('2d', { alpha })
       if (ctx) return { canvas, ctx }
     }
   } catch {
@@ -153,6 +154,25 @@ function shapeContainsPoint(object: CanvasObject, point: Point): boolean {
   const dx = point.x - (object.x + halfW)
   const dy = point.y - (object.y + halfH)
   if (Math.abs(dx) > halfW || Math.abs(dy) > halfH) return false
+  if (object.shape === 'pin') {
+    if (object.pin?.lodMode === 'dot') {
+      return (dx * dx) / (halfW * halfW) + (dy * dy) / (halfH * halfH) <= 1
+    }
+    const cx = object.x + halfW
+    const headCy = object.y + object.height * (19 / 47)
+    const headR = object.width * (14 / 38)
+    const hdx = point.x - cx
+    const hdy = point.y - headCy
+    if (hdx * hdx + hdy * hdy <= headR * headR) return true
+    if (point.y >= headCy && point.y <= object.y + object.height) {
+      const tipY = object.y + object.height * (42 / 47)
+      const denom = Math.max(1e-6, tipY - headCy)
+      const t = Math.min(1, Math.max(0, (point.y - headCy) / denom))
+      const allowedHalfW = headR * (1 - t) + object.width * 0.08
+      return Math.abs(hdx) <= allowedHalfW
+    }
+    return false
+  }
   if (object.shape === 'ellipse') {
     return (dx * dx) / (halfW * halfW) + (dy * dy) / (halfH * halfH) <= 1
   }
@@ -169,6 +189,7 @@ export class CanvasBlockRenderEngine {
   private overlayCtx: CanvasRenderingContext2D | null = null
   private hostEl: HTMLElement | null
   private theme: CanvasBlockTheme
+  private transparentBackground: boolean
 
   private staticBacking: OffscreenSurface | null = null
   private panScratch: OffscreenSurface | null = null
@@ -230,11 +251,16 @@ export class CanvasBlockRenderEngine {
     indexRebuilds: 0,
   }
 
-  constructor(canvas: HTMLCanvasElement, hostEl: HTMLElement | null) {
+  constructor(
+    canvas: HTMLCanvasElement,
+    hostEl: HTMLElement | null,
+    options: { transparentBackground?: boolean } = {},
+  ) {
     this.canvas = canvas
+    this.transparentBackground = Boolean(options.transparentBackground)
     let ctx: CanvasRenderingContext2D | null = null
     try {
-      ctx = canvas.getContext('2d', { alpha: false })
+      ctx = canvas.getContext('2d', { alpha: this.transparentBackground })
     } catch {
       ctx = null
     }
@@ -281,6 +307,15 @@ export class CanvasBlockRenderEngine {
 
   setOverlayCanvas(canvas: HTMLCanvasElement | null): void {
     if (this.overlayCanvas === canvas) return
+    if (this.overlayCtx && this.overlayCanvas && this.overlayHasContent) {
+      this.overlayCtx.setTransform(1, 0, 0, 1, 0, 0)
+      this.overlayCtx.clearRect(
+        0,
+        0,
+        this.overlayCanvas.width,
+        this.overlayCanvas.height,
+      )
+    }
     this.overlayCanvas = canvas
     let octx: CanvasRenderingContext2D | null = null
     if (canvas) {
@@ -299,6 +334,9 @@ export class CanvasBlockRenderEngine {
       if (canvas.width !== pixelW || canvas.height !== pixelH) {
         canvas.width = pixelW
         canvas.height = pixelH
+      } else if (octx) {
+        octx.setTransform(1, 0, 0, 1, 0, 0)
+        octx.clearRect(0, 0, canvas.width, canvas.height)
       }
       canvas.style.width = `${this.width}px`
       canvas.style.height = `${this.height}px`
@@ -361,8 +399,12 @@ export class CanvasBlockRenderEngine {
           this.flushSync()
         } else {
           this.ctx.setTransform(1, 0, 0, 1, 0, 0)
-          this.ctx.fillStyle = this.theme.paper
-          this.ctx.fillRect(0, 0, pixelW, pixelH)
+          if (this.transparentBackground) {
+            this.ctx.clearRect(0, 0, pixelW, pixelH)
+          } else {
+            this.ctx.fillStyle = this.theme.paper
+            this.ctx.fillRect(0, 0, pixelW, pixelH)
+          }
         }
       } else {
         this.scheduleRender()
@@ -1090,7 +1132,14 @@ export class CanvasBlockRenderEngine {
       }
     }
 
-    if (scene.selectionBounds && scene.editingId === null) {
+    const hasResizableSelection = scene.selectedShapes.some(
+      (shape) => shape.shape !== 'pin',
+    )
+    if (
+      scene.selectionBounds &&
+      scene.editingId === null &&
+      hasResizableSelection
+    ) {
       const effBounds =
         scene.translateSelectionBox && scene.moveOffset
           ? {
@@ -1315,7 +1364,11 @@ export class CanvasBlockRenderEngine {
       this.staticBacking.canvas.width !== pixelW ||
       this.staticBacking.canvas.height !== pixelH
     ) {
-      this.staticBacking = createOffscreenSurface(pixelW, pixelH)
+      this.staticBacking = createOffscreenSurface(
+        pixelW,
+        pixelH,
+        this.transparentBackground,
+      )
       this.backingSynced = false
     }
     return this.staticBacking
@@ -1366,6 +1419,8 @@ export class CanvasBlockRenderEngine {
       }
       return
     }
+
+    if (object.shape === 'pin') return
 
     const needAlpha = isRemoteDrag
     const needShadow = (isMoving || isRemoteDrag) && !scene.draggingMany
@@ -1467,19 +1522,23 @@ export class CanvasBlockRenderEngine {
       ctx.clip()
     }
 
-    ctx.fillStyle = theme.paper
-    ctx.fillRect(clipMinX, clipMinY, clipMaxX - clipMinX, clipMaxY - clipMinY)
-    drawCanvasGridLines(
-      ctx,
-      viewport.x,
-      viewport.y,
-      viewport.zoom,
-      theme,
-      clipMinX,
-      clipMinY,
-      clipMaxX,
-      clipMaxY,
-    )
+    if (this.transparentBackground) {
+      ctx.clearRect(clipMinX, clipMinY, clipMaxX - clipMinX, clipMaxY - clipMinY)
+    } else {
+      ctx.fillStyle = theme.paper
+      ctx.fillRect(clipMinX, clipMinY, clipMaxX - clipMinX, clipMaxY - clipMinY)
+      drawCanvasGridLines(
+        ctx,
+        viewport.x,
+        viewport.y,
+        viewport.zoom,
+        theme,
+        clipMinX,
+        clipMinY,
+        clipMaxX,
+        clipMaxY,
+      )
+    }
 
     ctx.translate(viewport.x, viewport.y)
     ctx.scale(viewport.zoom, viewport.zoom)
@@ -1573,6 +1632,9 @@ export class CanvasBlockRenderEngine {
 
     if (useSlidingBacking && this.panScratch) {
       ctx.setTransform(1, 0, 0, 1, 0, 0)
+      if (this.transparentBackground) {
+        ctx.clearRect(0, 0, this.canvas.width, this.canvas.height)
+      }
       ctx.drawImage(this.panScratch.canvas, dxPx, dyPx)
     } else {
       const pixelW = this.canvas.width
@@ -1586,14 +1648,24 @@ export class CanvasBlockRenderEngine {
         this.panScratch.canvas.width !== pixelW ||
         this.panScratch.canvas.height !== pixelH
       ) {
-        this.panScratch = createOffscreenSurface(pixelW, pixelH)
+        this.panScratch = createOffscreenSurface(
+          pixelW,
+          pixelH,
+          this.transparentBackground,
+        )
       }
       if (!this.panScratch) return false
 
       this.panScratch.ctx.setTransform(1, 0, 0, 1, 0, 0)
+      if (this.transparentBackground) {
+        this.panScratch.ctx.clearRect(0, 0, pixelW, pixelH)
+      }
       this.panScratch.ctx.drawImage(cleanSource, 0, 0)
 
       ctx.setTransform(1, 0, 0, 1, 0, 0)
+      if (this.transparentBackground) {
+        ctx.clearRect(0, 0, pixelW, pixelH)
+      }
       ctx.drawImage(this.panScratch.canvas, dxPx, dyPx)
 
       this.panAnchorViewport = { ...prev }
@@ -1921,6 +1993,9 @@ export class CanvasBlockRenderEngine {
         const back = this.ensureStaticBacking()
         if (back) {
           back.ctx.setTransform(1, 0, 0, 1, 0, 0)
+          if (this.transparentBackground) {
+            back.ctx.clearRect(0, 0, back.canvas.width, back.canvas.height)
+          }
           back.ctx.drawImage(this.canvas, 0, 0)
           this.backingSynced = true
         }
@@ -1939,6 +2014,9 @@ export class CanvasBlockRenderEngine {
             Math.ceil((p.maxY - p.minY) * dpr) + 1,
           )
           if (sw > 0 && sh > 0) {
+            if (this.transparentBackground) {
+              ctx.clearRect(sx, sy, sw, sh)
+            }
             ctx.drawImage(
               this.staticBacking.canvas,
               sx,
@@ -1952,6 +2030,9 @@ export class CanvasBlockRenderEngine {
             )
           }
         } else {
+          if (this.transparentBackground) {
+            ctx.clearRect(0, 0, this.canvas.width, this.canvas.height)
+          }
           ctx.drawImage(this.staticBacking.canvas, 0, 0)
         }
       }
@@ -1974,19 +2055,25 @@ export class CanvasBlockRenderEngine {
       }
 
       if (scene.selectionBounds && scene.editingId === null) {
-        drawSelectionOverlay(
-          targetCtx,
-          scene.selectionBounds,
-          scene.selectedGroup,
-          scene.selectedShapes,
-          scene.movingShapeIds,
-          scene.moveOffset,
-          scene.translateSelectionBox,
-          scene.canWrite,
-          viewport.zoom,
-          scene.coarse,
-          theme,
+        const hasResizable = scene.selectedShapes.some(
+          (shape) => shape.shape !== 'pin',
         )
+        if (hasResizable || scene.selectedShapes.length > 1) {
+          drawSelectionOverlay(
+            targetCtx,
+            scene.selectionBounds,
+            scene.selectedGroup,
+            scene.selectedShapes,
+            scene.movingShapeIds,
+            scene.moveOffset,
+            scene.translateSelectionBox,
+            scene.canWrite,
+            viewport.zoom,
+            scene.coarse,
+            theme,
+            hasResizable,
+          )
+        }
       }
 
       if (arrowPreview) {

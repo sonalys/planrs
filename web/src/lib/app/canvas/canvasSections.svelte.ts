@@ -70,7 +70,9 @@ class CanvasSectionsState {
     const seen = new Set<string>()
     const pageCanvases = new Set(
       pageSectionsState.pageSections
-        .filter((section) => section.type === 'canvas')
+        .filter(
+          (section) => section.type === 'canvas' || section.type === 'map',
+        )
         .map((section) => section.id as string),
     )
     const add = (
@@ -102,7 +104,7 @@ class CanvasSectionsState {
     for (const section of pageSectionsState.pageSections) {
       if (section.type !== 'view' || section.draft || !section.view) continue
       const canvas = viewSourceBlock(section.view.$ref, section.view.block)
-      if (canvas?.type !== 'canvas') continue
+      if (canvas?.type !== 'canvas' && canvas?.type !== 'map') continue
       for (const child of viewSourceBlocksInside(
         section.view.$ref,
         canvas.id,

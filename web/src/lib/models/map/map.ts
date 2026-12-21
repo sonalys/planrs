@@ -1,6 +1,7 @@
 export * from './mapDisplay'
 export * from './mapGeometry'
 export * from './mapLod'
+export * from './mapProjection'
 export * from './mapTypes'
 export * from './mapValues'
 export * from './mapVirtualizer'

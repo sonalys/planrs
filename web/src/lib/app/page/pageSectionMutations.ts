@@ -304,7 +304,10 @@ export function forgetSectionState(section: PageSectionEntry): void {
     }
   }
   if (section.type === 'canvas') forgetCanvasState(section.id)
-  if (section.type === 'map') forgetMapState(section.id)
+  if (section.type === 'map') {
+    forgetMapState(section.id)
+    forgetCanvasState(section.id)
+  }
   if (section.type === 'table') {
     tableCellsState.tableCellEdit = null
     tableColumnsState.tableColumnEditor = null

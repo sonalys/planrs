@@ -161,6 +161,27 @@ function shapeContains(
   if (object.shape === 'diamond') {
     return Math.abs(dx) / halfWidth + Math.abs(dy) / halfHeight <= 1
   }
+  if (object.shape === 'pin') {
+    const cx = object.x + halfWidth
+    const isDot = Math.abs(object.width - object.height) < 1e-3
+    if (isDot) {
+      const rx = halfWidth
+      const ry = halfHeight
+      return (dx * dx) / (rx * rx) + (dy * dy) / (ry * ry) <= 1.25
+    }
+    const headCy = object.y + object.height * 0.34
+    const headR = object.width * 0.42
+    const hdx = point.x - cx
+    const hdy = point.y - headCy
+    if (hdx * hdx + hdy * hdy <= headR * headR) return true
+    if (point.y >= headCy && point.y <= object.y + object.height) {
+      const t =
+        (point.y - headCy) / Math.max(1e-6, object.y + object.height - headCy)
+      const halfSpan = headR * (1 - t * 0.85)
+      return Math.abs(hdx) <= halfSpan
+    }
+    return false
+  }
   return true
 }
 
@@ -245,6 +266,25 @@ function anchorFacing(anchor: CanvasAnchor): Point {
 export function anchorPoint(object: Outline, anchor: CanvasAnchor): Point {
   const facing = anchorFacing(anchor)
   let { x, y } = facing
+  if (object.shape === 'pin') {
+    const isDot = Math.abs(object.width - object.height) < 1e-3
+    const cx = object.x + object.width / 2
+    const cy = isDot
+      ? object.y + object.height / 2
+      : object.y + object.height * 0.34
+    const r = isDot ? object.width * 0.5 : object.width * 0.4
+    if (x !== 0 && y !== 0) {
+      x *= Math.SQRT1_2
+      y *= Math.SQRT1_2
+    }
+    if (!isDot && anchor === 's') {
+      return { x: cx, y: object.y + object.height * 0.9 }
+    }
+    return {
+      x: cx + x * r,
+      y: cy + y * r,
+    }
+  }
   if (x !== 0 && y !== 0) {
     if (object.shape === 'ellipse') {
       x *= Math.SQRT1_2

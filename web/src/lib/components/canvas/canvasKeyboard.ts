@@ -25,9 +25,37 @@ export const TOOLS: Array<{
   { tool: 'text', label: 'Text', key: 't', digit: '6' },
 ]
 
-export const ADD_PAGE_KEY = '7'
+const MAP_TOOLS: Array<{
+  tool: Tool
+  label: string
+  key: string
+  digit?: string
+}> = [
+  { tool: 'hand', label: 'Hand (panning tool)', key: 'h' },
+  { tool: 'select', label: 'Selection', key: 'v', digit: '1' },
+  { tool: 'pin', label: 'Pin', key: 'p', digit: '2' },
+  { tool: 'rectangle', label: 'Rectangle', key: 'r', digit: '3' },
+  { tool: 'diamond', label: 'Diamond', key: 'd', digit: '4' },
+  { tool: 'ellipse', label: 'Ellipse', key: 'o', digit: '5' },
+  { tool: 'arrow', label: 'Arrow', key: 'a', digit: '6' },
+  { tool: 'text', label: 'Text', key: 't', digit: '7' },
+]
+
+const ADD_PAGE_KEY = '7'
 
 export const INSERT_KEY = '8'
+
+export function getTools(hasPin: boolean): typeof TOOLS {
+  return hasPin ? MAP_TOOLS : TOOLS
+}
+
+export function getAddPageKey(hasPin: boolean): string {
+  return hasPin ? '8' : ADD_PAGE_KEY
+}
+
+export function getInsertKey(hasPin: boolean): string {
+  return hasPin ? '9' : INSERT_KEY
+}
 
 const CANVAS_KEY_PAN_STEP = 40
 const CANVAS_KEY_PAN_SHIFT_STEP = 120
@@ -90,6 +118,8 @@ export interface CanvasKeyboardContext {
     | ((direction: -1 | 1, sideways?: boolean) => unknown)
     | undefined
   getOnBlockEnd: () => (() => boolean) | undefined
+  hasPin?: () => boolean
+  toggleMapLayers?: () => void
 }
 
 export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
@@ -112,20 +142,31 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
   }
 
   function nudge(dx: number, dy: number): void {
+    const scale = ctx.hasPin?.()
+      ? 1 / Math.max(0.05, ctx.getViewport().zoom)
+      : 1
+    const sdx = dx * scale
+    const sdy = dy * scale
     const next = { ...ctx.getDrafts() }
     for (const object of ctx.getSelected()) {
       if (object.shape === 'arrow') {
         if (object.points.length === 0) continue
         next[object.id] = {
           points: object.points.map((entry) => ({
-            x: entry.x + dx,
-            y: entry.y + dy,
+            x: entry.x + sdx,
+            y: entry.y + sdy,
           })),
         }
         continue
       }
-      if (isLocked(object, 'x') && isLocked(object, 'y')) continue
-      next[object.id] = { x: object.x + dx, y: object.y + dy }
+      if (
+        object.shape === 'pin'
+          ? object.pin?.locked.includes('coordinates')
+          : isLocked(object, 'x') && isLocked(object, 'y')
+      ) {
+        continue
+      }
+      next[object.id] = { x: object.x + sdx, y: object.y + sdy }
     }
     ctx.setDrafts(next)
     if (nudgeTimer) clearTimeout(nudgeTimer)
@@ -285,7 +326,9 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
     else if (ctx.hasMenu()) ctx.closeMenu()
     else if (
       ctx.getCanWrite() &&
-      (ctx.getShapeTool() || ctx.getTool() === 'arrow') &&
+      (ctx.getShapeTool() ||
+        ctx.getTool() === 'arrow' ||
+        ctx.getTool() === 'pin') &&
       !ctx.getNextPanelCollapsed()
     ) {
       ctx.setNextPanelCollapsed(true)
@@ -343,7 +386,9 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
       else if (ctx.hasMenu()) ctx.closeMenu()
       else if (
         ctx.getCanWrite() &&
-        (ctx.getShapeTool() || ctx.getTool() === 'arrow') &&
+        (ctx.getShapeTool() ||
+          ctx.getTool() === 'arrow' ||
+          ctx.getTool() === 'pin') &&
         !ctx.getNextPanelCollapsed()
       ) {
         ctx.setNextPanelCollapsed(true)
@@ -451,6 +496,12 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
       handled()
       return
     }
+    if (key === 'm' && ctx.toggleMapLayers) {
+      ctx.setEntered(true)
+      ctx.toggleMapLayers()
+      handled()
+      return
+    }
     if (ctx.hasArrowBend() && canWrite) {
       const bend = CANVAS_ARROW_STYLES.find((entry) => entry.key === key)
       if (bend) {
@@ -459,19 +510,22 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
         return
       }
     }
-    if (key === ADD_PAGE_KEY && canWrite) {
+    const pinMode = Boolean(ctx.hasPin?.())
+    const addKey = getAddPageKey(pinMode)
+    const insKey = getInsertKey(pinMode)
+    if (key === addKey && canWrite) {
       ctx.setEntered(true)
       ctx.addFromPage()
       handled()
       return
     }
-    if (key === INSERT_KEY && canWrite && ctx.canInsert()) {
+    if (key === insKey && canWrite && ctx.canInsert()) {
       ctx.setEntered(true)
       ctx.openInsertMenu(true)
       handled()
       return
     }
-    const match = TOOLS.find(
+    const match = getTools(pinMode).find(
       (entry) => entry.key === key || entry.digit === key,
     )
     if (match) {

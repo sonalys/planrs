@@ -114,6 +114,7 @@
     openViewSourceEditor: (id: SectionId) => void;
     resolveView: (view: ViewBlockConfig) => ViewTarget;
     viewCanvasBlock?: Snippet<[PageSectionEntry, PageSectionEntry]>;
+    viewMapBlock?: Snippet<[PageSectionEntry, PageSectionEntry]>;
     canvasBlock?: Snippet<[PageSectionEntry]>;
     mapBlock?: Snippet<[PageSectionEntry]>;
     checklistItemsFor: (sectionId: string) => ChecklistProps["items"];
@@ -413,6 +414,7 @@
     openViewSourceEditor,
     resolveView,
     viewCanvasBlock,
+    viewMapBlock,
     canvasBlock,
     mapBlock,
     checklistItemsFor,
@@ -843,6 +845,8 @@
           {/if}
         {:else if viewTarget?.block.type === "canvas"}
           {@render viewCanvasBlock?.(section, viewTarget.block)}
+        {:else if viewTarget?.block.type === "map"}
+          {@render viewMapBlock?.(section, viewTarget.block)}
         {:else if viewTarget}
           <ViewTextContent
             content={viewTarget.content}

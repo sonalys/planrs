@@ -343,6 +343,7 @@ export function fieldsOf(block: PageSectionEntry, shown?: PageSectionEntry): num
       return entries.length
     case 'table':
     case 'canvas':
+    case 'map':
     case 'image':
       return 1
     case 'view':

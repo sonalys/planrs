@@ -361,7 +361,7 @@ describe('view source picker', () => {
       message: 'A view cannot show a link.',
     })
   })
-  it('never offers or shows poll, map, file, math, embed, or comments blocks', async () => {
+  it('offers map blocks and never offers or shows poll, file, math, embed, or comments blocks', async () => {
     const poll = newSectionId()
     const map = newSectionId()
     const file = newSectionId()
@@ -399,8 +399,10 @@ describe('view source picker', () => {
     if (!editor) throw new Error('picker missing')
     expect(viewSourceCandidates(editor).map((block) => block.id)).toEqual([
       table,
+      map,
     ])
-    for (const id of [poll, map, file, math, embed, comments]) {
+    expect(resolveViewTarget(viewOf(SOURCE, map)).status).toBe('ready')
+    for (const id of [poll, file, math, embed, comments]) {
       chooseViewSourceBlock(id)
       await saveViewSource()
       expect(viewSourceState.viewSourceEditor?.error).toContain(

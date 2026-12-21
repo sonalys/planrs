@@ -10,7 +10,12 @@ import {
   type MapStyle,
   mapDisplayPatchToCrdtFields,
 } from '@/lib/models/map/map'
-import { clearMapObjectCache, MAP_STYLE_KEY, mapState } from './map.svelte'
+import {
+  clearMapCanvasCache,
+  clearMapObjectCache,
+  MAP_STYLE_KEY,
+  mapState,
+} from './map.svelte'
 
 let selectKey = 0
 
@@ -59,6 +64,7 @@ export function requestMapSelection(
 
 export function forgetMapState(sectionId: string): void {
   clearMapObjectCache(sectionId)
+  clearMapCanvasCache(sectionId)
   if (mapState.linkEditor?.sectionId === sectionId) {
     mapState.linkEditor = null
   }

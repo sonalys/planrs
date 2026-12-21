@@ -277,6 +277,78 @@
     linear-gradient(to bottom, var(--canvas-grid-line) 1px, transparent 1px);
 }
 
+.canvas-root[data-map] {
+  background: var(--map-bg, var(--surface));
+}
+
+.canvas-surface[data-map-mode] {
+  background: transparent;
+}
+
+.canvas-surface[data-map-mode] > .map-bg-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+}
+
+.canvas-surface[data-map-mode] > .map-bg-layer .maplibregl-map {
+  inline-size: 100%;
+  block-size: 100%;
+  background: var(--map-bg, var(--surface));
+  color: var(--text);
+  font-family: var(--sans);
+}
+
+.canvas-surface[data-map-mode] > .map-bg-layer .maplibregl-ctrl-bottom-right {
+  pointer-events: auto;
+  z-index: 6;
+}
+
+.canvas-surface[data-map-mode] > .canvas-render-layer {
+  z-index: 1;
+}
+
+.canvas-surface[data-map-mode] > .map-pin-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.canvas-surface[data-map-mode] > .canvas-world {
+  z-index: 3;
+}
+
+.canvas-surface[data-map-mode] > .canvas-overlay-layer {
+  z-index: 4;
+}
+
+.map-canvas-pin {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 1;
+  pointer-events: none;
+}
+
+.map-canvas-pin.selected {
+  z-index: 2;
+}
+
+.map-canvas-pin.is-dot {
+  margin-block-start: 0;
+}
+
+.map-canvas-cluster {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 3;
+  pointer-events: auto;
+}
+
 .canvas-render-layer {
   position: absolute;
   inset: 0;
@@ -2326,8 +2398,6 @@
   padding: 4px 8px;
   border: 1px solid transparent;
   border-radius: 0;
-  border-start-end-radius: var(--radius-strip-end, 4px);
-  border-end-end-radius: var(--radius-strip-end, 4px);
   background: transparent;
   color: var(--canvas-ink);
   font: inherit;
@@ -2338,14 +2408,23 @@
   cursor: pointer;
 }
 
+.canvas-fit-reveal-inner > .canvas-fit-btn:last-child {
+  border-start-end-radius: var(--radius-strip-end, 4px);
+  border-end-end-radius: var(--radius-strip-end, 4px);
+}
+
 .canvas-fit-btn.has-key {
+  padding-inline: 8px 17px;
+}
+
+.canvas-fit-reveal-inner > .canvas-fit-btn.has-key:last-child {
   padding-inline: 8px 22px;
 }
 
 .canvas-fit-key {
   position: absolute;
-  inset-inline-end: 8px;
-  inset-block-end: 3px;
+  inset-inline-end: 4px;
+  inset-block-end: 2px;
   color: var(--canvas-muted);
   font-family: var(--mono);
   font-size: 0.5625rem;
@@ -2353,6 +2432,11 @@
   line-height: 1;
   opacity: 0.85;
   pointer-events: none;
+}
+
+.canvas-fit-reveal-inner > .canvas-fit-btn:last-child .canvas-fit-key {
+  inset-inline-end: 8px;
+  inset-block-end: 3px;
 }
 
 .canvas-fit-btn > svg {

@@ -51,7 +51,8 @@ export type Attachment = { id: CanvasObjectId; anchor: CanvasAnchor | null }
 export type Draft = Partial<CanvasValues> & { points?: Point[] }
 
 export type Gesture =
-  | { kind: 'pan'; start: Point; origin: Viewport }
+  | { kind: 'pan'; start: Point; last: Point; origin: Viewport }
+  | { kind: 'tiltRotate'; start: Point; last: Point; moved: boolean }
   | { kind: 'draw'; shape: CanvasShape; start: Point }
   | { kind: 'marquee'; start: Point; add: CanvasObjectId[] }
   | {
@@ -101,7 +102,12 @@ export type Gesture =
       start: Point
       bounds: Rect
       origins: Array<
-        { id: CanvasObjectId; block: boolean; scale: number } & Rect
+        {
+          id: CanvasObjectId
+          block: boolean
+          scale: number
+          visualScale: number
+        } & Rect
       >
       blockScales: number[]
     }
@@ -112,6 +118,8 @@ export type Gesture =
       origin: Viewport
       mid: Point
       distance: number
+      lastMid: Point
+      lastDistance: number
     }
 interface PointerMoveSample {
   clientX: number
@@ -282,6 +290,19 @@ export interface CanvasGestureContext {
   ) => CanvasObject[] | null
   groupedIds?: (ids: readonly CanvasObjectId[]) => CanvasObjectId[]
   onFrameFlush?: () => void
+  placePin?: (screen: Point, point: Point) => void
+  openPinProperties?: (object: CanvasObject) => void
+  panCameraBy?: (dx: number, dy: number) => void
+  zoomCameraByWheel?: (event: WheelEvent, screen: Point) => void
+  pinchCameraTo?: (
+    dx: number,
+    dy: number,
+    scaleFactor: number,
+    around: Point,
+  ) => void
+  canTiltRotate?: () => boolean
+  rotatePitchCameraBy?: (dx: number, dy: number) => void
+  isMapMode?: () => boolean
 }
 
 export function createCanvasGestureController(ctx: CanvasGestureContext) {
@@ -319,6 +340,7 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
   let capturedPointerId: number | null = null
 
   let middleButtonAt = Number.NEGATIVE_INFINITY
+  let suppressContextMenuAt = Number.NEGATIVE_INFINITY
   let moveRawDx = 0
   let moveRawDy = 0
   let moveSnapTargets: CanvasObject[] | null = null
@@ -669,7 +691,7 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
       if (origins.length !== active.origins.length) {
         const blockScales: number[] = []
         for (const entry of origins) {
-          if (entry.block) blockScales.push(entry.scale)
+          if (entry.block) blockScales.push(entry.scale / entry.visualScale)
         }
         ctx.setGesture({ ...active, origins, blockScales })
         const next: Record<string, Draft> = {}
@@ -705,11 +727,14 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
     clearMoveState()
     ctx.setHover(null)
     ctx.setSelection(touchSelection)
+    const initialPinch = between(a[1], b[1])
     ctx.setGesture({
       kind: 'pinch',
       ids: [a[0], b[0]],
       origin: ctx.getViewport(),
-      ...between(a[1], b[1]),
+      ...initialPinch,
+      lastMid: initialPinch.mid,
+      lastDistance: initialPinch.distance,
     })
     const surface = ctx.getSurface()
     for (const id of [a[0], b[0]]) {
@@ -724,6 +749,16 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
     const b = touches.get(active.ids[1])
     if (!a || !b) return
     const now = between(a, b)
+    if (ctx.isMapMode?.() && ctx.pinchCameraTo) {
+      const dx = active.lastMid.x - now.mid.x
+      const dy = active.lastMid.y - now.mid.y
+      const scaleFactor = now.distance / Math.max(1, active.lastDistance)
+      active.lastMid = now.mid
+      active.lastDistance = now.distance
+      ctx.onZoomActivity?.()
+      ctx.pinchCameraTo(dx, dy, scaleFactor, now.mid)
+      return
+    }
     const carried = {
       ...active.origin,
       x: active.origin.x + now.mid.x - active.mid.x,
@@ -862,7 +897,32 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
       })
       return
     }
+    if (active.kind === 'tiltRotate') {
+      if (
+        !active.moved &&
+        Math.hypot(screen.x - active.start.x, screen.y - active.start.y) <
+          DRAG_THRESHOLD
+      ) {
+        return
+      }
+      const dxTilt = screen.x - active.last.x
+      const dyTilt = screen.y - active.last.y
+      active.last = screen
+      if (!active.moved) {
+        active.moved = true
+        ctx.setGesture({ ...active })
+      }
+      ctx.rotatePitchCameraBy?.(dxTilt, dyTilt)
+      return
+    }
     if (active.kind === 'pan') {
+      if (ctx.isMapMode?.() && ctx.panCameraBy) {
+        const dxPan = active.last.x - screen.x
+        const dyPan = active.last.y - screen.y
+        active.last = screen
+        ctx.panCameraBy(dxPan, dyPan)
+        return
+      }
       ctx.moveView({
         ...active.origin,
         x: active.origin.x + screen.x - active.start.x,
@@ -1129,15 +1189,39 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
         ctx.getSurface()?.setPointerCapture(event.pointerId)
       } catch {}
     }
+    if (
+      (event.button === 2 || (event.button === 0 && event.ctrlKey)) &&
+      ctx.canTiltRotate?.()
+    ) {
+      event.preventDefault()
+      ctx.getSurface()?.focus({ preventScroll: true })
+      ctx.setGesture({
+        kind: 'tiltRotate',
+        start: screen,
+        last: screen,
+        moved: false,
+      })
+      capture()
+      return
+    }
     if (event.button === 1 || (event.button === 0 && ctx.getPanning())) {
       event.preventDefault()
       ctx.getSurface()?.focus({ preventScroll: true })
-      ctx.setGesture({ kind: 'pan', start: screen, origin: viewport })
+      ctx.setGesture({
+        kind: 'pan',
+        start: screen,
+        last: screen,
+        origin: viewport,
+      })
       capture()
       return
     }
     if (event.button !== 0) return
     const tool = ctx.getTool()
+    if (tool === 'pin' && canWrite && ctx.placePin) {
+      ctx.placePin(screen, point)
+      return
+    }
     if (tool === 'arrow' && canWrite) {
       const from = attachAt(point, null)
       if (!from) return
@@ -1271,15 +1355,20 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
           : undefined
     ) as CanvasHandle | undefined
     if (resizeHandle && canWrite && selectionBounds) {
-      const origins = ctx.getSelectedShapes().map((object) => ({
-        id: object.id,
-        block: object.shape === 'block',
-        scale: object.scale,
-        x: object.x,
-        y: object.y,
-        width: object.width,
-        height: object.height,
-      }))
+      const origins = ctx
+        .getSelectedShapes()
+        .filter((object) => object.shape !== 'pin')
+        .map((object) => ({
+          id: object.id,
+          block: object.shape === 'block',
+          scale: object.scale,
+          visualScale: object.visualScale ?? 1,
+          x: object.x,
+          y: object.y,
+          width: object.width,
+          height: object.height,
+        }))
+      if (origins.length === 0) return
       const blocker =
         ctx.checkDragConflict?.(origins.map((entry) => entry.id)) ?? null
       if (blocker) {
@@ -1288,7 +1377,7 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
       }
       const blockScales: number[] = []
       for (const entry of origins) {
-        if (entry.block) blockScales.push(entry.scale)
+        if (entry.block) blockScales.push(entry.scale / entry.visualScale)
       }
       ctx.setGesture({
         kind: 'resize',
@@ -1325,7 +1414,12 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
         nextSelectionSet = new Set<string>(nextSelection)
         ctx.setSelection(nextSelection)
       }
-      if (!canWrite) return
+      if (!canWrite) {
+        if (hit.shape === 'pin' && nextSelection.length === 1) {
+          ctx.openPinProperties?.(hit)
+        }
+        return
+      }
       const shown = ctx.getShown()
       const origins: Array<{
         id: CanvasObjectId
@@ -1339,7 +1433,11 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
         if (!nextSelectionSet.has(object.id)) continue
         if (object.shape === 'arrow') {
           arrows.push({ id: object.id, points: object.points })
-        } else if (!isLocked(object, 'x') || !isLocked(object, 'y')) {
+        } else if (
+          object.shape === 'pin'
+            ? !object.pin?.locked.includes('coordinates')
+            : !isLocked(object, 'x') || !isLocked(object, 'y')
+        ) {
           origins.push({
             id: object.id,
             x: object.x,
@@ -1421,6 +1519,10 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
       surface.releasePointerCapture(event.pointerId)
     }
     if (active.kind === 'pinch') return
+    if (active.kind === 'tiltRotate') {
+      if (active.moved) suppressContextMenuAt = performance.now()
+      return
+    }
     if (active.kind === 'arrow') {
       if (!active.moved) return
       const from = ctx
@@ -1566,7 +1668,11 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
     const point = canvasPoint(event)
     const hit = objectAt(point)
     if (hit) {
-      if (hit.shape !== 'arrow') ctx.startEditing(hit, true)
+      if (hit.shape === 'pin') {
+        ctx.openPinProperties?.(hit)
+      } else if (hit.shape !== 'arrow') {
+        ctx.startEditing(hit, true)
+      }
       return
     }
     ctx.finishDraw('text', point, point)
@@ -1575,6 +1681,10 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
   function handleContextMenu(event: MouseEvent): void {
     flushPointerMove()
     refreshSurfaceRect()
+    if (performance.now() - suppressContextMenuAt < 150) {
+      event.preventDefault()
+      return
+    }
     if (blockContentAt(event)) return
     if (!ctx.getCanWrite()) return
     if (holdTimer) {
@@ -1643,6 +1753,11 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
       const content = command ? null : blockContentAt(event)
       if (content && scrollsInside(event.target, content, event)) return
       event.preventDefault()
+      if (ctx.isMapMode?.() && ctx.zoomCameraByWheel) {
+        ctx.onZoomActivity?.()
+        ctx.zoomCameraByWheel(event, screenPoint(event))
+        return
+      }
       const factor = Math.exp(-event.deltaY * 0.0015)
       const viewport = ctx.getViewport()
       ctx.onZoomActivity?.()

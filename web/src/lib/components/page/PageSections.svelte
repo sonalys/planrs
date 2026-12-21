@@ -517,6 +517,7 @@
     resolveView: (view: ViewBlockConfig) => ViewTarget;
 
     viewCanvasBlock?: Snippet<[PageSectionEntry, PageSectionEntry]>;
+    viewMapBlock?: Snippet<[PageSectionEntry, PageSectionEntry]>;
     updateRichTextReferences: (
       key: string,
       references: PageReference[],
@@ -694,6 +695,7 @@
     mapBlock,
     resolveView,
     viewCanvasBlock,
+    viewMapBlock,
     updateRichTextReferences,
     onSelectionChange,
   }: Props = $props();
@@ -1194,6 +1196,7 @@
     {openViewSourceEditor}
     {resolveView}
     {viewCanvasBlock}
+    {viewMapBlock}
     {canvasBlock}
     {mapBlock}
     {checklistItemsFor}

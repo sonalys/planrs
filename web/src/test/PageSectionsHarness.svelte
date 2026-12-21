@@ -468,6 +468,23 @@
   />
 {/snippet}
 
+{#snippet viewMapBlock(section: PageSectionEntry, _map: PageSectionEntry)}
+  <MapBlock
+    sectionId={section.id}
+    objects={mapObjects}
+    height={section.height ?? 240}
+    canWrite={false}
+    networkOnline={networkOnline ?? true}
+    onchange={() => {}}
+    onexit={(direction, sideways) =>
+      focusAdjacentPageSection(sections, section.id, direction, {
+        blocksOnly: sideways,
+        columnX: null,
+      })}
+    onblockend={() => focusBlockEnd(section.id, 1)}
+  />
+{/snippet}
+
 <PageSections
   {...pageProps}
   {awaitCollaboration}
@@ -497,6 +514,7 @@
   canvasBlock={realCanvas ? canvasBlock : undefined}
   {mapBlock}
   viewCanvasBlock={realCanvas ? viewCanvasBlock : undefined}
+  {viewMapBlock}
 />
 
 <p data-testid="index">{newSectionMenuIndex}</p>

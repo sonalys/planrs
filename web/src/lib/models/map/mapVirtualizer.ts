@@ -3,7 +3,7 @@ import type { MapCoordinates } from './mapTypes'
 
 const MAP_MARKER_MOUNT_OVERSCAN_PX = 240
 const MAP_MARKER_UNMOUNT_OVERSCAN_PX = 360
-export const MAP_LINK_OVERSCAN_PX = 96
+const MAP_LINK_OVERSCAN_PX = 96
 const MAP_PIN_POINT_EPSILON_PX = 0.05
 const MAP_CULL_PAN_THRESHOLD_PX = 40
 const MAP_CULL_ZOOM_THRESHOLD = 0.15
@@ -153,7 +153,7 @@ function isGlobeMarkerOccluded(
   return cosAngle < cosThreshold
 }
 
-export function projectVisibleMapPin(
+function projectVisibleMapPin(
   coords: MapCoordinates,
   project: (lngLat: [number, number]) => MapScreenPoint | null | undefined,
   size: MapViewportSize,

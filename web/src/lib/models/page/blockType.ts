@@ -28,7 +28,7 @@ const VIEWABLE: Readonly<Record<BlockType, boolean>> = {
   [BlockType.Image]: false,
   [BlockType.Link]: false,
   [BlockType.Poll]: false,
-  [BlockType.Map]: false,
+  [BlockType.Map]: true,
   [BlockType.File]: false,
   [BlockType.Math]: false,
   [BlockType.Embed]: false,

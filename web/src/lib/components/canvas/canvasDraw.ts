@@ -606,16 +606,17 @@ export function drawShapeDragShadow(
   const w = Math.max(1, object.width)
   const h = Math.max(1, object.height)
   const shape = object.shape
-  if (shape === 'arrow' || shape === 'text') return
+  if (shape === 'arrow' || shape === 'text' || shape === 'pin') return
+  const vs = object.visualScale ?? 1
   const keyAlpha = theme.isDark ? 0.28 : 0.1
   const ambAlpha = theme.isDark ? 0.18 : 0.06
   const prevAlpha = ctx.globalAlpha
   ctx.fillStyle = '#000000'
   const drawSil = (ox: number, oy: number, pad: number) => {
-    const sx = x + ox - pad
-    const sy = y + oy - pad
-    const sw = w + pad * 2
-    const sh = h + pad * 2
+    const sx = x + ox * vs - pad * vs
+    const sy = y + oy * vs - pad * vs
+    const sw = w + pad * vs * 2
+    const sh = h + pad * vs * 2
     if (shape === 'ellipse') {
       ctx.beginPath()
       ctx.ellipse(sx + sw * 0.5, sy + sh * 0.5, sw * 0.5, sh * 0.5, 0, 0, Math.PI * 2)
@@ -639,8 +640,8 @@ export function drawShapeDragShadow(
         ? 0
         : shape === 'block'
           ? Math.min(8 * object.scale, sw * 0.5, sh * 0.5)
-          : Math.min(6, sw * 0.5, sh * 0.5)
-    traceRoundedRect(ctx, sx, sy, sw, sh, baseR > 0 ? baseR + pad : 0)
+          : Math.min(6 * vs, sw * 0.5, sh * 0.5)
+    traceRoundedRect(ctx, sx, sy, sw, sh, baseR > 0 ? baseR + pad * vs : 0)
     ctx.fill()
   }
   ctx.globalAlpha = prevAlpha * ambAlpha
@@ -662,19 +663,24 @@ export function drawShapeGeometry(
     | 'stroke_width'
     | 'stroke_style'
     | 'corner'
-  >,
+  > & { visualScale?: number },
   x: number,
   y: number,
   theme: CanvasBlockTheme,
   zoom = 1,
   state?: DrawStyleState,
 ): void {
+  if (values.shape === 'pin') return
+  const vs = values.visualScale ?? 1
   const w = Math.max(1, values.width)
   const h = Math.max(1, values.height)
   const fillColor = resolveInkColor(theme, values.fill, 'fill')
   const strokeColor = resolveInkColor(theme, values.stroke, 'stroke')
   const hasFill = fillColor !== 'transparent'
-  const sw = values.stroke_style === 'none' ? 0 : Math.max(0, values.stroke_width)
+  const sw =
+    values.stroke_style === 'none'
+      ? 0
+      : Math.max(0, values.stroke_width) * vs
 
   if (values.shape === 'diamond') {
     const a = w * 0.5
@@ -781,7 +787,7 @@ export function drawShapeGeometry(
   }
 
   if (values.shape === 'rectangle' || values.shape === 'block') {
-    const r = values.corner === 'sharp' ? 0 : Math.min(6, w * 0.5, h * 0.5)
+    const r = values.corner === 'sharp' ? 0 : Math.min(6 * vs, w * 0.5, h * 0.5)
     const fastRect = r <= 0.01 || r * zoom < 0.9
     if (hasFill) {
       applyFill(ctx, fillColor, state)
@@ -834,7 +840,33 @@ export function drawShapeText(
   isEditing: boolean,
   state?: DrawStyleState,
 ): void {
-  if (isEditing || object.textValue !== undefined || object.text === '') return
+  if (
+    isEditing ||
+    object.shape === 'pin' ||
+    object.textValue !== undefined ||
+    object.text === ''
+  ) {
+    return
+  }
+  const vs = object.visualScale ?? 1
+  if (vs !== 1) {
+    if (vs <= 1e-4) return
+    ctx.save()
+    ctx.translate(x, y)
+    ctx.scale(vs, vs)
+    const unscaled: CanvasObject = {
+      ...object,
+      x: 0,
+      y: 0,
+      width: object.width / vs,
+      height: object.height / vs,
+      visualScale: 1,
+    }
+    drawShapeText(ctx, unscaled, 0, 0, zoom * vs, theme, preserveDetail, false)
+    ctx.restore()
+    if (state) resetDrawStyleState(state)
+    return
+  }
   const font = canvasFontMetrics(object.font_size)
   if (
     resolveShapeTextHidden(
@@ -1201,7 +1233,11 @@ export function drawCanvasArrow(
   const strokeWidth = arrowRenderStrokeWidth(object.stroke_width, zoom)
   if (strokeWidth <= 0) return
 
-  const strokeColor = resolveInkColor(theme, object.stroke, 'stroke')
+  const strokeColor =
+    object.customStrokeColor ?? resolveInkColor(theme, object.stroke, 'stroke')
+  const arrowHeads = object.arrowHeads ?? 'end'
+  const showEndHead = arrowHeads !== 'none'
+  const showStartHead = arrowHeads === 'both'
   const hideHead = resolveArrowHeadHidden(
     geom.spanWorld,
     strokeWidth,
@@ -1235,6 +1271,8 @@ export function drawCanvasArrow(
   const before = collapseBend
     ? (path[0] as Point)
     : (path[path.length - 2] as Point)
+  const startTip = path[0] as Point
+  const afterStart = collapseBend ? tip : (path[1] as Point)
   const headLen = collapseBend
     ? Math.hypot(tip.x - before.x, tip.y - before.y)
     : geom.totalLength
@@ -1253,9 +1291,17 @@ export function drawCanvasArrow(
     }
     if (!hideHead) {
       ctx.beginPath()
-      if (traceArrowHead(ctx, tip, before, strokeWidth, headLen)) {
-        ctx.stroke()
+      let drewHead = false
+      if (showEndHead && traceArrowHead(ctx, tip, before, strokeWidth, headLen)) {
+        drewHead = true
       }
+      if (
+        showStartHead &&
+        traceArrowHead(ctx, startTip, afterStart, strokeWidth, headLen)
+      ) {
+        drewHead = true
+      }
+      if (drewHead) ctx.stroke()
     }
   }
 
@@ -1275,9 +1321,61 @@ export function drawCanvasArrow(
 
   if (!hideHead) {
     ctx.beginPath()
-    if (traceArrowHead(ctx, tip, before, strokeWidth, headLen)) {
-      ctx.stroke()
+    let drewHead = false
+    if (showEndHead && traceArrowHead(ctx, tip, before, strokeWidth, headLen)) {
+      drewHead = true
     }
+    if (
+      showStartHead &&
+      traceArrowHead(ctx, startTip, afterStart, strokeWidth, headLen)
+    ) {
+      drewHead = true
+    }
+    if (drewHead) ctx.stroke()
+  }
+
+  const label = object.text.trim()
+  if (label !== '' && geom.totalLength * zoom >= 44) {
+    const halfDist = geom.totalLength * 0.5
+    let acc = 0
+    let midX = (startTip.x + tip.x) * 0.5
+    let midY = (startTip.y + tip.y) * 0.5
+    for (let i = 1; i < path.length; i += 1) {
+      const a = path[i - 1] as Point
+      const b = path[i] as Point
+      const seg = Math.hypot(b.x - a.x, b.y - a.y)
+      if (acc + seg >= halfDist && seg > 1e-6) {
+        const t = (halfDist - acc) / seg
+        midX = a.x + (b.x - a.x) * t
+        midY = a.y + (b.y - a.y) * t
+        break
+      }
+      acc += seg
+    }
+    const inv = 1 / Math.max(0.05, zoom)
+    ctx.save()
+    ctx.translate(midX, midY)
+    ctx.scale(inv, inv)
+    const fontStr = `500 11px ${theme.fontSans}`
+    ctx.font = fontStr
+    const shownText = truncateTextCached(ctx, label, 142, 'arrow-label:11')
+    if (shownText !== '') {
+      const tw = measureTextWidthCached(ctx, shownText, 'arrow-label:11')
+      const pillW = tw + 14
+      const pillH = 20
+      traceRoundedRect(ctx, -pillW * 0.5, -pillH * 0.5, pillW, pillH, 10)
+      ctx.fillStyle = theme.island
+      ctx.fill()
+      ctx.lineWidth = 1
+      ctx.strokeStyle = isSelected ? theme.accent : theme.border
+      ctx.stroke()
+      ctx.fillStyle = theme.text
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.fillText(shownText, 0, 0.5)
+    }
+    ctx.restore()
+    if (state) resetDrawStyleState(state)
   }
 
   if (shifted) {
@@ -1507,6 +1605,7 @@ export function drawSelectionOverlay(
   zoom: number,
   coarse: boolean,
   theme: CanvasBlockTheme,
+  canResize = true,
 ): void {
   const inv = 1 / Math.max(0.05, zoom)
   const dx = translateSelectionBox && moveOffset ? moveOffset.dx : 0
@@ -1572,7 +1671,7 @@ export function drawSelectionOverlay(
     ctx.restore()
   }
 
-  if (canWrite) {
+  if (canWrite && canResize) {
     const size = (coarse ? 12 : 8) * inv
     const half = size * 0.5
     const r = 2 * inv

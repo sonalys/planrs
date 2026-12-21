@@ -1,4 +1,4 @@
-import type { Point } from '@/lib/models/canvas/canvas'
+import type { Point, Rect } from '@/lib/models/canvas/canvas'
 import {
   type CanvasBlockKind,
   type CreateCanvasBlock,
@@ -18,17 +18,44 @@ import {
   newCanvasViewBlock,
 } from './canvasViewObjects.svelte'
 
-export function canvasBlockCreator(sectionId: string): CreateCanvasBlock {
-  return (value, rect, init) =>
-    createCanvasBlockObject(sectionId, value, rect, init)
+export type MapRectConverter = (rect: Rect) => {
+  x: number
+  y: number
+  width: number
+  height: number
+  ref_zoom: number
+}
+
+export function canvasBlockCreator(
+  sectionId: string,
+  toStoredRect?: MapRectConverter,
+): CreateCanvasBlock {
+  return (value, rect, init) => {
+    if (toStoredRect) {
+      const stored = toStoredRect(rect)
+      return createCanvasBlockObject(
+        sectionId,
+        value,
+        {
+          x: stored.x,
+          y: stored.y,
+          width: stored.width,
+          height: stored.height,
+        },
+        { ...init, ref_zoom: stored.ref_zoom },
+      )
+    }
+    return createCanvasBlockObject(sectionId, value, rect, init)
+  }
 }
 
 export async function insertCanvasBlock(
   sectionId: string,
   kind: CanvasBlockKind,
   at: Point,
+  toStoredRect?: MapRectConverter,
 ): Promise<void> {
-  const create = canvasBlockCreator(sectionId)
+  const create = canvasBlockCreator(sectionId, toStoredRect)
   const rect = canvasBlockRect(kind, at)
   switch (kind) {
     case 'image':
@@ -63,14 +90,26 @@ export function pasteCanvasImages(
   sectionId: string,
   files: File[],
   at: Point,
+  toStoredRect?: MapRectConverter,
 ): Promise<void> {
-  return insertCanvasImages(sectionId, files, at, canvasBlockCreator(sectionId))
+  return insertCanvasImages(
+    sectionId,
+    files,
+    at,
+    canvasBlockCreator(sectionId, toStoredRect),
+  )
 }
 
 export function pasteCanvasLink(
   sectionId: string,
   href: string,
   at: Point,
+  toStoredRect?: MapRectConverter,
 ): Promise<void> {
-  return insertCanvasLink(sectionId, href, at, canvasBlockCreator(sectionId))
+  return insertCanvasLink(
+    sectionId,
+    href,
+    at,
+    canvasBlockCreator(sectionId, toStoredRect),
+  )
 }

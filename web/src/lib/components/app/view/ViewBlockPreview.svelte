@@ -19,8 +19,10 @@
     blockKindLabel,
     type CanvasPreview,
     type ChecklistPreview,
+    type MapPreview,
     loadCanvasPreview,
     loadEntryChecklistPreview,
+    loadMapPreview,
     loadTablePreview,
     type PreviewLimits,
     type PreviewMark,
@@ -44,13 +46,15 @@
   type Loaded =
     | { kind: "checklist"; value: ChecklistPreview }
     | { kind: "table"; value: TablePreview }
-    | { kind: "canvas"; value: CanvasPreview };
+    | { kind: "canvas"; value: CanvasPreview }
+    | { kind: "map"; value: MapPreview };
 
   const ICONS: Partial<Record<PageSectionEntry["type"], IconName>> = {
     text: "text",
     checklist: "check",
     table: "list",
     canvas: "rectangle",
+    map: "map-pin",
   };
 
   let status = $state<"idle" | "loading" | "ready" | "error">("idle");
@@ -85,6 +89,14 @@
         held ?? viewSourceBlocksInside(page, current.id),
       ).then((value) => ({
         kind: "canvas",
+        value,
+      }));
+    }
+    if (current.type === "map") {
+      return loadMapPreview(
+        held ?? viewSourceBlocksInside(page, current.id),
+      ).then((value) => ({
+        kind: "map",
         value,
       }));
     }
@@ -150,6 +162,7 @@
   );
   const table = $derived(loaded?.kind === "table" ? loaded.value : null);
   const canvas = $derived(loaded?.kind === "canvas" ? loaded.value : null);
+  const mapPreview = $derived(loaded?.kind === "map" ? loaded.value : null);
 
   const kind = $derived(blockKindLabel(block));
   const count = $derived(
@@ -164,7 +177,11 @@
                 rows: table.totalRows ?? table.rows.length,
               }
             : null,
-          canvas ? (canvas.total ?? canvas.shapes.length) : null,
+          canvas
+            ? (canvas.total ?? canvas.shapes.length)
+            : mapPreview
+              ? mapPreview.totalObjects
+              : null,
         ),
   );
   const icon = $derived(ICONS[block.type]);
@@ -197,6 +214,7 @@
     if (checklist)
       return checklist.entries.map((entry) => entry.label).join(", ");
     if (table) return table.columns.join(", ");
+    if (mapPreview) return mapPreview.pins.join(", ");
     return "";
   });
 
@@ -396,6 +414,18 @@
       </div>
     {:else}
       <span class="view-block-empty">Empty canvas</span>
+    {/if}
+  {:else if mapPreview}
+    {#if mapPreview.totalObjects === 0}
+      <span class="view-block-empty">Empty map</span>
+    {:else if mapPreview.pins.length > 0}
+      <span class="view-block-text">{mapPreview.pins.join(" · ")}</span>
+    {:else}
+      <span class="view-block-text">
+        {mapPreview.totalObjects === 1
+          ? "1 map object"
+          : `${mapPreview.totalObjects} map objects`}
+      </span>
     {/if}
   {/if}
 </div>

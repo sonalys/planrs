@@ -111,6 +111,7 @@ pub(crate) const CANVAS_OBJECT_FIELDS: &[&str] = &[
     "start_anchor",
     "end_anchor",
     "points",
+    "ref_zoom",
 ];
 fn all_fields_in_map(block_type: &str) -> bool {
     matches!(
@@ -211,7 +212,10 @@ fn retyped_fields(old_type: &str, new_type: &str) -> Vec<FieldWrite> {
             removals.push(((*name).to_owned(), None));
         }
     } else if matches!(old_type, "checklist" | "table")
-        && !matches!(new_type, "canvas_object" | "checklist" | "table")
+        && !matches!(
+            new_type,
+            "canvas_object" | "map_object" | "checklist" | "table"
+        )
     {
         for name in CANVAS_OBJECT_FIELDS {
             removals.push(((*name).to_owned(), None));

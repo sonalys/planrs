@@ -166,7 +166,7 @@ function builtInBlock(
       settle: async () => {
         await pollUntilFocused(() => {
           const surface = document.querySelector<HTMLElement>(
-            `[data-page-section="${CSS.escape(sectionId)}"] .map-surface`,
+            `[data-page-section="${CSS.escape(sectionId)}"] :is(.canvas-surface, .map-surface)`,
           )
           if (!surface) return false
           surface.focus({ preventScroll: true })
