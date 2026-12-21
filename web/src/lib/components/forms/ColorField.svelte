@@ -8,6 +8,10 @@
     normalizeColor,
     parsePropertyValue,
   } from "@/lib/models/page/properties";
+  import {
+    popOverlayHistory,
+    pushOverlayHistory,
+  } from "@/lib/navigation/overlayHistory";
   import { positionFloatingPanel } from "@/lib/utils/floatingPanel";
   import { isImeEnter } from "@/lib/utils/keyboard";
 
@@ -44,6 +48,7 @@
   let open = $state(false);
   let problem = $state<string | null>(null);
   let placement: { destroy(): void } | null = null;
+  let overlayToken: number | null = null;
 
   let current = $derived(normalizeColor(value));
   let shown = $derived(isColorValue(current) ? current : "");
@@ -76,7 +81,13 @@
     placement = null;
     if (event.newState !== "open") {
       open = false;
+      const token = overlayToken;
+      overlayToken = null;
+      popOverlayHistory(token);
       return;
+    }
+    if (overlayToken === null) {
+      overlayToken = pushOverlayHistory(() => close());
     }
     if (!popup) return;
     if (!anchoredByCss) {
@@ -163,7 +174,12 @@
     return () => node.removeEventListener("keydown", stop);
   };
 
-  $effect(() => () => placement?.destroy());
+  $effect(() => () => {
+    placement?.destroy();
+    const token = overlayToken;
+    overlayToken = null;
+    popOverlayHistory(token);
+  });
 </script>
 
 <span class="color-field" {@attach keepEscape}>

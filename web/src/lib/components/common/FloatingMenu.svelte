@@ -5,6 +5,10 @@
     readActiveTouchPointerIds,
   } from "@/lib/utils/activeTouchPointers";
   import {
+    popOverlayHistory,
+    pushOverlayHistory,
+  } from "@/lib/navigation/overlayHistory";
+  import {
     closeAllFloatingMenus,
     registerFloatingMenuCloser,
     unregisterFloatingMenuCloser,
@@ -222,6 +226,8 @@
 
     topLayer?: boolean;
 
+    pushHistory?: boolean;
+
     blockContextMenu?: boolean;
 
     element?: HTMLDivElement | null;
@@ -263,6 +269,7 @@
     popoverMode = "auto",
     positioning = "auto",
     topLayer = true,
+    pushHistory = true,
     blockContextMenu = false,
     element = $bindable<HTMLDivElement | null>(null),
     open,
@@ -279,6 +286,7 @@
   let menuGroupEl = $state<HTMLDivElement | null>(null);
   let pointAnchorEl = $state<HTMLSpanElement | null>(null);
   let isActive = false;
+  let overlayHistoryToken: number | null = null;
   let openedByNativeToggle = false;
   let readyForFocusClose = false;
   let touchHoldManual = $state(false);
@@ -542,10 +550,17 @@
     unregisterFloatingMenuCloser(stackToken);
   }
 
+  function releaseOverlayHistory(): void {
+    const token = overlayHistoryToken;
+    overlayHistoryToken = null;
+    popOverlayHistory(token);
+  }
+
   function requestClose(reason: FloatingCloseReason): void {
     if (!isActive) return;
     isActive = false;
     popFromStack();
+    releaseOverlayHistory();
     const shouldRestore =
       restoreFocus === "always" ||
       (restoreFocus === "escape" && reason === "escape");
@@ -790,6 +805,9 @@
     if (!openMenuStack.includes(stackToken)) {
       openMenuStack.push(stackToken);
     }
+    if (pushHistory && overlayHistoryToken === null) {
+      overlayHistoryToken = pushOverlayHistory(() => requestClose("escape"));
+    }
     registerFloatingMenuCloser(stackToken, () => requestClose("programmatic"));
     let cancelled = false;
     let pendingSecondaryOpen: (() => void) | null = null;
@@ -995,6 +1013,7 @@
       lastAnchorRect = null;
       frozenAnchorRect = null;
       popFromStack();
+      releaseOverlayHistory();
       anchorResizeObserver?.disconnect();
       anchorMutationObserver?.disconnect();
       if (initialAnchorEl) {
@@ -1027,6 +1046,7 @@
     lastAnchorRect = null;
     frozenAnchorRect = null;
     popFromStack();
+    releaseOverlayHistory();
     jsPlacement?.destroy();
     jsPlacement = null;
     releaseAnchorName();

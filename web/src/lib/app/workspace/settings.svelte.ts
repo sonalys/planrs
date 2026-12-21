@@ -7,7 +7,8 @@ import {
 import { accessState } from '@/lib/app/core/access.svelte'
 import { authState } from '@/lib/app/core/auth.svelte'
 import { coreLifecycle } from '@/lib/app/core/lifecycle'
-import { layoutState } from '@/lib/app/core/layout.svelte'
+import { setMobileSidebarOpen } from '@/lib/app/core/layout.svelte'
+import { pushHistoryRoute } from '@/lib/navigation/overlayHistory'
 import type { LifecycleBreadcrumb } from '@/lib/app/core/lifecycle'
 import { loadMembers, membersState } from './members.svelte'
 import { loadOfflineStorage, offlineState } from '@/lib/app/core/offline.svelte'
@@ -102,7 +103,7 @@ export function setSettingsTab(
       : null,
   )
   if (pushHistory && settingsState.settingsOpen && location.hash !== hash) {
-    window.history.pushState(null, '', hash)
+    pushHistoryRoute(hash)
   }
   routingState.lastAppliedHash = hash
 }
@@ -303,11 +304,11 @@ export function openSettings(
   pushHistory = true,
 ): void {
   if (!authState.session) return
-  layoutState.mobileSidebarOpen = false
   trashState.trashOpen = false
   coreLifecycle.closeNotifications()
   settingsState.settingsOpen = true
   setSettingsTab(tab, plugins, appearance, pushHistory)
+  if (pushHistory) setMobileSidebarOpen(false)
 }
 
 export function closeSettings(): void {

@@ -34,7 +34,7 @@ import {
   documentsState,
   PAGE_CONTENT_TYPE,
 } from '@/lib/app/core/documents.svelte'
-import { layoutState } from '@/lib/app/core/layout.svelte'
+import { setMobileSidebarOpen } from '@/lib/app/core/layout.svelte'
 import { noticesState, showNotice } from '@/lib/app/core/notices.svelte'
 import { selectPageTitleText } from '@/lib/app/page/pageSections.svelte'
 import {
@@ -188,7 +188,7 @@ export async function newPage(targetFolder?: ResolvedFolder): Promise<void> {
     routingState.selectedFolderId = folder.id
     await selectPage(page.id)
     pushRoute(page.id, folder.id)
-    layoutState.mobileSidebarOpen = false
+    setMobileSidebarOpen(false)
     showNotice(`Page created in ${folder.name}.`)
     await tick()
     selectPageTitleText()

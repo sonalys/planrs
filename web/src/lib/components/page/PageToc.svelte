@@ -1,5 +1,9 @@
 <script lang="ts">
   import { tick, untrack } from "svelte";
+  import {
+    popOverlayHistory,
+    pushOverlayHistory,
+  } from "@/lib/navigation/overlayHistory";
   import { cubicOut } from "svelte/easing";
   import { fade, fly } from "svelte/transition";
   import { cacheJson, readJson } from "@/lib/storage/jsonCache";
@@ -125,6 +129,14 @@
     if (isMobileToc()) return false;
     return readJson<boolean>("tocOpen", false);
   }
+
+  $effect(() => {
+    if (!open || !isMobileToc()) return;
+    const token = pushOverlayHistory(() => setOpen(false));
+    return () => {
+      popOverlayHistory(token);
+    };
+  });
 
   $effect(() => {
     if (!open) return;

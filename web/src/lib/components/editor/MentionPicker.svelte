@@ -1,6 +1,10 @@
 <script lang="ts">
   import MemberAvatar from "@/lib/components/common/MemberAvatar.svelte";
   import {
+    popOverlayHistory,
+    pushOverlayHistory,
+  } from "@/lib/navigation/overlayHistory";
+  import {
     groupLabel,
     hasFullName,
     MEMBER_GROUP,
@@ -55,8 +59,10 @@
         node.showPopover();
       } catch {}
     }
+    const overlayToken = pushOverlayHistory(() => ondismiss());
     return {
       destroy() {
+        popOverlayHistory(overlayToken);
         if (supportsPopover) {
           try {
             node.hidePopover();

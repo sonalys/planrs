@@ -16,6 +16,7 @@
     layoutState,
     moveSidebarResize,
     resetSidebarWidth,
+    setMobileSidebarOpen,
   } from '@/lib/app/core/layout.svelte'
   import { displayUsername } from '@/lib/app/page/pageDocument.svelte'
   import {
@@ -119,7 +120,8 @@
 </script>
 
 <Sidebar
-  bind:mobileSidebarOpen={layoutState.mobileSidebarOpen}
+  bind:mobileSidebarOpen={() => layoutState.mobileSidebarOpen,
+  setMobileSidebarOpen}
   connectionDetail={connectionState.connectionDetail}
   connectionLabel={connectionState.connectionLabel}
   connectionMenuOpen={connectionState.connectionMenuOpen}
@@ -209,8 +211,9 @@
   onToggleFavoritesCollapsed={toggleFavoritesCollapsed}
   onToggleFavoriteExpanded={toggleFavoriteExpanded}
   onOpenFavoriteDocument={(id) => {
-    layoutState.mobileSidebarOpen = false
-    void openDocumentReference(id)
+    const opening = openDocumentReference(id)
+    setMobileSidebarOpen(false)
+    void opening
   }}
   onOpenFavoriteFolder={(folder) => openFolder(folder)}
   onReorderFavorites={(fromKey, toKey, after) =>
@@ -260,6 +263,6 @@
   tabindex={layoutState.mobileSidebarOpen ? 0 : -1}
   onclick={() => {
     clearSelection()
-    layoutState.mobileSidebarOpen = false
+    setMobileSidebarOpen(false)
   }}
 ></button>

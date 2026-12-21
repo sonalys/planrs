@@ -20,7 +20,8 @@ import {
   pageTitle,
   syncPageTitles,
 } from '@/lib/app/core/documents.svelte'
-import { layoutState } from '@/lib/app/core/layout.svelte'
+import { setMobileSidebarOpen } from '@/lib/app/core/layout.svelte'
+import { pushHistoryRoute } from '@/lib/navigation/overlayHistory'
 import { noticesState, showNotice } from '@/lib/app/core/notices.svelte'
 import {
   closeSelectedPage,
@@ -142,7 +143,6 @@ export function openTrash(pushHistory = true): void {
     clearTrashState()
     return
   }
-  layoutState.mobileSidebarOpen = false
   closeSettings()
   coreLifecycle.closeNotifications()
   routingState.profileUserId = null
@@ -156,8 +156,9 @@ export function openTrash(pushHistory = true): void {
   trashState.trashOpen = true
   const hash = trashRouteHash()
   if (pushHistory && location.hash !== hash) {
-    window.history.pushState(null, '', hash)
+    pushHistoryRoute(hash)
   }
+  if (pushHistory) setMobileSidebarOpen(false)
   routingState.lastAppliedHash = hash
   cacheRoute(hash)
   void loadTrash()
@@ -173,7 +174,7 @@ export async function openTrashedPage(page: DocumentSummary): Promise<void> {
     [page.id]: page.deleted_at,
   }
   trashState.trashOpen = false
-  layoutState.mobileSidebarOpen = false
+  setMobileSidebarOpen(false)
   await selectPage(page.id)
   pushRoute(page.id, null)
 }

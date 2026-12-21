@@ -58,7 +58,8 @@ import {
   isDocumentTrashed,
   pageTitle,
 } from '@/lib/app/core/documents.svelte'
-import { layoutState } from '@/lib/app/core/layout.svelte'
+import { setMobileSidebarOpen } from '@/lib/app/core/layout.svelte'
+import { pushHistoryRoute } from '@/lib/navigation/overlayHistory'
 import { coreLifecycle } from '@/lib/app/core/lifecycle'
 import {
   type PendingNotificationReadRef,
@@ -555,7 +556,9 @@ export function syncNotificationsFromStorage(): void {
       }
       return item
     })
-    notificationsState.offlineItems = mergedOffline.sort(compareNotificationDesc)
+    notificationsState.offlineItems = mergedOffline.sort(
+      compareNotificationDesc,
+    )
   }
   pruneSupersededOfflineItems()
   const nextCursor = mergeReadCursors(
@@ -776,8 +779,7 @@ export async function markNotificationRead(
           synced = true
         }
       }
-    } catch {
-    }
+    } catch {}
     if (!synced) {
       const canUseRestFallback =
         connectionState.networkOnline && !deviceDataOnHold()
@@ -992,7 +994,6 @@ export function openNotifications(pushHistory = true): void {
     return
   }
   notificationsState.popoverOpen = false
-  layoutState.mobileSidebarOpen = false
   closeSettings()
   coreLifecycle.closeTrash()
   routingState.profileUserId = null
@@ -1006,8 +1007,9 @@ export function openNotifications(pushHistory = true): void {
   notificationsState.pageOpen = true
   const hash = notificationsRouteHash()
   if (pushHistory && location.hash !== hash) {
-    window.history.pushState(null, '', hash)
+    pushHistoryRoute(hash)
   }
+  if (pushHistory) setMobileSidebarOpen(false)
   routingState.lastAppliedHash = hash
   cacheRoute(hash)
   void loadNotifications()
@@ -1025,11 +1027,7 @@ export async function performNotificationAction(
       const targetDocId = tryDocumentId(action.document_id)
       if (!targetDocId) return
       const blockId = action.block_id ?? null
-      await openDocumentReference(
-        targetDocId,
-        blockId,
-        action.property ?? null,
-      )
+      await openDocumentReference(targetDocId, blockId, action.property ?? null)
       if (
         blockId &&
         !tryUuid(blockId) &&
@@ -1428,7 +1426,8 @@ export async function checkDueRecurringTasksWithSync(
       typeof navigator === 'undefined' || navigator.onLine !== false
     const canSyncOnline = connectionState.networkOnline && browserOnline
     const periodicRefreshDue =
-      canSyncOnline && nowMs - lastScheduleSyncAtMs >= MIN_PERIODIC_SYNC_INTERVAL_MS
+      canSyncOnline &&
+      nowMs - lastScheduleSyncAtMs >= MIN_PERIODIC_SYNC_INTERVAL_MS
     const shouldFetchServer =
       canSyncOnline &&
       (options?.forceServerSync === true ||
@@ -1526,10 +1525,7 @@ export async function checkDueRecurringTasksWithSync(
             unreadServerDueKeys.has(
               `${task.document_id}:${task.task_id}:${task.due_at_ms}`,
             )
-          if (
-            !coveredByServerUnread &&
-            !isScheduledTaskHandledLocally(entry)
-          ) {
+          if (!coveredByServerUnread && !isScheduledTaskHandledLocally(entry)) {
             toNotify.push({
               docId: task.document_id,
               taskId: task.task_id,
@@ -1993,8 +1989,7 @@ export async function scanOfflineDueRecurringTasks(
           sliceStart =
             typeof performance !== 'undefined' ? performance.now() : Date.now()
         }
-      } catch {
-      }
+      } catch {}
     }
     appendOfflineNotifications(found)
     if (isNotificationWindowUnfocused()) {
@@ -2033,7 +2028,10 @@ export function startOfflineNotificationScanner(): void {
   scannerActive = true
   if (!scannerListenersAttached) {
     scannerListenersAttached = true
-    document.addEventListener('visibilitychange', handleVisibilityOrOnlineWakeup)
+    document.addEventListener(
+      'visibilitychange',
+      handleVisibilityOrOnlineWakeup,
+    )
     window.addEventListener('focus', handleVisibilityOrOnlineWakeup)
     window.addEventListener('online', handleVisibilityOrOnlineWakeup)
     window.addEventListener('offline', handleOfflineWakeup)

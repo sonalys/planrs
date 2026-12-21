@@ -76,6 +76,10 @@ import {
   metadataSockets,
 } from '@/lib/app/core/documents.svelte'
 import { handleWindowResize } from '@/lib/app/core/layout.svelte'
+import {
+  attachOverlayHistory,
+  handleOverlayPopState,
+} from '@/lib/navigation/overlayHistory'
 import { registerCoreLifecycle } from '@/lib/app/core/lifecycle'
 import {
   type AndroidOidcCallbackPayload,
@@ -83,10 +87,7 @@ import {
   isAndroidNative,
   listenAndroidEvent,
 } from '@/lib/utils/androidBridge'
-import {
-  clearNotices,
-  showWarning,
-} from '@/lib/app/core/notices.svelte'
+import { clearNotices, showWarning } from '@/lib/app/core/notices.svelte'
 import {
   applyOfflineAccessContext,
   offlineState,
@@ -459,6 +460,10 @@ export function startApp() {
   }
   const offlineListener = () => handleBrowserOffline()
   const hashListener = () => void handleHashChange()
+  const popStateListener = (event: PopStateEvent) => {
+    handleOverlayPopState(event)
+    void handleHashChange()
+  }
   const focusInListener = (event: FocusEvent) => handleSectionFocusIn(event)
   const focusOutListener = (event: FocusEvent) => handleSectionFocusOut(event)
   const caretActivationListener = () => publishActiveTextAwareness()
@@ -517,10 +522,11 @@ export function startApp() {
       }
     } catch {}
   }
+  const stopOverlayHistory = attachOverlayHistory()
   window.addEventListener('online', onlineListener)
   window.addEventListener('offline', offlineListener)
   window.addEventListener('hashchange', hashListener)
-  window.addEventListener('popstate', hashListener)
+  window.addEventListener('popstate', popStateListener)
   window.addEventListener('resize', resizeListener)
   window.addEventListener('storage', storageListener)
   window.addEventListener('pointerdown', pointerDownListener, true)
@@ -631,11 +637,7 @@ export function startApp() {
       }
       if (reconnected) {
         void checkForAppUpdate(true)
-        if (
-          androidAppState.native ||
-          isAndroidNative() ||
-          isAndroidBrowser()
-        ) {
+        if (androidAppState.native || isAndroidNative() || isAndroidBrowser()) {
           void checkForAndroidRelease(true)
         }
       }
@@ -888,7 +890,8 @@ export function startApp() {
     window.removeEventListener('online', onlineListener)
     window.removeEventListener('offline', offlineListener)
     window.removeEventListener('hashchange', hashListener)
-    window.removeEventListener('popstate', hashListener)
+    window.removeEventListener('popstate', popStateListener)
+    stopOverlayHistory()
     window.removeEventListener('resize', resizeListener)
     window.removeEventListener('storage', storageListener)
     window.removeEventListener('pointerdown', pointerDownListener, true)

@@ -1,5 +1,9 @@
 import { untrack } from 'svelte'
 import { cacheJson, readJson } from '@/lib/api/offline'
+import {
+  popOverlayHistory,
+  pushOverlayHistory,
+} from '@/lib/navigation/overlayHistory'
 
 const SIDEBAR_DEFAULT_WIDTH = 260
 
@@ -8,6 +12,28 @@ const SIDEBAR_MIN_WIDTH = 200
 const SIDEBAR_MAX_WIDTH = 520
 
 const SIDEBAR_MOBILE_BREAKPOINT = 860
+
+let mobileSidebarOverlayToken: number | null = null
+
+export function setMobileSidebarOpen(open: boolean): void {
+  if (open) {
+    layoutState.mobileSidebarOpen = true
+    if (!isMobileViewport() || mobileSidebarOverlayToken !== null) return
+    mobileSidebarOverlayToken = pushOverlayHistory(() => {
+      mobileSidebarOverlayToken = null
+      layoutState.mobileSidebarOpen = false
+    })
+    return
+  }
+  layoutState.mobileSidebarOpen = false
+  const token = mobileSidebarOverlayToken
+  mobileSidebarOverlayToken = null
+  popOverlayHistory(token)
+}
+
+export function toggleMobileSidebar(): void {
+  setMobileSidebarOpen(!layoutState.mobileSidebarOpen)
+}
 
 function isMobileViewport(): boolean {
   return (
@@ -112,7 +138,7 @@ export function handleSidebarResizeKeydown(event: KeyboardEvent): void {
 
 export function setContentsOpen(next: boolean): void {
   const opening = next && !untrack(() => layoutState.tocOpen)
-  if (opening) layoutState.mobileSidebarOpen = false
+  if (opening) setMobileSidebarOpen(false)
   layoutState.tocOpen = next
   if (!isMobileViewport()) cacheJson('tocOpen', next)
 }
@@ -126,7 +152,7 @@ export function noteContentsState(state: {
   available: boolean
 }): void {
   const opening = state.open && !untrack(() => layoutState.tocOpen)
-  if (opening) layoutState.mobileSidebarOpen = false
+  if (opening) setMobileSidebarOpen(false)
   layoutState.tocOpen = state.open
   layoutState.tocAvailable = state.available
 }
@@ -136,6 +162,6 @@ export function handleWindowResize(): void {
     window.innerWidth > SIDEBAR_MOBILE_BREAKPOINT &&
     layoutState.mobileSidebarOpen
   ) {
-    layoutState.mobileSidebarOpen = false
+    setMobileSidebarOpen(false)
   }
 }
