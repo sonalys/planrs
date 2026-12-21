@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, tick } from "svelte";
   import { fuzzyScore } from "@/lib/navigation/search";
+  import { isImeEnter } from "@/lib/utils/keyboard";
   import Icon from "./Icon.svelte";
 
   export interface SearchOption {
@@ -193,16 +194,20 @@
 
   function handleOpenEscape(node: HTMLElement) {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!open || event.key !== "Escape") return;
+      if (!open || event.defaultPrevented || event.key !== "Escape") return;
+      if (isImeEnter(event)) {
+        event.stopPropagation();
+        return;
+      }
       event.preventDefault();
       event.stopPropagation();
       closePicker();
       void tick().then(() => trigger?.focus());
     };
-    node.addEventListener("keydown", onKeyDown, true);
+    node.addEventListener("keydown", onKeyDown);
     return {
       destroy() {
-        node.removeEventListener("keydown", onKeyDown, true);
+        node.removeEventListener("keydown", onKeyDown);
       },
     };
   }

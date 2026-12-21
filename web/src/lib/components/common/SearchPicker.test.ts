@@ -176,6 +176,55 @@ describe('SearchPicker', () => {
     }
   })
 
+  it('ignores Escape during IME composition without closing the picker or bubbling', async () => {
+    const host = document.createElement('div')
+    document.body.append(host)
+    const onParentEscape = vi.fn()
+    host.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') onParentEscape()
+    })
+    const { unmount } = render(SearchPicker, {
+      target: host,
+      props: {
+        value: null,
+        options: pages,
+        ariaLabel: 'Search pages',
+        autoOpen: true,
+        onchange: vi.fn(),
+      },
+    })
+    try {
+      expect(await screen.findByRole('listbox')).toBeInTheDocument()
+      const input = screen.getByRole('combobox', { name: 'Search pages' })
+      await waitFor(() => expect(input).toHaveFocus())
+
+      const composingEvent = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+        isComposing: true,
+      })
+      input.dispatchEvent(composingEvent)
+      expect(composingEvent.defaultPrevented).toBe(false)
+      expect(screen.getByRole('listbox')).toBeInTheDocument()
+      expect(onParentEscape).not.toHaveBeenCalled()
+
+      const imeKeyCodeEvent = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+        keyCode: 229,
+      })
+      input.dispatchEvent(imeKeyCodeEvent)
+      expect(imeKeyCodeEvent.defaultPrevented).toBe(false)
+      expect(screen.getByRole('listbox')).toBeInTheDocument()
+      expect(onParentEscape).not.toHaveBeenCalled()
+    } finally {
+      unmount()
+      host.remove()
+    }
+  })
+
   it('keeps one chevron and marks the picker open while expanded', async () => {
     setup()
     const chevron = document.querySelector('.search-picker-chevron')

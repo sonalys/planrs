@@ -2035,6 +2035,78 @@ describe('CanvasBlock usability in Chromium', () => {
       }),
     )
   })
+  it('hides the layout settings gear when idle and keeps it visible on focus-within, open menu, and resize mode', async () => {
+    await page.viewport(900, 700)
+    block += 1
+    const { container, unmount: unmountCanvas } = render(CanvasBlock, {
+      props: {
+        sectionId: `canvas-layout-focus-${block}`,
+        objects: [],
+        height: 420,
+        canWrite: true,
+        oncreate: vi.fn(async () => null),
+        onchange: vi.fn(),
+        onremove: vi.fn(),
+        onduplicate: vi.fn(async () => []),
+        onlayer: vi.fn(),
+        onheight: vi.fn(),
+        onlink: vi.fn(),
+        onunlink: vi.fn(),
+        onpointer: vi.fn(),
+        onselection: vi.fn(),
+        onview: vi.fn(),
+        onexit: vi.fn(),
+        onvalue: vi.fn(),
+        oninsert: vi.fn(),
+      },
+    })
+    const outside = document.createElement('button')
+    outside.type = 'button'
+    outside.textContent = 'Outside canvas'
+    document.body.append(outside)
+    try {
+      const root = container.querySelector<HTMLElement>('.canvas-root')
+      const surface = container.querySelector<HTMLElement>('.canvas-surface')
+      if (!root || !surface) throw new Error('missing canvas root or surface')
+      const gear = screen.getByRole('button', { name: 'Layout settings' })
+
+      expect(root.matches(':focus-within')).toBe(false)
+      expect(getComputedStyle(gear).opacity).toBe('0')
+      expect(getComputedStyle(gear).pointerEvents).toBe('none')
+
+      surface.focus()
+      await expect.poll(() => getComputedStyle(gear).opacity).toBe('1')
+      expect(getComputedStyle(gear).pointerEvents).toBe('auto')
+
+      await userEvent.click(gear)
+      const menu = container.querySelector<HTMLElement>('.block-layout-menu')
+      if (!menu) throw new Error('missing layout settings menu')
+      expect(gear.getAttribute('aria-expanded')).toBe('true')
+      expect(getComputedStyle(gear).opacity).toBe('1')
+      expect(getComputedStyle(gear).pointerEvents).toBe('auto')
+      expect(getComputedStyle(menu).pointerEvents).toBe('auto')
+
+      await userEvent.click(screen.getByRole('button', { name: 'Resize' }))
+      expect(gear.classList.contains('is-resizing')).toBe(true)
+      expect(getComputedStyle(gear).opacity).toBe('1')
+      expect(getComputedStyle(gear).pointerEvents).toBe('auto')
+
+      outside.focus()
+      await expect.poll(() => root.matches(':focus-within')).toBe(false)
+      expect(getComputedStyle(gear).opacity).toBe('1')
+      expect(getComputedStyle(gear).pointerEvents).toBe('auto')
+
+      await userEvent.keyboard('{Escape}')
+      await expect
+        .poll(() => gear.classList.contains('is-resizing'))
+        .toBe(false)
+      await expect.poll(() => getComputedStyle(gear).opacity).toBe('0')
+      expect(getComputedStyle(gear).pointerEvents).toBe('none')
+    } finally {
+      unmountCanvas()
+      outside.remove()
+    }
+  })
 })
 
 describe('CanvasBlock inline text editor alignment and placement', () => {

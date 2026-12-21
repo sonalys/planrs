@@ -197,7 +197,7 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .canvas-layout-control > .block-layout-gear {
+  .canvas-root .canvas-layout-control > .block-layout-gear {
     transition:
       opacity 140ms ease-out,
       background-color 120ms ease,
