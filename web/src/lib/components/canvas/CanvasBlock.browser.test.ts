@@ -15,6 +15,7 @@ import type { CanvasEmbedContext } from '@/lib/models/canvas/canvasBlock'
 import {
   canvasObjectId,
   documentId,
+  newSectionId,
   type CanvasObjectId,
   userId,
 } from '@/lib/models/ids'
@@ -3162,6 +3163,438 @@ describe('CanvasBlock low-zoom thin arrows, magnetic snapping, and Ctrl+C/Ctrl+V
     } finally {
       view.unmount()
       flowRoot.remove()
+    }
+  })
+
+  it('keeps floating canvas properties panel above height and width resize handles', async () => {
+    await page.viewport(900, 640)
+    block += 1
+    const rectSpec = shape(first, { x: 40, y: 120, width: 140, height: 80 })
+    const { container, component } = render(CanvasBlock, {
+      props: {
+        sectionId: `canvas-browser-z-${block}`,
+        objects: [rectSpec],
+        height: 280,
+        canWrite: true,
+        oncreate: vi.fn(async () => null),
+        onchange: vi.fn(),
+        onremove: vi.fn(),
+        onduplicate: vi.fn(async () => []),
+        onlayer: vi.fn(),
+        onheight: vi.fn(),
+        onlink: vi.fn(),
+        onunlink: vi.fn(),
+        onpointer: vi.fn(),
+        onselection: vi.fn(),
+        onview: vi.fn(),
+        onexit: vi.fn(),
+        onvalue: vi.fn(),
+      },
+    })
+    const surface = container.querySelector<HTMLElement>('.canvas-surface')
+    if (!surface) throw new Error('canvas surface missing')
+    surface.focus()
+    const rect = clientRectFor(surface, component.getViewport(), rectSpec)
+    await mouse('mousePressed', {
+      x: rect.left + rect.width / 2,
+      y: rect.top + rect.height / 2,
+    })
+    await mouse('mouseReleased', {
+      x: rect.left + rect.width / 2,
+      y: rect.top + rect.height / 2,
+    })
+    surface.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ContextMenu', bubbles: true }),
+    )
+    await userEvent.click(
+      await screen.findByRole('menuitem', { name: 'Properties…' }),
+    )
+    const panel = container.querySelector<HTMLElement>('.canvas-panel.floating')
+    const heightHandle = container.querySelector<HTMLElement>(
+      '.canvas-height-handle',
+    )
+    const layoutControl = container.querySelector<HTMLElement>(
+      '.canvas-layout-control',
+    )
+    const edgeHandles = [
+      ...container.querySelectorAll<HTMLElement>('.block-resize-handle'),
+    ]
+    if (!panel || !heightHandle || !layoutControl || edgeHandles.length === 0) {
+      throw new Error('missing panel or resize handles')
+    }
+    const panelZ = Number(getComputedStyle(panel).zIndex)
+    expect(panelZ).toBeLessThan(5)
+    expect(panelZ).toBeGreaterThan(Number(getComputedStyle(heightHandle).zIndex))
+    expect(panelZ).toBeGreaterThan(
+      Number(getComputedStyle(layoutControl).zIndex),
+    )
+    for (const handle of edgeHandles) {
+      expect(panelZ).toBeGreaterThan(Number(getComputedStyle(handle).zIndex))
+    }
+    const panelRect = panel.getBoundingClientRect()
+    const heightRect = heightHandle.getBoundingClientRect()
+    const overlapLeft = Math.max(panelRect.left, heightRect.left)
+    const overlapRight = Math.min(panelRect.right, heightRect.right)
+    const overlapTop = Math.max(panelRect.top, heightRect.top)
+    const overlapBottom = Math.min(panelRect.bottom, heightRect.bottom)
+    if (overlapRight > overlapLeft && overlapBottom > overlapTop) {
+      const hit = document.elementFromPoint(
+        (overlapLeft + overlapRight) / 2,
+        (overlapTop + overlapBottom) / 2,
+      )
+      expect(hit && panel.contains(hit)).toBe(true)
+    }
+  })
+
+  it('renders blockBarActions inside the canvas block topbar and isolates pointer events', async () => {
+    await page.viewport(900, 640)
+    block += 1
+    const viewId = canvasObjectId('0190a000-0000-7000-8000-00000000e091')
+    const actionClicked = vi.fn()
+    const blockBarActions = createRawSnippet<[CanvasEmbedContext]>(() => ({
+      render: () =>
+        `<button type="button" class="canvas-block-bar-action" data-test-bar-action>Clip</button>`,
+      setup(target) {
+        const stop = (event: Event) => event.stopPropagation()
+        const onClick = (event: Event) => {
+          event.stopPropagation()
+          actionClicked()
+        }
+        target.addEventListener('pointerdown', stop)
+        target.addEventListener('click', onClick)
+        return () => {
+          target.removeEventListener('pointerdown', stop)
+          target.removeEventListener('click', onClick)
+        }
+      },
+    }))
+    const { container } = render(CanvasBlock, {
+      props: {
+        sectionId: `canvas-browser-bar-${block}`,
+        objects: [
+          shape(viewId, {
+            shape: 'block',
+            x: 60,
+            y: 60,
+            width: 320,
+            height: 200,
+            block: {
+              type: 'view',
+              view: {
+                $ref: documentId('0190a000-0000-7000-8000-00000000f001'),
+                block: newSectionId(),
+              },
+            },
+          }),
+        ],
+        blockBarActions,
+        height: 360,
+        canWrite: true,
+        oncreate: vi.fn(async () => null),
+        onchange: vi.fn(),
+        onremove: vi.fn(),
+        onduplicate: vi.fn(async () => []),
+        onlayer: vi.fn(),
+        onheight: vi.fn(),
+        onlink: vi.fn(),
+        onunlink: vi.fn(),
+        onpointer: vi.fn(),
+        onselection: vi.fn(),
+        onview: vi.fn(),
+        onexit: vi.fn(),
+        onvalue: vi.fn(),
+      },
+    })
+    const actionBtn = container.querySelector<HTMLButtonElement>(
+      '.canvas-block-bar [data-test-bar-action]',
+    )
+    if (!actionBtn) throw new Error('expected topbar action button')
+    const content = container.querySelector<HTMLElement>('.canvas-block-content')
+    if (!content) throw new Error('expected block content')
+    expect(actionBtn.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      content.getBoundingClientRect().top + 1,
+    )
+    await userEvent.click(actionBtn)
+    expect(actionClicked).toHaveBeenCalledTimes(1)
+  })
+
+  it('copies and pastes a canvas view block with real Ctrl+C and Ctrl+V from inside viewed table or read-only text without leaking to outer page editor', async () => {
+    await page.viewport(960, 680)
+    const flowRoot = document.createElement('div')
+    flowRoot.contentEditable = 'true'
+    const outside = document.createElement('p')
+    outside.textContent = 'Outer page text'
+    const frame = document.createElement('div')
+    frame.setAttribute('data-section-widget-frame', 'canvas-view-clip-frame')
+    frame.contentEditable = 'false'
+    const canvasHost = document.createElement('div')
+    frame.append(canvasHost)
+    flowRoot.append(outside, frame)
+    document.body.prepend(flowRoot)
+
+    const tableViewId = canvasObjectId('0190a000-0000-7000-8000-00000000e0a1')
+    const textViewId = canvasObjectId('0190a000-0000-7000-8000-00000000e0a2')
+    const dupTableId = canvasObjectId('0190a000-0000-7000-8000-00000000e0a3')
+    const dupTextId = canvasObjectId('0190a000-0000-7000-8000-00000000e0a4')
+    const sectionKey = `canvas-browser-view-clip-${++block}`
+    const targetDoc = documentId('0190a000-0000-7000-8000-00000000f010')
+    const tableSource = newSectionId()
+    const textSource = newSectionId()
+
+    const payloadFor = (id: CanvasObjectId, sourceBlock: string) =>
+      serializeCanvasObjectsClipboard(
+        [
+          {
+            id,
+            type: 'canvas_object',
+            fields: {
+              shape: { type: 'string', value: 'block' },
+              x: { type: 'float', value: 40 },
+              y: { type: 'float', value: 40 },
+              width: { type: 'float', value: 260 },
+              height: { type: 'float', value: 180 },
+              block: {
+                type: 'view',
+                view: { $ref: targetDoc, block: sourceBlock },
+              },
+            },
+          },
+        ],
+        sectionKey,
+      )
+
+    const oncopyobjects = vi.fn((ids: CanvasObjectId[]) => ({
+      payload:
+        ids[0] === textViewId
+          ? payloadFor(textViewId, textSource)
+          : payloadFor(tableViewId, tableSource),
+      plain: '',
+    }))
+    let pasteCount = 0
+    const onpasteobjects = vi.fn(async () => {
+      pasteCount += 1
+      return [pasteCount === 1 ? dupTableId : dupTextId]
+    })
+
+    const blockContent = createRawSnippet<[CanvasEmbedContext]>((getCtx) => ({
+      render: () => `<div data-test-view-embed></div>`,
+      setup(target) {
+        const ctx = getCtx()
+        if (ctx.objectId === tableViewId) {
+          const cell = document.createElement('div')
+          cell.className = 'table-cell'
+          cell.tabIndex = -1
+          cell.textContent = 'Table cell'
+          cell.addEventListener('pointerdown', () => cell.focus())
+          target.append(cell)
+          return () => cell.remove()
+        }
+        const instance = mount(RichTextEditor, {
+          target,
+          props: {
+            value: '<p>Read only note</p>',
+            readOnly: true,
+            nativeSelection: true,
+            ariaLabel: 'Viewed text',
+            onchange: () => {},
+          },
+        })
+        return () => {
+          void unmount(instance)
+        }
+      },
+    }))
+
+    const view = render(CanvasBlock, {
+      target: canvasHost,
+      props: {
+        sectionId: sectionKey,
+        objects: [
+          shape(tableViewId, {
+            shape: 'block',
+            x: 40,
+            y: 40,
+            width: 240,
+            height: 160,
+            block: {
+              type: 'view',
+              view: { $ref: targetDoc, block: tableSource },
+            },
+          }),
+          shape(textViewId, {
+            shape: 'block',
+            x: 320,
+            y: 40,
+            width: 240,
+            height: 160,
+            block: {
+              type: 'view',
+              view: { $ref: targetDoc, block: textSource },
+            },
+          }),
+        ],
+        blockContent,
+        height: 360,
+        canWrite: true,
+        oncreate: vi.fn(async () => null),
+        onchange: vi.fn(),
+        onremove: vi.fn(),
+        onduplicate: vi.fn(async () => []),
+        onlayer: vi.fn(),
+        onheight: vi.fn(),
+        onlink: vi.fn(),
+        onunlink: vi.fn(),
+        onpointer: vi.fn(),
+        onselection: vi.fn(),
+        onview: vi.fn(),
+        onexit: vi.fn(),
+        onvalue: vi.fn(),
+        oncopyobjects,
+        onpasteobjects,
+      },
+    })
+    try {
+      await userEvent.click(outside)
+      const surface =
+        view.container.querySelector<HTMLElement>('.canvas-surface')
+      const cell = view.container.querySelector<HTMLElement>('.table-cell')
+      if (!surface || !cell) throw new Error('missing surface or viewed cell')
+
+      await userEvent.click(cell)
+      expect(document.activeElement).toBe(cell)
+      await userEvent.keyboard('{Control>}c{/Control}')
+      await expect.poll(() => oncopyobjects.mock.calls.length).toBe(1)
+      expect(oncopyobjects.mock.calls[0]?.[0]).toEqual([tableViewId])
+
+      await userEvent.keyboard('{Control>}v{/Control}')
+      await expect.poll(() => onpasteobjects.mock.calls.length).toBe(1)
+      await expect.poll(() => document.activeElement).toBe(surface)
+
+      const readOnlyEditor = await expect
+        .poll(() =>
+          view.container.querySelector<HTMLElement>(
+            `[data-canvas-block-content="${textViewId}"] .rich-text-content`,
+          ),
+        )
+        .not.toBeNull()
+        .then(() =>
+          view.container.querySelector<HTMLElement>(
+            `[data-canvas-block-content="${textViewId}"] .rich-text-content`,
+          ),
+        )
+      if (!readOnlyEditor) throw new Error('missing read-only view editor')
+      readOnlyEditor.focus()
+      window.getSelection()?.removeAllRanges()
+
+      await userEvent.keyboard('{Control>}c{/Control}')
+      await expect.poll(() => oncopyobjects.mock.calls.length).toBe(2)
+      expect(oncopyobjects.mock.calls[1]?.[0]).toEqual([textViewId])
+
+      await userEvent.keyboard('{Control>}v{/Control}')
+      await expect.poll(() => onpasteobjects.mock.calls.length).toBe(2)
+      expect(outside.textContent).toBe('Outer page text')
+      expect(document.querySelectorAll('.rich-text-toolbar')).toHaveLength(0)
+    } finally {
+      view.unmount()
+      flowRoot.remove()
+    }
+  })
+
+  it('keeps the canvas painted (never solid black) throughout expand and collapse hero animations', async () => {
+    await page.viewport(960, 680)
+    block += 1
+    const host = document.createElement('div')
+    host.style.cssText = '--page: #f7f6f2; --bg: #efede7; padding: 40px;'
+    document.body.prepend(host)
+    const view = render(CanvasBlock, {
+      target: host,
+      props: {
+        sectionId: `canvas-browser-hero-${block}`,
+        objects: [shape(first, { x: 80, y: 80, width: 140, height: 90 })],
+        height: 320,
+        canWrite: true,
+        oncreate: vi.fn(async () => null),
+        onchange: vi.fn(),
+        onremove: vi.fn(),
+        onduplicate: vi.fn(async () => []),
+        onlayer: vi.fn(),
+        onheight: vi.fn(),
+        onlink: vi.fn(),
+        onunlink: vi.fn(),
+        onpointer: vi.fn(),
+        onselection: vi.fn(),
+        onview: vi.fn(),
+        onexit: vi.fn(),
+        onvalue: vi.fn(),
+      },
+    })
+    const blackFrames: Array<{ width: number; height: number }> = []
+    const observedWidths = new Set<number>()
+    let sampling = false
+    let rafId = 0
+    const canvas =
+      view.container.querySelector<HTMLCanvasElement>('.canvas-render-layer')
+    if (!canvas) throw new Error('canvas render layer missing')
+
+    const samplePixel = () => {
+      if (canvas.width < 4 || canvas.height < 4) return
+      observedWidths.add(canvas.width)
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return
+      const data = ctx.getImageData(
+        Math.floor(canvas.width / 2),
+        Math.floor(canvas.height / 2),
+        1,
+        1,
+      ).data
+      const r = data[0] ?? 0
+      const g = data[1] ?? 0
+      const b = data[2] ?? 0
+      if (r === 0 && g === 0 && b === 0) {
+        blackFrames.push({ width: canvas.width, height: canvas.height })
+      }
+    }
+    const tickSample = () => {
+      if (!sampling) return
+      samplePixel()
+      rafId = requestAnimationFrame(tickSample)
+    }
+
+    try {
+      view.component.flushCanvas()
+      samplePixel()
+      sampling = true
+      rafId = requestAnimationFrame(tickSample)
+
+      const expandBtn = screen.getByRole('button', {
+        name: 'Expand canvas to full screen',
+      })
+      await userEvent.click(expandBtn)
+      await expect
+        .poll(() =>
+          Boolean(view.container.querySelector('.canvas-root.expanded')),
+        )
+        .toBe(true)
+      await new Promise((resolve) => setTimeout(resolve, 340))
+
+      const backBtn = screen.getByRole('button', { name: 'Exit full screen' })
+      await userEvent.click(backBtn)
+      await expect
+        .poll(() =>
+          Boolean(view.container.querySelector('.canvas-root.expanded')),
+        )
+        .toBe(false)
+      await new Promise((resolve) => setTimeout(resolve, 60))
+
+      sampling = false
+      cancelAnimationFrame(rafId)
+      expect(observedWidths.size).toBeGreaterThan(1)
+      expect(blackFrames).toEqual([])
+    } finally {
+      sampling = false
+      cancelAnimationFrame(rafId)
+      view.unmount()
+      host.remove()
     }
   })
 })

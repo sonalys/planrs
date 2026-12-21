@@ -42,10 +42,39 @@ interface CanvasViewPicker {
 
 class CanvasViewPickerState {
   picker = $state<CanvasViewPicker | null>(null)
+  pendingFits = $state<Record<string, string>>({})
 }
 
 export const canvasViewPickerState = new CanvasViewPickerState()
 let pickerSource: { pageId: DocumentId; release: () => void } | null = null
+
+function canvasViewFitKey(view: ViewBlockConfig): string {
+  return `${view.$ref}|${view.block}`
+}
+
+export function hasPendingCanvasViewFit(
+  objectId: CanvasObjectId,
+  view: ViewBlockConfig | null,
+): boolean {
+  if (!view) return false
+  return canvasViewPickerState.pendingFits[objectId] === canvasViewFitKey(view)
+}
+
+export function consumePendingCanvasViewFit(objectId: CanvasObjectId): void {
+  if (!(objectId in canvasViewPickerState.pendingFits)) return
+  const next = { ...canvasViewPickerState.pendingFits }
+  delete next[objectId]
+  canvasViewPickerState.pendingFits = next
+}
+
+function focusCanvasViewSurface(objectId: CanvasObjectId): void {
+  if (typeof document === 'undefined') return
+  const target = document.querySelector<HTMLElement>(
+    `[data-canvas-object="${objectId}"], [data-canvas-view-link="${objectId}"]`,
+  )
+  const surface = target?.closest<HTMLElement>('.canvas-surface')
+  surface?.focus({ preventScroll: true })
+}
 
 function holdPickerSource(pageId: DocumentId | null): void {
   if ((pickerSource?.pageId ?? null) === pageId) return
@@ -95,8 +124,12 @@ export function chooseCanvasViewBlock(blockId: string): void {
 export function closeCanvasViewPicker(objectId?: CanvasObjectId): void {
   const picker = canvasViewPickerState.picker
   if (!picker || (objectId && picker.objectId !== objectId)) return
+  const closingObjectId = picker.objectId
   canvasViewPickerState.picker = null
   holdPickerSource(null)
+  if (!objectId) {
+    focusCanvasViewSurface(closingObjectId)
+  }
 }
 
 export function canvasViewPickerUnpublished(picker: CanvasViewPicker): boolean {
@@ -146,6 +179,10 @@ export async function saveCanvasViewPicker(): Promise<void> {
     if (!saved) {
       editor.error = 'The view could not be changed.'
       return
+    }
+    canvasViewPickerState.pendingFits = {
+      ...canvasViewPickerState.pendingFits,
+      [picker.objectId]: canvasViewFitKey(next),
     }
     if (canvasViewPickerState.picker === picker) closeCanvasViewPicker()
   } catch (error) {

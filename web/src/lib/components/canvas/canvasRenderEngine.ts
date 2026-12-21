@@ -290,7 +290,9 @@ export class CanvasBlockRenderEngine {
     this.width = safeW
     this.height = safeH
     this.dpr = safeDpr
-    if (this.canvas.width !== pixelW || this.canvas.height !== pixelH) {
+    const backingResized =
+      this.canvas.width !== pixelW || this.canvas.height !== pixelH
+    if (backingResized) {
       this.canvas.width = pixelW
       this.canvas.height = pixelH
       this.staticBacking = null
@@ -305,7 +307,17 @@ export class CanvasBlockRenderEngine {
       this.staticBufferValid = false
       this.staticDirty = true
       this.interactiveDirty = true
-      this.scheduleRender()
+      if (backingResized && !this.paused && this.ctx) {
+        if (this.scene) {
+          this.flushSync()
+        } else {
+          this.ctx.setTransform(1, 0, 0, 1, 0, 0)
+          this.ctx.fillStyle = this.theme.paper
+          this.ctx.fillRect(0, 0, pixelW, pixelH)
+        }
+      } else {
+        this.scheduleRender()
+      }
     }
   }
 

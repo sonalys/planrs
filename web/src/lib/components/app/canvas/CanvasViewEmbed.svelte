@@ -8,8 +8,13 @@
   import LinkedTableView from "@/lib/components/table/LinkedTableView.svelte";
   import ViewBlockPreview from "@/lib/components/app/view/ViewBlockPreview.svelte";
   import ViewTextContent from "@/lib/components/page/ViewTextContent.svelte";
-  import type { CanvasEmbedContext } from "@/lib/models/canvas/canvasBlock";
+  import {
+    CANVAS_BLOCK_BAR_HEIGHT,
+    CANVAS_BLOCK_MIN_SIZE,
+    type CanvasEmbedContext,
+  } from "@/lib/models/canvas/canvasBlock";
   import type { TableRowConfig, TableSectionConfig } from "@/lib/models/types";
+  import { fitCanvasBlockSize } from "@/lib/app/canvas/canvas.svelte";
   import { authState } from "@/lib/app/core/auth.svelte";
   import {
     blockChecklistForSection,
@@ -17,6 +22,8 @@
   } from "@/lib/app/page/blockChecklists.svelte";
   import {
     closeCanvasViewPicker,
+    consumePendingCanvasViewFit,
+    hasPendingCanvasViewFit,
     openCanvasViewPicker,
   } from "@/lib/app/canvas/canvasViewObjects.svelte";
   import { keepWheelInContent } from "./embedScroll";
@@ -46,14 +53,28 @@
 
   type Features = typeof tableFeatureSet;
 
+  const MAX_AUTO_FIT_WIDTH = 1400;
+  const MAX_AUTO_FIT_HEIGHT = 1200;
+
+  let contentEl = $state<HTMLDivElement | null>(null);
+
   const view = $derived(ctx.block.type === "view" ? ctx.block.view : null);
   const writable = $derived(ctx.canWrite && !ctx.inView);
   const target = $derived(view ? resolveViewTarget(view) : null);
+  const viewTableConfig = $derived(
+    tableDataState.viewTableConfigs[ctx.objectId] ?? null,
+  );
+  const viewTableStatus = $derived(
+    tableDataState.viewTableStatuses[ctx.objectId] ?? "ready",
+  );
 
   const checklist = $derived(
     target?.status === "ready" && target.block.type === "checklist"
       ? blockChecklistForSection(ctx.objectId)
       : null,
+  );
+  const checklistItems = $derived(
+    checklist ? blockChecklistItems(ctx.objectId) : [],
   );
   $effect(() => {
     const page = view?.$ref;
@@ -62,7 +83,153 @@
   });
   $effect(() => {
     const id = ctx.objectId;
-    return () => closeCanvasViewPicker(id);
+    return () => {
+      closeCanvasViewPicker(id);
+      consumePendingCanvasViewFit(id);
+    };
+  });
+
+  function measureAndFitView(blockType: string): boolean {
+    const el = contentEl;
+    if (!el?.isConnected) return false;
+    if (el.querySelector(".skeleton")) return false;
+    if (blockType === "table" && !el.querySelector(".data-table")) return false;
+    if (blockType === "text" && !el.querySelector(".rich-text-content")) {
+      return false;
+    }
+
+    const frame = el.closest<HTMLElement>(".canvas-block-frame");
+    const card = el.closest<HTMLElement>(".canvas-block-object");
+    const bar = frame?.querySelector<HTMLElement>(".canvas-block-bar");
+    const scale =
+      Number.parseFloat(card?.style.getPropertyValue("--block-scale") || "1") ||
+      1;
+    const barH = bar?.offsetHeight || CANVAS_BLOCK_BAR_HEIGHT;
+    const borderW = frame ? Math.max(0, frame.offsetWidth - frame.clientWidth) : 2;
+    const borderH = frame
+      ? Math.max(0, frame.offsetHeight - frame.clientHeight)
+      : 2;
+
+    const prevContentH = el.style.height;
+    el.style.height = "auto";
+    let naturalW = frame?.offsetWidth ?? ctx.width + borderW;
+    let naturalH = 0;
+
+    if (blockType === "table") {
+      const tableFrame = el.querySelector<HTMLElement>(".table-block-frame");
+      const tableEl = el.querySelector<HTMLElement>(".data-table");
+      const wrapEl = el.querySelector<HTMLElement>(".data-table-wrap");
+      const prevFrameW = tableFrame?.style.width ?? "";
+      const prevFrameMaxW = tableFrame?.style.maxWidth ?? "";
+      const prevTableW = tableEl?.style.width ?? "";
+      const prevTableMinW = tableEl?.style.minWidth ?? "";
+      const prevWrapOverflow = wrapEl?.style.overflowX ?? "";
+      if (tableFrame) {
+        tableFrame.style.width = "max-content";
+        tableFrame.style.maxWidth = "none";
+      }
+      if (tableEl) {
+        tableEl.style.width = "max-content";
+        tableEl.style.minWidth = "0";
+      }
+      if (wrapEl) wrapEl.style.overflowX = "visible";
+
+      const measuredW = Math.ceil(
+        Math.max(
+          el.scrollWidth,
+          tableFrame?.offsetWidth ?? 0,
+          tableEl?.offsetWidth ?? 0,
+        ),
+      );
+      const maxInnerW = Math.floor(MAX_AUTO_FIT_WIDTH / scale) - borderW - 4;
+      if (measuredW > maxInnerW && maxInnerW > 0) {
+        if (tableFrame) tableFrame.style.width = `${maxInnerW}px`;
+        if (tableEl) tableEl.style.width = "100%";
+      }
+      const measuredH = Math.ceil(
+        Math.max(el.scrollHeight, tableFrame?.offsetHeight ?? 0),
+      );
+
+      if (tableFrame) {
+        tableFrame.style.width = prevFrameW;
+        tableFrame.style.maxWidth = prevFrameMaxW;
+      }
+      if (tableEl) {
+        tableEl.style.width = prevTableW;
+        tableEl.style.minWidth = prevTableMinW;
+      }
+      if (wrapEl) wrapEl.style.overflowX = prevWrapOverflow;
+
+      if (measuredW > 0) naturalW = measuredW + 4 + borderW;
+      naturalH = measuredH > 0 ? measuredH + 2 : 0;
+    } else {
+      const measuredH = Math.ceil(el.scrollHeight);
+      naturalH = measuredH > 0 ? measuredH + 2 : 0;
+    }
+
+    el.style.height = prevContentH;
+    if (naturalH <= 2) return false;
+
+    const fittedW = Math.min(
+      MAX_AUTO_FIT_WIDTH,
+      Math.max(CANVAS_BLOCK_MIN_SIZE.width, naturalW * scale),
+    );
+    const fittedH = Math.min(
+      MAX_AUTO_FIT_HEIGHT,
+      Math.max(CANVAS_BLOCK_MIN_SIZE.height, (naturalH + barH + borderH) * scale),
+    );
+    consumePendingCanvasViewFit(ctx.objectId);
+    fitCanvasBlockSize(ctx.objectId, fittedW, fittedH);
+    return true;
+  }
+
+  $effect(() => {
+    const currentView = view;
+    const objectId = ctx.objectId;
+    if (!writable || !currentView || !hasPendingCanvasViewFit(objectId, currentView)) {
+      return;
+    }
+    if (!target || target.status === "loading") return;
+    if (target.status === "error") {
+      consumePendingCanvasViewFit(objectId);
+      return;
+    }
+    const blockType = target.block.type;
+    if (blockType === "table") {
+      if (viewTableStatus !== "ready" || !viewTableConfig) return;
+    } else if (blockType === "checklist") {
+      if (!checklist) return;
+      void checklistItems.length;
+    }
+    const el = contentEl;
+    if (!el) return;
+
+    let cancelled = false;
+    let rafId = 0;
+    let observer: MutationObserver | null = null;
+    const schedule = () => {
+      if (cancelled || rafId !== 0) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        if (cancelled) return;
+        if (measureAndFitView(blockType)) {
+          observer?.disconnect();
+          observer = null;
+        }
+      });
+    };
+    schedule();
+    if (typeof MutationObserver === "function") {
+      observer = new MutationObserver(() => {
+        schedule();
+      });
+      observer.observe(el, { childList: true, subtree: true });
+    }
+    return () => {
+      cancelled = true;
+      if (rafId !== 0) cancelAnimationFrame(rafId);
+      observer?.disconnect();
+    };
   });
 
   function preloadViewPicker(): void {
@@ -118,15 +285,15 @@
       <p class="canvas-view-message" role="status">No block chosen</p>
     {/if}
   {:else}
-    <div class="canvas-view-content" use:keepWheelInContent>
+    <div bind:this={contentEl} class="canvas-view-content" use:keepWheelInContent>
       {#if !target || target.status === "loading"}
         <div class="canvas-view-loading skeleton" aria-hidden="true"></div>
       {:else if target.status === "error"}
         <p class="canvas-view-message canvas-view-error" role="alert"><Icon name="alert-circle" size={14} /><span>{target.message}</span></p>
       {:else if target.block.type === "table"}
         <LinkedTableView
-          config={tableDataState.viewTableConfigs[ctx.objectId] ?? null}
-          status={tableDataState.viewTableStatuses[ctx.objectId] ?? "ready"}
+          config={viewTableConfig}
+          status={viewTableStatus}
           error={tableDataState.viewTableErrors[ctx.objectId] ?? ""}
           tableId={ctx.objectId}
           {headerSnippet}
@@ -135,7 +302,7 @@
         />
       {:else if target.block.type === "checklist" && checklist}
         <ChecklistBlock
-          items={blockChecklistItems(ctx.objectId)}
+          items={checklistItems}
           draft={null}
           supported={checklistItemsState.checklistSupported}
           labelName={checklistItemsState.checklistLabelName}
@@ -176,7 +343,7 @@
           onReorderKeydown={ignore}
         />
       {:else if target.block.type === "text" || target.block.type === "heading"}
-        <div class="canvas-view-text" class:beside-change={writable}>
+        <div class="canvas-view-text">
           <ViewTextContent
             content={target.content}
             editorProps={{
@@ -199,18 +366,6 @@
         </div>
       {/if}
     </div>
-    {#if writable}
-      <button
-        type="button"
-        class="canvas-view-change"
-        data-canvas-view-link={ctx.objectId}
-        title="Change this view's source"
-        aria-label="Change view source"
-        onclick={choose}
-      >
-        <Icon name="clip" size={12} />
-      </button>
-    {/if}
   {/if}
 </div>
 
@@ -246,6 +401,35 @@
     height: 100%;
     overflow: auto;
     overscroll-behavior: contain;
+  }
+
+  .canvas-view-content :global(.table-block-frame) {
+    inline-size: var(--table-frame-width, 100%);
+    max-inline-size: none;
+    margin-inline: 0;
+  }
+
+  .canvas-view-content :global(.data-table-wrap) {
+    inline-size: auto;
+    margin: 0;
+    padding: 0;
+    overflow: visible;
+  }
+
+  .canvas-view-content :global(.data-table) {
+    border: 0;
+    border-radius: 0;
+  }
+
+  .canvas-view-content :global(.data-table :is(th, td)) {
+    border-radius: 0;
+  }
+
+  .canvas-view-content :global(.data-table thead th) {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 2;
+    background: color-mix(in srgb, var(--bg) 70%, var(--page));
   }
 
   .canvas-view-choose {
@@ -302,20 +486,6 @@
     padding: var(--canvas-text-inset, 10px 14px);
   }
 
-  .canvas-view-text.beside-change::before {
-    content: "";
-    float: right;
-    inline-size: 24px;
-    block-size: 22px;
-  }
-
-  @media (pointer: coarse) {
-    .canvas-view-text.beside-change::before {
-      inline-size: 30px;
-      block-size: 28px;
-    }
-  }
-
   .canvas-view-loading {
     width: 100%;
     height: 100%;
@@ -328,39 +498,5 @@
     box-sizing: border-box;
     min-height: 100%;
     padding: 6px;
-  }
-
-  .canvas-view-change {
-    position: absolute;
-    top: 4px;
-    right: 4px;
-    display: grid;
-    place-items: center;
-    min-width: 24px;
-    min-height: 24px;
-    padding: 0;
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    background: var(--page);
-    color: var(--muted);
-    cursor: pointer;
-  }
-
-  .canvas-view-change:focus-visible {
-    color: var(--text);
-  }
-
-  @media (hover: hover) {
-    .canvas-view-change:hover {
-      color: var(--text);
-
-    }
-  }
-
-  @media (pointer: coarse) {
-    .canvas-view-change {
-      min-width: 32px;
-      min-height: 32px;
-    }
   }
 </style>

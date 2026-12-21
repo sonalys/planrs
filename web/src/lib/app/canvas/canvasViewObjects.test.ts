@@ -58,6 +58,8 @@ const {
   chooseCanvasViewBlock,
   chooseCanvasViewPage,
   closeCanvasViewPicker,
+  consumePendingCanvasViewFit,
+  hasPendingCanvasViewFit,
   newCanvasValueText,
   newCanvasViewBlock,
   openCanvasViewPicker,
@@ -71,6 +73,7 @@ const text = newSectionId()
 
 beforeEach(() => {
   closeCanvasViewPicker()
+  consumePendingCanvasViewFit(OBJECT)
   fake.canWrite = true
   fake.held = {}
   fake.saved = []
@@ -137,8 +140,31 @@ describe('view object picker', () => {
         value: { type: 'view', view: { $ref: PAGE, block: text } },
       },
     ])
+    expect(hasPendingCanvasViewFit(OBJECT, { $ref: PAGE, block: text })).toBe(
+      true,
+    )
+    consumePendingCanvasViewFit(OBJECT)
+    expect(hasPendingCanvasViewFit(OBJECT, { $ref: PAGE, block: text })).toBe(
+      false,
+    )
     expect(canvasViewPickerState.picker).toBeNull()
     expect(fake.held[PAGE]).toBe(0)
+  })
+  it('returns focus to the owning canvas surface when closed interactively', () => {
+    const surface = document.createElement('div')
+    surface.className = 'canvas-surface'
+    surface.tabIndex = 0
+    const objectEl = document.createElement('div')
+    objectEl.setAttribute('data-canvas-object', OBJECT)
+    surface.append(objectEl)
+    document.body.append(surface)
+    try {
+      openCanvasViewPicker(OBJECT, null)
+      closeCanvasViewPicker()
+      expect(document.activeElement).toBe(surface)
+    } finally {
+      surface.remove()
+    }
   })
   it('stays open with the reason when the write is refused', async () => {
     fake.saveResult = false

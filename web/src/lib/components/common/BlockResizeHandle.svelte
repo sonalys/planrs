@@ -142,7 +142,7 @@
   .block-resize-handle {
     position: absolute;
     inset-block: 4px;
-    z-index: 6;
+    z-index: 3;
     display: grid;
     place-items: center;
     inline-size: 14px;
@@ -191,7 +191,7 @@
 
   .block-resize-handle.is-edge {
     inset-block: 8px;
-    z-index: 4;
+    z-index: 2;
     inline-size: 8px;
     border-radius: 0;
   }

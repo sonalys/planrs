@@ -186,7 +186,7 @@
   position: absolute;
   inset-block-start: 48px;
   inset-inline-end: 10px;
-  z-index: 4;
+  z-index: 2;
 }
 
 .canvas-root:not(:focus-within)
@@ -967,7 +967,7 @@
   position: absolute;
   bottom: 12px;
   left: 50%;
-  z-index: 4;
+  z-index: 3;
   padding: 3px 10px;
   border-radius: 10px;
   color: #fff;
@@ -981,7 +981,7 @@
   position: absolute;
   bottom: 14px;
   left: 50%;
-  z-index: 4;
+  z-index: 3;
   padding: 4px 10px;
   border: 1px solid var(--canvas-line);
   border-radius: 8px;
@@ -1218,7 +1218,7 @@
 
 .canvas-value-editor {
   position: absolute;
-  z-index: 3;
+  z-index: var(--z-sticky);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1264,7 +1264,8 @@
   box-shadow: var(--popover-shadow);
 }
 
-.canvas-root.expanded .canvas-panel.floating {
+.canvas-root.expanded .canvas-panel.floating,
+.canvas-root.expanded .canvas-value-editor {
   z-index: var(--z-toolbar);
 }
 
@@ -1494,6 +1495,43 @@
 .canvas-block-linked:focus-visible {
   outline: 2px solid var(--canvas-accent);
   outline-offset: 1px;
+}
+
+.canvas-block-bar-action {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.canvas-block-bar-action:focus-visible {
+  outline: 2px solid var(--canvas-accent);
+  outline-offset: 1px;
+  color: var(--text);
+}
+
+@media (hover: hover) {
+  .canvas-block-bar-action:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+}
+
+@media (pointer: coarse) {
+  .canvas-block-bar-action {
+    width: 30px;
+    height: 30px;
+  }
 }
 
 .canvas-block-content {
@@ -2202,7 +2240,7 @@
   right: 8px;
   bottom: 0;
   left: 8px;
-  z-index: 4;
+  z-index: 2;
   height: 8px;
   cursor: ns-resize;
   touch-action: none;

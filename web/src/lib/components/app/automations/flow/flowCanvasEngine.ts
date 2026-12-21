@@ -535,9 +535,10 @@ export class FlowCanvasEngine {
     this.animRafId = requestAnimationFrame(tick)
   }
 
-  private syncCanvasDimensions(): void {
+  private syncCanvasDimensions(): boolean {
     const sPixelW = Math.round(this.width * this.dpr)
     const sPixelH = Math.round(this.height * this.dpr)
+    let resized = false
     if (
       this.staticCanvas.width !== sPixelW ||
       this.staticCanvas.height !== sPixelH
@@ -549,9 +550,11 @@ export class FlowCanvasEngine {
       this.backingSynced = false
       this.panAnchorViewport = null
       this.prevInteractiveBox = null
+      resized = true
     }
     this.staticCanvas.style.width = `${this.width}px`
     this.staticCanvas.style.height = `${this.height}px`
+    return resized
   }
 
   setSize(
@@ -572,12 +575,27 @@ export class FlowCanvasEngine {
     this.height = safeH
     this.dpr = safeDpr
     this.rootFontSizePx = rootFontSizePx
-    this.syncCanvasDimensions()
-    if (changed) {
+    const backingResized = this.syncCanvasDimensions()
+    if (changed || backingResized) {
       this.staticBufferValid = false
       this.staticDirty = true
       this.interactiveDirty = true
-      this.scheduleRender()
+      if (backingResized && !this.paused && this.staticCtx) {
+        if (this.scene) {
+          this.flushSync()
+        } else {
+          this.staticCtx.setTransform(1, 0, 0, 1, 0, 0)
+          this.staticCtx.fillStyle = this.theme.canvasBg
+          this.staticCtx.fillRect(
+            0,
+            0,
+            this.staticCanvas.width,
+            this.staticCanvas.height,
+          )
+        }
+      } else {
+        this.scheduleRender()
+      }
     }
   }
 

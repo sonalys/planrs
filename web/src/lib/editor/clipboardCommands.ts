@@ -326,7 +326,7 @@ export function registerClipboardOwner(
 
 function ownersFor(target: Element): ClipboardOwner[] {
   const outer: ClipboardOwner[] = []
-  let innermost: ClipboardOwner | null = null
+  const targets: ClipboardOwner[] = []
   for (
     let element: Element | null = target;
     element;
@@ -335,9 +335,9 @@ function ownersFor(target: Element): ClipboardOwner[] {
     const owner = owners.get(element)
     if (!owner) continue
     if (owner.order === 'outer') outer.unshift(owner)
-    else innermost ??= owner
+    else targets.push(owner)
   }
-  return innermost ? [...outer, innermost] : outer
+  return [...outer, ...targets]
 }
 
 function elementOf(node: EventTarget | Node | null): Element | null {
@@ -514,10 +514,17 @@ function install(): () => void {
   function handlePaste(event: ClipboardEvent): void {
     pasteDelivered = true
     if (isTextField(event.target)) return
+    const direct = elementOf(event.target)
     const target = clipboardEventTarget(event.target)
     if (!target) return
     const data = ClipboardContent.fromDataTransfer(event.clipboardData)
     if (paste(target, data, shiftHeld, event)) {
+      event.preventDefault()
+      event.stopPropagation()
+      return
+    }
+    const canvas = target.closest('[data-canvas-paste]')
+    if (canvas && (!direct || !canvas.contains(direct))) {
       event.preventDefault()
       event.stopPropagation()
     }
