@@ -371,7 +371,7 @@
       open &&
       active instanceof Node &&
       active !== trigger &&
-      root?.contains(active)
+      containsNode(active)
     ) {
       trigger?.focus();
     }
@@ -741,18 +741,22 @@
     }
   }
 
+  function containsNode(node: Node | null): boolean {
+    if (!(node instanceof Node)) return false;
+    return Boolean(root?.contains(node) || pickerElement?.contains(node));
+  }
+
   function handleFocusOut(event: FocusEvent): void {
     if (!open) return;
     const next = event.relatedTarget;
-    if (next instanceof Node && root?.contains(next)) return;
+    if (next instanceof Node && containsNode(next)) return;
     if (
       next === null &&
       event.target instanceof Element &&
       !event.target.isConnected
     ) {
       queueMicrotask(() => {
-        const active = document.activeElement;
-        if (active instanceof Node && root?.contains(active)) return;
+        if (containsNode(document.activeElement)) return;
         closePicker();
       });
       return;
@@ -765,12 +769,21 @@
     const handlePointerDown = (event: PointerEvent) => {
       const node = event.target;
       if (!(node instanceof Node)) return;
-      if (root?.contains(node)) return;
+      if (containsNode(node)) return;
+      closePicker();
+    };
+    const handleDocumentFocusIn = (event: FocusEvent) => {
+      const node = event.target;
+      if (!(node instanceof Node)) return;
+      if (containsNode(node)) return;
       closePicker();
     };
     document.addEventListener("pointerdown", handlePointerDown, true);
-    return () =>
+    document.addEventListener("focusin", handleDocumentFocusIn, true);
+    return () => {
       document.removeEventListener("pointerdown", handlePointerDown, true);
+      document.removeEventListener("focusin", handleDocumentFocusIn, true);
+    };
   });
 </script>
 
@@ -864,6 +877,7 @@
       onchooseDocument={(option) => void chooseDocument(option)}
       onselectItem={chooseSearchItem}
       onback={backToDocuments}
+      onclose={closePicker}
       onselectRow={chooseRow}
       onkeydown={handleKeydown}
     />
