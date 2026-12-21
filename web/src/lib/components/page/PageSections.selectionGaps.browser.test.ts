@@ -813,7 +813,7 @@ describe('PageSections caret beside a block is the browser caret', () => {
       if (!el) throw new Error('trailing block-end caret missing')
       return el
     })
-    expect(getComputedStyle(caret).zIndex).toBe('4')
+    expect(getComputedStyle(caret).zIndex).toBe('3')
 
     const bridgeBox = sectionsEl.getBoundingClientRect()
     const blockEl = container.querySelector<HTMLElement>(
