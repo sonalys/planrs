@@ -16,6 +16,7 @@ import {
   type FlowGraph,
   type FlowNode,
   flowTypeLabel,
+  getFlowEdgeIndex,
   isLoopContainerNode,
   isLoopReadOnly,
   isPositionalAggregateOp,
@@ -62,13 +63,14 @@ function reachableDataDescendants(
   graph: FlowGraph,
   startId: string,
 ): Set<string> {
+  const edgeIndex = getFlowEdgeIndex(graph.edges)
   const seen = new Set<string>()
   const queue = [startId]
-  while (queue.length > 0) {
-    const cur = queue.shift()
-    if (cur === undefined) break
-    for (const edge of graph.edges) {
-      if (edge.fromNodeId !== cur) continue
+  for (let head = 0; head < queue.length; head += 1) {
+    const cur = queue[head]
+    const outgoing = edgeIndex.outByNode.get(cur)
+    if (!outgoing) continue
+    for (const edge of outgoing) {
       if (!seen.has(edge.toNodeId)) {
         seen.add(edge.toNodeId)
         queue.push(edge.toNodeId)

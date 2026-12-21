@@ -1,4 +1,9 @@
 export {
+  EMPTY_FLOW_EDGES,
+  type FlowEdgeIndex,
+  getFlowEdgeIndex,
+} from './flowEdgeIndex'
+export {
   aggregateOpSpec,
   aggregateOpsForType,
   dateOpSpec,

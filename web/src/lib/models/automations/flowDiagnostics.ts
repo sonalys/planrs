@@ -18,6 +18,7 @@ import {
   type ConditionRow,
   dateOpSpec,
   deserializeFlowGraph,
+  EMPTY_FLOW_EDGES,
   edgeSourceValueRef,
   effectiveActionTarget,
   effectiveObjectSourceSlot,
@@ -36,6 +37,7 @@ import {
   type FlowNode,
   type FlowProblem,
   flowTypeLabel,
+  getFlowEdgeIndex,
   incomingBoolEdges,
   incomingDataEdge,
   incomingDataEdges,
@@ -681,6 +683,7 @@ function collectConditionalSlotProblems(
 }
 
 function cycleNodeIds(graph: FlowGraph): Set<string> {
+  const edgeIndex = getFlowEdgeIndex(graph.edges)
   const state = new Map<string, 0 | 1 | 2>()
   const inCycle = new Set<string>()
   const stack: string[] = []
@@ -688,18 +691,20 @@ function cycleNodeIds(graph: FlowGraph): Set<string> {
   const dfs = (id: string): void => {
     state.set(id, 1)
     stack.push(id)
-    for (const edge of graph.edges) {
-      if (edge.fromNodeId !== id) continue
-      const nxt = edge.toNodeId
-      if (!graph.nodes[nxt]) continue
-      const st = state.get(nxt) ?? 0
-      if (st === 1) {
-        const idx = stack.indexOf(nxt)
-        for (let i = idx; i < stack.length; i += 1) {
-          inCycle.add(stack[i])
+    const outgoing = edgeIndex.outByNode.get(id)
+    if (outgoing) {
+      for (const edge of outgoing) {
+        const nxt = edge.toNodeId
+        if (!graph.nodes[nxt]) continue
+        const st = state.get(nxt) ?? 0
+        if (st === 1) {
+          const idx = stack.indexOf(nxt)
+          for (let i = idx; i < stack.length; i += 1) {
+            inCycle.add(stack[i])
+          }
+        } else if (st === 0) {
+          dfs(nxt)
         }
-      } else if (st === 0) {
-        dfs(nxt)
       }
     }
     stack.pop()
@@ -743,9 +748,9 @@ function activeNodeSet(
       enqueue(node.id)
     }
   }
-  while (queue.length > 0) {
-    const cur = queue.shift()
-    if (cur === undefined) break
+  const edgeIndex = getFlowEdgeIndex(graph.edges)
+  for (let head = 0; head < queue.length; head += 1) {
+    const cur = queue[head]
     const node = graph.nodes[cur]
     if (!node) continue
     if (isLoopContainerNode(node)) {
@@ -757,8 +762,9 @@ function activeNodeSet(
         enqueue(mi.id)
       }
     }
-    for (const edge of graph.edges) {
-      if (edge.toNodeId === cur) {
+    const incoming = edgeIndex.inByNode.get(cur)
+    if (incoming) {
+      for (const edge of incoming) {
         enqueue(edge.fromNodeId)
       }
     }
@@ -867,8 +873,9 @@ function directUpstreamCausalProducers(
       }
     }
 
-    for (const edge of graph.edges) {
-      if (edge.kind !== 'data' || edge.toNodeId !== curId) continue
+    const incomingData =
+      getFlowEdgeIndex(graph.edges).inDataByNode.get(curId) ?? EMPTY_FLOW_EDGES
+    for (const edge of incomingData) {
       visitSource(edge.fromNodeId, edge.id)
     }
     for (const ref of collectDirectConsumedRefs(graph, curNode)) {
@@ -3273,10 +3280,12 @@ function findBrokenUpstreamValueTarget(
       upstream.push(edge.fromNodeId)
     }
   }
-  while (queue.length > 0) {
-    const cur = queue.shift() as string
-    for (const edge of graph.edges) {
-      if (edge.kind !== 'data' || edge.toNodeId !== cur) continue
+  const edgeIndex = getFlowEdgeIndex(graph.edges)
+  for (let head = 0; head < queue.length; head += 1) {
+    const cur = queue[head]
+    const incomingData = edgeIndex.inDataByNode.get(cur)
+    if (!incomingData) continue
+    for (const edge of incomingData) {
       if (!seen.has(edge.fromNodeId) && graph.nodes[edge.fromNodeId]) {
         seen.add(edge.fromNodeId)
         queue.push(edge.fromNodeId)
@@ -3489,10 +3498,13 @@ function resolveDownstreamActionFromGate(
   const seen = new Set<string>([gateNodeId])
   const queue: string[] = [gateNodeId]
   const reachableNodes: FlowNode[] = []
-  while (queue.length > 0) {
-    const cur = queue.shift() as string
-    for (const edge of graph.edges) {
-      if (!isControlFlowEdge(graph, edge) || edge.fromNodeId !== cur) continue
+  const edgeIndex = getFlowEdgeIndex(graph.edges)
+  for (let head = 0; head < queue.length; head += 1) {
+    const cur = queue[head]
+    const outgoingBool = edgeIndex.outBoolByNode.get(cur)
+    if (!outgoingBool) continue
+    for (const edge of outgoingBool) {
+      if (!isControlFlowEdge(graph, edge)) continue
       if (seen.has(edge.toNodeId)) continue
       const target = graph.nodes[edge.toNodeId]
       if (!target || target.parentLoopId) continue
@@ -3898,12 +3910,15 @@ function traceBoolPathsBetween(
   const nodeIds = new Set<string>()
   const edgeIds = new Set<string>()
   if (startIds.size === 0 || !graph.nodes[endId]) return { nodeIds, edgeIds }
+  const edgeIndex = getFlowEdgeIndex(graph.edges)
   const canReachEnd = new Set<string>([endId])
   const revQueue: string[] = [endId]
-  while (revQueue.length > 0) {
-    const cur = revQueue.shift() as string
-    for (const e of graph.edges) {
-      if (!isControlFlowEdge(graph, e) || e.toNodeId !== cur) continue
+  for (let head = 0; head < revQueue.length; head += 1) {
+    const cur = revQueue[head]
+    const incomingBool = edgeIndex.inBoolByNode.get(cur)
+    if (!incomingBool) continue
+    for (const e of incomingBool) {
+      if (!isControlFlowEdge(graph, e)) continue
       if (!canReachEnd.has(e.fromNodeId)) {
         canReachEnd.add(e.fromNodeId)
         revQueue.push(e.fromNodeId)
@@ -3918,10 +3933,12 @@ function traceBoolPathsBetween(
       fwdQueue.push(s)
     }
   }
-  while (fwdQueue.length > 0) {
-    const cur = fwdQueue.shift() as string
-    for (const e of graph.edges) {
-      if (!isControlFlowEdge(graph, e) || e.fromNodeId !== cur) continue
+  for (let head = 0; head < fwdQueue.length; head += 1) {
+    const cur = fwdQueue[head]
+    const outgoingBool = edgeIndex.outBoolByNode.get(cur)
+    if (!outgoingBool) continue
+    for (const e of outgoingBool) {
+      if (!isControlFlowEdge(graph, e)) continue
       if (!canReachEnd.has(e.toNodeId)) continue
       edgeIds.add(e.id)
       if (!nodeIds.has(e.toNodeId)) {
@@ -4139,8 +4156,8 @@ export function errorScopeForProblem(
       : [...(entry?.conditionIds ?? []), ...(entry?.actionIds ?? [])]
     for (const cid of candidates) {
       nodeIds.add(cid)
-      for (const e of graph.edges) {
-        if (e.kind !== 'data' || e.toNodeId !== cid) continue
+      for (const e of getFlowEdgeIndex(graph.edges).inDataByNode.get(cid) ??
+        EMPTY_FLOW_EDGES) {
         if (upstreamTriggerSpecificRefs(graph, e.fromNodeId).length > 0) {
           addDataEdgeAndSource(e)
         }
@@ -4163,8 +4180,8 @@ export function errorScopeForProblem(
       ...(primaryId ? [primaryId] : []),
     ])
     for (const nid of ruleNodes) {
-      for (const e of graph.edges) {
-        if (e.kind !== 'data' || e.toNodeId !== nid) continue
+      for (const e of getFlowEdgeIndex(graph.edges).inDataByNode.get(nid) ??
+        EMPTY_FLOW_EDGES) {
         if (isCrossPageValueRef(edgeSourceValueRef(graph, e), values)) {
           nodeIds.add(nid)
           addDataEdgeAndSource(e)
@@ -4223,8 +4240,9 @@ export function errorScopeForProblem(
     for (const sid of collidingSets) {
       nodeIds.add(sid)
       addDataEdgeAndSource(incomingDataEdge(graph, sid, 'target'))
-      for (const e of graph.edges) {
-        if (isControlFlowEdge(graph, e) && e.toNodeId === sid) {
+      for (const e of getFlowEdgeIndex(graph.edges).inBoolByNode.get(sid) ??
+        EMPTY_FLOW_EDGES) {
+        if (isControlFlowEdge(graph, e)) {
           edgeIds.add(e.id)
           nodeIds.add(e.fromNodeId)
         }
@@ -4318,8 +4336,8 @@ export function errorScopeForProblem(
     }
   }
   if (primaryId && primaryNode) {
-    for (const e of graph.edges) {
-      if (e.kind !== 'data' || e.toNodeId !== primaryId) continue
+    for (const e of getFlowEdgeIndex(graph.edges).inDataByNode.get(primaryId) ??
+      EMPTY_FLOW_EDGES) {
       if (isDataEdgeInvalid(graph, e, values, catalog)) {
         addDataEdgeAndSource(e)
       }

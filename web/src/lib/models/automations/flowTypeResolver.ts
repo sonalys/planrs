@@ -7,6 +7,7 @@ import {
   type PluginTrigger,
 } from './automations'
 import type { ExpressionValue, ExpressionValues } from './expressionValues'
+import { EMPTY_FLOW_EDGES, getFlowEdgeIndex } from './flowEdgeIndex'
 import {
   aggregateOpSpec,
   dateOpSpec,
@@ -727,11 +728,11 @@ export function isUnwiredReadValueTriggerSource(
   if (node.ref.kind !== 'page_value' || node.ref.of !== undefined) return false
   if (Object.keys(node.ref.attrs).length === 0) return false
   if (referenceWriteActionKind(graph, node) !== null) return false
-  return !graph.edges.some(
-    (e) =>
-      isControlFlowEdge(graph, e) &&
-      e.toNodeId === node.id &&
-      e.toPortId === 'gate',
+  const idx = getFlowEdgeIndex(graph.edges)
+  const incoming = idx.inBoolByNode.get(node.id)
+  if (!incoming) return true
+  return !incoming.some(
+    (e) => isControlFlowEdge(graph, e) && e.toPortId === 'gate',
   )
 }
 
@@ -742,11 +743,12 @@ export function isReferenceWriteGate(
 ): boolean {
   if (!isWritableReferenceNode(node, values, graph.mode)) return false
   if (referenceWriteActionKind(graph, node) !== null) return true
-  return graph.edges.some(
-    (e) =>
-      isControlFlowEdge(graph, e) &&
-      (e.fromNodeId === node.id || e.toNodeId === node.id),
-  )
+  const idx = getFlowEdgeIndex(graph.edges)
+  const inc = idx.inBoolByNode.get(node.id)
+  if (inc?.some((e) => isControlFlowEdge(graph, e))) return true
+  const out = idx.outBoolByNode.get(node.id)
+  if (out?.some((e) => isControlFlowEdge(graph, e))) return true
+  return false
 }
 
 export function hasWhenGatePort(
@@ -896,9 +898,9 @@ export function incomingDataEdge(
   nodeId: string,
   portId: string,
 ): FlowEdge | undefined {
-  return graph.edges.find(
-    (e) => e.kind === 'data' && e.toNodeId === nodeId && e.toPortId === portId,
-  )
+  return getFlowEdgeIndex(graph.edges)
+    .inDataByNodePort.get(nodeId)
+    ?.get(portId)?.[0]
 }
 
 export function incomingDataEdges(
@@ -906,9 +908,10 @@ export function incomingDataEdges(
   nodeId: string,
   portId: string,
 ): FlowEdge[] {
-  return graph.edges.filter(
-    (e) => e.kind === 'data' && e.toNodeId === nodeId && e.toPortId === portId,
-  )
+  const list = getFlowEdgeIndex(graph.edges)
+    .inDataByNodePort.get(nodeId)
+    ?.get(portId)
+  return list ? list.slice() : []
 }
 
 export function isMultiArityListPort(
@@ -943,7 +946,8 @@ export function incomingBoolEdges(
   graph: FlowGraph,
   nodeId: string,
 ): FlowEdge[] {
-  return graph.edges.filter((e) => e.kind === 'bool' && e.toNodeId === nodeId)
+  const list = getFlowEdgeIndex(graph.edges).inBoolByNode.get(nodeId)
+  return list ? list.slice() : []
 }
 
 export interface GuardInputRef {
@@ -956,8 +960,9 @@ export function logicGateInputEntries(
   gateId: string,
 ): GuardInputRef[] {
   const entries: Array<{ idx: number; nodeId: string; negated: boolean }> = []
-  for (const edge of graph.edges) {
-    if (edge.kind !== 'bool' || edge.toNodeId !== gateId) continue
+  const incoming =
+    getFlowEdgeIndex(graph.edges).inBoolByNode.get(gateId) ?? EMPTY_FLOW_EDGES
+  for (const edge of incoming) {
     const m = /^in:(\d+)$/.exec(edge.toPortId)
     if (!m) continue
     const src = graph.nodes[edge.fromNodeId]
@@ -1009,14 +1014,13 @@ export function isConditionBearingBoolNode(
   if (node.kind === 'condition') return true
   if (node.kind !== 'logic_gate') return false
   visited.add(nodeId)
-  const inputs = graph.edges.filter(
-    (e) =>
-      e.kind === 'bool' && e.toNodeId === nodeId && /^in:\d+$/.test(e.toPortId),
-  )
-  if (inputs.length === 0) return false
-  return inputs.some((e) =>
-    isConditionBearingBoolNode(graph, e.fromNodeId, visited),
-  )
+  const incoming =
+    getFlowEdgeIndex(graph.edges).inBoolByNode.get(nodeId) ?? EMPTY_FLOW_EDGES
+  for (const e of incoming) {
+    if (!/^in:\d+$/.test(e.toPortId)) continue
+    if (isConditionBearingBoolNode(graph, e.fromNodeId, visited)) return true
+  }
+  return false
 }
 
 export function canReachControlFlow(
@@ -1025,13 +1029,15 @@ export function canReachControlFlow(
   toNodeId: string,
 ): boolean {
   if (fromNodeId === toNodeId) return true
+  const idx = getFlowEdgeIndex(graph.edges)
   const visited = new Set<string>([fromNodeId])
   const queue = [fromNodeId]
-  while (queue.length > 0) {
-    const cur = queue.shift()
-    if (cur === undefined) break
-    for (const edge of graph.edges) {
-      if (edge.fromNodeId !== cur || !isControlFlowEdge(graph, edge)) continue
+  for (let head = 0; head < queue.length; head += 1) {
+    const cur = queue[head]
+    const outgoing = idx.outBoolByNode.get(cur)
+    if (!outgoing) continue
+    for (const edge of outgoing) {
+      if (!isControlFlowEdge(graph, edge)) continue
       if (edge.toNodeId === toNodeId) return true
       if (!visited.has(edge.toNodeId)) {
         visited.add(edge.toNodeId)
@@ -1050,15 +1056,17 @@ export function nodeHasUpstreamFlowRoot(
   if (!start) return false
   const targetKind = graph.mode === 'formula' ? 'formula_source' : 'trigger'
   const rootId = start.parentLoopId ?? start.id
+  const idx = getFlowEdgeIndex(graph.edges)
   const visited = new Set<string>([rootId])
   const queue = [rootId]
-  while (queue.length > 0) {
-    const cur = queue.shift()
-    if (cur === undefined) break
+  for (let head = 0; head < queue.length; head += 1) {
+    const cur = queue[head]
     const cn = graph.nodes[cur]
     if (cn?.kind === targetKind) return true
-    for (const edge of graph.edges) {
-      if (edge.toNodeId !== cur || !isControlFlowEdge(graph, edge)) continue
+    const incoming = idx.inBoolByNode.get(cur)
+    if (!incoming) continue
+    for (const edge of incoming) {
+      if (!isControlFlowEdge(graph, edge)) continue
       if (!visited.has(edge.fromNodeId)) {
         visited.add(edge.fromNodeId)
         queue.push(edge.fromNodeId)
@@ -1082,12 +1090,11 @@ function directGateEntries(
 ): GuardInputRef[] {
   const seen = new Set<string>()
   const out: GuardInputRef[] = []
-  for (const edge of graph.edges) {
-    if (
-      edge.kind !== 'bool' ||
-      edge.toNodeId !== actionNodeId ||
-      edge.toPortId !== 'gate'
-    ) {
+  const incoming =
+    getFlowEdgeIndex(graph.edges).inBoolByNode.get(actionNodeId) ??
+    EMPTY_FLOW_EDGES
+  for (const edge of incoming) {
+    if (edge.toPortId !== 'gate') {
       continue
     }
     const src = graph.nodes[edge.fromNodeId]
@@ -1128,12 +1135,10 @@ export function valueSourceFieldKeys(
     for (const k of Object.keys(node.recordType.fields)) pushKey(k)
   }
   for (const k of Object.keys(node.value.fields)) pushKey(k)
-  for (const edge of graph.edges) {
-    if (
-      edge.kind === 'data' &&
-      edge.toNodeId === node.id &&
-      edge.toPortId.startsWith('field:')
-    ) {
+  const incomingData =
+    getFlowEdgeIndex(graph.edges).inDataByNode.get(node.id) ?? EMPTY_FLOW_EDGES
+  for (const edge of incomingData) {
+    if (edge.toPortId.startsWith('field:')) {
       pushKey(edge.toPortId.slice('field:'.length))
     }
   }
@@ -2839,6 +2844,7 @@ export function upstreamTriggerIds(graph: FlowGraph, nodeId: string): string[] {
 
   if (node.kind === 'trigger') return [node.id]
 
+  const idx = getFlowEdgeIndex(graph.edges)
   const reverseBoolTriggers = (startId: string): Set<string> => {
     const start = graph.nodes[startId]
     if (!start) return new Set()
@@ -2846,16 +2852,17 @@ export function upstreamTriggerIds(graph: FlowGraph, nodeId: string): string[] {
     const found = new Set<string>()
     const visited = new Set<string>([rootId])
     const queue = [rootId]
-    while (queue.length > 0) {
-      const cur = queue.shift()
-      if (cur === undefined) break
+    for (let head = 0; head < queue.length; head += 1) {
+      const cur = queue[head]
       const cn = graph.nodes[cur]
       if (cn?.kind === 'trigger') {
         found.add(cn.id)
         continue
       }
-      for (const edge of graph.edges) {
-        if (edge.toNodeId !== cur || !isControlFlowEdge(graph, edge)) continue
+      const incoming = idx.inBoolByNode.get(cur)
+      if (!incoming) continue
+      for (const edge of incoming) {
+        if (!isControlFlowEdge(graph, edge)) continue
         if (!visited.has(edge.fromNodeId)) {
           visited.add(edge.fromNodeId)
           queue.push(edge.fromNodeId)
@@ -2925,8 +2932,9 @@ export function upstreamTriggerIds(graph: FlowGraph, nodeId: string): string[] {
         if (!isCausalOperationNode(cn)) continue
       }
     }
-    for (const edge of graph.edges) {
-      if (edge.fromNodeId !== cur) continue
+    const outgoing = idx.outByNode.get(cur)
+    if (!outgoing) continue
+    for (const edge of outgoing) {
       if (!visited.has(edge.toNodeId)) {
         visited.add(edge.toNodeId)
         queue.push(edge.toNodeId)
@@ -3139,14 +3147,16 @@ export function precedingCallNodes(
   const seen = new Set<string>()
   const out: CallNode[] = []
 
+  const idx = getFlowEdgeIndex(graph.edges)
   const addAncestorsOf = (startId: string): void => {
     const visited = new Set<string>([startId])
     const queue = [startId]
-    while (queue.length > 0) {
-      const cur = queue.shift()
-      if (cur === undefined) break
-      for (const edge of graph.edges) {
-        if (edge.toNodeId !== cur || !isControlFlowEdge(graph, edge)) continue
+    for (let head = 0; head < queue.length; head += 1) {
+      const cur = queue[head]
+      const incoming = idx.inBoolByNode.get(cur)
+      if (!incoming) continue
+      for (const edge of incoming) {
+        if (!isControlFlowEdge(graph, edge)) continue
         const fromId = edge.fromNodeId
         if (visited.has(fromId)) continue
         visited.add(fromId)
@@ -3181,23 +3191,24 @@ export function precedingCallNodes(
     while (queue.length > 0) {
       const cur = queue.shift()
       if (cur === undefined) break
-      for (const edge of graph.edges) {
-        if (edge.kind !== 'data' || edge.fromNodeId !== cur) continue
-        if (visited.has(edge.toNodeId)) continue
-        visited.add(edge.toNodeId)
-        const tn = graph.nodes[edge.toNodeId]
-        if (
-          tn?.kind === 'set' ||
-          tn?.kind === 'append' ||
-          tn?.kind === 'call' ||
-          tn?.kind === 'notify' ||
-          (tn && isReferenceWriteGate(graph, tn))
-        ) {
-          consumerActionIds.push(tn.id)
-        } else if (tn?.kind === 'transform' || isLoopContainerNode(tn)) {
-          queue.push(tn.id)
-        }
+    const outgoingData = idx.outDataByNode.get(cur)
+    if (!outgoingData) continue
+    for (const edge of outgoingData) {
+      if (visited.has(edge.toNodeId)) continue
+      visited.add(edge.toNodeId)
+      const tn = graph.nodes[edge.toNodeId]
+      if (
+        tn?.kind === 'set' ||
+        tn?.kind === 'append' ||
+        tn?.kind === 'call' ||
+        tn?.kind === 'notify' ||
+        (tn && isReferenceWriteGate(graph, tn))
+      ) {
+        consumerActionIds.push(tn.id)
+      } else if (tn?.kind === 'transform' || isLoopContainerNode(tn)) {
+        queue.push(tn.id)
       }
+    }
     }
     if (consumerActionIds.length > 0) {
       const sets = consumerActionIds.map(

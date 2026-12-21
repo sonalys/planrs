@@ -14,6 +14,7 @@ import {
   type FlowGraph,
   type FlowNode,
   type FlowNodeCategory,
+  getFlowEdgeIndex,
   hasActiveCausalityOut,
   hasThenPort,
   hasWhenGatePort,
@@ -489,7 +490,7 @@ export function insertableStepsBetween(
   values: ExpressionValues,
   catalog?: PluginCatalog | null,
 ): InsertableStep[] {
-  const edge = graph.edges.find((e) => e.id === edgeId)
+  const edge = getFlowEdgeIndex(graph.edges).edgeById.get(edgeId)
   if (!edge) return []
   const fromNode = graph.nodes[edge.fromNodeId]
   const toNode = graph.nodes[edge.toNodeId]

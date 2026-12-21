@@ -296,14 +296,12 @@ export function computeFlowLayout(
       x: r(toRect.x),
       y: r(toRect.y + (toPort?.offsetY ?? toRect.portY)),
     }
-    const obstacles = allNodeRects.filter(
-      (rect) => rect.id !== edge.fromNodeId && rect.id !== edge.toNodeId,
-    )
     const { d, mid, tooltipPlacement } = cubicBezierPath(
       from,
       to,
-      obstacles,
+      allNodeRects,
       usedDetourChannels,
+      [fromRect, toRect],
     )
     const meta = edgeDisplayMeta(edge, graph, values, catalog)
     laidEdges.push({

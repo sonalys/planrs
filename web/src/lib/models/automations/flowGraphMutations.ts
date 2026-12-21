@@ -8,6 +8,7 @@ import {
   createEmptyConditionGroup,
   createEmptyConditionRow,
   defaultTriggerEventForAttrs,
+  EMPTY_FLOW_EDGES,
   edgeSourceValueRef,
   effectiveObjectSourceSlot,
   findLoopEndNode,
@@ -18,6 +19,7 @@ import {
   type FlowGraph,
   type FlowNode,
   flowTypeLabel,
+  getFlowEdgeIndex,
   hasActiveCausalityOut,
   hasThenPort,
   hasWhenGatePort,
@@ -332,13 +334,14 @@ export function canReachNode(
   targetId: string,
 ): boolean {
   if (startId === targetId) return true
+  const edgeIndex = getFlowEdgeIndex(edges)
   const visited = new Set<string>([startId])
   const queue = [startId]
-  while (queue.length > 0) {
-    const cur = queue.shift()
-    if (cur === undefined) break
-    for (const edge of edges) {
-      if (edge.fromNodeId !== cur) continue
+  for (let head = 0; head < queue.length; head += 1) {
+    const cur = queue[head]
+    const outgoing = edgeIndex.outByNode.get(cur)
+    if (!outgoing) continue
+    for (const edge of outgoing) {
       if (edge.toNodeId === targetId) return true
       if (!visited.has(edge.toNodeId)) {
         visited.add(edge.toNodeId)
@@ -389,8 +392,9 @@ export function collectDirectConsumedRefs(
   node: FlowNode,
 ): ValueRef[] {
   const out: ValueRef[] = []
-  for (const edge of graph.edges) {
-    if (edge.kind !== 'data' || edge.toNodeId !== node.id) continue
+  const incomingData =
+    getFlowEdgeIndex(graph.edges).inDataByNode.get(node.id) ?? EMPTY_FLOW_EDGES
+  for (const edge of incomingData) {
     const ref = edgeSourceValueRef(graph, edge)
     if (ref) out.push(ref)
   }
@@ -1765,10 +1769,11 @@ export function canConnectPorts(
       }
       if (isFilterLoopEnd) {
         const otherPort = toPortId === 'keep' ? 'discard' : 'keep'
-        const otherHasUserPredicate = graph.edges.some(
+        const otherHasUserPredicate = (
+          getFlowEdgeIndex(graph.edges).inBoolByNode.get(toNodeId) ??
+          EMPTY_FLOW_EDGES
+        ).some(
           (e) =>
-            e.kind === 'bool' &&
-            e.toNodeId === toNodeId &&
             e.toPortId === otherPort &&
             !(
               graph.nodes[e.fromNodeId]?.kind === 'loop_start' &&
@@ -1846,9 +1851,9 @@ export function canConnectPorts(
       }
     }
     if (toNode.kind === 'logic_gate' && toNode.op === 'or') {
-      const existingInputs = graph.edges.filter(
-        (e) => e.kind === 'bool' && e.toNodeId === toNodeId,
-      )
+      const existingInputs =
+        getFlowEdgeIndex(graph.edges).inBoolByNode.get(toNodeId) ??
+        EMPTY_FLOW_EDGES
       for (const existing of existingInputs) {
         const other = graph.nodes[existing.fromNodeId]
         if (!other) continue
@@ -1906,17 +1911,15 @@ export function canConnectPorts(
         },
       ],
     }
+    const simEdgeIndex = getFlowEdgeIndex(simulated.edges)
     const downstream = new Set<string>([toNodeId])
     const queue = [toNodeId]
-    while (queue.length > 0) {
-      const cur = queue.shift()
-      if (cur === undefined) break
-      for (const e of simulated.edges) {
-        if (
-          isControlFlowEdge(simulated, e) &&
-          e.fromNodeId === cur &&
-          !downstream.has(e.toNodeId)
-        ) {
+    for (let head = 0; head < queue.length; head += 1) {
+      const cur = queue[head]
+      const outgoing = simEdgeIndex.outBoolByNode.get(cur)
+      if (!outgoing) continue
+      for (const e of outgoing) {
+        if (isControlFlowEdge(simulated, e) && !downstream.has(e.toNodeId)) {
           downstream.add(e.toNodeId)
           queue.push(e.toNodeId)
         }

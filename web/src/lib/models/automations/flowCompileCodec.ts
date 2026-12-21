@@ -17,6 +17,7 @@ import {
 import {
   type ConditionGroup,
   type ConditionRow,
+  EMPTY_FLOW_EDGES,
   edgeSourceSlot,
   effectiveObjectSourceSlot,
   effectivePortSlot,
@@ -27,6 +28,7 @@ import {
   type FlowGraph,
   type FlowNode,
   type FlowProblem,
+  getFlowEdgeIndex,
   incomingBoolEdges,
   incomingDataEdge,
   incomingDataEdges,
@@ -200,8 +202,10 @@ export function checkCompiledExprSize(
   if (text === '') return true
   const budget = ctx.exprBudget
   if (budget?.exceeded || budget?.failed) return false
+  const limit = MAX_COMPILED_EXPR_BYTES - 36
+  if (text.length * 3 <= limit) return true
   const bytes = xmlByteEncoder.encode(text).length
-  if (bytes > MAX_COMPILED_EXPR_BYTES - 36) {
+  if (bytes > limit) {
     if (budget) {
       budget.exceeded = true
       if (nodeId && !budget.nodeId) budget.nodeId = nodeId
@@ -611,8 +615,10 @@ function compileTriggerEvent(
     const trigger = plugin?.triggers.find((t) => t.name === name)
     let maxWiredArg = -1
     if (ctx && triggerNodeId) {
-      for (const e of ctx.graph.edges) {
-        if (e.kind !== 'data' || e.toNodeId !== triggerNodeId) continue
+      const trigDataIn =
+        getFlowEdgeIndex(ctx.graph.edges).inDataByNode.get(triggerNodeId) ??
+        EMPTY_FLOW_EDGES
+      for (const e of trigDataIn) {
         const m = /^arg:(\d+)$/.exec(e.toPortId)
         if (m) maxWiredArg = Math.max(maxWiredArg, Number.parseInt(m[1], 10))
       }
@@ -930,13 +936,14 @@ export function callAliasesInControlScope(
     if (!n?.parentLoopId) break
     rootId = n.parentLoopId
   }
+  const edgeIndex = getFlowEdgeIndex(graph.edges)
   const visited = new Set<string>([rootId])
   const queue = [rootId]
-  while (queue.length > 0) {
-    const cur = queue.shift()
-    if (cur === undefined) break
-    for (const edge of graph.edges) {
-      if (edge.toNodeId !== cur) continue
+  for (let head = 0; head < queue.length; head += 1) {
+    const cur = queue[head]
+    const incoming = edgeIndex.inByNode.get(cur)
+    if (!incoming) continue
+    for (const edge of incoming) {
       if (edge.kind !== 'data' && !isControlFlowEdge(graph, edge)) continue
       const fromId = edge.fromNodeId
       if (visited.has(fromId)) continue
@@ -1931,16 +1938,11 @@ function compileFilterListNodeInner(
   if (!listXml) return ''
   const endNode = findLoopEndNode(ctx.graph, filterNode.id)
   if (!endNode) return ''
-  const keepEdge = ctx.graph.edges.find(
-    (e) =>
-      e.kind === 'bool' && e.toNodeId === endNode.id && e.toPortId === 'keep',
-  )
-  const discardEdge = ctx.graph.edges.find(
-    (e) =>
-      e.kind === 'bool' &&
-      e.toNodeId === endNode.id &&
-      e.toPortId === 'discard',
-  )
+  const endBoolIn =
+    getFlowEdgeIndex(ctx.graph.edges).inBoolByNode.get(endNode.id) ??
+    EMPTY_FLOW_EDGES
+  const keepEdge = endBoolIn.find((e) => e.toPortId === 'keep')
+  const discardEdge = endBoolIn.find((e) => e.toPortId === 'discard')
   if ((keepEdge && discardEdge) || (!keepEdge && !discardEdge)) return ''
   const predEdge = keepEdge ?? discardEdge
   if (!predEdge) return ''
@@ -2459,8 +2461,10 @@ function compileTransformNodeInner(
         (f) => f.name === fnName && f.kind === 'query',
       )
       let maxWiredArg = -1
-      for (const e of ctx.graph.edges) {
-        if (e.kind !== 'data' || e.toNodeId !== node.id) continue
+      const queryDataIn =
+        getFlowEdgeIndex(ctx.graph.edges).inDataByNode.get(node.id) ??
+        EMPTY_FLOW_EDGES
+      for (const e of queryDataIn) {
         const m = /^arg:(\d+)$/.exec(e.toPortId)
         if (m) maxWiredArg = Math.max(maxWiredArg, Number.parseInt(m[1], 10))
       }
@@ -2988,16 +2992,11 @@ function buildLoopTracePlan(
   )
 
   if (loopNode.kind === 'filter_list') {
-    const keepEdge = graph.edges.find(
-      (e) =>
-        e.kind === 'bool' && e.toNodeId === endNode.id && e.toPortId === 'keep',
-    )
-    const discardEdge = graph.edges.find(
-      (e) =>
-        e.kind === 'bool' &&
-        e.toNodeId === endNode.id &&
-        e.toPortId === 'discard',
-    )
+    const endBoolIn =
+      getFlowEdgeIndex(graph.edges).inBoolByNode.get(endNode.id) ??
+      EMPTY_FLOW_EDGES
+    const keepEdge = endBoolIn.find((e) => e.toPortId === 'keep')
+    const discardEdge = endBoolIn.find((e) => e.toPortId === 'discard')
     if ((keepEdge && discardEdge) || (!keepEdge && !discardEdge)) return null
     const predEdge = keepEdge ?? discardEdge
     if (!predEdge) return null
@@ -3246,8 +3245,9 @@ function buildLoopTracePlan(
   ): void => {
     if (seen.has(`node:${node.id}`)) return
     seen.add(`node:${node.id}`)
-    for (const edge of graph.edges) {
-      if (edge.kind !== 'data' || edge.toNodeId !== node.id) continue
+    const incomingData =
+      getFlowEdgeIndex(graph.edges).inDataByNode.get(node.id) ?? EMPTY_FLOW_EDGES
+    for (const edge of incomingData) {
       if (excludePorts?.has(edge.toPortId)) continue
       const wiredSlot = edgeSourceSlot(graph, edge)
       if (wiredSlot) {
@@ -3413,12 +3413,11 @@ function buildLoopTracePlan(
               seen,
             )
           } else {
-            for (const e of graph.edges) {
-              if (
-                e.kind === 'bool' &&
-                e.toNodeId === nestedEnd.id &&
-                (e.toPortId === 'keep' || e.toPortId === 'discard')
-              ) {
+            const nestedEndBoolIn =
+              getFlowEdgeIndex(graph.edges).inBoolByNode.get(nestedEnd.id) ??
+              EMPTY_FLOW_EDGES
+            for (const e of nestedEndBoolIn) {
+              if (e.toPortId === 'keep' || e.toPortId === 'discard') {
                 collectBoolNodeDataDeps(e.fromNodeId, outNodes, outInputs, seen)
               }
             }
@@ -3849,16 +3848,11 @@ function buildLoopTracePlan(
       result: wrapCodeXml(resultInner),
     }
   }
-  const keepEdge = graph.edges.find(
-    (e) =>
-      e.kind === 'bool' && e.toNodeId === endNode.id && e.toPortId === 'keep',
-  )
-  const discardEdge = graph.edges.find(
-    (e) =>
-      e.kind === 'bool' &&
-      e.toNodeId === endNode.id &&
-      e.toPortId === 'discard',
-  )
+  const endBoolIn =
+    getFlowEdgeIndex(graph.edges).inBoolByNode.get(endNode.id) ??
+    EMPTY_FLOW_EDGES
+  const keepEdge = endBoolIn.find((e) => e.toPortId === 'keep')
+  const discardEdge = endBoolIn.find((e) => e.toPortId === 'discard')
   if ((keepEdge && discardEdge) || (!keepEdge && !discardEdge)) return null
   const predEdge = keepEdge ?? discardEdge
   if (!predEdge) return null
