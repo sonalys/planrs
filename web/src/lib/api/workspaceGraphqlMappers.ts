@@ -169,6 +169,7 @@ interface GraphqlDirectoryUser {
   firstName?: string | null
   lastName?: string | null
   avatarUrl?: string | null
+  deletedAt?: string | null
 }
 
 interface GraphqlGroupSummary {
@@ -1043,7 +1044,7 @@ export class RemoteWorkspaceSocket implements WorkspaceSocket {
   async listUsers(): Promise<UserSummary[]> {
     const data = await graphqlRequest<{ users: GraphqlDirectoryUser[] }>(
       `query Users {
-        users { id username groups firstName lastName avatarUrl }
+        users(includeDeleted: true) { id username groups firstName lastName avatarUrl deletedAt }
       }`,
     )
     const users: UserSummary[] = data.users.map((entry) => ({
@@ -1053,6 +1054,7 @@ export class RemoteWorkspaceSocket implements WorkspaceSocket {
       first_name: entry.firstName ?? null,
       last_name: entry.lastName ?? null,
       avatar_url: entry.avatarUrl ?? null,
+      ...(entry.deletedAt ? { deleted_at: entry.deletedAt } : {}),
     }))
     await workspaceCoreReplaceUsers(users).catch(() => undefined)
     return users

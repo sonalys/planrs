@@ -40,6 +40,7 @@
   interface UserOption {
     id: string;
     username: string;
+    deleted_at?: string | null;
   }
 
   interface Props {
@@ -414,10 +415,12 @@
   function userOptions(current: unknown): UserOption[] {
     const user = current as { $user?: unknown } | null;
     const id = typeof user?.$user === "string" ? user.$user : "";
-    if (id !== "" && !users.some((option) => option.id === id)) {
-      return [{ id, username: id }, ...users];
+    const active = users.filter((option) => !option.deleted_at);
+    if (id !== "" && !active.some((option) => option.id === id)) {
+      const existing = users.find((option) => option.id === id);
+      return [existing ?? { id, username: id }, ...active];
     }
-    return users;
+    return active;
   }
 
   function userSelectOptions(current: unknown) {

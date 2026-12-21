@@ -13,9 +13,9 @@
     WORKSPACE_FOLDER_KEY,
   } from "@/lib/models/ids";
   import type { UserId } from "@/lib/models/ids";
-  import type { UserSummary } from "@/lib/models/types";
-  import type { InheritedAccess } from "@/lib/models/types";
+  import type { InheritedAccess, UserDirectoryEntry } from "@/lib/models/types";
   import {
+    isDeletedUser,
     memberDisplayName,
     memberSearchOption,
   } from "@/lib/models/workspace/users";
@@ -28,7 +28,7 @@
 
   interface Props {
     shareTarget: ShareTarget;
-    users: UserSummary[];
+    users: UserDirectoryEntry[];
     relations: Record<string, string>;
     groups?: string[];
     ownerId?: UserId | null;
@@ -79,6 +79,9 @@
   }: Props = $props();
 
   const safeUsers = $derived(Array.isArray(users) ? users : []);
+  const activeUsers = $derived(
+    safeUsers.filter((user) => !isDeletedUser(user)),
+  );
 
   const canToggleInheritance = $derived(
     shareTarget.kind === "document" || shareTarget.id.includes("/"),
@@ -98,7 +101,7 @@
       (ownerId ? `Unknown user ${ownerId.slice(0, 8)}` : "Unassigned"),
   );
   const ownerOptions = $derived(
-    safeUsers.filter((user) => user.id !== ownerId).map(memberSearchOption),
+    activeUsers.filter((user) => user.id !== ownerId).map(memberSearchOption),
   );
 
   function groupName(group: string): string {
@@ -269,7 +272,7 @@
               searchPlaceholder="Search by name"
               ariaLabel="Transfer owner"
               emptyLabel="No matching people."
-              disabled={saving || safeUsers.length === 0}
+              disabled={saving || activeUsers.length === 0}
               onchange={(id) => onOwnerChange(id as UserId)}
             />
           </div>
@@ -371,7 +374,7 @@
       {onUserChange}
       {onOpenUser}
     />
-    {#if !loading && safeUsers.length === 0}
+    {#if !loading && activeUsers.length === 0}
       <div class="access-empty">
         <span class="muted small">No members loaded.</span>
         <button

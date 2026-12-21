@@ -162,6 +162,7 @@ export interface UserSummary extends MemberProfile {
   id: UserId
   username: string
   groups: string[]
+  deleted_at?: string | null
 }
 
 export interface AuthMethods {
@@ -205,6 +206,7 @@ export interface UserDirectoryEntry extends MemberProfile {
   id: UserId
   username: string
   groups?: readonly string[]
+  deleted_at?: string | null
 }
 
 export interface ActivityPerson {

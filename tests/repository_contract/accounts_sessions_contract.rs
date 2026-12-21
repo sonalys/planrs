@@ -103,6 +103,49 @@ pub(crate) async fn onboarding_groups_and_users_contract(backend: &dyn ContractB
         .unwrap()
         .expect("created identity resolves");
     assert_eq!(resolved_oidc.id, oidc_user.id);
+
+    assert!(
+        users
+            .soft_delete_user(oidc_user.id, first_admin.id)
+            .await
+            .unwrap()
+    );
+    assert!(
+        users
+            .list_users()
+            .await
+            .unwrap()
+            .iter()
+            .all(|user| user.id != oidc_user.id)
+    );
+    let active_by_ids = users
+        .get_user_summaries_by_ids(&[oidc_user.id, designer.id])
+        .await
+        .unwrap();
+    assert!(!active_by_ids.contains_key(&oidc_user.id));
+    assert_eq!(
+        active_by_ids.get(&designer.id).map(|u| u.username.as_str()),
+        Some("designer")
+    );
+    let all_by_ids = users
+        .get_user_summaries_by_ids_including_deleted(&[oidc_user.id, designer.id])
+        .await
+        .unwrap();
+    assert_eq!(
+        all_by_ids.get(&oidc_user.id).map(|u| u.username.as_str()),
+        Some("oidc_member")
+    );
+    assert_eq!(
+        all_by_ids.get(&designer.id).map(|u| u.username.as_str()),
+        Some("designer")
+    );
+    let all_records = users.list_users_including_deleted().await.unwrap();
+    let deleted_record = all_records
+        .iter()
+        .find(|record| record.summary.id == oidc_user.id)
+        .expect("soft-deleted user listed when including deleted");
+    assert_eq!(deleted_record.summary.username, "oidc_member");
+    assert!(deleted_record.deleted_at.is_some());
 }
 
 pub(crate) async fn invitations_sessions_and_preferences_contract(backend: &dyn ContractBackend) {

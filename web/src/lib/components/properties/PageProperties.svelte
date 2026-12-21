@@ -62,7 +62,11 @@
     newPropertyValue: string;
     newPropertyReference: unknown;
     linkOptions: ComponentProps<typeof PropertyValueEditor>["documents"];
-    propertyUserOptions: Array<{ id: UserId; username: string }>;
+    propertyUserOptions: Array<{
+      id: UserId;
+      username: string;
+      deleted_at?: string | null;
+    }>;
     propertyDocumentOptions: ComponentProps<
       typeof PropertyValueDisplay
     >["documents"];
@@ -601,10 +605,12 @@
                   value={newPropertyValue}
                   options={[
                     { value: "", label: "Choose a user…" },
-                    ...propertyUserOptions.map((option) => ({
-                      value: option.id,
-                      label: `@${option.username}`,
-                    })),
+                    ...propertyUserOptions
+                      .filter((option) => !option.deleted_at)
+                      .map((option) => ({
+                        value: option.id,
+                        label: `@${option.username}`,
+                      })),
                   ]}
                   onchange={(value) => {
                     draftProblem = null;

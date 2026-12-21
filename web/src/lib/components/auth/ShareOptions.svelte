@@ -8,9 +8,10 @@
     tryUserId,
   } from "@/lib/models/ids";
   import type { UserId } from "@/lib/models/ids";
-  import type { InheritedAccess, UserSummary } from "@/lib/models/types";
+  import type { InheritedAccess, UserDirectoryEntry } from "@/lib/models/types";
   import {
     hasFullName,
+    isDeletedUser,
     memberDisplayName,
     memberSearchOption,
     sortGroups,
@@ -70,7 +71,7 @@
 
   interface Props {
     publicRelation: string;
-    users: UserSummary[];
+    users: UserDirectoryEntry[];
     relations: Record<string, string>;
     targetKind?: "document" | "folder";
     groups?: string[];
@@ -194,6 +195,7 @@
     users
       .filter(
         (user) =>
+          !isDeletedUser(user) &&
           user.id !== ownerId &&
           !grantedIds.has(user.id) &&
           !inheritedSubjects.has(user.id),
@@ -204,7 +206,11 @@
 
   const groupList = $derived.by(() => {
     const available =
-      groups.length > 0 ? groups : users.flatMap((user) => user.groups ?? []);
+      groups.length > 0
+        ? groups
+        : users
+            .filter((user) => !isDeletedUser(user))
+            .flatMap((user) => user.groups ?? []);
     return sortGroups(available);
   });
 

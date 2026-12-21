@@ -8,9 +8,9 @@ use crate::{
     adapters::document_cache::StoredDocument,
     crdt::CrdtDocument,
     ports::repository::{
-        AccessRelation, ClientOwners, DocumentId, DocumentSummary, Invitation, InvitationId,
-        ObjectId, RepositoryError, RepositoryResult, SubjectId, User, UserId, UserProfile,
-        UserSummary, normalize_groups,
+        AccessRelation, ClientOwners, DirectoryUserRecord, DocumentId, DocumentSummary, Invitation,
+        InvitationId, ObjectId, RepositoryError, RepositoryResult, SubjectId, User, UserId,
+        UserProfile, UserSummary, normalize_groups,
     },
 };
 pub(super) fn every_minutes_from_row(row: &PgRow) -> RepositoryResult<Option<u32>> {
@@ -50,6 +50,13 @@ pub(super) fn user_summary_from_row(row: &PgRow) -> RepositoryResult<UserSummary
         username: column(row, "username")?,
         groups: normalize_groups(column::<Vec<String>>(row, "groups")?),
         profile: user_profile_from_row(row)?,
+    })
+}
+
+pub(super) fn directory_user_record_from_row(row: &PgRow) -> RepositoryResult<DirectoryUserRecord> {
+    Ok(DirectoryUserRecord {
+        summary: user_summary_from_row(row)?,
+        deleted_at: column(row, "deleted_at")?,
     })
 }
 

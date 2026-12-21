@@ -112,7 +112,7 @@
     type ScheduleNextOccurrenceFn,
   } from "@/lib/models/page/recurring";
   import type { UserDirectoryEntry } from "@/lib/models/types";
-  import { memberDisplayName } from "@/lib/models/workspace/users";
+  import { isDeletedUser, memberDisplayName } from "@/lib/models/workspace/users";
   import { avatarColor } from "@/lib/utils/avatar";
 
   const SCHEDULE_MODE_OPTIONS: readonly SegmentedOption<RecurringScheduleMode>[] =
@@ -348,9 +348,11 @@
   );
 
   const eligibleUsers = $derived(
-    writableSet
-      ? users.filter((member) => writableSet.has(member.id))
-      : users,
+    users.filter(
+      (member) =>
+        !isDeletedUser(member) &&
+        (writableSet === null || writableSet.has(member.id)),
+    ),
   );
 
   const remainingExcludedCount = $derived(

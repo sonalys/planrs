@@ -1082,12 +1082,49 @@ async fn soft_deleting_a_user_keeps_their_data_and_blocks_login() {
 
     let body = gql(
         &state,
-        caller,
+        caller.clone(),
         "mutation($id: String!) { deleteUser(id: $id) }",
         Some(json!({ "id": bob_id.to_string() })),
     )
     .await;
     assert_eq!(body["data"]["deleteUser"], json!(true), "{body}");
+    let active_users = gql(&state, caller.clone(), "{ users { id username } }", None).await;
+    assert!(
+        active_users["data"]["users"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|user| user["id"] != bob_id.to_string()),
+        "{active_users}"
+    );
+    let all_users = gql(
+        &state,
+        caller.clone(),
+        "{ users(includeDeleted: true) { id username groups deletedAt } }",
+        None,
+    )
+    .await;
+    let deleted_bob = all_users["data"]["users"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|user| user["id"] == bob_id.to_string())
+        .expect("soft-deleted user present when includeDeleted is true");
+    assert_eq!(deleted_bob["username"], "bob");
+    assert_eq!(deleted_bob["groups"], json!([]));
+    assert!(deleted_bob["deletedAt"].is_string());
+    let activity = gql(
+        &state,
+        caller,
+        "query($id: String!) { documentActivity(id: $id) { author { id username } } }",
+        Some(json!({ "id": document.id.to_string() })),
+    )
+    .await;
+    assert_eq!(
+        activity["data"]["documentActivity"]["author"],
+        json!({ "id": bob_id.to_string(), "username": "bob" }),
+        "{activity}"
+    );
     assert!(
         state
             .dependencies

@@ -722,7 +722,7 @@ impl ServerWorkspaceBackend<'_> {
                     self.state
                         .dependencies
                         .user_repository
-                        .list_users()
+                        .list_users_including_deleted()
                         .await
                         .map_err(workspace_backend_error)
                 },
@@ -821,12 +821,16 @@ impl ServerWorkspaceBackend<'_> {
 
         let searchable_users: Vec<SearchableUser<'_>> = users
             .iter()
-            .map(|user| SearchableUser {
-                id: user.id,
-                username: &user.username,
-                first_name: user.profile.first_name.as_deref(),
-                last_name: user.profile.last_name.as_deref(),
-                groups: &user.groups,
+            .map(|record| SearchableUser {
+                id: record.summary.id,
+                username: &record.summary.username,
+                first_name: record.summary.profile.first_name.as_deref(),
+                last_name: record.summary.profile.last_name.as_deref(),
+                groups: if record.deleted_at.is_some() {
+                    &[]
+                } else {
+                    &record.summary.groups
+                },
             })
             .collect();
         let group_names: Vec<&str> = groups.iter().map(|group| group.name.as_str()).collect();
@@ -846,7 +850,7 @@ impl ServerWorkspaceBackend<'_> {
         );
         let user_names = users
             .into_iter()
-            .map(|user| (user.id, user.username))
+            .map(|record| (record.summary.id, record.summary.username))
             .collect();
         Ok(user_names)
     }

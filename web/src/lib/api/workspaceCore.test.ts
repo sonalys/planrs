@@ -352,6 +352,7 @@ describe('WorkspaceCore offline parity', () => {
   })
   it('serves cached users and groups (including empty custom groups) from WorkspaceCore', async () => {
     const adaId = userId('0190a000-0000-7000-8000-00000000d021')
+    const deletedId = userId('0190a000-0000-7000-8000-00000000d022')
     await workspaceCoreReplaceUsers([
       {
         id: adaId,
@@ -360,6 +361,15 @@ describe('WorkspaceCore offline parity', () => {
         last_name: 'Lovelace',
         avatar_url: null,
         groups: ['member', 'design'],
+      },
+      {
+        id: deletedId,
+        username: 'former_bob',
+        first_name: 'Bob',
+        last_name: null,
+        avatar_url: null,
+        groups: [],
+        deleted_at: '2026-12-20T10:00:00Z',
       },
     ])
     await workspaceCoreReplaceGroups([
@@ -377,6 +387,13 @@ describe('WorkspaceCore offline parity', () => {
         first_name: 'Ada',
         last_name: 'Lovelace',
         groups: ['member', 'design'],
+      }),
+      expect.objectContaining({
+        id: deletedId,
+        username: 'former_bob',
+        first_name: 'Bob',
+        groups: [],
+        deleted_at: '2026-12-20T10:00:00Z',
       }),
     ])
     expect(groups).toEqual(

@@ -418,6 +418,26 @@ fn graphql_directory_user(user: UserSummary) -> GraphqlDirectoryUser {
         first_name: user.profile.first_name,
         last_name: user.profile.last_name,
         avatar_url: user.profile.avatar_url,
+        deleted_at: None,
+    }
+}
+
+fn graphql_directory_user_record(
+    record: crate::ports::repository::DirectoryUserRecord,
+) -> GraphqlDirectoryUser {
+    let deleted = record.deleted_at.is_some();
+    GraphqlDirectoryUser {
+        id: record.summary.id.to_string(),
+        username: record.summary.username,
+        groups: if deleted {
+            Vec::new()
+        } else {
+            record.summary.groups
+        },
+        first_name: record.summary.profile.first_name,
+        last_name: record.summary.profile.last_name,
+        avatar_url: record.summary.profile.avatar_url,
+        deleted_at: record.deleted_at.map(|value| value.to_rfc3339()),
     }
 }
 
@@ -594,16 +614,61 @@ impl GraphqlQuery {
         }))
     }
 
-    async fn users(context: &GraphqlContext) -> FieldResult<Vec<GraphqlDirectoryUser>> {
+    async fn users(
+        context: &GraphqlContext,
+        include_deleted: Option<bool>,
+    ) -> FieldResult<Vec<GraphqlDirectoryUser>> {
         if context.user.is_none() {
             return Err(graphql_field_error(
                 "Unauthorized",
                 GraphqlErrorCode::Forbidden,
             ));
         }
+        let include_deleted = include_deleted.unwrap_or(false);
         let is_admin = can_manage_workspace(&context.state, &context.principal)
             .await
             .map_err(graphql_repository_error)?;
+        if include_deleted {
+            if is_admin {
+                let users = context
+                    .state
+                    .dependencies
+                    .user_repository
+                    .list_users_including_deleted()
+                    .await
+                    .map_err(graphql_repository_error)?;
+                return Ok(users
+                    .into_iter()
+                    .map(graphql_directory_user_record)
+                    .collect());
+            }
+            let (users, member_ids) = tokio::try_join!(
+                context
+                    .state
+                    .dependencies
+                    .user_repository
+                    .list_users_including_deleted(),
+                context
+                    .state
+                    .dependencies
+                    .access_repository
+                    .list_workspace_member_ids(WORKSPACE_FOLDER),
+            )
+            .map_err(graphql_repository_error)?;
+            let member_ids: HashSet<_> = member_ids.into_iter().collect();
+            return Ok(users
+                .into_iter()
+                .filter(|record| {
+                    record
+                        .summary
+                        .groups
+                        .iter()
+                        .any(|group| group == crate::auth::ADMIN_GROUP)
+                        || member_ids.contains(&record.summary.id)
+                })
+                .map(graphql_directory_user_record)
+                .collect());
+        }
         if is_admin {
             let users = context
                 .state
@@ -612,17 +677,7 @@ impl GraphqlQuery {
                 .list_users()
                 .await
                 .map_err(graphql_repository_error)?;
-            return Ok(users
-                .into_iter()
-                .map(|user| GraphqlDirectoryUser {
-                    id: user.id.to_string(),
-                    username: user.username,
-                    groups: user.groups,
-                    first_name: user.profile.first_name,
-                    last_name: user.profile.last_name,
-                    avatar_url: user.profile.avatar_url,
-                })
-                .collect());
+            return Ok(users.into_iter().map(graphql_directory_user).collect());
         }
         let (users, member_ids) = tokio::try_join!(
             context.state.dependencies.user_repository.list_users(),
@@ -642,14 +697,7 @@ impl GraphqlQuery {
                     .any(|group| group == crate::auth::ADMIN_GROUP)
                     || member_ids.contains(&user.id)
             })
-            .map(|user| GraphqlDirectoryUser {
-                id: user.id.to_string(),
-                username: user.username,
-                groups: user.groups,
-                first_name: user.profile.first_name,
-                last_name: user.profile.last_name,
-                avatar_url: user.profile.avatar_url,
-            })
+            .map(graphql_directory_user)
             .collect())
     }
     async fn groups(context: &GraphqlContext) -> FieldResult<Vec<GraphqlGroupSummary>> {
@@ -2694,7 +2742,7 @@ async fn resolve_activity_people_map(
             .state
             .dependencies
             .user_repository
-            .get_user_summaries_by_ids(&unique)
+            .get_user_summaries_by_ids_including_deleted(&unique)
             .await
             .unwrap_or_default();
         for id in unique {

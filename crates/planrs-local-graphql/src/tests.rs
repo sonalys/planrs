@@ -1239,13 +1239,19 @@ fn local_graphql_parity_caches_mutations_snapshot_and_prune() {
             .contains("\"pruneCaches\":true")
     );
     let after_prune: serde_json::Value = serde_json::from_str(&restored.execute(
-        &format!("{{ users {{ id }} documentAutomations(id: \"{doc_id}\") {{ automation }} }}"),
+        &format!("{{ users {{ id }} allUsers: users(includeDeleted: true) {{ id username deletedAt groups }} documentAutomations(id: \"{doc_id}\") {{ automation }} }}"),
         "",
         None,
     ))
     .unwrap();
     assert_eq!(after_prune["data"]["users"].as_array().unwrap().len(), 1);
     assert_eq!(after_prune["data"]["users"][0]["id"], "u-2");
+    let all_users = after_prune["data"]["allUsers"].as_array().unwrap();
+    assert_eq!(all_users.len(), 2);
+    let deleted_entry = all_users.iter().find(|entry| entry["id"] == "u-1").unwrap();
+    assert_eq!(deleted_entry["username"], "ada");
+    assert!(deleted_entry["deletedAt"].is_string());
+    assert_eq!(deleted_entry["groups"], json!([]));
     assert!(
         after_prune["data"]["documentAutomations"]
             .as_array()
@@ -1504,7 +1510,10 @@ fn local_graphql_parity_edge_cases_and_snapshot_version() {
         scrubbed["data"]["relations"],
         json!([{ "subjectId": "u-keep" }])
     );
-    assert!(scrubbed["data"]["documentActivity"]["author"]["username"].is_null());
+    assert_eq!(
+        scrubbed["data"]["documentActivity"]["author"]["username"],
+        "gone"
+    );
     assert_eq!(
         scrubbed["data"]["documentActivity"]["lastEditor"]["username"],
         "still-here"
@@ -2250,6 +2259,7 @@ fn search_supports_immutable_mention_group_and_reference_tag_markers() {
             first_name: Some("Robert".to_string()),
             last_name: None,
             avatar_url: None,
+            deleted_at: None,
         }]);
         db.replace_groups(vec![
             GroupSummaryInput {
@@ -2421,6 +2431,7 @@ fn search_fuzzy_and_marker_queries_preserve_full_recall_and_precision() {
             first_name: Some("Alice".to_string()),
             last_name: Some("Ng".to_string()),
             avatar_url: None,
+            deleted_at: None,
         }]);
         db.replace_groups(vec![GroupSummaryInput {
             name: "member".to_string(),

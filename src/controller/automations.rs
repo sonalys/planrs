@@ -525,25 +525,30 @@ async fn load_automation_directory(state: &AppState) -> Option<AutomationDirecto
     state
         .dependencies
         .user_repository
-        .list_users()
+        .list_users_including_deleted()
         .await
         .ok()
-        .map(|users| {
+        .map(|records| {
+            let mut users = Vec::new();
             let mut user_names = BTreeMap::new();
             let mut group_members: BTreeMap<String, Vec<String>> = BTreeMap::new();
-            for user in &users {
-                let user_id = user.id.to_string();
-                user_names.insert(user_id.clone(), user.username.clone());
+            for record in records {
+                let user_id = record.summary.id.to_string();
+                user_names.insert(user_id.clone(), record.summary.username.clone());
+                if record.deleted_at.is_some() {
+                    continue;
+                }
                 group_members
                     .entry(crate::auth::MEMBER_GROUP.to_string())
                     .or_default()
                     .push(user_id.clone());
-                for group in &user.groups {
+                for group in &record.summary.groups {
                     group_members
                         .entry(group.clone())
                         .or_default()
                         .push(user_id.clone());
                 }
+                users.push(record.summary);
             }
             for members in group_members.values_mut() {
                 members.sort();

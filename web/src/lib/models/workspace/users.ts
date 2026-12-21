@@ -79,6 +79,12 @@ export function isOwnProfile(
   )
 }
 
+export function isDeletedUser(
+  user: { deleted_at?: string | null } | null | undefined,
+): boolean {
+  return typeof user?.deleted_at === 'string' && user.deleted_at.trim() !== ''
+}
+
 export function replaceManagedUser(
   users: UserSummary[],
   updated: UserSummary,
@@ -103,6 +109,11 @@ export function replaceDirectoryUser(
               ? { groups: user.groups }
               : {}),
           ...updatedProfile(updated, user),
+          ...(updated.deleted_at !== undefined
+            ? { deleted_at: updated.deleted_at }
+            : user.deleted_at !== undefined
+              ? { deleted_at: user.deleted_at }
+              : {}),
         }
       : user,
   )
@@ -138,7 +149,7 @@ export function hasFullName(user: NamedMember): boolean {
   return memberDisplayName(user) !== (user.username?.trim() ?? '')
 }
 
-export function memberSearchOption(user: UserSummary): {
+export function memberSearchOption(user: UserDirectoryEntry): {
   id: UserId
   title: string
   description: string
@@ -215,6 +226,7 @@ export function groupMentionMembers(
   if (!needle) return []
   const byId = new Map<string, MentionUser>()
   for (const user of users) {
+    if (isDeletedUser(user)) continue
     if (
       needle === MEMBER_GROUP ||
       (user.groups ?? []).some((group) => group.trim().toLowerCase() === needle)
@@ -231,6 +243,7 @@ export interface MentionUser extends MemberProfile {
   id: UserId
   username: string
   groups?: readonly string[]
+  deleted_at?: string | null
 }
 
 export interface MentionGroup {
@@ -253,10 +266,15 @@ export function userMentionOptions<User extends MentionUser>(
 ): User[] {
   const text = query.trim().toLowerCase()
   const matches = (user: User): boolean =>
-    memberMatchesQuery(user, text) ||
-    (ids && user.id.toLowerCase().includes(text))
+    !isDeletedUser(user) &&
+    (memberMatchesQuery(user, text) ||
+      (ids && user.id.toLowerCase().includes(text)))
   const found = users.filter(matches)
-  if (currentUser && (text === 'me' || (writerFirst && matches(currentUser)))) {
+  if (
+    currentUser &&
+    !isDeletedUser(currentUser) &&
+    (text === 'me' || (writerFirst && matches(currentUser)))
+  ) {
     return [
       currentUser,
       ...found.filter((user) => user.id !== currentUser.id),
@@ -282,6 +300,7 @@ export function mentionOptions(
   const counts = new Map<string, number>()
   const uniqueUsers = new Set<string>()
   for (const user of users) {
+    if (isDeletedUser(user)) continue
     uniqueUsers.add(user.id)
     for (const group of user.groups ?? []) {
       const normalized = group.trim().toLowerCase()
