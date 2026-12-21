@@ -26,6 +26,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::value::RawValue;
 use serde_json::{Value as JsonValue, json};
 
+use crate::property_index::{DocTimestamps, FilterPlan, LocalPropertyIndex};
 use crate::search_index::{CandidateKind, LocalSearchIndex};
 use crate::{
     AccessRelation, DirectoryUser, DirectoryUserInput, Document, DocumentActivity,
@@ -767,6 +768,7 @@ pub(crate) struct LocalDatabase {
     dirty_search_docs: HashSet<String>,
     deleted_search_docs: HashSet<String>,
     search_index: LocalSearchIndex,
+    property_index: LocalPropertyIndex,
 }
 
 impl LocalDatabase {
@@ -781,6 +783,7 @@ impl LocalDatabase {
             dirty_search_docs: HashSet::new(),
             deleted_search_docs: HashSet::new(),
             search_index,
+            property_index: LocalPropertyIndex::default(),
         }
     }
 
@@ -810,6 +813,7 @@ impl LocalDatabase {
                 dirty_search_docs: HashSet::new(),
                 deleted_search_docs: HashSet::new(),
                 search_index,
+                property_index: LocalPropertyIndex::default(),
             },
             rest,
         ))
@@ -855,6 +859,36 @@ impl LocalDatabase {
             );
         }
         self.search_index.mark_loaded();
+    }
+
+    fn is_property_indexed_doc(stored: &StoredDocument) -> bool {
+        stored.deleted_at.is_none() && stored.is_standalone_page && stored.parsed_id.is_some()
+    }
+
+    fn ensure_property_index_built(&mut self) {
+        if self.property_index.is_built() {
+            return;
+        }
+        for stored in self.store.documents.values() {
+            if !Self::is_property_indexed_doc(stored) {
+                continue;
+            }
+            let Some(parsed_id) = stored.parsed_id else {
+                continue;
+            };
+            self.property_index.insert_new_doc(
+                stored.id.clone(),
+                parsed_id,
+                DocTimestamps {
+                    created_at_secs: stored.created_at_secs,
+                    created_at_nanos: stored.created_at_nanos,
+                    updated_at_secs: stored.updated_at_secs,
+                    updated_at_nanos: stored.updated_at_nanos,
+                },
+                &stored.properties,
+            );
+        }
+        self.property_index.mark_built();
     }
 
     pub(crate) fn replace_document_search_chunks(
@@ -1411,6 +1445,9 @@ impl LocalDatabase {
         if offline_only || parsed_search.is_some() {
             self.ensure_search_index_loaded();
         }
+        if filter.is_some() {
+            self.ensure_property_index_built();
+        }
         if let Some(parsed) = parsed_search.as_mut() {
             let doc_titles = if parsed
                 .tags
@@ -1429,98 +1466,239 @@ impl LocalDatabase {
         let indexed_candidates = parsed_search
             .as_ref()
             .map(|query| self.search_index.candidates(query, offline_only));
+        let filter_plan = filter
+            .as_ref()
+            .map(|group| self.property_index.candidates(group));
+        if matches!(filter_plan, Some(FilterPlan::Empty)) {
+            return Ok((Vec::new(), None));
+        }
 
         let mut candidates: Vec<Candidate<'_>> = Vec::new();
-        let mut scorer = DocumentSearchScorer::default();
-        let mut body_buf = String::new();
-        for stored in self.store.documents.values() {
-            if stored.deleted_at.is_some() || !stored.is_standalone_page {
-                continue;
+        let timestamp_order = match ordering {
+            QueryOrdering::UpdatedAt(dir) => Some((true, dir)),
+            QueryOrdering::CreatedAt(dir) => Some((false, dir)),
+            _ => None,
+        };
+        if let (Some(group), Some(FilterPlan::Slots(slots)), Some((use_updated, dir))) =
+            (&filter, &filter_plan, timestamp_order)
+            && parsed_search.is_none()
+            && !offline_only
+        {
+            struct RankedSlot {
+                secs: i64,
+                nanos: u32,
+                id: DocumentId,
+                slot: u32,
             }
-            if let Some(expected_folder) = folder.as_deref()
-                && stored.folder() != Some(expected_folder)
-            {
-                continue;
-            }
-            let Some(id) = stored.parsed_id else {
-                continue;
-            };
-            let slot = if offline_only || indexed_candidates.is_some() {
-                self.search_index.slot_of(stored.canonical_id())
-            } else {
-                None
-            };
-            if offline_only
-                && !slot
-                    .and_then(|s| self.search_index.entry(s))
-                    .is_some_and(|entry| entry.offline_available)
-            {
-                continue;
-            }
-            let candidate_kind = if let Some(cand) = &indexed_candidates {
-                if let Some(slot) = slot {
-                    let Some(kind) = cand.classify(slot) else {
-                        continue;
-                    };
-                    Some(kind)
-                } else {
-                    Some(CandidateKind::TitleOnly)
+
+            let cursor_key = match parsed_cursor.as_ref() {
+                Some(DocumentQueryCursor::Timestamp { at, id }) => {
+                    Some((at.timestamp(), at.timestamp_subsec_nanos(), *id))
                 }
-            } else {
-                None
+                _ => None,
             };
-            let title_str = stored.title().unwrap_or("");
-            if let Some(parsed) = &parsed_search {
-                let use_body = candidate_kind == Some(CandidateKind::Full);
-                let body: &str = if use_body {
-                    if let Some(entry) = slot.and_then(|s| self.search_index.entry(s)) {
-                        entry.join_body_into(&mut body_buf);
-                        body_buf.as_str()
-                    } else {
-                        ""
-                    }
-                } else {
-                    ""
+            let mut ranked = Vec::with_capacity(slots.len());
+            for &slot in slots {
+                let Some(meta) = self.property_index.meta(slot) else {
+                    continue;
                 };
-                if scorer.score(parsed, title_str, body).is_none() {
+                if let Some(expected_folder) = folder.as_deref()
+                    && self
+                        .store
+                        .documents
+                        .get(&meta.id_key)
+                        .is_none_or(|stored| stored.folder() != Some(expected_folder))
+                {
                     continue;
                 }
+                let (secs, nanos) = if use_updated {
+                    (meta.updated_at_secs, meta.updated_at_nanos)
+                } else {
+                    (meta.created_at_secs, meta.created_at_nanos)
+                };
+                if let Some(cur) = cursor_key {
+                    let ord = (secs, nanos, meta.parsed_id).cmp(&cur);
+                    let after = match dir {
+                        SortDirection::Asc => ord.is_gt(),
+                        SortDirection::Desc => ord.is_lt(),
+                    };
+                    if !after {
+                        continue;
+                    }
+                }
+                ranked.push(RankedSlot {
+                    secs,
+                    nanos,
+                    id: meta.parsed_id,
+                    slot,
+                });
             }
-            let created_at = stored.created_at_dt();
-            let updated_at = stored.updated_at_dt();
-            if let Some(group) = &filter {
+            ranked.sort_unstable_by(|left, right| {
+                let ord =
+                    (left.secs, left.nanos, left.id).cmp(&(right.secs, right.nanos, right.id));
+                match dir {
+                    SortDirection::Asc => ord,
+                    SortDirection::Desc => ord.reverse(),
+                }
+            });
+            for item in ranked {
+                let Some(meta) = self.property_index.meta(item.slot) else {
+                    continue;
+                };
+                let Some(stored) = self.store.documents.get(&meta.id_key) else {
+                    continue;
+                };
+                let created_at = stored.created_at_dt();
+                let updated_at = stored.updated_at_dt();
                 let props: JsonValue =
                     serde_json::from_str(&stored.properties).unwrap_or_else(|_| json!({}));
                 if !matches_collection_filter(&props, created_at, updated_at, group) {
                     continue;
                 }
+                candidates.push(Candidate {
+                    stored,
+                    id: item.id,
+                    created_at,
+                    updated_at,
+                });
+                if candidates.len() > limit {
+                    break;
+                }
             }
-            if let Some(cur) = &parsed_cursor
-                && !is_after_cursor(ordering, cur, id, created_at, updated_at, stored.title())
-            {
-                continue;
+        } else {
+            enum DocIter<'a, 'b> {
+                Indexed {
+                    slots: std::slice::Iter<'b, u32>,
+                    property_index: &'a LocalPropertyIndex,
+                    documents: &'a BTreeMap<String, StoredDocument>,
+                },
+                All(std::collections::btree_map::Values<'a, String, StoredDocument>),
             }
-            candidates.push(Candidate {
-                stored,
-                id,
-                created_at,
-                updated_at,
+
+            impl<'a> Iterator for DocIter<'a, '_> {
+                type Item = &'a StoredDocument;
+
+                fn next(&mut self) -> Option<Self::Item> {
+                    match self {
+                        Self::Indexed {
+                            slots,
+                            property_index,
+                            documents,
+                        } => {
+                            for &slot in slots.by_ref() {
+                                if let Some(meta) = property_index.meta(slot)
+                                    && let Some(stored) = documents.get(&meta.id_key)
+                                {
+                                    return Some(stored);
+                                }
+                            }
+                            None
+                        }
+                        Self::All(values) => values.next(),
+                    }
+                }
+            }
+
+            let mut scorer = DocumentSearchScorer::default();
+            let mut body_buf = String::new();
+            let iter = if let Some(FilterPlan::Slots(slots)) = &filter_plan {
+                DocIter::Indexed {
+                    slots: slots.iter(),
+                    property_index: &self.property_index,
+                    documents: &self.store.documents,
+                }
+            } else {
+                DocIter::All(self.store.documents.values())
+            };
+            for stored in iter {
+                if stored.deleted_at.is_some() || !stored.is_standalone_page {
+                    continue;
+                }
+                if let Some(expected_folder) = folder.as_deref()
+                    && stored.folder() != Some(expected_folder)
+                {
+                    continue;
+                }
+                let Some(id) = stored.parsed_id else {
+                    continue;
+                };
+                let slot = if offline_only || indexed_candidates.is_some() {
+                    self.search_index.slot_of(stored.canonical_id())
+                } else {
+                    None
+                };
+                if offline_only
+                    && !slot
+                        .and_then(|s| self.search_index.entry(s))
+                        .is_some_and(|entry| entry.offline_available)
+                {
+                    continue;
+                }
+                let candidate_kind = if let Some(cand) = &indexed_candidates {
+                    if let Some(slot) = slot {
+                        let Some(kind) = cand.classify(slot) else {
+                            continue;
+                        };
+                        Some(kind)
+                    } else {
+                        Some(CandidateKind::TitleOnly)
+                    }
+                } else {
+                    None
+                };
+                let title_str = stored.title().unwrap_or("");
+                if let Some(parsed) = &parsed_search {
+                    let use_body = candidate_kind == Some(CandidateKind::Full);
+                    let body: &str = if use_body {
+                        if let Some(entry) = slot.and_then(|s| self.search_index.entry(s)) {
+                            entry.join_body_into(&mut body_buf);
+                            body_buf.as_str()
+                        } else {
+                            ""
+                        }
+                    } else {
+                        ""
+                    };
+                    if scorer.score(parsed, title_str, body).is_none() {
+                        continue;
+                    }
+                }
+                let created_at = stored.created_at_dt();
+                let updated_at = stored.updated_at_dt();
+                if let Some(group) = &filter {
+                    let props: JsonValue =
+                        serde_json::from_str(&stored.properties).unwrap_or_else(|_| json!({}));
+                    if !matches_collection_filter(&props, created_at, updated_at, group) {
+                        continue;
+                    }
+                }
+                if let Some(cur) = &parsed_cursor
+                    && !is_after_cursor(ordering, cur, id, created_at, updated_at, stored.title())
+                {
+                    continue;
+                }
+                candidates.push(Candidate {
+                    stored,
+                    id,
+                    created_at,
+                    updated_at,
+                });
+            }
+
+            candidates.sort_by(|left, right| {
+                compare_documents(
+                    ordering,
+                    left.id,
+                    left.created_at,
+                    left.updated_at,
+                    left.stored.title(),
+                    right.id,
+                    right.created_at,
+                    right.updated_at,
+                    right.stored.title(),
+                )
             });
         }
-
-        candidates.sort_by(|left, right| {
-            compare_documents(
-                ordering,
-                left.id,
-                left.created_at,
-                left.updated_at,
-                left.stored.title(),
-                right.id,
-                right.created_at,
-                right.updated_at,
-                right.stored.title(),
-            )
-        });
 
         let has_more = candidates.len() > limit;
         candidates.truncate(limit);
@@ -1964,12 +2142,51 @@ impl LocalDatabase {
             None
         };
         let id = stored.id.clone();
+        let next_indexed = Self::is_property_indexed_doc(&stored);
+        let next_parsed_id = stored.parsed_id;
+        let next_ts = DocTimestamps {
+            created_at_secs: stored.created_at_secs,
+            created_at_nanos: stored.created_at_nanos,
+            updated_at_secs: stored.updated_at_secs,
+            updated_at_nanos: stored.updated_at_nanos,
+        };
         let access_changed = self
             .store
             .documents
             .get(&id)
-            .is_none_or(|prev| !prev.access_meta_eq(&stored));
-        self.store.documents.insert(id, stored);
+            .is_none_or(|prev_doc| !prev_doc.access_meta_eq(&stored));
+        let prev = self.store.documents.insert(id.clone(), stored);
+        if self.property_index.is_built()
+            && let Some(next_doc) = self.store.documents.get(&id)
+        {
+            let prev_indexed = prev
+                .as_ref()
+                .filter(|doc| Self::is_property_indexed_doc(doc));
+            match (prev_indexed, next_indexed, next_parsed_id) {
+                (Some(prev_doc), true, Some(parsed_id)) => {
+                    self.property_index.upsert_doc(
+                        &id,
+                        parsed_id,
+                        next_ts,
+                        Some(&prev_doc.properties),
+                        &next_doc.properties,
+                    );
+                }
+                (None, true, Some(parsed_id)) => {
+                    self.property_index.insert_new_doc(
+                        id,
+                        parsed_id,
+                        next_ts,
+                        &next_doc.properties,
+                    );
+                }
+                (Some(prev_doc), _, _) => {
+                    self.property_index
+                        .remove_doc(&id, Some(&prev_doc.properties));
+                }
+                _ => {}
+            }
+        }
         if let Some((canonical, title)) = search_title_sync {
             self.sync_indexed_title(&canonical, Some(&title));
         }
@@ -1993,6 +2210,7 @@ impl LocalDatabase {
         };
         let mut title_updates: Vec<(String, String)> = Vec::new();
         self.store.documents.clear();
+        self.property_index.clear_unbuilt();
         for document in documents {
             let stored = StoredDocument::from_input(document);
             if sync_titles && let Some(title) = stored.title() {
@@ -2016,7 +2234,14 @@ impl LocalDatabase {
     }
 
     pub(crate) fn delete_document(&mut self, id: &str) {
-        self.store.documents.remove(id);
+        let prev = self.store.documents.remove(id);
+        if self.property_index.is_built()
+            && let Some(prev_doc) = prev
+            && Self::is_property_indexed_doc(&prev_doc)
+        {
+            self.property_index
+                .remove_doc(id, Some(&prev_doc.properties));
+        }
         self.delete_document_search_index(id);
         self.access_dirty = true;
         self.core_dirty = true;

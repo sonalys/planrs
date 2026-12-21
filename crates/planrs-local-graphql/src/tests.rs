@@ -2624,3 +2624,492 @@ fn stored_document_escaped_properties_and_fast_rfc3339_timestamps() {
     let restored_upper = restored.document(doc_offset).unwrap().unwrap();
     assert_eq!(restored_upper.title.as_deref(), Some("Offset Timestamp"));
 }
+
+#[allow(clippy::too_many_arguments)]
+fn unindexed_query_ids(
+    db: &LocalDatabase,
+    folder: Option<&str>,
+    filter_json: &str,
+    sort_by: &str,
+    sort_dir: &str,
+    group_by: &str,
+    cursor: Option<&str>,
+    limit: i32,
+) -> (Vec<String>, Option<String>) {
+    let group = planrs_api::CollectionFilterGroup::parse_json(filter_json).unwrap();
+    let sort_by = planrs_api::DocumentSortBy::parse(Some(sort_by)).unwrap();
+    let sort_dir = planrs_api::SortDirection::parse(Some(sort_dir), sort_by).unwrap();
+    let group_by = planrs_api::DocumentGroupBy::parse(Some(group_by)).unwrap();
+    let ordering = planrs_api::QueryOrdering::resolve(group_by, sort_by, sort_dir);
+    let parsed_cursor =
+        cursor.map(|raw| planrs_api::DocumentQueryCursor::parse(raw, ordering).unwrap());
+    let limit_usize = usize::try_from(planrs_api::clamp_query_limit(Some(limit))).unwrap();
+    let mut rows = Vec::new();
+    for doc in db.all_documents() {
+        if doc.deleted_at.is_some() {
+            continue;
+        }
+        if doc.content_type.as_deref() != Some("page") {
+            continue;
+        }
+        if doc.parent.as_deref().is_some_and(|p| !p.is_empty()) {
+            continue;
+        }
+        let Some(doc_folder) = doc.folder.as_deref().filter(|f| !f.is_empty()) else {
+            continue;
+        };
+        if let Some(expected_folder) = folder
+            && doc_folder != expected_folder
+        {
+            continue;
+        }
+        let Ok(id) = DocumentId::parse(&doc.id) else {
+            continue;
+        };
+        let created_at = chrono::DateTime::parse_from_rfc3339(&doc.created_at)
+            .map_or(chrono::DateTime::<chrono::Utc>::UNIX_EPOCH, |dt| {
+                dt.with_timezone(&chrono::Utc)
+            });
+        let updated_at = chrono::DateTime::parse_from_rfc3339(&doc.updated_at)
+            .map_or(chrono::DateTime::<chrono::Utc>::UNIX_EPOCH, |dt| {
+                dt.with_timezone(&chrono::Utc)
+            });
+        let props: serde_json::Value =
+            serde_json::from_str(&doc.properties).unwrap_or_else(|_| json!({}));
+        if !planrs_api::matches_collection_filter(&props, created_at, updated_at, &group) {
+            continue;
+        }
+        if let Some(cur) = &parsed_cursor
+            && !planrs_api::is_after_cursor(
+                ordering,
+                cur,
+                id,
+                created_at,
+                updated_at,
+                doc.title.as_deref(),
+            )
+        {
+            continue;
+        }
+        rows.push((doc.id, id, created_at, updated_at, doc.title));
+    }
+    rows.sort_by(|left, right| {
+        planrs_api::compare_documents(
+            ordering,
+            left.1,
+            left.2,
+            left.3,
+            left.4.as_deref(),
+            right.1,
+            right.2,
+            right.3,
+            right.4.as_deref(),
+        )
+    });
+    let has_more = rows.len() > limit_usize;
+    rows.truncate(limit_usize);
+    let next_cursor = has_more
+        .then(|| {
+            rows.last().map(|last| {
+                planrs_api::cursor_for_document(ordering, last.1, last.2, last.3, last.4.as_deref())
+                    .format()
+            })
+        })
+        .flatten();
+    (rows.into_iter().map(|r| r.0).collect(), next_cursor)
+}
+
+fn prop_test_doc(seq: u32, ts_day: u32, props: &serde_json::Value, deleted: bool) -> DocumentInput {
+    let id = format!("01930000-0000-7000-8000-{seq:012x}");
+    let day = (ts_day % 28) + 1;
+    let hour = seq % 24;
+    let min = (seq * 7) % 60;
+    let created = format!("2026-03-{day:02}T{hour:02}:{min:02}:00Z");
+    let updated = format!("2026-04-{day:02}T{hour:02}:{min:02}:00Z");
+    DocumentInput {
+        id,
+        created_at: created,
+        updated_at: updated.clone(),
+        deleted_at: deleted.then_some(updated),
+        deleted_by: deleted.then(|| "admin".to_string()),
+        properties: props.to_string(),
+    }
+}
+
+fn assert_query_matches_unindexed(
+    db: &mut LocalDatabase,
+    folder: Option<&str>,
+    filter: &serde_json::Value,
+    sort_by: &str,
+    sort_dir: &str,
+    group_by: &str,
+    limit: i32,
+) {
+    let filter_json = filter.to_string();
+    let mut cursor: Option<String> = None;
+    loop {
+        let page = db
+            .query_documents(
+                folder,
+                Some(&filter_json),
+                None,
+                false,
+                Some(sort_by),
+                Some(sort_dir),
+                Some(group_by),
+                cursor.as_deref(),
+                Some(limit),
+            )
+            .unwrap();
+        let got_ids: Vec<String> = page.items.into_iter().map(|d| d.id).collect();
+        let (expected_ids, expected_cursor) = unindexed_query_ids(
+            db,
+            folder,
+            &filter_json,
+            sort_by,
+            sort_dir,
+            group_by,
+            cursor.as_deref(),
+            limit,
+        );
+        assert_eq!(
+            got_ids, expected_ids,
+            "filter={filter_json} sort={sort_by}/{sort_dir} group={group_by} cursor={cursor:?}"
+        );
+        assert_eq!(
+            page.next_cursor, expected_cursor,
+            "cursor mismatch filter={filter_json}"
+        );
+        if page.next_cursor.is_none() {
+            break;
+        }
+        cursor = page.next_cursor;
+    }
+}
+
+#[test]
+fn property_index_matches_unindexed_filter_semantics_and_edge_cases() {
+    let folder_a = "0190a000-0000-7000-8000-000000000010";
+    let folder_b = "0190a000-0000-7000-8000-000000000020";
+    let mut db = LocalDatabase::new();
+    let docs = vec![
+        prop_test_doc(
+            1,
+            1,
+            &json!({
+                "content_type": "page",
+                "folder": folder_a,
+                "title": "Alpha",
+                "Status": { "type": "string", "value": "" },
+                "status": { "type": "string", "value": " Active " },
+                "Priority": { "type": "integer", "value": 1 },
+                "Done": { "type": "boolean", "value": true },
+                "Tags": { "type": "list", "item_type": "string", "value": ["Q4", "Backend"] },
+                "Due": { "type": "date", "value": "2026-12-13T12:00:00Z" },
+                "Content_Type": "custom-page",
+                "EmptyDict": { "type": "dict", "value": {} }
+            }),
+            false,
+        ),
+        prop_test_doc(
+            2,
+            2,
+            &json!({
+                "content_type": "page",
+                "folder": folder_a,
+                "title": "Beta",
+                "status": "active",
+                "Priority": { "type": "float", "value": 1.000_000_000_000_5 },
+                "Done": false,
+                "Tags": "q4",
+                "Due": { "type": "date", "value": "2026-12-20" },
+                "Owner": { "type": "user", "value": { "$user": "0190A000-0000-7000-8000-000000000099" } },
+                "EmptyVal": null
+            }),
+            false,
+        ),
+        prop_test_doc(
+            3,
+            3,
+            &json!({
+                "content_type": "page",
+                "folder": folder_b,
+                "title": "Gamma",
+                "status": "in progress",
+                "Priority": { "type": "float", "value": -0.0 },
+                "Tags": [1, true, { "$ref": "DOC-XYZ" }, { "lat": 10, "lng": 20 }],
+                "Due": { "type": "date", "value": "2026-12-01" },
+                "Mixed": { "type": "date", "value": "2026-01-01" }
+            }),
+            false,
+        ),
+        prop_test_doc(
+            4,
+            4,
+            &json!({
+                "content_type": "page",
+                "folder": folder_a,
+                "title": "Delta",
+                "status": "archived",
+                "Mixed": 2,
+                "Huge": { "type": "float", "value": "1e400" },
+                "BadCoords": { "type": "coordinates", "value": { "lat": null, "lng": null } },
+                "Priority": "1",
+                "Notes": "x".repeat(1200)
+            }),
+            false,
+        ),
+        prop_test_doc(
+            5,
+            5,
+            &json!({
+                "content_type": "page",
+                "folder": folder_a,
+                "title": "Epsilon",
+                "status": "active",
+                "Priority": 3,
+                "Tags": ["q4", "wasm"],
+                "Due": { "type": "date", "value": "2026-12-15" }
+            }),
+            true,
+        ),
+        prop_test_doc(
+            6,
+            6,
+            &json!({
+                "content_type": "table",
+                "folder": folder_a,
+                "title": "Table Doc",
+                "status": "active",
+                "Priority": 1,
+                "Tags": ["q4"]
+            }),
+            false,
+        ),
+    ];
+    db.replace_documents(docs);
+
+    let filters = vec![
+        json!({ "match": "all", "rules": [{ "property": "status", "operator": "equals", "value": "ACTIVE" }] }),
+        json!({ "match": "all", "rules": [{ "property": "Status", "operator": "equals", "value": "  active  " }] }),
+        json!({ "match": "all", "rules": [{ "property": "Priority", "operator": "equals", "value": "1" }] }),
+        json!({ "match": "all", "rules": [{ "property": "Priority", "operator": "equals", "value": "1.0" }] }),
+        json!({ "match": "all", "rules": [{ "property": "Priority", "operator": "equals", "value": "0" }] }),
+        json!({ "match": "all", "rules": [{ "property": "Done", "operator": "equals", "value": " TRUE " }] }),
+        json!({ "match": "all", "rules": [{ "property": "Done", "operator": "equals", "value": "false" }] }),
+        json!({ "match": "all", "rules": [{ "property": "Tags", "operator": "includes", "value": "q4" }] }),
+        json!({ "match": "all", "rules": [{ "property": "Tags", "operator": "includes", "value": "doc-xyz" }] }),
+        json!({ "match": "all", "rules": [{ "property": "Tags", "operator": "includes", "value": "10, 20" }] }),
+        json!({ "match": "all", "rules": [{ "property": "Tags", "operator": "includes", "value": "   " }] }),
+        json!({ "match": "all", "rules": [{ "property": "Due", "operator": "equals", "value": "2026-12-13T12:00:00Z" }] }),
+        json!({ "match": "all", "rules": [{ "property": "Due", "operator": "equals", "value": "2026-12-13t12:00:00z" }] }),
+        json!({ "match": "all", "rules": [{ "property": "Due", "operator": "gte", "value": "2026-12-13T12:00:00Z" }] }),
+        json!({ "match": "all", "rules": [{ "property": "Due", "operator": "lt", "value": "2026-12-20" }] }),
+        json!({ "match": "all", "rules": [{ "property": "Mixed", "operator": "lte", "value": "3" }] }),
+        json!({ "match": "all", "rules": [{ "property": "Mixed", "operator": "gte", "value": "2026-01-01" }] }),
+        json!({ "match": "all", "rules": [{ "property": "Owner", "operator": "equals", "value": "0190a000-0000-7000-8000-000000000099" }] }),
+        json!({ "match": "all", "rules": [{ "property": "Content_Type", "operator": "equals", "value": "custom-page" }] }),
+        json!({ "match": "all", "rules": [{ "property": "EmptyVal", "operator": "exists" }] }),
+        json!({ "match": "all", "rules": [{ "property": "EmptyVal", "operator": "is_not_empty" }] }),
+        json!({ "match": "all", "rules": [{ "property": "EmptyDict", "operator": "exists" }] }),
+        json!({ "match": "all", "rules": [{ "property": "EmptyDict", "operator": "is_not_empty" }] }),
+        json!({ "match": "all", "rules": [{ "property": "Huge", "operator": "is_empty" }] }),
+        json!({ "match": "all", "rules": [{ "property": "BadCoords", "operator": "is_empty" }] }),
+        json!({ "match": "all", "rules": [{ "property": "status", "operator": "equals", "value": "" }] }),
+        json!({ "match": "all", "rules": [{ "property": "status", "operator": "not_equals", "value": "active" }] }),
+        json!({ "match": "all", "rules": [{ "property": "title", "operator": "contains", "value": "al" }] }),
+        json!({ "match": "all", "rules": [{ "property": "folder", "operator": "equals", "value": folder_a }] }),
+        json!({ "match": "all", "rules": [{ "property": "status", "operator": "equals", "value": "active" }, { "property": "Priority", "operator": "lte", "value": "2" }, { "property": "Tags", "operator": "includes", "value": "q4" }] }),
+        json!({
+            "match": "any",
+            "rules": [
+                { "property": "status", "operator": "equals", "value": "archived" },
+                { "property": "Tags", "operator": "includes", "value": "backend" }
+            ]
+        }),
+        json!({
+            "match": "any",
+            "rules": [
+                { "property": "status", "operator": "equals", "value": "archived" },
+                { "property": "title", "operator": "contains", "value": "beta" }
+            ],
+            "refine": [
+                { "property": "Priority", "operator": "lte", "value": "2" }
+            ]
+        }),
+        json!({
+            "match": "any",
+            "rules": [
+                { "property": "status", "operator": "equals", "value": "active" },
+                { "property": "status", "operator": "equals", "value": "in progress" }
+            ],
+            "refine": [
+                { "property": "Due", "operator": "gte", "value": "2026-12-01" }
+            ]
+        }),
+    ];
+
+    for filter in &filters {
+        assert_query_matches_unindexed(&mut db, None, filter, "updated_at", "desc", "none", 2);
+        assert_query_matches_unindexed(
+            &mut db,
+            Some(folder_a),
+            filter,
+            "created_at",
+            "asc",
+            "none",
+            1,
+        );
+        assert_query_matches_unindexed(&mut db, None, filter, "name", "asc", "name", 2);
+    }
+
+    let snap = db.snapshot().unwrap();
+    let mut restored = LocalDatabase::from_snapshot(&snap).unwrap();
+    assert_query_matches_unindexed(
+        &mut restored,
+        None,
+        &json!({ "match": "all", "rules": [{ "property": "status", "operator": "equals", "value": "active" }, { "property": "Tags", "operator": "includes", "value": "q4" }] }),
+        "updated_at",
+        "desc",
+        "none",
+        10,
+    );
+}
+
+#[test]
+fn property_index_tracks_mutations_lifecycle_and_randomized_parity() {
+    let folder_a = "0190a000-0000-7000-8000-000000000100";
+    let folder_b = "0190a000-0000-7000-8000-000000000200";
+    let statuses = ["active", "in progress", "done", "blocked", "archived"];
+    let tags_pool = ["q4", "wasm", "perf", "docs", "infra"];
+
+    let mut db = LocalDatabase::new();
+    let mut initial = Vec::new();
+    for i in 0..80u32 {
+        let folder = if i % 2 == 0 { folder_a } else { folder_b };
+        let status = statuses[(i as usize) % statuses.len()];
+        let props = json!({
+            "content_type": if i % 11 == 0 { "table" } else { "page" },
+            "folder": folder,
+            "title": format!("Doc {i}"),
+            "status": status,
+            "Priority": (i % 5) + 1,
+            "Done": status == "done",
+            "Tags": [tags_pool[(i as usize) % tags_pool.len()], tags_pool[((i as usize) + 2) % tags_pool.len()]],
+            "Due": format!("2026-{:02}-{:02}", (i % 12) + 1, (i % 28) + 1),
+        });
+        initial.push(prop_test_doc(i + 1, i, &props, i % 9 == 0));
+    }
+    db.replace_documents(initial);
+
+    let main_filter = json!({
+        "match": "all",
+        "rules": [
+            { "property": "status", "operator": "equals", "value": "active" },
+            { "property": "Priority", "operator": "lte", "value": "3" },
+            { "property": "Tags", "operator": "includes", "value": "q4" }
+        ]
+    });
+    assert_query_matches_unindexed(&mut db, None, &main_filter, "updated_at", "desc", "none", 5);
+
+    let id_1 = "01930000-0000-7000-8000-000000000003";
+    db.update_document_properties(
+        id_1,
+        &json!({ "status": "done", "Priority": 5, "Tags": ["docs"] }).to_string(),
+    )
+    .unwrap();
+    let id_2 = "01930000-0000-7000-8000-000000000002";
+    db.update_document_properties(
+        id_2,
+        &json!({ "status": "active", "Priority": 1, "Tags": ["q4", "wasm"], "title": "Renamed Two" }).to_string(),
+    )
+    .unwrap();
+    let mut ts_only = db.document(id_2).unwrap();
+    ts_only.updated_at = "2026-09-01T00:00:00Z".to_string();
+    db.upsert_document(DocumentInput {
+        id: ts_only.id,
+        created_at: ts_only.created_at,
+        updated_at: ts_only.updated_at,
+        deleted_at: ts_only.deleted_at,
+        deleted_by: ts_only.deleted_by,
+        properties: ts_only.properties,
+    });
+    let mut trashed = db.document("01930000-0000-7000-8000-000000000006").unwrap();
+    trashed.deleted_at = Some("2026-09-02T00:00:00Z".to_string());
+    db.upsert_document(DocumentInput {
+        id: trashed.id,
+        created_at: trashed.created_at,
+        updated_at: trashed.updated_at,
+        deleted_at: trashed.deleted_at,
+        deleted_by: Some("admin".to_string()),
+        properties: trashed.properties,
+    });
+    let mut untrashed = db.document("01930000-0000-7000-8000-00000000000a").unwrap();
+    untrashed.deleted_at = None;
+    db.upsert_document(DocumentInput {
+        id: untrashed.id,
+        created_at: untrashed.created_at,
+        updated_at: untrashed.updated_at,
+        deleted_at: None,
+        deleted_by: None,
+        properties: untrashed.properties,
+    });
+    db.update_document_properties(
+        "01930000-0000-7000-8000-00000000000b",
+        &json!({ "content_type": "table" }).to_string(),
+    )
+    .unwrap();
+    db.update_document_properties(
+        "01930000-0000-7000-8000-00000000000c",
+        &json!({ "content_type": "page" }).to_string(),
+    )
+    .unwrap();
+    db.delete_document("01930000-0000-7000-8000-000000000010");
+    let keep = HashSet::from([id_2.to_string()]);
+    db.prune_caches(Some(&keep), &HashSet::new());
+    db.clear_private_caches(true, &keep);
+
+    for filter in [
+        main_filter.clone(),
+        json!({ "match": "all", "rules": [{ "property": "status", "operator": "equals", "value": "done" }] }),
+        json!({ "match": "all", "rules": [{ "property": "Priority", "operator": "gt", "value": "2" }, { "property": "Due", "operator": "lte", "value": "2026-08-15" }] }),
+        json!({ "match": "all", "rules": [{ "property": "Tags", "operator": "includes", "value": "wasm" }] }),
+        json!({ "match": "any", "rules": [{ "property": "status", "operator": "equals", "value": "active" }, { "property": "Priority", "operator": "equals", "value": "5" }] }),
+        json!({ "match": "all", "rules": [{ "property": "title", "operator": "contains", "value": "renamed" }] }),
+    ] {
+        assert_query_matches_unindexed(&mut db, None, &filter, "updated_at", "desc", "none", 4);
+        assert_query_matches_unindexed(
+            &mut db,
+            Some(folder_a),
+            &filter,
+            "created_at",
+            "desc",
+            "none",
+            4,
+        );
+        assert_query_matches_unindexed(&mut db, Some(folder_b), &filter, "name", "asc", "none", 4);
+    }
+
+    db.replace_documents(vec![prop_test_doc(
+        200,
+        10,
+        &json!({
+            "content_type": "page",
+            "folder": folder_a,
+            "title": "Fresh Doc",
+            "status": "active",
+            "Priority": 1,
+            "Tags": ["q4"]
+        }),
+        false,
+    )]);
+    assert_query_matches_unindexed(
+        &mut db,
+        None,
+        &main_filter,
+        "updated_at",
+        "desc",
+        "none",
+        10,
+    );
+}
