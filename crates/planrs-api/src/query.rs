@@ -1141,6 +1141,74 @@ fn match_custom_property_rule(
     }
 }
 
+fn match_optional_timestamp_rule(
+    doc_ts: Option<DateTime<Utc>>,
+    operator: CollectionFilterOperator,
+    value: Option<&str>,
+) -> bool {
+    match doc_ts {
+        Some(ts) => match_timestamp_rule(ts, operator, value),
+        None => matches!(
+            operator,
+            CollectionFilterOperator::NotExists | CollectionFilterOperator::IsEmpty
+        ),
+    }
+}
+
+#[must_use]
+pub fn match_collection_rule(
+    properties: &Value,
+    created_at: Option<DateTime<Utc>>,
+    updated_at: Option<DateTime<Utc>>,
+    deleted_at: Option<DateTime<Utc>>,
+    title_override: Option<&str>,
+    rule: &CollectionFilterRule,
+) -> bool {
+    let key_lower = rule.property.trim().to_lowercase();
+    let val = rule.value.as_deref();
+    let obj = properties.as_object();
+    match key_lower.as_str() {
+        "title" => {
+            let title = title_override
+                .or_else(|| obj.and_then(|map| map.get("title").and_then(Value::as_str)))
+                .unwrap_or("");
+            match_title_rule(title, rule.operator, val)
+        }
+        "folder" => {
+            let folder = obj
+                .and_then(|map| map.get("folder").and_then(Value::as_str))
+                .unwrap_or("");
+            match_folder_rule(folder, rule.operator, val)
+        }
+        "created_at" => match_optional_timestamp_rule(created_at, rule.operator, val),
+        "updated_at" => match_optional_timestamp_rule(updated_at, rule.operator, val),
+        "deleted_at" => match_optional_timestamp_rule(deleted_at, rule.operator, val),
+        _ => {
+            let projected: Vec<ProjectedProperty> = obj.map_or_default(|map| {
+                map.iter()
+                    .filter(|(k, _)| {
+                        !INTERNAL_NON_CUSTOM_PROPERTY_KEYS.contains(&k.as_str())
+                            && k.to_lowercase() == key_lower
+                    })
+                    .map(|(_, v)| project_property_value(v))
+                    .collect()
+            });
+            match_custom_property_rule(&projected, rule.operator, val)
+        }
+    }
+}
+
+#[must_use]
+pub fn match_raw_filter_rule(raw_value: Option<&Value>, rule: &CollectionFilterRule) -> bool {
+    match raw_value {
+        Some(value) => {
+            let projected = [project_property_value(value)];
+            match_custom_property_rule(&projected, rule.operator, rule.value.as_deref())
+        }
+        None => match_custom_property_rule(&[], rule.operator, rule.value.as_deref()),
+    }
+}
+
 #[must_use]
 pub fn matches_collection_filter(
     properties: &Value,
@@ -1148,46 +1216,26 @@ pub fn matches_collection_filter(
     updated_at: DateTime<Utc>,
     group: &CollectionFilterGroup,
 ) -> bool {
-    if group.rules.is_empty() {
+    if group.rules.is_empty() || !properties.is_object() {
         return false;
     }
-    let Some(obj) = properties.as_object() else {
-        return false;
-    };
 
     let eval_rule = |rule: &CollectionFilterRule| -> bool {
-        let key_lower = rule.property.trim().to_lowercase();
-        let val = rule.value.as_deref();
-        match key_lower.as_str() {
-            "title" => {
-                let title = obj.get("title").and_then(Value::as_str).unwrap_or("");
-                match_title_rule(title, rule.operator, val)
-            }
-            "folder" => {
-                let folder = obj.get("folder").and_then(Value::as_str).unwrap_or("");
-                match_folder_rule(folder, rule.operator, val)
-            }
-            "created_at" => match_timestamp_rule(created_at, rule.operator, val),
-            "updated_at" => match_timestamp_rule(updated_at, rule.operator, val),
-            _ => {
-                let projected: Vec<ProjectedProperty> = obj
-                    .iter()
-                    .filter(|(k, _)| {
-                        !INTERNAL_NON_CUSTOM_PROPERTY_KEYS.contains(&k.as_str())
-                            && k.to_lowercase() == key_lower
-                    })
-                    .map(|(_, v)| project_property_value(v))
-                    .collect();
-                match_custom_property_rule(&projected, rule.operator, val)
-            }
-        }
+        match_collection_rule(
+            properties,
+            Some(created_at),
+            Some(updated_at),
+            None,
+            None,
+            rule,
+        )
     };
 
     let base_match = match group.match_mode {
-        CollectionMatchMode::All => group.rules.iter().all(&eval_rule),
-        CollectionMatchMode::Any => group.rules.iter().any(&eval_rule),
+        CollectionMatchMode::All => group.rules.iter().all(eval_rule),
+        CollectionMatchMode::Any => group.rules.iter().any(eval_rule),
     };
-    base_match && group.refine.iter().all(&eval_rule)
+    base_match && group.refine.iter().all(eval_rule)
 }
 
 #[must_use]
@@ -1520,5 +1568,72 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn matches_single_rules_with_deleted_at_title_override_and_raw_values() {
+        let now = Utc::now();
+        let props = json!({
+            "title": "Stored Title",
+            "Status": { "type": "string", "value": "Done" }
+        });
+        let title_rule = CollectionFilterRule {
+            id: String::new(),
+            property: "title".into(),
+            property_type: None,
+            operator: CollectionFilterOperator::Contains,
+            value: Some("override".into()),
+        };
+        assert!(!match_collection_rule(
+            &props,
+            Some(now),
+            Some(now),
+            None,
+            None,
+            &title_rule
+        ));
+        assert!(match_collection_rule(
+            &props,
+            Some(now),
+            Some(now),
+            None,
+            Some("My Override Heading"),
+            &title_rule
+        ));
+
+        let deleted_exists = CollectionFilterRule {
+            id: String::new(),
+            property: "deleted_at".into(),
+            property_type: None,
+            operator: CollectionFilterOperator::Exists,
+            value: None,
+        };
+        assert!(!match_collection_rule(
+            &props,
+            Some(now),
+            Some(now),
+            None,
+            None,
+            &deleted_exists
+        ));
+        assert!(match_collection_rule(
+            &props,
+            Some(now),
+            Some(now),
+            Some(now),
+            None,
+            &deleted_exists
+        ));
+
+        let raw_num = json!({ "type": "integer", "value": 42 });
+        let gte_rule = CollectionFilterRule {
+            id: String::new(),
+            property: "col".into(),
+            property_type: None,
+            operator: CollectionFilterOperator::Gte,
+            value: Some("40".into()),
+        };
+        assert!(match_raw_filter_rule(Some(&raw_num), &gte_rule));
+        assert!(!match_raw_filter_rule(None, &gte_rule));
     }
 }

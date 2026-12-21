@@ -3,7 +3,6 @@ import {
   type CollectionFilterGroup,
   type CollectionFilterOperator,
   type CollectionFilterRule,
-  type CollectionMatchMode,
   type DocumentGroupBy,
   type DocumentSortBy,
   type DocumentSummary,
@@ -12,6 +11,7 @@ import {
   type ResolvedFolderPropertySchema,
   type SortDirection,
 } from '@/lib/models/types'
+import { requireWasmBridge } from '@/lib/models/wasmBridge'
 import { customEffectiveEntries } from './propertySchemas'
 
 export const MAX_COLLECTION_RULES = 32
@@ -22,23 +22,6 @@ const UTF8_ENCODER = new TextEncoder()
 export function utf8ByteLength(value: string): number {
   return UTF8_ENCODER.encode(value).length
 }
-
-const VALID_OPERATORS = new Set<string>([
-  'equals',
-  'not_equals',
-  'contains',
-  'not_contains',
-  'includes',
-  'not_includes',
-  'gt',
-  'gte',
-  'lt',
-  'lte',
-  'exists',
-  'not_exists',
-  'is_empty',
-  'is_not_empty',
-])
 
 const SYSTEM_PROPERTY_KEYS = new Set([
   'content_type',
@@ -51,6 +34,8 @@ const SYSTEM_PROPERTY_KEYS = new Set([
   'created_at',
   'updated_at',
 ])
+
+const DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})$/
 
 export type CollectionPropertyKind =
   | PropertyType
@@ -86,66 +71,20 @@ export function parseCollectionFilterGroup(
   raw: unknown,
 ): CollectionFilterGroup | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
-  const record = raw as Record<string, unknown>
-  const match: CollectionMatchMode | null =
-    record.match === 'all' || record.match === 'any' ? record.match : null
-  if (!match) return null
-  if (
-    !Array.isArray(record.rules) ||
-    record.rules.length > MAX_COLLECTION_RULES
-  ) {
-    return null
-  }
-  const rules: CollectionFilterRule[] = []
-  for (const item of record.rules) {
-    if (!item || typeof item !== 'object' || Array.isArray(item)) return null
-    const rule = item as Record<string, unknown>
-    const property =
-      typeof rule.property === 'string' ? rule.property.trim() : ''
-    const operator = typeof rule.operator === 'string' ? rule.operator : ''
-    if (
-      property === '' ||
-      property.length > 128 ||
-      !VALID_OPERATORS.has(operator)
-    ) {
-      return null
-    }
-    let value: string | null = null
-    if (rule.value !== undefined && rule.value !== null) {
-      if (
-        typeof rule.value !== 'string' ||
-        utf8ByteLength(rule.value) > MAX_FILTER_VALUE_BYTES
-      ) {
-        return null
-      }
-      value = rule.value
-    }
-    rules.push({
-      property,
-      operator: operator as CollectionFilterOperator,
-      ...(value !== null ? { value } : {}),
-    })
-  }
-  return { match, rules }
+  const parsed = JSON.parse(
+    requireWasmBridge('parseCollectionFilterGroup').parseCollectionFilterGroup(
+      JSON.stringify(raw),
+    ),
+  ) as CollectionFilterGroup | null
+  return parsed
 }
 
-const LEADING_EMOJI_RE =
-  /^(?:(?:[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2300}-\u{23FF}\u{2B00}-\u{2BFF}]|\uFE0F|\u200D|\u20E3)+\s*)+/u
-
 export function normalizeSortName(title: string | null | undefined): string {
-  const trimmed = (title ?? '').trim()
-  if (trimmed === '') return 'untitled'
-  const stripped = trimmed.replace(LEADING_EMOJI_RE, '').trim()
-  return (stripped === '' ? trimmed : stripped).toLowerCase()
+  return requireWasmBridge('normalizeSortName').normalizeSortName(title ?? '')
 }
 
 export function documentNameGroup(title: string | null | undefined): string {
-  const normalized = normalizeSortName(title)
-  const first = normalized.charCodeAt(0)
-  if (first >= 97 && first <= 122) {
-    return String.fromCharCode(first - 32)
-  }
-  return '#'
+  return requireWasmBridge('documentNameGroup').documentNameGroup(title ?? '')
 }
 
 interface ProjectedProperty {
@@ -158,34 +97,6 @@ interface ProjectedProperty {
   isEmpty: boolean
 }
 
-function extractListItem(item: unknown): string | null {
-  if (typeof item === 'string') {
-    const t = item.trim().toLowerCase()
-    return t === '' ? null : t
-  }
-  if (typeof item === 'number' || typeof item === 'boolean') {
-    return String(item).toLowerCase()
-  }
-  if (item && typeof item === 'object' && !Array.isArray(item)) {
-    const obj = item as Record<string, unknown>
-    const scalar =
-      typeof obj.$user === 'string'
-        ? obj.$user
-        : typeof obj.$ref === 'string'
-          ? obj.$ref
-          : typeof obj.href === 'string'
-            ? obj.href
-            : typeof obj.lat === 'number' && typeof obj.lng === 'number'
-              ? `${obj.lat}, ${obj.lng}`
-              : null
-    if (scalar !== null) {
-      const t = scalar.trim().toLowerCase()
-      return t === '' ? null : t
-    }
-  }
-  return null
-}
-
 function isPropertyType(value: unknown): value is PropertyType {
   return (
     typeof value === 'string' &&
@@ -194,430 +105,22 @@ function isPropertyType(value: unknown): value is PropertyType {
 }
 
 function projectPropertyValue(raw: unknown): ProjectedProperty {
-  const out: ProjectedProperty = {
-    textVal: null,
-    numVal: null,
-    boolVal: null,
-    dateVal: null,
-    refVal: null,
-    listVals: null,
-    isEmpty: false,
-  }
-
-  let propType: PropertyType = 'string'
-  let inner: unknown = raw
-  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-    const obj = raw as Record<string, unknown>
-    if (isPropertyType(obj.type)) {
-      propType = obj.type
-      inner = obj.value
-    } else {
-      propType = 'dict'
-    }
-  } else if (typeof raw === 'number') {
-    propType = 'float'
-  } else if (typeof raw === 'boolean') {
-    propType = 'boolean'
-  } else if (Array.isArray(raw)) {
-    propType = 'list'
-  }
-
-  if (inner === null || inner === undefined) {
-    out.isEmpty = true
-    return out
-  }
-
-  switch (propType) {
-    case 'string':
-    case 'color':
-    case 'enum': {
-      const text = typeof inner === 'string' ? inner : String(inner)
-      if (text.trim() === '') out.isEmpty = true
-      else out.textVal = text
-      break
-    }
-    case 'url': {
-      const href =
-        typeof inner === 'string'
-          ? inner
-          : inner && typeof inner === 'object' && !Array.isArray(inner)
-            ? typeof (inner as Record<string, unknown>).href === 'string'
-              ? ((inner as Record<string, unknown>).href as string)
-              : ''
-            : ''
-      if (href.trim() === '') out.isEmpty = true
-      else out.textVal = href
-      break
-    }
-    case 'integer':
-    case 'float': {
-      const parsed =
-        typeof inner === 'number'
-          ? inner
-          : typeof inner === 'string' && inner.trim() !== ''
-            ? Number(inner.trim())
-            : Number.NaN
-      if (Number.isFinite(parsed)) {
-        out.numVal = parsed
-        out.textVal = String(parsed)
-      } else {
-        out.isEmpty = true
-      }
-      break
-    }
-    case 'boolean': {
-      if (typeof inner === 'boolean') {
-        out.boolVal = inner
-        out.textVal = inner ? 'true' : 'false'
-      } else {
-        out.isEmpty = true
-      }
-      break
-    }
-    case 'date': {
-      const text = typeof inner === 'string' ? inner.trim() : ''
-      if (text === '') out.isEmpty = true
-      else {
-        out.dateVal = text
-        out.textVal = text
-      }
-      break
-    }
-    case 'reference': {
-      const ref =
-        typeof inner === 'string'
-          ? inner.trim()
-          : inner && typeof inner === 'object' && !Array.isArray(inner)
-            ? typeof (inner as Record<string, unknown>).$ref === 'string'
-              ? ((inner as Record<string, unknown>).$ref as string).trim()
-              : ''
-            : ''
-      if (ref === '') out.isEmpty = true
-      else {
-        out.refVal = ref
-        out.textVal = ref
-      }
-      break
-    }
-    case 'user': {
-      const ref =
-        typeof inner === 'string'
-          ? inner.trim()
-          : inner && typeof inner === 'object' && !Array.isArray(inner)
-            ? typeof (inner as Record<string, unknown>).$user === 'string'
-              ? ((inner as Record<string, unknown>).$user as string).trim()
-              : ''
-            : ''
-      if (ref === '') out.isEmpty = true
-      else {
-        out.refVal = ref
-        out.textVal = ref
-      }
-      break
-    }
-    case 'list': {
-      if (Array.isArray(inner)) {
-        const items = inner
-          .map(extractListItem)
-          .filter((item): item is string => item !== null)
-        if (items.length === 0) out.isEmpty = true
-        else {
-          out.listVals = items
-        }
-      } else {
-        out.isEmpty = true
-      }
-      break
-    }
-    case 'coordinates': {
-      if (inner && typeof inner === 'object' && !Array.isArray(inner)) {
-        const obj = inner as Record<string, unknown>
-        if (
-          typeof obj.lat === 'number' &&
-          Number.isFinite(obj.lat) &&
-          typeof obj.lng === 'number' &&
-          Number.isFinite(obj.lng)
-        ) {
-          out.textVal = `${obj.lat}, ${obj.lng}`
-        } else {
-          out.isEmpty = true
-        }
-      } else {
-        out.isEmpty = true
-      }
-      break
-    }
-    case 'dict': {
-      if (inner && typeof inner === 'object' && !Array.isArray(inner)) {
-        const entries = Object.keys(inner as Record<string, unknown>)
-        if (entries.length === 0) out.isEmpty = true
-      } else {
-        out.isEmpty = true
-      }
-      break
+  if (raw === undefined) {
+    return {
+      textVal: null,
+      numVal: null,
+      boolVal: null,
+      dateVal: null,
+      refVal: null,
+      listVals: null,
+      isEmpty: true,
     }
   }
-  return out
-}
-
-const DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})$/
-
-type TimestampRuleTarget =
-  | { kind: 'day'; start: number; endExclusive: number }
-  | { kind: 'exact'; ts: number }
-
-function parseTimestampRuleTarget(raw: string): TimestampRuleTarget | null {
-  const trimmed = raw.trim()
-  if (trimmed === '') return null
-  const dateOnly = DATE_ONLY_RE.exec(trimmed)
-  if (dateOnly) {
-    const start = Date.UTC(
-      Number(dateOnly[1]),
-      Number(dateOnly[2]) - 1,
-      Number(dateOnly[3]),
-    )
-    if (Number.isNaN(start)) return null
-    return { kind: 'day', start, endExclusive: start + 86_400_000 }
-  }
-  const parsed = Date.parse(trimmed)
-  if (Number.isNaN(parsed)) return null
-  return { kind: 'exact', ts: parsed }
-}
-
-function matchesRule(
-  doc: DocumentSummary,
-  rule: CollectionFilterRule,
-  titleOverride?: string,
-): boolean {
-  const keyLower = rule.property.trim().toLowerCase()
-  const rawVal = rule.value ?? ''
-  const trimmed = rawVal.trim()
-  const valLower = trimmed.toLowerCase()
-  const props = doc.properties ?? {}
-
-  if (keyLower === 'title') {
-    const title =
-      titleOverride !== undefined
-        ? titleOverride
-        : typeof props.title === 'string'
-          ? props.title
-          : ''
-    const titleTrimmed = title.trim()
-    const titleLower = title.toLowerCase()
-    switch (rule.operator) {
-      case 'exists':
-      case 'is_not_empty':
-        return titleTrimmed !== ''
-      case 'not_exists':
-      case 'is_empty':
-        return titleTrimmed === ''
-      case 'equals':
-        return titleTrimmed.toLowerCase() === valLower
-      case 'not_equals':
-        return titleTrimmed.toLowerCase() !== valLower
-      case 'contains':
-        return valLower !== '' && titleLower.includes(valLower)
-      case 'not_contains':
-        return valLower === '' || !titleLower.includes(valLower)
-      default:
-        return false
-    }
-  }
-
-  if (keyLower === 'folder') {
-    const folder = typeof props.folder === 'string' ? props.folder : ''
-    const expected = trimmed.replace(/^\/+|\/+$/g, '')
-    switch (rule.operator) {
-      case 'exists':
-      case 'is_not_empty':
-        return folder.trim() !== ''
-      case 'not_exists':
-      case 'is_empty':
-        return folder.trim() === ''
-      case 'equals':
-        return folder === expected
-      case 'not_equals':
-        return folder !== expected
-      case 'contains':
-      case 'includes':
-        return (
-          expected !== '' &&
-          (folder === expected || folder.startsWith(`${expected}/`))
-        )
-      case 'not_contains':
-      case 'not_includes':
-        return (
-          expected === '' ||
-          !(folder === expected || folder.startsWith(`${expected}/`))
-        )
-      default:
-        return false
-    }
-  }
-
-  if (
-    keyLower === 'created_at' ||
-    keyLower === 'updated_at' ||
-    keyLower === 'deleted_at'
-  ) {
-    const rawTs =
-      keyLower === 'created_at'
-        ? doc.created_at
-        : keyLower === 'updated_at'
-          ? doc.updated_at
-          : (doc.deleted_at ?? '')
-    const ts = rawTs ? Date.parse(rawTs) : Number.NaN
-    switch (rule.operator) {
-      case 'exists':
-      case 'is_not_empty':
-        return !Number.isNaN(ts)
-      case 'not_exists':
-      case 'is_empty':
-        return Number.isNaN(ts)
-      default: {
-        if (Number.isNaN(ts)) return false
-        const target = parseTimestampRuleTarget(trimmed)
-        if (!target) return false
-        if (target.kind === 'day') {
-          const { start, endExclusive } = target
-          switch (rule.operator) {
-            case 'equals':
-              return ts >= start && ts < endExclusive
-            case 'not_equals':
-              return ts < start || ts >= endExclusive
-            case 'gt':
-              return ts >= endExclusive
-            case 'gte':
-              return ts >= start
-            case 'lt':
-              return ts < start
-            case 'lte':
-              return ts < endExclusive
-            default:
-              return false
-          }
-        }
-        switch (rule.operator) {
-          case 'equals':
-            return ts === target.ts
-          case 'not_equals':
-            return ts !== target.ts
-          case 'gt':
-            return ts > target.ts
-          case 'gte':
-            return ts >= target.ts
-          case 'lt':
-            return ts < target.ts
-          case 'lte':
-            return ts <= target.ts
-          default:
-            return false
-        }
-      }
-    }
-  }
-
-  const matchedEntries: ProjectedProperty[] = []
-  for (const [propName, propVal] of Object.entries(props)) {
-    if (SYSTEM_PROPERTY_KEYS.has(propName)) continue
-    if (propName.toLowerCase() === keyLower) {
-      matchedEntries.push(projectPropertyValue(propVal))
-    }
-  }
-
-  switch (rule.operator) {
-    case 'exists':
-      return matchedEntries.length > 0
-    case 'not_exists':
-      return matchedEntries.length === 0
-    case 'is_not_empty':
-      return matchedEntries.some((entry) => !entry.isEmpty)
-    case 'is_empty':
-      return !matchedEntries.some((entry) => !entry.isEmpty)
-    case 'equals':
-    case 'not_equals': {
-      const equal = matchedEntries.some((entry) => {
-        if (entry.boolVal !== null) {
-          if (valLower === 'true') return entry.boolVal === true
-          if (valLower === 'false') return entry.boolVal === false
-          return false
-        }
-        if (entry.numVal !== null) {
-          const expected = trimmed === '' ? Number.NaN : Number(trimmed)
-          return (
-            Number.isFinite(expected) &&
-            Math.abs(entry.numVal - expected) <= 1e-12
-          )
-        }
-        if (entry.dateVal !== null) return entry.dateVal === trimmed
-        if (entry.refVal !== null) {
-          return (
-            entry.refVal === trimmed || entry.refVal.toLowerCase() === valLower
-          )
-        }
-        if (entry.textVal !== null) {
-          return entry.textVal.trim().toLowerCase() === valLower
-        }
-        return false
-      })
-      return rule.operator === 'equals' ? equal : !equal
-    }
-    case 'contains':
-    case 'not_contains': {
-      if (valLower === '') return rule.operator === 'not_contains'
-      const hit = matchedEntries.some((entry) => {
-        const textHit =
-          entry.textVal?.toLowerCase().includes(valLower) ?? false
-        const listHit =
-          entry.listVals?.some((item) => item.includes(valLower)) ?? false
-        return textHit || listHit
-      })
-      return rule.operator === 'contains' ? hit : !hit
-    }
-    case 'includes':
-    case 'not_includes': {
-      if (valLower === '') return rule.operator === 'not_includes'
-      const hit = matchedEntries.some(
-        (entry) => entry.listVals?.includes(valLower) ?? false,
-      )
-      return rule.operator === 'includes' ? hit : !hit
-    }
-    case 'gt':
-    case 'gte':
-    case 'lt':
-    case 'lte': {
-      if (trimmed === '') return false
-      const expectedNum = Number(trimmed)
-      const isNum = Number.isFinite(expectedNum)
-      return matchedEntries.some((entry) => {
-        if (entry.numVal !== null && isNum) {
-          switch (rule.operator) {
-            case 'gt':
-              return entry.numVal > expectedNum
-            case 'gte':
-              return entry.numVal >= expectedNum
-            case 'lt':
-              return entry.numVal < expectedNum
-            case 'lte':
-              return entry.numVal <= expectedNum
-          }
-        }
-        if (entry.dateVal !== null) {
-          switch (rule.operator) {
-            case 'gt':
-              return entry.dateVal > trimmed
-            case 'gte':
-              return entry.dateVal >= trimmed
-            case 'lt':
-              return entry.dateVal < trimmed
-            case 'lte':
-              return entry.dateVal <= trimmed
-          }
-        }
-        return false
-      })
-    }
-  }
+  return JSON.parse(
+    requireWasmBridge('projectPropertyValue').projectPropertyValue(
+      JSON.stringify(raw),
+    ),
+  ) as ProjectedProperty
 }
 
 export function matchesCollectionFilter(
@@ -625,22 +128,35 @@ export function matchesCollectionFilter(
   group: CollectionFilterGroup | null | undefined,
 ): boolean {
   if (!group || group.rules.length === 0) return false
-  if (doc.deleted_at) return false
-  const props = doc.properties ?? {}
-  if (props.content_type !== 'page') return false
-  if (typeof props.parent === 'string' && props.parent !== '') return false
-  if (typeof props.folder !== 'string' || props.folder.trim() === '') {
-    return false
-  }
-  const baseMatch =
-    group.match === 'all'
-      ? group.rules.every((rule) => matchesRule(doc, rule))
-      : group.rules.some((rule) => matchesRule(doc, rule))
-  if (!baseMatch) return false
-  if (group.refine && group.refine.length > 0) {
-    return group.refine.every((rule) => matchesRule(doc, rule))
-  }
-  return true
+  return requireWasmBridge('matchesCollectionFilter').matchesCollectionFilter(
+    JSON.stringify({
+      properties: doc.properties ?? {},
+      created_at: doc.created_at,
+      updated_at: doc.updated_at,
+      deleted_at: doc.deleted_at ?? null,
+    }),
+    JSON.stringify(group),
+  )
+}
+
+export function filterCollectionDocs(
+  docs: readonly DocumentSummary[],
+  group: CollectionFilterGroup | null | undefined,
+): DocumentSummary[] {
+  if (!group || group.rules.length === 0 || docs.length === 0) return []
+  const payload = docs.map((doc) => ({
+    properties: doc.properties ?? {},
+    created_at: doc.created_at,
+    updated_at: doc.updated_at,
+    deleted_at: doc.deleted_at ?? null,
+  }))
+  const indices = JSON.parse(
+    requireWasmBridge('filterCollectionIndices').filterCollectionIndices(
+      JSON.stringify(payload),
+      JSON.stringify(group),
+    ),
+  ) as number[]
+  return indices.map((idx) => docs[idx]).filter(Boolean)
 }
 
 export function isCompleteFilterRule(rule: CollectionFilterRule): boolean {
@@ -654,21 +170,28 @@ export function matchesFilterRules(
   rules: readonly CollectionFilterRule[],
   titleOverride?: string,
 ): boolean {
-  return rules.every((rule) => matchesRule(doc, rule, titleOverride))
+  if (rules.length === 0) return true
+  return requireWasmBridge('matchesFilterRules').matchesFilterRules(
+    JSON.stringify({
+      properties: doc.properties ?? {},
+      created_at: doc.created_at,
+      updated_at: doc.updated_at,
+      deleted_at: doc.deleted_at ?? null,
+    }),
+    JSON.stringify(rules),
+    titleOverride,
+  )
 }
 
 export function matchesRawFilterRule(
   rawValue: unknown,
   rule: CollectionFilterRule,
 ): boolean {
-  const synthetic: DocumentSummary = {
-    id: '' as DocumentSummary['id'],
-    properties: rawValue === undefined ? {} : { __col: rawValue },
-    updated_at: '',
-    created_at: '',
-    deleted_at: null,
-  }
-  return matchesRule(synthetic, { ...rule, property: '__col' })
+  const serialized = rawValue === undefined ? '' : JSON.stringify(rawValue)
+  return requireWasmBridge('matchesRawFilterRule').matchesRawFilterRule(
+    serialized,
+    JSON.stringify(rule),
+  )
 }
 
 export function operatorNeedsValue(
