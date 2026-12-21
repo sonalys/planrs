@@ -51,8 +51,8 @@ export type Draft = Partial<CanvasValues> & { points?: Point[] }
 
 export type Gesture =
   | { kind: 'pan'; start: Point; origin: Viewport }
-  | { kind: 'draw'; shape: CanvasShape; start: Point; current: Point }
-  | { kind: 'marquee'; start: Point; current: Point; add: CanvasObjectId[] }
+  | { kind: 'draw'; shape: CanvasShape; start: Point }
+  | { kind: 'marquee'; start: Point; add: CanvasObjectId[] }
   | {
       kind: 'move'
       start: Point
@@ -226,6 +226,8 @@ export interface CanvasGestureContext {
   setDrafts: (next: Record<string, Draft>) => void
   setMoveOffset: (next: { dx: number; dy: number } | null) => void
   setSnapGuides: (next: CanvasSnapGuide[]) => void
+  setMarqueeRect: (next: Rect | null) => void
+  setDrawPreview: (next: ({ shape: CanvasShape } & Rect) | null) => void
   onZoomActivity?: () => void
   getHover: () => { at: Point; target: Attachment | null } | null
   setHover: (next: { at: Point; target: Attachment | null } | null) => void
@@ -300,6 +302,8 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
     moveSnapTargets = null
     moveSnapSource = null
     ctx.setMoveOffset(null)
+    ctx.setMarqueeRect(null)
+    ctx.setDrawPreview(null)
     if (currentGuides.length > 0) {
       currentGuides = []
       ctx.setSnapGuides([])
@@ -398,6 +402,7 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
         ? event.target.closest<HTMLElement>('[data-canvas-block-content]')
         : null
     if (!content || !surface?.contains(content)) return null
+    if (content.hasAttribute('data-canvas-block-skeleton')) return null
     if (ctx.getTool() !== 'select' || ctx.getSpaceHeld()) return null
     const point = canvasPoint(event)
     const hit = objectAt(point)
@@ -834,28 +839,35 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
       })
       return
     }
-    if (active.kind === 'draw' || active.kind === 'marquee') {
-      ctx.setGesture({ ...active, current: point })
-      if (active.kind === 'marquee') {
-        const box = rectFromPoints(active.start, point)
-        const routes = ctx.getRoutes()
-        const existing = new Set<string>(active.add)
-        const picked: CanvasObjectId[] = [...active.add]
-        for (const object of ctx.getShown()) {
-          if (existing.has(object.id)) continue
-          if (object.shape !== 'arrow') {
-            if (rectContains(box, object)) picked.push(object.id)
-            continue
-          }
-          const bounds = routes.get(object.id)?.bounds ?? null
-          if (bounds !== null && rectContains(box, bounds)) {
-            picked.push(object.id)
-          }
+    if (active.kind === 'draw') {
+      ctx.setDrawPreview({
+        shape: active.shape,
+        ...rectFromPoints(active.start, point),
+      })
+      return
+    }
+    if (active.kind === 'marquee') {
+      const box = rectFromPoints(active.start, point)
+      ctx.setMarqueeRect(box)
+      const routes = ctx.getRoutes()
+      const existing =
+        active.add.length > 0 ? new Set<string>(active.add) : null
+      const picked: CanvasObjectId[] =
+        active.add.length > 0 ? [...active.add] : []
+      for (const object of ctx.getShown()) {
+        if (existing?.has(object.id)) continue
+        if (object.shape !== 'arrow') {
+          if (rectContains(box, object)) picked.push(object.id)
+          continue
         }
-        const nextSelected = grouped(picked)
-        if (!sameIds(ctx.getSelection(), nextSelected)) {
-          ctx.setSelection(nextSelected)
+        const bounds = routes.get(object.id)?.bounds ?? null
+        if (bounds !== null && rectContains(box, bounds)) {
+          picked.push(object.id)
         }
+      }
+      const nextSelected = grouped(picked)
+      if (!sameIds(ctx.getSelection(), nextSelected)) {
+        ctx.setSelection(nextSelected)
       }
       return
     }
@@ -1133,11 +1145,18 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
       return
     }
     if (ctx.getShapeTool() && canWrite) {
+      const drawShape = tool as CanvasShape
+      ctx.setDrawPreview({
+        shape: drawShape,
+        x: point.x,
+        y: point.y,
+        width: 0,
+        height: 0,
+      })
       ctx.setGesture({
         kind: 'draw',
-        shape: tool as CanvasShape,
+        shape: drawShape,
         start: point,
-        current: point,
       })
       capture()
       return
@@ -1259,7 +1278,8 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
     }
     const add = event.shiftKey ? [...selection] : []
     ctx.setSelection(add)
-    ctx.setGesture({ kind: 'marquee', start: point, current: point, add })
+    ctx.setMarqueeRect({ x: point.x, y: point.y, width: 0, height: 0 })
+    ctx.setGesture({ kind: 'marquee', start: point, add })
     capture()
   }
   function handlePointerMove(event: PointerEvent): void {
@@ -1372,7 +1392,12 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
       commitDrafts()
       return
     }
+    if (active.kind === 'marquee') {
+      ctx.setMarqueeRect(null)
+      return
+    }
     if (active.kind === 'draw') {
+      ctx.setDrawPreview(null)
       ctx.finishDraw(active.shape, active.start, canvasPoint(event))
       return
     }

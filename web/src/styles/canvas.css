@@ -713,6 +713,7 @@
 
 .canvas-selection {
   position: absolute;
+  contain: layout style;
   pointer-events: none;
   outline: calc(1px * var(--canvas-inverse, 1)) solid var(--canvas-accent);
   outline-offset: calc(4px * var(--canvas-inverse, 1));
@@ -844,6 +845,7 @@
 
 .canvas-marquee {
   position: absolute;
+  contain: layout style;
   border: calc(1px * var(--canvas-inverse, 1)) solid var(--canvas-accent);
   background: color-mix(in srgb, var(--canvas-accent) 10%, transparent);
   pointer-events: none;
@@ -1474,6 +1476,43 @@
 :where(.canvas-block-content) :where(select option) {
   background: var(--page);
   color: var(--text);
+}
+
+.canvas-block-content[data-canvas-block-skeleton] {
+  pointer-events: none;
+  cursor: default;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.canvas-block-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  padding: 14px 16px;
+}
+
+.canvas-block-skeleton-line {
+  display: block;
+  height: 10px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--border) 80%, var(--muted) 20%);
+  opacity: 0.7;
+}
+
+.canvas-block-skeleton-line.wide {
+  width: 82%;
+}
+
+.canvas-block-skeleton-line.medium {
+  width: 64%;
+}
+
+.canvas-block-skeleton-line.short {
+  width: 44%;
 }
 
 .canvas-surface:not([data-tool="select"]) .canvas-block-content,

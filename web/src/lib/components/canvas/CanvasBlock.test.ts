@@ -5807,4 +5807,269 @@ describe('CanvasBlock virtualization and viewport-gated embeds', () => {
     expect(container.querySelector('[data-canvas-guide="x"]')).toBeNull()
     expect(onchange).not.toHaveBeenCalled()
   })
+
+  it('applies screen-space pixel LOD to shape text while keeping xl text and selected shapes visible', async () => {
+    const { container, pointer } = setup({
+      objects: [
+        shape(first, {
+          x: 60,
+          y: 80,
+          width: 120,
+          height: 70,
+          text: 'Small label',
+          font_size: 'm',
+        }),
+        shape(second, {
+          x: 240,
+          y: 80,
+          width: 240,
+          height: 120,
+          text: 'Large 4K heading',
+          font_size: 'xl',
+        }),
+      ],
+    })
+    expect(
+      container.querySelector(
+        `[data-canvas-object="${first}"] .canvas-object-text`,
+      ),
+    ).not.toBeNull()
+    expect(
+      container.querySelector(
+        `[data-canvas-object="${second}"] .canvas-object-text`,
+      ),
+    ).not.toBeNull()
+
+    const zoomOut = within(container).getByRole('button', { name: 'Zoom out' })
+    for (let i = 0; i < 8; i += 1) {
+      await fireEvent.click(zoomOut)
+    }
+    await tick()
+
+    const firstEl = container.querySelector<HTMLElement>(
+      `[data-canvas-object="${first}"]`,
+    )
+    expect(firstEl?.getAttribute('aria-label')).toBe('Small label')
+    expect(firstEl?.querySelector('.canvas-object-text')).toBeNull()
+    expect(
+      container.querySelector(
+        `[data-canvas-object="${second}"] .canvas-object-text`,
+      ),
+    ).not.toBeNull()
+
+    const world = container.querySelector<HTMLElement>('.canvas-world')
+    const m = world?.style.transform.match(
+      /translate\(([-\d.]+)px(?:,\s*([-\d.]+)px)?\)\s*scale\(([-\d.]+)\)/,
+    )
+    const tx = Number(m?.[1] ?? '0')
+    const ty = Number(m?.[2] ?? '0')
+    const zoom = Number(m?.[3] ?? '1')
+    expect(zoom).toBeCloseTo(0.2, 4)
+    const sx = tx + 120 * zoom
+    const sy = ty + 115 * zoom
+    await pointer('pointerdown', sx, sy)
+    await pointer('pointerup', sx, sy)
+    await tick()
+
+    expect(firstEl?.querySelector('.canvas-object-text')?.textContent).toBe(
+      'Small label',
+    )
+  })
+
+  it('swaps tiny rich blocks to lightweight draggable skeletons while keeping large 4K blocks and image thumbnails mounted', async () => {
+    const smallTable = canvasObjectId('0190a000-0000-7000-8000-00000000f301')
+    const largeTable = canvasObjectId('0190a000-0000-7000-8000-00000000f302')
+    const photoBlock = canvasObjectId('0190a000-0000-7000-8000-00000000f303')
+    const blob = documentId('0190a000-0000-7000-8000-00000000f3c1')
+    const content = embeds()
+    const { container, surface, pointer, onchange } = setup({
+      fitOnMount: false,
+      objects: [
+        blockObject(smallTable, {
+          x: 60,
+          y: 80,
+          width: 300,
+          height: 200,
+          block: { type: 'table' },
+        }),
+        blockObject(largeTable, {
+          x: 420,
+          y: 80,
+          width: 600,
+          height: 400,
+          block: { type: 'table' },
+        }),
+        blockObject(photoBlock, {
+          x: 60,
+          y: 340,
+          width: 220,
+          height: 150,
+          block: { type: 'image', image: { blob } },
+        }),
+      ],
+      blockContent: content.blockContent,
+    })
+
+    const zoomOut = within(container).getByRole('button', { name: 'Zoom out' })
+    for (let i = 0; i < 7; i += 1) {
+      await fireEvent.click(zoomOut)
+    }
+    await tick()
+
+    const smallContent = container.querySelector<HTMLElement>(
+      `[data-canvas-block-content="${smallTable}"]`,
+    )
+    const largeContent = container.querySelector<HTMLElement>(
+      `[data-canvas-block-content="${largeTable}"]`,
+    )
+    const photoContent = container.querySelector<HTMLElement>(
+      `[data-canvas-block-content="${photoBlock}"]`,
+    )
+    expect(smallContent?.dataset.canvasBlockSkeleton).toBe('table')
+    expect(smallContent?.querySelector('.canvas-block-skeleton')).not.toBeNull()
+    expect(largeContent?.dataset.canvasBlockSkeleton).toBeUndefined()
+    expect(largeContent?.querySelector('.canvas-block-skeleton')).toBeNull()
+    expect(photoContent?.dataset.canvasBlockSkeleton).toBeUndefined()
+
+    const world = container.querySelector<HTMLElement>('.canvas-world')
+    const m = world?.style.transform.match(
+      /translate\(([-\d.]+)px(?:,\s*([-\d.]+)px)?\)\s*scale\(([-\d.]+)\)/,
+    )
+    const tx = Number(m?.[1] ?? '0')
+    const ty = Number(m?.[2] ?? '0')
+    const zoom = Number(m?.[3] ?? '1')
+    expect(zoom).toBeCloseTo(0.3, 4)
+    const sx = tx + 200 * zoom
+    const sy = ty + 200 * zoom
+
+    await fireEvent.pointerDown(smallContent as HTMLElement, {
+      clientX: sx,
+      clientY: sy,
+      button: 0,
+      buttons: 1,
+      pointerId: 1,
+      pointerType: 'mouse',
+      isPrimary: true,
+    })
+    await pointer('pointermove', sx + 40 * zoom, sy + 20 * zoom, {
+      altKey: true,
+    })
+    await nextFrame()
+    await pointer('pointerup', sx + 40 * zoom, sy + 20 * zoom, {
+      altKey: true,
+    })
+    expect(onchange).toHaveBeenCalledWith([
+      { id: smallTable, values: { x: 100, y: 100 } },
+    ])
+
+    await fireEvent.keyDown(surface, { key: 'Enter' })
+    await tick()
+    expect(smallContent?.dataset.canvasBlockSkeleton).toBeUndefined()
+  })
+
+  it('applies screen-space arrow LOD for heads, dasharrays, and tiny elbows while restoring full detail on selection', async () => {
+    const third = canvasObjectId('0190a000-0000-7000-8000-00000000f403')
+    const tinyArrow = canvasObjectId('0190a000-0000-7000-8000-00000000f404')
+    const wideArrow = canvasObjectId('0190a000-0000-7000-8000-00000000f405')
+    const { container, rerender } = setup({
+      fitOnMount: false,
+      objects: [
+        shape(first, { x: 40, y: 60, width: 100, height: 60 }),
+        shape(second, { x: 220, y: 120, width: 100, height: 60 }),
+        shape(third, { x: 760, y: 360, width: 100, height: 60 }),
+        shape(tinyArrow, {
+          shape: 'arrow',
+          start: first,
+          end: second,
+          start_anchor: 'e',
+          end_anchor: 'w',
+          arrow_style: 'elbow',
+          stroke_style: 'dashed',
+          stroke_width: 2,
+          x: 0,
+          y: 0,
+          width: 0,
+          height: 0,
+        }),
+        shape(wideArrow, {
+          shape: 'arrow',
+          start: first,
+          end: third,
+          start_anchor: 'e',
+          end_anchor: 'w',
+          arrow_style: 'elbow',
+          stroke_style: 'dashed',
+          stroke_width: 4,
+          x: 0,
+          y: 0,
+          width: 0,
+          height: 0,
+        }),
+      ],
+    })
+
+    const zoomOut = within(container).getByRole('button', { name: 'Zoom out' })
+    for (let i = 0; i < 8; i += 1) {
+      await fireEvent.click(zoomOut)
+    }
+    await tick()
+
+    const tinyShaft = () =>
+      container.querySelector<SVGPathElement>(
+        `[data-canvas-object="${tinyArrow}"] .canvas-arrow-shaft`,
+      )
+    const tinyHead = () =>
+      container.querySelector<SVGPathElement>(
+        `[data-canvas-object="${tinyArrow}"] .canvas-arrow-head`,
+      )
+    const wideShaft = () =>
+      container.querySelector<SVGPathElement>(
+        `[data-canvas-object="${wideArrow}"] .canvas-arrow-shaft`,
+      )
+    const wideHead = () =>
+      container.querySelector<SVGPathElement>(
+        `[data-canvas-object="${wideArrow}"] .canvas-arrow-head`,
+      )
+
+    expect(tinyHead()).toBeNull()
+    expect(tinyShaft()?.getAttribute('stroke-dasharray')).toBeNull()
+    expect(tinyShaft()?.getAttribute('d')?.match(/ L /g)?.length).toBe(1)
+
+    expect(wideHead()).not.toBeNull()
+    expect(wideShaft()?.getAttribute('stroke-dasharray')).not.toBeNull()
+    expect(
+      wideShaft()?.getAttribute('d')?.match(/ L /g)?.length ?? 0,
+    ).toBeGreaterThan(1)
+
+    await rerender({ selectRequest: { ids: [tinyArrow], key: 1 } })
+    await tick()
+    expect(tinyHead()).not.toBeNull()
+    expect(tinyShaft()?.getAttribute('stroke-dasharray')).not.toBeNull()
+    expect(
+      tinyShaft()?.getAttribute('d')?.match(/ L /g)?.length ?? 0,
+    ).toBeGreaterThan(1)
+  })
+
+  it('updates marquee rectangle cleanly without stale overlays on pointerup or Escape', async () => {
+    const { container, surface, pointer } = setup()
+    await pointer('pointerdown', 20, 20)
+    await pointer('pointermove', 260, 220)
+    await nextFrame()
+    const box = container.querySelector<HTMLElement>('.canvas-marquee')
+    expect(box).not.toBeNull()
+    expect(box?.style.width).toBe('240px')
+    expect(box?.style.height).toBe('200px')
+
+    await fireEvent.keyDown(surface, { key: 'Escape' })
+    await tick()
+    expect(container.querySelector('.canvas-marquee')).toBeNull()
+
+    await pointer('pointerdown', 20, 20)
+    await pointer('pointermove', 180, 140)
+    await nextFrame()
+    expect(container.querySelector('.canvas-marquee')).not.toBeNull()
+    await pointer('pointerup', 180, 140)
+    await tick()
+    expect(container.querySelector('.canvas-marquee')).toBeNull()
+  })
 })

@@ -43,11 +43,14 @@
     setActiveResizeBlock,
   } from "@/lib/table/blockLayout";
   import {
+    arrowEndpointSpan,
     type ArrowRoute,
     type ArrowRouteCache,
     blockIdsInViewport,
     boundsOf,
     CANVAS_DEFAULTS,
+    CANVAS_LOD_BIT,
+    CANVAS_LOD_MAX_DETAIL_SELECTION,
     CANVAS_MAX_HEIGHT,
     CANVAS_MIN_HEIGHT,
     CANVAS_VIRTUAL_OVERSCAN_PX,
@@ -55,6 +58,7 @@
     type CanvasChange,
     type CanvasLayerMove,
     type CanvasLink,
+    type CanvasLodCache,
     type CanvasObject,
     type CanvasObjectInit,
     type CanvasProperty,
@@ -68,14 +72,19 @@
     followViewport,
     leastUsedInk,
     type Point,
+    pruneCanvasLodCache,
+    readCanvasLodBit,
     readCanvasStyle,
     type Rect,
     recenter,
     rectFromPoints,
+    resolveArrowElbowSimplified,
+    resolveBlockSkeleton,
     resolveCachedArrowRoutes,
     revealViewport,
     roundCanvas,
     routeArrow,
+    routeSimplifiedElbowArrow,
     sameObjectList,
     sameStringSet,
     shouldRefreshCullRect,
@@ -108,6 +117,7 @@
   import CanvasObjectLayer, {
     type CanvasEditingState,
     type CanvasValueContext,
+    type DrawingPreview,
   } from "./CanvasObjectLayer.svelte";
   import CanvasPropertyPopover, {
     type CanvasMenuState,
@@ -293,12 +303,16 @@
   let toolbarRef = $state<CanvasToolbar | null>(null);
   let popoverRef = $state<CanvasPropertyPopover | null>(null);
 
+  const EMPTY_OBJECT_IDS: CanvasObjectId[] = [];
   let tool = $state<Tool>("select");
   let selection = $state.raw<CanvasObjectId[]>([]);
   let viewport = $state.raw<Viewport>({ x: 0, y: 0, zoom: 1 });
+  let viewportZoom = $state(1);
   let gesture = $state.raw<Gesture | null>(null);
   let drafts = $state.raw<Record<string, Draft>>({});
   let moveOffset = $state.raw<{ dx: number; dy: number } | null>(null);
+  let marqueeRect = $state.raw<Rect | null>(null);
+  let drawPreview = $state.raw<DrawingPreview | null>(null);
   let snapGuides = $state.raw<CanvasSnapGuide[]>([]);
   const xSnapGuide = $derived(
     snapGuides.find((guide) => guide.axis === "x") ?? null,
@@ -583,7 +597,9 @@
   }
 
   $effect.pre(() => {
-    viewport = viewports.get(sectionId) ?? { x: 0, y: 0, zoom: 1 };
+    const saved = viewports.get(sectionId) ?? { x: 0, y: 0, zoom: 1 };
+    viewport = saved;
+    if (saved.zoom !== viewportZoom) viewportZoom = saved.zoom;
   });
 
   $effect(() => {
@@ -668,6 +684,7 @@
 
   function setViewport(next: Viewport): void {
     viewport = next;
+    if (next.zoom !== viewportZoom) viewportZoom = next.zoom;
     viewports.set(sectionId, next);
   }
 
@@ -811,11 +828,12 @@
       dismissPopupsOnLeave();
     }, 0);
   }
+  const hasSelection = $derived(selection.length > 0);
   $effect(() => {
     const hasOpenPopup =
       (canWrite && !menuOpen && isPresetTool(tool) && !nextPanelCollapsed) ||
       menu !== null ||
-      (!expanded && (entered || selection.length > 0 || tool !== "select"));
+      (!expanded && (entered || hasSelection || tool !== "select"));
     if (!hasOpenPopup) return;
     const handleOutsidePointerDown = (event: PointerEvent) => {
       const target = event.target;
@@ -951,17 +969,50 @@
     return map;
   });
   const routeCache: ArrowRouteCache = new Map();
-  const routes = $derived(
-    resolveCachedArrowRoutes(routeCache, shown, outlines),
-  );
-  const selectedShapes = $derived(
-    selected.filter((object) => object.shape !== "arrow"),
-  );
-  const selectionBounds = $derived(boundsOf(selectedShapes));
+  const lodCache: CanvasLodCache = new Map();
+  let prevRoutes: Map<string, ArrowRoute> | null = null;
   const single = $derived(selected.length === 1 ? (selected[0] ?? null) : null);
   const editedArrow = $derived(
     canWrite && single?.shape === "arrow" ? single : null,
   );
+  const detailObjectIds = $derived.by<ReadonlySet<string>>(() => {
+    const hasSmallSelection =
+      gesture?.kind !== "marquee" &&
+      selection.length > 0 &&
+      selection.length <= CANVAS_LOD_MAX_DETAIL_SELECTION;
+    if (
+      !hasSmallSelection &&
+      !editing &&
+      !editedArrow &&
+      !focusedEmbedId &&
+      !pendingFocusId
+    ) {
+      return EMPTY_IDS;
+    }
+    const ids = new Set<string>();
+    if (hasSmallSelection) {
+      for (const id of selection) ids.add(id);
+    }
+    if (editing) ids.add(editing.id);
+    if (editedArrow) ids.add(editedArrow.id);
+    if (focusedEmbedId) ids.add(focusedEmbedId);
+    if (pendingFocusId) ids.add(pendingFocusId);
+    return ids;
+  });
+  const routes = $derived.by(() => {
+    const next = resolveCachedArrowRoutes(routeCache, shown, outlines, {
+      zoom: viewportZoom,
+      lodCache,
+      detailIds: detailObjectIds,
+      previous: prevRoutes,
+    });
+    prevRoutes = next;
+    return next;
+  });
+  const selectedShapes = $derived(
+    selected.filter((object) => object.shape !== "arrow"),
+  );
+  const selectionBounds = $derived(boundsOf(selectedShapes));
   const objectIdSet = $derived(
     new Set<string>(objects.map((object) => object.id)),
   );
@@ -980,6 +1031,7 @@
         }
       }
       if (!removedAny) return;
+      pruneCanvasLodCache(lodCache, live);
       const nextSelection = selection.filter(
         (id) => live.has(id) || !prev.has(id),
       );
@@ -1022,6 +1074,19 @@
     for (const object of prevVisibleShown) {
       if (object.shape !== "block" || !object.block) continue;
       if (zoomPinnedBlockIds.has(object.id)) continue;
+      const preserveDetail =
+        focusedEmbedId === object.id ||
+        pendingFocusId === object.id ||
+        editing?.id === object.id;
+      const isSkeleton = resolveBlockSkeleton(
+        readCanvasLodBit(lodCache, object.id, CANVAS_LOD_BIT.blockSkeleton),
+        object.block.type,
+        object.width,
+        object.height,
+        viewportZoom,
+        preserveDetail,
+      );
+      if (isSkeleton) continue;
       if (!nextBlocks) nextBlocks = new Set<string>(zoomPinnedBlockIds);
       nextBlocks.add(object.id);
     }
@@ -1121,14 +1186,40 @@
                 y: roundCanvas(entry.y + dy),
               }))
             : arrow.points;
+        const simplifyBoundary =
+          arrow.arrow_style === "elbow" &&
+          points.length === 0 &&
+          resolveArrowElbowSimplified(
+            readCanvasLodBit(
+              lodCache,
+              arrow.id,
+              CANVAS_LOD_BIT.arrowElbowSimplified,
+            ),
+            arrowEndpointSpan(
+              start,
+              arrow.start_anchor,
+              end,
+              arrow.end_anchor,
+            ),
+            false,
+            viewportZoom,
+            detailObjectIds.has(arrow.id),
+          );
         map.set(
           arrow.id,
-          routeArrow(
-            { object: start, anchor: arrow.start_anchor },
-            points,
-            { object: end, anchor: arrow.end_anchor },
-            arrow.arrow_style,
-          ),
+          simplifyBoundary
+            ? routeSimplifiedElbowArrow(
+                start,
+                arrow.start_anchor,
+                end,
+                arrow.end_anchor,
+              )
+            : routeArrow(
+                { object: start, anchor: arrow.start_anchor },
+                points,
+                { object: end, anchor: arrow.end_anchor },
+                arrow.arrow_style,
+              ),
         );
       }
       return map;
@@ -1157,9 +1248,9 @@
   });
 
   const localDragIds = $derived.by<CanvasObjectId[]>(() => {
-    if (!gesture) return [];
+    if (!gesture) return EMPTY_OBJECT_IDS;
     if (gesture.kind === "move") {
-      if (!gesture.moved) return [];
+      if (!gesture.moved) return EMPTY_OBJECT_IDS;
       return [
         ...gesture.origins.map((entry) => entry.id),
         ...gesture.arrows.map((entry) => entry.id),
@@ -1169,9 +1260,9 @@
       return gesture.origins.map((entry) => entry.id);
     }
     if (gesture.kind === "point" || gesture.kind === "end") {
-      return gesture.moved ? [gesture.id] : [];
+      return gesture.moved ? [gesture.id] : EMPTY_OBJECT_IDS;
     }
-    return [];
+    return EMPTY_OBJECT_IDS;
   });
   const draggingSelfIds = $derived<ReadonlySet<string>>(
     localDragIds.length === 0 ? EMPTY_IDS : new Set<string>(localDragIds),
@@ -1189,9 +1280,9 @@
   const draggingMany = $derived(
     draggingSelfIds.size + draggingRemoteIds.size > 12,
   );
-  const canvasInverse = $derived(1 / viewport.zoom);
+  const canvasInverse = $derived(1 / viewportZoom);
   const gridStep = $derived(
-    (viewport.zoom < 0.5 ? GRID * 5 : GRID) * viewport.zoom,
+    (viewportZoom < 0.5 ? GRID * 5 : GRID) * viewportZoom,
   );
   const gridOffsetX = $derived(
     gridStep > 0
@@ -1330,19 +1421,6 @@
       selected.every((object) => object.group === selected[0]?.group),
   );
   const panning = $derived(tool === "hand" || spaceHeld);
-  const marquee = $derived(
-    gesture?.kind === "marquee"
-      ? rectFromPoints(gesture.start, gesture.current)
-      : null,
-  );
-  const drawing = $derived(
-    gesture?.kind === "draw"
-      ? {
-          shape: gesture.shape,
-          ...rectFromPoints(gesture.start, gesture.current),
-        }
-      : null,
-  );
   const shownHeight = $derived(heightDraft ?? height);
   let reportedSelection = "";
   $effect(() => {
@@ -1430,6 +1508,12 @@
     },
     setSnapGuides: (next) => {
       snapGuides = next;
+    },
+    setMarqueeRect: (next) => {
+      if (marqueeRect !== next) marqueeRect = next;
+    },
+    setDrawPreview: (next) => {
+      if (drawPreview !== next) drawPreview = next;
     },
     onZoomActivity: markZoomActivity,
     getHover: () => hover,
@@ -2469,10 +2553,15 @@
           shown={visibleShown}
           {routes}
           {inViewportIds}
-          {selection}
+          {selectionSet}
           {selections}
           {draggingSelfIds}
           {draggingRemoteIds}
+          {lodCache}
+          {detailObjectIds}
+          {zoomPinnedBlockIds}
+          focusedBlockId={focusedEmbedId}
+          pendingBlockId={pendingFocusId}
           {moveOffset}
           movingShapeIds={moveTopology?.shapeIds}
           rigidArrowIds={moveTopology?.rigidArrows}
@@ -2484,14 +2573,14 @@
             : null}
           {canWrite}
           {inView}
-          viewportZoom={viewport.zoom}
+          {viewportZoom}
           {barHeight}
           {editing}
           {values}
           {linkLabel}
           {blockContent}
           {ghosts}
-          {drawing}
+          drawing={drawPreview}
           {style}
           selectionBounds={effectiveSelectionBounds}
           {selectedGroup}
@@ -2511,14 +2600,14 @@
           {shown}
           {outlines}
           {routes}
-          {selection}
+          {selectionSet}
           {canWrite}
           {gesture}
           {tool}
           {hover}
           {style}
           {editedArrow}
-          zoom={viewport.zoom}
+          zoom={viewportZoom}
         />
 
         {#if gesture?.kind === "move"}
@@ -2550,14 +2639,14 @@
           ></div>
         {/if}
 
-        {#if marquee}
+        {#if marqueeRect}
           <div
             class="canvas-marquee"
             style:--canvas-inverse={canvasInverse}
-            style:left={`${marquee.x}px`}
-            style:top={`${marquee.y}px`}
-            style:width={`${marquee.width}px`}
-            style:height={`${marquee.height}px`}
+            style:left={`${marqueeRect.x}px`}
+            style:top={`${marqueeRect.y}px`}
+            style:width={`${marqueeRect.width}px`}
+            style:height={`${marqueeRect.height}px`}
           ></div>
         {/if}
 
@@ -2583,7 +2672,7 @@
 
       {#if loading && objects.length === 0}
         <p class="canvas-hint">Loading canvas…</p>
-      {:else if objects.length === 0 && ghosts.length === 0 && !drawing}
+      {:else if objects.length === 0 && ghosts.length === 0 && !drawPreview}
         <p class="canvas-hint">
           {canWrite
             ? "Pick a shape and drag to draw. Double-click to add text. Right-click an object for its properties."
@@ -2721,7 +2810,7 @@
         <ZoomControl
           variant="inline"
           class="canvas-zoom"
-          zoom={viewport.zoom}
+          zoom={viewportZoom}
           onzoomstep={zoomBy}
           onresetzoom={resetZoom}
           onclick={refocus}

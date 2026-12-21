@@ -20,14 +20,13 @@
     type Point,
     routeArrow,
   } from "@/lib/models/canvas/canvas";
-  import type { CanvasObjectId } from "@/lib/models/ids";
   import type { Attachment, Gesture, Tool } from "./canvasGestures";
 
   interface Props {
     shown: CanvasObject[];
     outlines: ReadonlyMap<string, CanvasObject>;
     routes: ReadonlyMap<string, ArrowRoute>;
-    selection: CanvasObjectId[];
+    selectionSet: ReadonlySet<string>;
     canWrite: boolean;
     gesture: Gesture | null;
     tool: Tool;
@@ -41,7 +40,7 @@
     shown,
     outlines,
     routes,
-    selection,
+    selectionSet,
     canWrite,
     gesture,
     tool,
@@ -52,7 +51,6 @@
   }: Props = $props();
   const MIDPOINT_ROOM = 36;
   const canvasInverse = $derived(1 / zoom);
-  const selectionSet = $derived(new Set(selection));
   const arrowPreview = $derived.by(() => {
     const active = gesture;
     if (active?.kind !== "arrow" && active?.kind !== "end") return null;
