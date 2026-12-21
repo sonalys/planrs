@@ -2,6 +2,7 @@
   import "@/styles/canvas.css";
   import type { CanvasEmbedContext } from "@/lib/models/canvas/canvasBlock";
   import CanvasChecklistEmbed from "./CanvasChecklistEmbed.svelte";
+  import CanvasFileEmbed from "./CanvasFileEmbed.svelte";
   import CanvasImageEmbed from "./CanvasImageEmbed.svelte";
   import CanvasLinkEmbed from "./CanvasLinkEmbed.svelte";
   import CanvasTableEmbed from "./CanvasTableEmbed.svelte";
@@ -13,6 +14,8 @@
 
 {#if ctx.block.type === "image"}
   <CanvasImageEmbed {ctx} />
+{:else if ctx.block.type === "file"}
+  <CanvasFileEmbed {ctx} />
 {:else if ctx.block.type === "link"}
   <CanvasLinkEmbed {ctx} />
 {:else if ctx.block.type === "table"}

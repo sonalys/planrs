@@ -1,5 +1,6 @@
 import type { NewPageBlock } from '@/lib/collab/pageBlocks'
 import { isColumnBlock, isRowBlock } from '@/lib/models/page/blockFields'
+import { type FileBlockConfig, parseFileConfig } from '@/lib/models/page/file'
 import type { CanvasObjectId, ColumnId, TableRowKey } from '@/lib/models/ids'
 import type {
   CoreBlock,
@@ -10,6 +11,7 @@ import type {
 
 export const CANVAS_BLOCK_KINDS = [
   'image',
+  'file',
   'link',
   'table',
   'checklist',
@@ -50,6 +52,7 @@ export function canvasLinkLayout(
 
 export type CanvasBlockValue =
   | { type: 'image'; image: ImageBlockConfig; fit?: 'fill' }
+  | { type: 'file'; file: FileBlockConfig }
   | { type: 'link'; link: CanvasLinkConfig | null }
   | { type: 'table' }
   | { type: 'checklist' }
@@ -74,6 +77,7 @@ export const CANVAS_BLOCK_DEFAULT_SIZE: Record<
   { width: number; height: number }
 > = {
   image: { width: 320, height: 240 },
+  file: { width: 380, height: 120 },
   link: { width: 360, height: 168 },
   table: { width: 440, height: 220 },
   checklist: { width: 300, height: 220 },
@@ -84,6 +88,7 @@ export const CANVAS_BLOCK_DEFAULT_SIZE: Record<
 
 export const CANVAS_BLOCK_LABELS: Record<CanvasBlockKind, string> = {
   image: 'Image',
+  file: 'File',
   link: 'Link',
   table: 'Table',
   checklist: 'Checklist',
@@ -140,6 +145,10 @@ export function readCanvasBlock(raw: unknown): CanvasBlockValue | null {
             ...(raw.fit === 'fill' ? { fit: 'fill' as const } : {}),
           }
         : null
+    case 'file': {
+      const file = parseFileConfig(raw.file)
+      return file ? { type: 'file', file } : null
+    }
     case 'link':
       return raw.link === null ||
         raw.link === undefined ||

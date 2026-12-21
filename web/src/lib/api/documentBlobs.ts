@@ -66,6 +66,9 @@ export function snapshotBlobIds(snapshot: Snapshot): DocumentId[] {
       if (canvasBlock?.type === 'image') {
         const id = tryDocumentId(canvasBlock.image.blob)
         if (id) blobs.add(id)
+      } else if (canvasBlock?.type === 'file') {
+        const id = tryDocumentId(canvasBlock.file.blob)
+        if (id) blobs.add(id)
       } else if (canvasBlock?.type === 'link') {
         const id = tryDocumentId(linkImageBlob(canvasBlock.link))
         if (id) blobs.add(id)

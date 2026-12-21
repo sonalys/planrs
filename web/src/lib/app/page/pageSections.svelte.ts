@@ -106,6 +106,7 @@ export function pageImageBlobs(): Set<string> {
     for (const block of blocks) {
       const canvasBlock = readCanvasBlock(block[CANVAS_BLOCK_PROPERTY])
       if (canvasBlock?.type === 'image') blobs.add(canvasBlock.image.blob)
+      else if (canvasBlock?.type === 'file') blobs.add(canvasBlock.file.blob)
     }
   }
   return blobs

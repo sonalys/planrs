@@ -21,7 +21,7 @@ import {
   type ResolvedFolder,
 } from '@/lib/models/workspace/folders'
 import { isCollectionNode } from '@/lib/models/workspace/indexTree'
-import { newSectionId } from '@/lib/models/ids'
+import { type DocumentId, newSectionId } from '@/lib/models/ids'
 import type {
   DocumentSummary,
   PageSectionEntry,
@@ -63,6 +63,36 @@ function definePageTemplate(
     JSON.stringify(PAGE_TEMPLATE_SECTIONS),
   )
   if (update.length > 0) pageSocket.sendUpdate(update)
+}
+
+export async function initializeFolderPage(
+  pageId: DocumentId,
+  folder: ResolvedFolder,
+  title: string,
+  sections: PageSectionEntry[],
+): Promise<void> {
+  const name = title.trim() || 'Untitled'
+  await withPageSocket(pageId, (document, pageSocket) => {
+    if (!readsPropertiesById(document)) {
+      declareFromRow(document, pageId, PAGE_CONTENT_TYPE)
+    }
+    const folderKey =
+      typeof folder.filter.folder === 'string' ? folder.filter.folder.trim() : ''
+    if (folderKey !== '') {
+      setPropertySchemaContext(
+        document,
+        folderKey,
+        effectiveSchemaVersionFor(folderKey, propertySchemasState.records),
+      )
+    }
+    definePageTemplate(document, pageSocket)
+    writeTemplateProperties(document, pageSocket, pageId, { title: name })
+    writeTemplatePageBlocks(document, pageSocket, sections)
+  })
+  documentsState.pageTitles = {
+    ...documentsState.pageTitles,
+    [pageId]: name,
+  }
 }
 
 async function createTemplatePage(

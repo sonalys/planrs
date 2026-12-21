@@ -26,6 +26,9 @@
     onToggleArrange?: () => void;
     pageCanWrite?: boolean;
     pageReorderMode?: boolean;
+    sharePlacementMode?: boolean;
+    onShareSlot?: (index: number) => void;
+    onShareCanvasPlace?: (sectionId: string, at: { x: number; y: number }) => void;
     onDiscardViewDraft?: (sectionId: string) => void;
     onRemoveEmptyTextSection?: (sectionId: string) => void;
     onRemoveCoveredSections?: ComponentProps<
@@ -147,6 +150,9 @@
     onToggleArrange,
     pageCanWrite = true,
     pageReorderMode = false,
+    sharePlacementMode = false,
+    onShareSlot,
+    onShareCanvasPlace,
     onDiscardViewDraft,
     onRemoveEmptyTextSection,
     onRemoveCoveredSections,
@@ -387,6 +393,15 @@
 </script>
 
 {#snippet dropzone(_index: number)}{/snippet}
+{#snippet shareSlot(index: number)}
+  <button
+    type="button"
+    data-share-slot={index}
+    onclick={() => onShareSlot?.(index)}
+  >
+    Place at {index}
+  </button>
+{/snippet}
 {#snippet tableColumnEditor()}{/snippet}
 {#snippet viewSourceEditor()}{/snippet}
 {#snippet canvasBlock(section: PageSectionEntry)}
@@ -409,6 +424,8 @@
         columnX: null,
       })}
     onblockend={() => focusBlockEnd(section.id, 1)}
+    sharePlacementActive={sharePlacementMode}
+    onshareplace={(at) => onShareCanvasPlace?.(section.id, at)}
   />
 {/snippet}
 {#snippet mapBlock(section: PageSectionEntry)}
@@ -455,6 +472,8 @@
   {...pageProps}
   {awaitCollaboration}
   {pageReorderMode}
+  {sharePlacementMode}
+  shareSlot={sharePlacementMode ? shareSlot : undefined}
   pageSections={sections}
   {flowRevision}
   {viewTableConfigs}

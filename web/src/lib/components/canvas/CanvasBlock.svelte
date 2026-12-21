@@ -247,6 +247,9 @@
     canRedo?: boolean;
     onundo?: () => void;
     onredo?: () => void;
+    sharePlacementActive?: boolean;
+    sharePlacementBusy?: boolean;
+    onshareplace?: (at: Point) => void;
   }
 
   let {
@@ -300,6 +303,9 @@
     canRedo = false,
     onundo,
     onredo,
+    sharePlacementActive = false,
+    sharePlacementBusy = false,
+    onshareplace,
   }: Props = $props();
 
   const uid = $props.id();
@@ -3439,6 +3445,7 @@
     class:expanded
     class:read-only={!canWrite}
     class:following={followed !== null}
+    class:share-placing={sharePlacementActive && canWrite}
     data-canvas={sectionId}
     data-canvas-entered={entered || expanded ? "" : undefined}
     data-canvas-paste={canWrite &&
@@ -3551,7 +3558,7 @@
 
       {#if loading && objects.length === 0}
         <p class="canvas-hint">Loading canvas…</p>
-      {:else if objects.length === 0 && ghosts.length === 0 && !hasDrawPreview}
+      {:else if objects.length === 0 && ghosts.length === 0 && !hasDrawPreview && !(sharePlacementActive && canWrite)}
         <p class="canvas-hint">
           {canWrite
             ? "Pick a shape and drag to draw. Double-click to add text. Right-click an object for its properties."
@@ -3560,34 +3567,58 @@
       {/if}
     </div>
 
-    <CanvasToolbar
-      bind:this={toolbarRef}
-      {uid}
-      {canWrite}
-      {tool}
-      arrowStyle={style.arrow_style}
-      nextPanelOpen={canWrite &&
-        !menuOpen &&
-        !addPageOpen &&
-        isPresetTool(tool) &&
-        !nextPanelCollapsed}
-      {addPageOpen}
-      hasInsert={Boolean(oninsert)}
-      onChooseTool={chooseTool}
-      onAddFromPage={addFromPage}
-      onInsert={(kind) =>
-        oninsert?.(kind, toCanvasPoint(liveViewport, gestures.viewCenter()))}
-      onOpenInsertMenu={() => {
-        entered = true;
-        nextPanelCollapsed = true;
-      }}
-      onOpenCompactMenu={() => {
-        entered = true;
-        nextPanelCollapsed = true;
-        menu = null;
-      }}
-      onFocusSurface={() => surface?.focus({ preventScroll: true })}
-    />
+    {#if sharePlacementActive && canWrite && onshareplace}
+      <div
+        class="canvas-share-placement"
+        data-canvas-share-placement={sectionId}
+      >
+        <button
+          type="button"
+          class="canvas-share-plus"
+          aria-label="Place shared items inside this canvas"
+          title="Place in canvas"
+          disabled={sharePlacementBusy}
+          onpointerdown={(event) => event.stopPropagation()}
+          onclick={(event) => {
+            event.stopPropagation();
+            onshareplace(toCanvasPoint(liveViewport, gestures.viewCenter()));
+          }}
+        >
+          <Icon name="plus" size={22} />
+        </button>
+      </div>
+    {/if}
+
+    {#if !(sharePlacementActive && canWrite)}
+      <CanvasToolbar
+        bind:this={toolbarRef}
+        {uid}
+        {canWrite}
+        {tool}
+        arrowStyle={style.arrow_style}
+        nextPanelOpen={canWrite &&
+          !menuOpen &&
+          !addPageOpen &&
+          isPresetTool(tool) &&
+          !nextPanelCollapsed}
+        {addPageOpen}
+        hasInsert={Boolean(oninsert)}
+        onChooseTool={chooseTool}
+        onAddFromPage={addFromPage}
+        onInsert={(kind) =>
+          oninsert?.(kind, toCanvasPoint(liveViewport, gestures.viewCenter()))}
+        onOpenInsertMenu={() => {
+          entered = true;
+          nextPanelCollapsed = true;
+        }}
+        onOpenCompactMenu={() => {
+          entered = true;
+          nextPanelCollapsed = true;
+          menu = null;
+        }}
+        onFocusSurface={() => surface?.focus({ preventScroll: true })}
+      />
+    {/if}
 
     {#if followed}
             <div
@@ -3723,7 +3754,7 @@
       </div>
     </div>
 
-    {#if canWrite && !expanded}
+    {#if canWrite && !expanded && !sharePlacementActive}
       <div class="canvas-layout-control">
         <BlockLayoutFooter
           {align}

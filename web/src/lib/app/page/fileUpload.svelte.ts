@@ -271,6 +271,28 @@ async function placeFileBlocks(
       )
 }
 
+export interface UploadedFileBlock {
+  file: File
+  blob: DocumentId
+  block: PageSectionEntry
+  queued: boolean
+}
+
+export async function uploadFileEntries(
+  files: readonly File[],
+  page: DocumentId,
+): Promise<{ uploaded: UploadedFileBlock[]; errors: string[] }> {
+  const results = await Promise.all(
+    files.map((file) => uploadOneFile(file, page)),
+  )
+  return {
+    uploaded: results.filter(
+      (result): result is UploadedFileEntry => typeof result !== 'string',
+    ),
+    errors: results.filter((result): result is string => typeof result === 'string'),
+  }
+}
+
 export function uploadFileBlocks(
   sectionId: string,
   files: readonly File[],
@@ -282,15 +304,7 @@ export function uploadFileBlocks(
   const page = routingState.selectedId
   if (!page) return
   void (async () => {
-    const results = await Promise.all(
-      files.map((file) => uploadOneFile(file, page)),
-    )
-    const uploaded = results.filter(
-      (result): result is UploadedFileEntry => typeof result !== 'string',
-    )
-    const errors = results.filter(
-      (result): result is string => typeof result === 'string',
-    )
+    const { uploaded, errors } = await uploadFileEntries(files, page)
 
     if (uploaded.length > 0) {
       const problem = await placeFileBlocks(

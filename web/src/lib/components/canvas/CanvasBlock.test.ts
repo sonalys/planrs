@@ -2989,6 +2989,7 @@ describe('block objects', () => {
     ]
     expect(items.map((item) => item.textContent?.trim())).toEqual([
       'Image',
+      'File',
       'Link',
       'Table',
       'Checklist',
@@ -2996,7 +2997,7 @@ describe('block objects', () => {
       'List',
       'Dictionary',
     ])
-    await fireEvent.click(items[2] as HTMLButtonElement)
+    await fireEvent.click(items[3] as HTMLButtonElement)
     expect(oninsert).toHaveBeenCalledExactlyOnceWith('table', {
       x: 400,
       y: 210,

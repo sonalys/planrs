@@ -343,9 +343,11 @@ export function canvasBlockTitle(
       ? linkLabel(object.links.text)
       : CANVAS_BLOCK_LABELS[block.type]
   }
-  return object.text.trim() === ''
-    ? CANVAS_BLOCK_LABELS[block.type]
-    : object.text
+  if (object.text.trim() !== '') return object.text
+  if (block.type === 'file' && block.file.name.trim() !== '') {
+    return block.file.name
+  }
+  return CANVAS_BLOCK_LABELS[block.type]
 }
 
 function isCollectionValue(raw: unknown): boolean {

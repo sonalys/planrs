@@ -1,8 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  clearAndroidIncomingShare,
   getAndroidCapabilities,
+  getPendingAndroidIncomingShare,
   isAndroidNative,
   listenAndroidEvent,
+  parseAndroidIncomingShare,
+  readAndroidIncomingShareFile,
+  readAndroidIncomingSharePreview,
   saveAndroidBlobFile,
 } from './androidBridge'
 
@@ -96,6 +101,119 @@ describe('androidBridge', () => {
       filename: 'note.txt',
       mimeType: 'text/plain',
       base64Data: btoa('hello planrs'),
+    })
+  })
+
+  it('parses, previews, streams chunks, and clears incoming Android shares', async () => {
+    const chunk1 = btoa('hello ')
+    const chunk2 = btoa('planrs!')
+    const getPendingIncomingShare = vi.fn().mockResolvedValue({
+      share: {
+        id: 'share-1',
+        createdAtMs: 1_700_000_000_000,
+        items: [
+          {
+            id: 'item_0',
+            name: 'photo.png',
+            mimeType: 'image/png',
+            size: 13,
+            isImage: true,
+          },
+        ],
+        skippedCount: 1,
+      },
+    })
+    const readIncomingSharePreview = vi.fn().mockResolvedValue({
+      dataUrl: 'data:image/jpeg;base64,abc',
+      width: 800,
+      height: 600,
+    })
+    const readIncomingShareChunk = vi
+      .fn()
+      .mockResolvedValueOnce({
+        base64Data: chunk1,
+        bytesRead: 6,
+        totalSize: 13,
+        eof: false,
+      })
+      .mockResolvedValueOnce({
+        base64Data: chunk2,
+        bytesRead: 7,
+        totalSize: 13,
+        eof: true,
+      })
+    const clearIncomingShare = vi.fn().mockResolvedValue(undefined)
+
+    setCapacitor({
+      isNativePlatform: () => true,
+      getPlatform: () => 'android',
+      Plugins: {
+        PlanrsAndroid: {
+          getPendingIncomingShare,
+          readIncomingSharePreview,
+          readIncomingShareChunk,
+          clearIncomingShare,
+        },
+      },
+    })
+
+    const pending = await getPendingAndroidIncomingShare()
+    expect(pending).toEqual({
+      id: 'share-1',
+      createdAtMs: 1_700_000_000_000,
+      items: [
+        {
+          id: 'item_0',
+          name: 'photo.png',
+          mimeType: 'image/png',
+          size: 13,
+          isImage: true,
+        },
+      ],
+      skippedCount: 1,
+    })
+
+    const preview = await readAndroidIncomingSharePreview('share-1', 'item_0', 200)
+    expect(preview).toEqual({
+      dataUrl: 'data:image/jpeg;base64,abc',
+      width: 800,
+      height: 600,
+    })
+
+    const file = await readAndroidIncomingShareFile('share-1', pending!.items[0])
+    expect(file.name).toBe('photo.png')
+    expect(file.type).toBe('image/png')
+    expect(await file.text()).toBe('hello planrs!')
+    expect(readIncomingShareChunk).toHaveBeenCalledTimes(2)
+    expect(readIncomingShareChunk).toHaveBeenNthCalledWith(1, {
+      shareId: 'share-1',
+      itemId: 'item_0',
+      offset: 0,
+      length: 512 * 1024,
+    })
+    expect(readIncomingShareChunk).toHaveBeenNthCalledWith(2, {
+      shareId: 'share-1',
+      itemId: 'item_0',
+      offset: 6,
+      length: 512 * 1024,
+    })
+
+    await clearAndroidIncomingShare('share-1')
+    expect(clearIncomingShare).toHaveBeenCalledWith({ shareId: 'share-1' })
+
+    expect(parseAndroidIncomingShare({ id: 'empty', items: [] })).toBeNull()
+    expect(
+      parseAndroidIncomingShare({
+        id: 'text-only',
+        createdAtMs: 100,
+        items: [],
+        error: 'Only images and files can be shared to planrs.',
+      }),
+    ).toEqual({
+      id: 'text-only',
+      createdAtMs: 100,
+      items: [],
+      error: 'Only images and files can be shared to planrs.',
     })
   })
 })

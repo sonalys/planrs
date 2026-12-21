@@ -186,6 +186,10 @@ import {
   trashState,
 } from '@/lib/app/workspace/trash.svelte'
 import {
+  clearIncomingShareOnSessionEnd,
+  startIncomingShareWatcher,
+} from '@/lib/app/workspace/incomingShare.svelte'
+import {
   flushAndroidWidgetSync,
   stopAndroidWidgetSync,
 } from '@/lib/app/workspace/androidWidgets'
@@ -277,6 +281,7 @@ export function registerAppLifecycle(): () => void {
     leavePublicModeWithoutReturn: () => leavePublicModeWithoutReturn(),
     onSessionClear: () => {
       closeBlobPicker()
+      clearIncomingShareOnSessionEnd()
       clearTrashState()
       clearNotificationsState()
       clearFavoritesState()
@@ -542,6 +547,7 @@ export function startApp() {
   )
   const stopUpdateWatcher = startAppUpdateWatcher()
   const stopAndroidWatcher = startAndroidAppWatcher()
+  const stopIncomingShare = startIncomingShareWatcher()
   const stopPwaWatcher = startPwaWatcher()
   const stopWorkspaceCacheReset = onWorkspaceCacheReset(() => clearPushMetaDb())
   initMobileInstallPrompt()
@@ -876,6 +882,7 @@ export function startApp() {
   return () => {
     stopUpdateWatcher()
     stopAndroidWatcher()
+    stopIncomingShare()
     stopAndroidOidc()
     stopAndroidWidgetSync()
     stopPwaWatcher()

@@ -1,5 +1,7 @@
 <script lang="ts">
+  import '@/styles/incoming-share.css'
   import type { CellContext, HeaderContext } from '@tanstack/svelte-table'
+  import Icon from '@/lib/components/common/Icon.svelte'
   import PageCanvas from './PageCanvas.svelte'
   import PageMap from './PageMap.svelte'
   import PageTableCell from './PageTableCell.svelte'
@@ -194,6 +196,12 @@
   } from '@/lib/app/page/tableRows.svelte'
   import { pageTableSortLookups } from '@/lib/app/page/tableSort.svelte'
   import {
+    incomingShareState,
+    isIncomingShareSlotPickingOnPage,
+    placeIncomingShareAtPageSlot,
+  } from '@/lib/app/workspace/incomingShare.svelte'
+  import { shareSlotAriaLabel } from '@/lib/models/workspace/incomingShare'
+  import {
     discardViewDraft,
     openViewSourceEditor,
     resolveViewTarget,
@@ -201,6 +209,8 @@
   } from '@/lib/app/page/viewSource.svelte'
 
   setTableBodyEventHandlers(createPageTableCellHandlers())
+
+  const sharePlacementActive = $derived(isIncomingShareSlotPickingOnPage())
 </script>
 
 {#snippet tableHeaderSnippet(args: {
@@ -283,6 +293,33 @@
   ></div>
 {/snippet}
 
+{#snippet shareSlot(index: number)}
+  {@const label = shareSlotAriaLabel(
+    index,
+    pageSectionsState.pageSections,
+    (sectionIndex) => {
+      const entry = pageSectionsState.pageSections[sectionIndex]
+      return entry ? pageSectionLabel(entry) : 'block'
+    },
+  )}
+  <div class="share-slot-row" data-share-slot={index}>
+    <button
+      type="button"
+      class="share-slot-handle"
+      aria-label={label}
+      title={label}
+      disabled={incomingShareState.placing}
+      onclick={() => void placeIncomingShareAtPageSlot(index)}
+    >
+      <span class="share-slot-line" aria-hidden="true"></span>
+      <span class="share-slot-plus" aria-hidden="true">
+        <Icon name="plus" size={14} />
+      </span>
+      <span class="share-slot-line" aria-hidden="true"></span>
+    </button>
+  </div>
+{/snippet}
+
 <PageSections
   pageSections={pageSectionsState.pageSections}
   flowRevision={pageSectionsState.flowRevision}
@@ -294,6 +331,8 @@
   {discardViewDraft}
   pageCanWrite={accessState.pageCanWrite}
   pageReorderMode={arrangeState.pageReorderMode}
+  sharePlacementMode={sharePlacementActive}
+  {shareSlot}
   checklistItemsFor={blockChecklistItems}
   tableConfigFor={blockTableConfig}
   canvasConfigFor={canvasClipboardConfig}

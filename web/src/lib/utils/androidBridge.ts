@@ -8,6 +8,7 @@ export interface AndroidCapabilities {
   widgets: boolean
   oidcCustomTab: boolean
   apkUpdater: boolean
+  shareTarget?: boolean
 }
 
 export interface AndroidReleaseInfo {
@@ -174,6 +175,36 @@ export interface AndroidPushReceivedPayload {
   tag?: string | null
 }
 
+export interface AndroidIncomingShareItem {
+  id: string
+  name: string
+  mimeType: string
+  size: number
+  isImage: boolean
+  error?: string | null
+}
+
+export interface AndroidIncomingShareBatch {
+  id: string
+  createdAtMs: number
+  items: AndroidIncomingShareItem[]
+  skippedCount?: number
+  error?: string | null
+}
+
+export interface AndroidIncomingSharePreview {
+  dataUrl: string | null
+  width?: number
+  height?: number
+}
+
+export interface AndroidIncomingShareChunk {
+  base64Data: string
+  bytesRead: number
+  totalSize: number
+  eof: boolean
+}
+
 interface PluginListenerHandle {
   remove: () => Promise<void> | void
 }
@@ -219,6 +250,21 @@ interface PlanrsAndroidPlugin {
     mimeType: string
     base64Data: string
   }) => Promise<{ saved: boolean }>
+  getPendingIncomingShare?: () => Promise<{
+    share?: AndroidIncomingShareBatch | null
+  } | null>
+  readIncomingSharePreview?: (options: {
+    shareId: string
+    itemId: string
+    maxDimension?: number
+  }) => Promise<AndroidIncomingSharePreview | null>
+  readIncomingShareChunk?: (options: {
+    shareId: string
+    itemId: string
+    offset: number
+    length: number
+  }) => Promise<AndroidIncomingShareChunk>
+  clearIncomingShare?: (options: { shareId?: string }) => Promise<void>
   addListener?: (
     eventName: string,
     listenerFunc: (payload: unknown) => void,
@@ -454,6 +500,176 @@ export async function saveAndroidBlobFile(
     base64Data,
   })
   return result.saved === true
+}
+
+const INCOMING_SHARE_CHUNK_BYTES = 512 * 1024
+const INCOMING_SHARE_MAX_BYTES = 50 * 1024 * 1024
+
+function decodeBase64Bytes(base64: string): Uint8Array<ArrayBuffer> {
+  if (base64 === '') return new Uint8Array(new ArrayBuffer(0))
+  const binary = atob(base64)
+  const buffer = new ArrayBuffer(binary.length)
+  const bytes = new Uint8Array(buffer)
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i)
+  }
+  return bytes
+}
+
+export function parseAndroidIncomingShare(
+  raw: unknown,
+): AndroidIncomingShareBatch | null {
+  if (!raw || typeof raw !== 'object') return null
+  const record = raw as Record<string, unknown>
+  const id = typeof record.id === 'string' ? record.id.trim() : ''
+  if (id === '') return null
+  const createdAtMs =
+    typeof record.createdAtMs === 'number' && Number.isFinite(record.createdAtMs)
+      ? record.createdAtMs
+      : Date.now()
+  const rawItems = Array.isArray(record.items) ? record.items : []
+  const items: AndroidIncomingShareItem[] = []
+  for (const entry of rawItems) {
+    if (!entry || typeof entry !== 'object') continue
+    const item = entry as Record<string, unknown>
+    const itemId = typeof item.id === 'string' ? item.id.trim() : ''
+    if (itemId === '') continue
+    const name =
+      typeof item.name === 'string' && item.name.trim() !== ''
+        ? item.name.trim()
+        : 'Untitled file'
+    const mimeType =
+      typeof item.mimeType === 'string' && item.mimeType.trim() !== ''
+        ? item.mimeType.trim()
+        : 'application/octet-stream'
+    const size =
+      typeof item.size === 'number' && Number.isFinite(item.size) && item.size >= 0
+        ? Math.round(item.size)
+        : 0
+    const isImage =
+      typeof item.isImage === 'boolean'
+        ? item.isImage
+        : mimeType.toLowerCase().startsWith('image/')
+    const error =
+      typeof item.error === 'string' && item.error.trim() !== ''
+        ? item.error.trim()
+        : null
+    items.push({
+      id: itemId,
+      name,
+      mimeType,
+      size,
+      isImage,
+      ...(error ? { error } : {}),
+    })
+  }
+  const skippedCount =
+    typeof record.skippedCount === 'number' &&
+    Number.isFinite(record.skippedCount) &&
+    record.skippedCount > 0
+      ? Math.floor(record.skippedCount)
+      : 0
+  const error =
+    typeof record.error === 'string' && record.error.trim() !== ''
+      ? record.error.trim()
+      : null
+  if (items.length === 0 && !error) return null
+  return {
+    id,
+    createdAtMs,
+    items,
+    ...(skippedCount > 0 ? { skippedCount } : {}),
+    ...(error ? { error } : {}),
+  }
+}
+
+export async function getPendingAndroidIncomingShare(): Promise<AndroidIncomingShareBatch | null> {
+  const plugin = getPlugin()
+  if (!plugin?.getPendingIncomingShare) return null
+  try {
+    const result = await plugin.getPendingIncomingShare()
+    return parseAndroidIncomingShare(result?.share ?? null)
+  } catch {
+    return null
+  }
+}
+
+export async function readAndroidIncomingSharePreview(
+  shareId: string,
+  itemId: string,
+  maxDimension = 240,
+): Promise<AndroidIncomingSharePreview | null> {
+  const plugin = getPlugin()
+  if (!plugin?.readIncomingSharePreview) return null
+  try {
+    const result = await plugin.readIncomingSharePreview({
+      shareId,
+      itemId,
+      maxDimension,
+    })
+    if (!result || typeof result.dataUrl !== 'string' || !result.dataUrl) {
+      return null
+    }
+    return {
+      dataUrl: result.dataUrl,
+      ...(typeof result.width === 'number' && Number.isFinite(result.width)
+        ? { width: result.width }
+        : {}),
+      ...(typeof result.height === 'number' && Number.isFinite(result.height)
+        ? { height: result.height }
+        : {}),
+    }
+  } catch {
+    return null
+  }
+}
+
+export async function readAndroidIncomingShareFile(
+  shareId: string,
+  item: AndroidIncomingShareItem,
+): Promise<File> {
+  const plugin = getPlugin()
+  if (!plugin?.readIncomingShareChunk) {
+    throw new Error('Android share reader is unavailable.')
+  }
+  const parts: Uint8Array<ArrayBuffer>[] = []
+  let offset = 0
+  let totalRead = 0
+  while (totalRead <= INCOMING_SHARE_MAX_BYTES) {
+    const chunk = await plugin.readIncomingShareChunk({
+      shareId,
+      itemId: item.id,
+      offset,
+      length: INCOMING_SHARE_CHUNK_BYTES,
+    })
+    const decoded = decodeBase64Bytes(chunk.base64Data)
+    if (decoded.byteLength > 0) {
+      totalRead += decoded.byteLength
+      if (totalRead > INCOMING_SHARE_MAX_BYTES) {
+        throw new Error(`“${item.name}” exceeds the 50 MiB file limit.`)
+      }
+      parts.push(decoded)
+    }
+    const step =
+      typeof chunk.bytesRead === 'number' && chunk.bytesRead > 0
+        ? chunk.bytesRead
+        : decoded.byteLength
+    offset += step
+    if (chunk.eof || step <= 0) break
+  }
+  return new File(parts, item.name, {
+    type: item.mimeType || 'application/octet-stream',
+  })
+}
+
+export async function clearAndroidIncomingShare(
+  shareId?: string,
+): Promise<void> {
+  const plugin = getPlugin()
+  if (!plugin?.clearIncomingShare) return
+  try {
+    await plugin.clearIncomingShare(shareId ? { shareId } : {})
+  } catch {}
 }
 
 export function listenAndroidEvent<T>(
