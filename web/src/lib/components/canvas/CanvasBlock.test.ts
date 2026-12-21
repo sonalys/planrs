@@ -234,6 +234,14 @@ function setup(props: Record<string, unknown> = {}) {
   }
 }
 
+function visualLeft(el: HTMLElement | null): string | undefined {
+  if (!el) return undefined
+  const base = Number.parseFloat(el.style.left)
+  const match = /translate3d\(([-\d.]+)px,/.exec(el.style.transform)
+  const dx = match ? Number.parseFloat(match[1] ?? '0') : 0
+  return `${base + dx}px`
+}
+
 describe('a linked value of every property type on the canvas', () => {
   const linked = (value: unknown) =>
     shape(first, {
@@ -489,7 +497,9 @@ describe('CanvasBlock', () => {
     const moving = container.querySelector<HTMLElement>(
       `[data-canvas-object="${first}"]`,
     )
-    expect(moving?.style.left).toBe('140px')
+    expect(moving?.style.left).toBe('100px')
+    expect(moving?.style.transform).toBe('translate3d(40px, 20px, 0px)')
+    expect(visualLeft(moving)).toBe('140px')
     await pointer('pointerup', 190, 150)
     expect(onchange).toHaveBeenCalledTimes(1)
     expect(onchange).toHaveBeenCalledWith([
@@ -1677,8 +1687,9 @@ describe('CanvasBlock', () => {
   it('puts back a box a first finger was already dragging when a second lands', async () => {
     const { surface, container, onchange } = setup()
     const left = () =>
-      container.querySelector<HTMLElement>(`[data-canvas-object="${first}"]`)
-        ?.style.left
+      visualLeft(
+        container.querySelector<HTMLElement>(`[data-canvas-object="${first}"]`),
+      )
     await finger(surface, 'pointerdown', 1, 150, 130, true)
     await finger(surface, 'pointermove', 1, 180, 130)
     await nextFrame()
@@ -2674,7 +2685,8 @@ describe('block objects', () => {
     expect(surface.setPointerCapture).toHaveBeenCalled()
     await pointer('pointermove', 190, 140)
     await nextFrame()
-    expect(frame()?.style.left).toBe('140px')
+    expect(visualLeft(frame())).toBe('140px')
+    expect(frame()?.style.transform).toBe('translate3d(40px, 30px, 0px)')
     expect(onchange).not.toHaveBeenCalled()
     await pointer('pointerup', 190, 140)
     expect(onchange).toHaveBeenCalledExactlyOnceWith([
@@ -4172,8 +4184,11 @@ describe('CanvasBlock pointermove and route performance', () => {
     try {
       const { pointer, onchange, onpointer, container } = setup()
       const left = () =>
-        container.querySelector<HTMLElement>(`[data-canvas-object="${first}"]`)
-          ?.style.left
+        visualLeft(
+          container.querySelector<HTMLElement>(
+            `[data-canvas-object="${first}"]`,
+          ),
+        )
 
       await pointer('pointerdown', 150, 130)
       await pointer('pointermove', 160, 135)
@@ -5152,8 +5167,9 @@ describe('CanvasBlock virtualization and viewport-gated embeds', () => {
     expect(xGuide).not.toBeNull()
     expect(xGuide?.dataset.guideAt).toBe('300')
     expect(
-      container.querySelector<HTMLElement>(`[data-canvas-object="${first}"]`)
-        ?.style.left,
+      visualLeft(
+        container.querySelector<HTMLElement>(`[data-canvas-object="${first}"]`),
+      ),
     ).toBe('300px')
 
     await pointer('pointerup', 347, 130)
@@ -5391,5 +5407,190 @@ describe('CanvasBlock virtualization and viewport-gated embeds', () => {
       readOnly.container.querySelector('button.block-resize-handle'),
     ).toBeNull()
     localStorage.clear()
+  })
+
+  it('isolates grid background to a leaf element and keeps --canvas-inverse off canvas-root', async () => {
+    const { container, surface, pointer } = setup()
+    const root = container.querySelector<HTMLElement>('.canvas-root')
+    const grid = container.querySelector<HTMLElement>('.canvas-grid')
+    expect(root?.style.getPropertyValue('--canvas-inverse')).toBe('')
+    expect(surface.style.getPropertyValue('--canvas-grid')).toBe('')
+    expect(surface.style.getPropertyValue('--canvas-grid-x')).toBe('')
+    expect(surface.style.getPropertyValue('--canvas-grid-y')).toBe('')
+    expect(grid).not.toBeNull()
+    expect(grid?.children.length).toBe(0)
+    expect(grid?.style.backgroundSize).toBe('20px 20px')
+
+    await pointer('pointerdown', 150, 130)
+    await pointer('pointerup', 150, 130)
+    const selectionBox =
+      container.querySelector<HTMLElement>('.canvas-selection')
+    expect(selectionBox?.style.getPropertyValue('--canvas-inverse')).toBe('1')
+  })
+
+  it('translates multi-selected shapes and internal arrows with translate3d while re-routing boundary arrows', async () => {
+    const third = canvasObjectId('0190a000-0000-7000-8000-0000000000f3')
+    const internalArrow = canvasObjectId('0190a000-0000-7000-8000-0000000000f4')
+    const boundaryArrow = canvasObjectId('0190a000-0000-7000-8000-0000000000f5')
+    const { container, pointer, onchange } = setup({
+      objects: [
+        shape(first, { x: 100, y: 100, width: 80, height: 60 }),
+        shape(second, { x: 260, y: 100, width: 80, height: 60 }),
+        shape(third, { x: 520, y: 100, width: 80, height: 60 }),
+        shape(internalArrow, {
+          shape: 'arrow',
+          start: first,
+          end: second,
+          x: 0,
+          y: 0,
+          width: 0,
+          height: 0,
+        }),
+        shape(boundaryArrow, {
+          shape: 'arrow',
+          start: second,
+          end: third,
+          x: 0,
+          y: 0,
+          width: 0,
+          height: 0,
+        }),
+      ],
+    })
+    const internalShaft = () =>
+      container
+        .querySelector<SVGPathElement>(
+          `[data-canvas-object="${internalArrow}"] .canvas-arrow-shaft`,
+        )
+        ?.getAttribute('d')
+    const boundaryShaft = () =>
+      container
+        .querySelector<SVGPathElement>(
+          `[data-canvas-object="${boundaryArrow}"] .canvas-arrow-shaft`,
+        )
+        ?.getAttribute('d')
+    const beforeInternalD = internalShaft()
+    const beforeBoundaryD = boundaryShaft()
+
+    await pointer('pointerdown', 140, 130)
+    await pointer('pointerup', 140, 130)
+    await pointer('pointerdown', 300, 130, { shiftKey: true })
+    await pointer('pointerup', 300, 130, { shiftKey: true })
+
+    await pointer('pointerdown', 140, 130)
+    await pointer('pointermove', 190, 170)
+    await nextFrame()
+
+    const elFirst = container.querySelector<HTMLElement>(
+      `[data-canvas-object="${first}"]`,
+    )
+    const elSecond = container.querySelector<HTMLElement>(
+      `[data-canvas-object="${second}"]`,
+    )
+    const elInternal = container.querySelector<HTMLElement>(
+      `[data-canvas-object="${internalArrow}"]`,
+    )
+    const elBoundary = container.querySelector<HTMLElement>(
+      `[data-canvas-object="${boundaryArrow}"]`,
+    )
+    const selectionBox =
+      container.querySelector<HTMLElement>('.canvas-selection')
+
+    expect(elFirst?.style.transform).toBe('translate3d(50px, 40px, 0px)')
+    expect(elSecond?.style.transform).toBe('translate3d(50px, 40px, 0px)')
+    expect(elInternal?.style.transform).toBe('translate3d(50px, 40px, 0px)')
+    expect(internalShaft()).toBe(beforeInternalD)
+    expect(elBoundary?.style.transform).toBe('')
+    expect(boundaryShaft()).not.toBe(beforeBoundaryD)
+    expect(selectionBox?.style.transform).toBe('translate3d(50px, 40px, 0px)')
+
+    await pointer('pointerup', 190, 170)
+    expect(onchange).toHaveBeenCalledExactlyOnceWith([
+      { id: first, values: { x: 150, y: 140 } },
+      { id: second, values: { x: 310, y: 140 } },
+    ])
+    expect(elFirst?.style.transform).toBe('')
+    expect(elInternal?.style.transform).toBe('')
+  })
+
+  it('adds dragging-many class only when dragging more than 12 objects', async () => {
+    const many = Array.from({ length: 14 }, (_, i) =>
+      shape(
+        canvasObjectId(
+          `0190a000-0000-7000-8000-${(0xe000 + i).toString(16).padStart(12, '0')}`,
+        ),
+        { x: 40 + (i % 7) * 90, y: 40 + Math.floor(i / 7) * 90, width: 60, height: 40 },
+      ),
+    )
+    const { surface, pointer } = setup({ objects: many })
+    await pointer('pointerdown', 10, 10)
+    await pointer('pointermove', 700, 260)
+    await nextFrame()
+    await pointer('pointerup', 700, 260)
+
+    await pointer('pointerdown', 70, 60)
+    await pointer('pointermove', 110, 90)
+    await nextFrame()
+    expect(surface.classList.contains('dragging-many')).toBe(true)
+    await pointer('pointerup', 110, 90)
+    expect(surface.classList.contains('dragging-many')).toBe(false)
+  })
+
+  it('pins mounted block embeds across wheel zoom bursts and releases them after zoom settles', async () => {
+    vi.useFakeTimers()
+    const widthSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientWidth', 'get')
+      .mockReturnValue(800)
+    const heightSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientHeight', 'get')
+      .mockReturnValue(400)
+    try {
+      const edgeBlock = canvasObjectId('0190a000-0000-7000-8000-00000000e901')
+      const { container, surface } = setup({
+        fitOnMount: false,
+        objects: [
+          shape(first, { x: 350, y: 170, width: 100, height: 60 }),
+          shape(edgeBlock, {
+            shape: 'block',
+            x: 680,
+            y: 300,
+            width: 120,
+            height: 80,
+            block: { type: 'checklist' },
+          }),
+        ],
+      })
+      await tick()
+      expect(
+        container.querySelector(`[data-canvas-object="${edgeBlock}"]`),
+      ).not.toBeNull()
+
+      for (let i = 0; i < 15; i += 1) {
+        surface.dispatchEvent(
+          new WheelEvent('wheel', {
+            bubbles: true,
+            cancelable: true,
+            ctrlKey: true,
+            deltaY: -120,
+          }),
+        )
+      }
+      await tick()
+      expect(surface.classList.contains('zooming')).toBe(true)
+      expect(
+        container.querySelector(`[data-canvas-object="${edgeBlock}"]`),
+      ).not.toBeNull()
+
+      vi.advanceTimersByTime(200)
+      await tick()
+      expect(surface.classList.contains('zooming')).toBe(false)
+      expect(
+        container.querySelector(`[data-canvas-object="${edgeBlock}"]`),
+      ).toBeNull()
+    } finally {
+      widthSpy.mockRestore()
+      heightSpy.mockRestore()
+      vi.useRealTimers()
+    }
   })
 })

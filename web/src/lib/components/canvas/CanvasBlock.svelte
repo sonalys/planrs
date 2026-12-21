@@ -43,6 +43,7 @@
     setActiveResizeBlock,
   } from "@/lib/table/blockLayout";
   import {
+    type ArrowRoute,
     type ArrowRouteCache,
     blockIdsInViewport,
     boundsOf,
@@ -58,6 +59,7 @@
     type CanvasObjectInit,
     type CanvasProperty,
     type CanvasShape,
+    type CanvasSnapGuide,
     type CanvasStyle,
     type CanvasValues,
     canvasBlockNamedApart,
@@ -73,6 +75,7 @@
     resolveCachedArrowRoutes,
     revealViewport,
     roundCanvas,
+    routeArrow,
     sameObjectList,
     sameStringSet,
     shouldRefreshCullRect,
@@ -291,14 +294,25 @@
   let popoverRef = $state<CanvasPropertyPopover | null>(null);
 
   let tool = $state<Tool>("select");
-  let selection = $state<CanvasObjectId[]>([]);
-  let viewport = $state<Viewport>({ x: 0, y: 0, zoom: 1 });
-  let gesture = $state<Gesture | null>(null);
-  let drafts = $state<Record<string, Draft>>({});
+  let selection = $state.raw<CanvasObjectId[]>([]);
+  let viewport = $state.raw<Viewport>({ x: 0, y: 0, zoom: 1 });
+  let gesture = $state.raw<Gesture | null>(null);
+  let drafts = $state.raw<Record<string, Draft>>({});
+  let moveOffset = $state.raw<{ dx: number; dy: number } | null>(null);
+  let snapGuides = $state.raw<CanvasSnapGuide[]>([]);
+  const xSnapGuide = $derived(
+    snapGuides.find((guide) => guide.axis === "x") ?? null,
+  );
+  const ySnapGuide = $derived(
+    snapGuides.find((guide) => guide.axis === "y") ?? null,
+  );
+  let zoomActive = $state(false);
+  let zoomPinnedBlockIds = $state.raw<ReadonlySet<string>>(EMPTY_IDS);
+  let zoomSettleTimer: ReturnType<typeof setTimeout> | null = null;
   let menu = $state<CanvasMenuState | null>(null);
   let panelTab = $state<PanelTab>("card");
   let animating = false;
-  let ghosts = $state<Array<{ key: number } & Partial<CanvasValues>>>([]);
+  let ghosts = $state.raw<Array<{ key: number } & Partial<CanvasValues>>>([]);
   let editing = $state<CanvasEditingState | null>(null);
   let expanded = $state(false);
 
@@ -384,11 +398,11 @@
     event.stopPropagation();
     stepCanvasHeight(event.key === "ArrowDown" ? 1 : -1);
   }
-  let hover = $state<{ at: Point; target: Attachment | null } | null>(null);
+  let hover = $state.raw<{ at: Point; target: Attachment | null } | null>(null);
   let ownStyle = $state<Style>(readCanvasStyle(null));
   const style = $derived(nextStyle ?? ownStyle);
   let ghostKey = 0;
-  let viewSize = $state({ width: 0, height: 0 });
+  let viewSize = $state.raw({ width: 0, height: 0 });
   let surfaceVisibility = $state<"unknown" | "visible" | "hidden">(
     typeof IntersectionObserver === "function" ? "unknown" : "visible",
   );
@@ -991,6 +1005,157 @@
 
   const surfaceHidden = $derived(!expanded && surfaceVisibility === "hidden");
   const surfaceOnScreen = $derived(expanded || surfaceVisibility === "visible");
+
+  function clearZoomActivity(): void {
+    if (zoomSettleTimer !== null) {
+      clearTimeout(zoomSettleTimer);
+      zoomSettleTimer = null;
+    }
+    if (zoomActive) zoomActive = false;
+    if (zoomPinnedBlockIds.size > 0) zoomPinnedBlockIds = EMPTY_IDS;
+  }
+
+  function markZoomActivity(): void {
+    if (destroyed || surfaceHidden) return;
+    if (!zoomActive) zoomActive = true;
+    let nextBlocks: Set<string> | null = null;
+    for (const object of prevVisibleShown) {
+      if (object.shape !== "block" || !object.block) continue;
+      if (zoomPinnedBlockIds.has(object.id)) continue;
+      if (!nextBlocks) nextBlocks = new Set<string>(zoomPinnedBlockIds);
+      nextBlocks.add(object.id);
+    }
+    if (nextBlocks) zoomPinnedBlockIds = nextBlocks;
+    if (zoomSettleTimer !== null) clearTimeout(zoomSettleTimer);
+    zoomSettleTimer = setTimeout(() => {
+      zoomSettleTimer = null;
+      if (destroyed) return;
+      zoomActive = false;
+      zoomPinnedBlockIds = EMPTY_IDS;
+    }, 150);
+  }
+
+  $effect(() => {
+    if (surfaceHidden) untrack(() => clearZoomActivity());
+  });
+
+  const moveTopology = $derived.by(() => {
+    if (
+      gesture?.kind !== "move" ||
+      !gesture.moved ||
+      gesture.origins.length === 0
+    ) {
+      return null;
+    }
+    const shapeIds = new Set<string>();
+    for (const entry of gesture.origins) shapeIds.add(entry.id);
+    const arrowIds = new Set<string>();
+    for (const entry of gesture.arrows) arrowIds.add(entry.id);
+    const rigidArrows = new Set<string>();
+    const boundaryArrows: CanvasObject[] = [];
+    const boundaryArrowIds = new Set<string>();
+    for (const object of shown) {
+      if (object.shape !== "arrow") continue;
+      const startMoves = object.start !== null && shapeIds.has(object.start);
+      const endMoves = object.end !== null && shapeIds.has(object.end);
+      const pointsMove = object.points.length === 0 || arrowIds.has(object.id);
+      if (startMoves && endMoves && pointsMove) {
+        rigidArrows.add(object.id);
+      } else if (
+        startMoves ||
+        endMoves ||
+        (object.points.length > 0 && arrowIds.has(object.id))
+      ) {
+        boundaryArrows.push(object);
+        boundaryArrowIds.add(object.id);
+      }
+    }
+    const allShapesMoving =
+      selectedShapes.length > 0 &&
+      selectedShapes.every((object) => shapeIds.has(object.id));
+    return {
+      shapeIds,
+      arrowIds,
+      rigidArrows,
+      boundaryArrows,
+      boundaryArrowIds,
+      allShapesMoving,
+    };
+  });
+
+  const boundaryRoutes = $derived.by<ReadonlyMap<string, ArrowRoute> | null>(
+    () => {
+      if (!moveTopology || !moveOffset) return null;
+      if (moveTopology.boundaryArrows.length === 0) return null;
+      const { dx, dy } = moveOffset;
+      const map = new Map<string, ArrowRoute>();
+      for (const arrow of moveTopology.boundaryArrows) {
+        const baseStart = arrow.start ? outlines.get(arrow.start) : undefined;
+        const baseEnd = arrow.end ? outlines.get(arrow.end) : undefined;
+        if (
+          !baseStart ||
+          !baseEnd ||
+          baseStart.shape === "arrow" ||
+          baseEnd.shape === "arrow"
+        ) {
+          continue;
+        }
+        const start = moveTopology.shapeIds.has(baseStart.id)
+          ? {
+              ...baseStart,
+              x: roundCanvas(baseStart.x + dx),
+              y: roundCanvas(baseStart.y + dy),
+            }
+          : baseStart;
+        const end = moveTopology.shapeIds.has(baseEnd.id)
+          ? {
+              ...baseEnd,
+              x: roundCanvas(baseEnd.x + dx),
+              y: roundCanvas(baseEnd.y + dy),
+            }
+          : baseEnd;
+        const points =
+          arrow.points.length > 0 && moveTopology.arrowIds.has(arrow.id)
+            ? arrow.points.map((entry) => ({
+                x: roundCanvas(entry.x + dx),
+                y: roundCanvas(entry.y + dy),
+              }))
+            : arrow.points;
+        map.set(
+          arrow.id,
+          routeArrow(
+            { object: start, anchor: arrow.start_anchor },
+            points,
+            { object: end, anchor: arrow.end_anchor },
+            arrow.arrow_style,
+          ),
+        );
+      }
+      return map;
+    },
+  );
+
+  const translateSelectionBox = $derived(
+    Boolean(moveTopology?.allShapesMoving && moveOffset),
+  );
+  const effectiveSelectionBounds = $derived.by(() => {
+    if (!moveTopology || !moveOffset || moveTopology.allShapesMoving) {
+      return selectionBounds;
+    }
+    const { dx, dy } = moveOffset;
+    return boundsOf(
+      selectedShapes.map((object) =>
+        moveTopology.shapeIds.has(object.id)
+          ? {
+              ...object,
+              x: roundCanvas(object.x + dx),
+              y: roundCanvas(object.y + dy),
+            }
+          : object,
+      ),
+    );
+  });
+
   const localDragIds = $derived.by<CanvasObjectId[]>(() => {
     if (!gesture) return [];
     if (gesture.kind === "move") {
@@ -1021,6 +1186,23 @@
     }
     return ids.size === 0 ? EMPTY_IDS : ids;
   });
+  const draggingMany = $derived(
+    draggingSelfIds.size + draggingRemoteIds.size > 12,
+  );
+  const canvasInverse = $derived(1 / viewport.zoom);
+  const gridStep = $derived(
+    (viewport.zoom < 0.5 ? GRID * 5 : GRID) * viewport.zoom,
+  );
+  const gridOffsetX = $derived(
+    gridStep > 0
+      ? (((viewport.x % gridStep) + gridStep) % gridStep) - gridStep
+      : 0,
+  );
+  const gridOffsetY = $derived(
+    gridStep > 0
+      ? (((viewport.y % gridStep) + gridStep) % gridStep) - gridStep
+      : 0,
+  );
   const pinnedIds = $derived.by<ReadonlySet<string>>(() => {
     const hasGestureTargets =
       gesture !== null &&
@@ -1029,12 +1211,14 @@
         gesture.kind === "arrow" ||
         gesture.kind === "end" ||
         gesture.kind === "point");
+    const hasZoomPinnedBlocks = !surfaceHidden && zoomPinnedBlockIds.size > 0;
     if (
       !editing &&
       !focusedEmbedId &&
       !pendingFocusId &&
       !editedArrow &&
-      !hasGestureTargets
+      !hasGestureTargets &&
+      !hasZoomPinnedBlocks
     ) {
       return EMPTY_IDS;
     }
@@ -1043,10 +1227,16 @@
     if (focusedEmbedId) ids.add(focusedEmbedId);
     if (pendingFocusId) ids.add(pendingFocusId);
     if (editedArrow) ids.add(editedArrow.id);
+    if (hasZoomPinnedBlocks) {
+      for (const id of zoomPinnedBlockIds) ids.add(id);
+    }
     if (gesture) {
       if (gesture.kind === "move") {
         for (const entry of gesture.origins) ids.add(entry.id);
         for (const entry of gesture.arrows) ids.add(entry.id);
+        if (moveTopology) {
+          for (const arrow of moveTopology.boundaryArrows) ids.add(arrow.id);
+        }
       } else if (gesture.kind === "resize") {
         for (const entry of gesture.origins) ids.add(entry.id);
       } else if (gesture.kind === "arrow") {
@@ -1097,6 +1287,9 @@
     prevVisibleShown = next;
     return next;
   });
+  const visibleBlocks = $derived(
+    visibleShown.filter((object) => object.shape === "block" && object.block),
+  );
   let prevInViewportIds: ReadonlySet<string> | null = EMPTY_IDS;
   const inViewportIds = $derived.by<ReadonlySet<string> | null>(() => {
     if (!surfaceOnScreen) {
@@ -1108,14 +1301,11 @@
       prevInViewportIds = null;
       return null;
     }
-    const next = blockIdsInViewport(visibleShown, mediaRect);
+    const next = blockIdsInViewport(visibleBlocks, mediaRect);
     if (sameStringSet(prevInViewportIds, next)) return prevInViewportIds;
     prevInViewportIds = next;
     return next;
   });
-  const snapGuides = $derived(
-    gesture?.kind === "move" && gesture.moved ? gesture.guides : [],
-  );
   const shapeTool = $derived(
     tool !== "hand" && tool !== "select" && tool !== "arrow",
   );
@@ -1234,6 +1424,13 @@
     setDrafts: (next) => {
       drafts = next;
     },
+    setMoveOffset: (next) => {
+      moveOffset = next;
+    },
+    setSnapGuides: (next) => {
+      snapGuides = next;
+    },
+    onZoomActivity: markZoomActivity,
     getHover: () => hover,
     setHover: (next) => {
       hover = next;
@@ -1486,6 +1683,7 @@
 
   onDestroy(() => {
     destroyed = true;
+    clearZoomActivity();
     gestures.destroy();
     clearPointerInsideRoot();
     if (focusOutTimer !== null) clearTimeout(focusOutTimer);
@@ -2200,7 +2398,6 @@
     (onpasteobjects || onpastefiles || onpastelink)
       ? ""
       : undefined}
-    style:--canvas-inverse={1 / viewport.zoom}
     style:--canvas-follow={followed?.color}
     onkeydown={(event) => {
       if (
@@ -2223,6 +2420,8 @@
       class="canvas-surface"
       class:panning
       class:dragging={gesture?.kind === "pan"}
+      class:zooming={zoomActive}
+      class:dragging-many={draggingMany}
       class:drawing={shapeTool || tool === "arrow"}
       tabindex="0"
       role="application"
@@ -2230,9 +2429,6 @@
       aria-roledescription="canvas"
       aria-describedby={`${uid}-key-hint`}
       data-tool={tool}
-      style:--canvas-grid={`${(viewport.zoom < 0.5 ? GRID * 5 : GRID) * viewport.zoom}px`}
-      style:--canvas-grid-x={`${viewport.x}px`}
-      style:--canvas-grid-y={`${viewport.y}px`}
       use:wheelAction
       use:twoFingersAction
       onpointerdowncapture={handleSurfacePointerDownCapture}
@@ -2258,6 +2454,12 @@
         : undefined}
     >
       <div
+        class="canvas-grid"
+        aria-hidden="true"
+        style:background-size={`${gridStep}px ${gridStep}px`}
+        style:transform={`translate3d(${gridOffsetX}px, ${gridOffsetY}px, 0px)`}
+      ></div>
+      <div
         class="canvas-world"
         style:transform={`translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.zoom})`}
       >
@@ -2270,6 +2472,12 @@
           {selections}
           {draggingSelfIds}
           {draggingRemoteIds}
+          {moveOffset}
+          movingShapeIds={moveTopology?.shapeIds}
+          rigidArrowIds={moveTopology?.rigidArrows}
+          boundaryArrowIds={moveTopology?.boundaryArrowIds}
+          {boundaryRoutes}
+          {translateSelectionBox}
           hiddenArrowId={gesture?.kind === "end" && gesture.moved
             ? gesture.id
             : null}
@@ -2284,7 +2492,7 @@
           {ghosts}
           {drawing}
           {style}
-          {selectionBounds}
+          selectionBounds={effectiveSelectionBounds}
           {selectedGroup}
           {selectedShapes}
           onEditInput={(value) => {
@@ -2312,28 +2520,39 @@
           zoom={viewport.zoom}
         />
 
-        {#each snapGuides as guide (`${guide.axis}:${guide.at}:${guide.from}:${guide.to}`)}
+        {#if gesture?.kind === "move"}
           <div
-            class="canvas-snap-guide"
-            class:vertical={guide.axis === "x"}
-            class:horizontal={guide.axis === "y"}
-            data-canvas-guide={guide.axis}
-            data-guide-at={guide.at}
+            class="canvas-snap-guide vertical"
+            data-canvas-guide={xSnapGuide ? "x" : undefined}
+            data-guide-at={xSnapGuide ? xSnapGuide.at : undefined}
             aria-hidden="true"
-            style:left={`${guide.axis === "x" ? guide.at : guide.from}px`}
-            style:top={`${guide.axis === "y" ? guide.at : guide.from}px`}
-            style:width={guide.axis === "y"
-              ? `${Math.max(1, guide.to - guide.from)}px`
-              : undefined}
-            style:height={guide.axis === "x"
-              ? `${Math.max(1, guide.to - guide.from)}px`
+            style:--canvas-inverse={canvasInverse}
+            style:display={xSnapGuide ? undefined : "none"}
+            style:left={xSnapGuide ? `${xSnapGuide.at}px` : undefined}
+            style:top={xSnapGuide ? `${xSnapGuide.from}px` : undefined}
+            style:height={xSnapGuide
+              ? `${Math.max(1, xSnapGuide.to - xSnapGuide.from)}px`
               : undefined}
           ></div>
-        {/each}
+          <div
+            class="canvas-snap-guide horizontal"
+            data-canvas-guide={ySnapGuide ? "y" : undefined}
+            data-guide-at={ySnapGuide ? ySnapGuide.at : undefined}
+            aria-hidden="true"
+            style:--canvas-inverse={canvasInverse}
+            style:display={ySnapGuide ? undefined : "none"}
+            style:left={ySnapGuide ? `${ySnapGuide.from}px` : undefined}
+            style:top={ySnapGuide ? `${ySnapGuide.at}px` : undefined}
+            style:width={ySnapGuide
+              ? `${Math.max(1, ySnapGuide.to - ySnapGuide.from)}px`
+              : undefined}
+          ></div>
+        {/if}
 
         {#if marquee}
           <div
             class="canvas-marquee"
+            style:--canvas-inverse={canvasInverse}
             style:left={`${marquee.x}px`}
             style:top={`${marquee.y}px`}
             style:width={`${marquee.width}px`}
@@ -2345,6 +2564,7 @@
           <div
             class="canvas-pointer"
             data-canvas-pointer={pointer.name}
+            style:--canvas-inverse={canvasInverse}
             style:left={`${pointer.x}px`}
             style:top={`${pointer.y}px`}
             style:color={pointer.color}

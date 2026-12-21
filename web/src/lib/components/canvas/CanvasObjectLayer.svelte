@@ -71,6 +71,12 @@
     selections: AwarenessCanvasSelection[];
     draggingSelfIds: ReadonlySet<string>;
     draggingRemoteIds: ReadonlySet<string>;
+    moveOffset?: { dx: number; dy: number } | null;
+    movingShapeIds?: ReadonlySet<string>;
+    rigidArrowIds?: ReadonlySet<string>;
+    boundaryArrowIds?: ReadonlySet<string>;
+    boundaryRoutes?: ReadonlyMap<string, ArrowRoute> | null;
+    translateSelectionBox?: boolean;
     hiddenArrowId: CanvasObjectId | null;
     canWrite: boolean;
     inView: boolean;
@@ -102,6 +108,12 @@
     selections,
     draggingSelfIds,
     draggingRemoteIds,
+    moveOffset = null,
+    movingShapeIds,
+    rigidArrowIds,
+    boundaryArrowIds,
+    boundaryRoutes = null,
+    translateSelectionBox = false,
     hiddenArrowId,
     canWrite,
     inView,
@@ -125,6 +137,12 @@
   }: Props = $props();
 
   const selectionSet = $derived(new Set(selection));
+  const canvasInverse = $derived(1 / viewportZoom);
+  const dragTransform = $derived(
+    moveOffset
+      ? `translate3d(${moveOffset.dx}px, ${moveOffset.dy}px, 0px)`
+      : undefined,
+  );
   const documentTitles = $derived.by(() => {
     const map = new Map<string, string>();
     for (const document of values.documents) {
@@ -146,7 +164,13 @@
     if (selections.length === 0) return [];
     const rings = new Map<string, number>();
     const frames: Array<
-      Rect & { key: string; color: string; ring: number; name: string | null }
+      Rect & {
+        key: string;
+        objectId: string;
+        color: string;
+        ring: number;
+        name: string | null;
+      }
     > = [];
     for (const person of selections) {
       const chosen = new Set<string>(person.ids);
@@ -155,13 +179,15 @@
         if (!chosen.has(object.id)) continue;
         const box =
           object.shape === "arrow"
-            ? (routes.get(object.id)?.bounds ?? null)
+            ? ((boundaryRoutes?.get(object.id) ?? routes.get(object.id))
+                ?.bounds ?? null)
             : object;
         if (!box) continue;
         const ring = rings.get(object.id) ?? 0;
         rings.set(object.id, ring + 1);
         frames.push({
           key: `${person.clientId}:${object.id}`,
+          objectId: object.id,
           x: box.x,
           y: box.y,
           width: box.width,
@@ -280,26 +306,22 @@
     )}
     {#if clipPaths.fill}
       <span
-        class="canvas-shape"
+        class="canvas-shape sharp"
         style:background={fill}
         style:clip-path={clipPaths.fill}
       ></span>
     {/if}
     <span
-      class="canvas-shape"
+      class="canvas-shape sharp"
       style:background={ink}
       style:clip-path={clipPaths.stroke}
     ></span>
   {:else if shapeValues.shape === "diamond"}
         {@const corners = diamondCorners(box, shapeValues.stroke_width / 2)}
     <span
-      class="canvas-shape"
+      class="canvas-shape sharp"
       style:background={fill}
-      style:clip-path={diamondClipPaths(
-        shapeValues.width,
-        shapeValues.height,
-        0,
-      ).fill}
+      style:clip-path="polygon(50% 0%, 100% 50%, 50% 100%, 0% 50%)"
     ></span>
         {#if shapeValues.stroke_style !== "none"}
       {@render strokes(
@@ -327,7 +349,12 @@
   {@const dragRemote = !dragSelf && draggingRemoteIds.has(object.id)}
   {@const dragState = dragSelf ? "self" : dragRemote ? "remote" : undefined}
   {#if object.shape === "arrow"}
-    {@const route = routes.get(object.id)}
+    {@const isSelected = selectionSet.has(object.id)}
+    {@const isRigidMove = rigidArrowIds?.has(object.id) ?? false}
+    {@const isBoundaryMove = boundaryArrowIds?.has(object.id) ?? false}
+    {@const route = isBoundaryMove
+      ? (boundaryRoutes?.get(object.id) ?? routes.get(object.id))
+      : routes.get(object.id)}
     {@const path = route?.path}
     {#if route && path && hiddenArrowId !== object.id}
       {@const strokeWidth = arrowRenderStrokeWidth(
@@ -340,7 +367,7 @@
       {@const svgBox = arrowSvgBox(route.bounds, strokeWidth)}
       <div
         class="canvas-object canvas-arrow"
-        class:selected={selectionSet.has(object.id)}
+        class:selected={isSelected}
         class:dragging-self={dragSelf}
         class:dragging-remote={dragRemote}
         data-canvas-object={object.id}
@@ -349,6 +376,8 @@
         data-arrow-style={object.arrow_style}
         role="img"
         aria-label="Arrow"
+        style:--canvas-inverse={isSelected ? canvasInverse : undefined}
+        style:transform={isRigidMove ? dragTransform : undefined}
       >
         <svg
           class="canvas-arrow-svg"
@@ -410,6 +439,7 @@
       style:top={`${object.y}px`}
       style:width={`${object.width}px`}
       style:height={`${object.height}px`}
+      style:transform={movingShapeIds?.has(object.id) ? dragTransform : undefined}
       style:--block-stroke={canvasPaint(object.stroke, "stroke")}
       style:--block-border-width={`${object.stroke_width}px`}
       style:--block-border-style={object.stroke_style === "none"
@@ -489,6 +519,7 @@
       style:top={`${object.y}px`}
       style:width={`${object.width}px`}
       style:height={`${object.height}px`}
+      style:transform={movingShapeIds?.has(object.id) ? dragTransform : undefined}
       style:color={canvasPaint(object.text_color, "stroke")}
       style:--canvas-text-size={`${font.px}px`}
       style:--canvas-text-leading={`${font.lineHeight}px`}
@@ -535,6 +566,7 @@
           href={`#/p/${encodeURIComponent(object.links.text.$ref)}`}
           aria-label={badge}
           title={badge}
+          style:--canvas-inverse={canvasInverse}
           onpointerdown={(event) => {
             if (event.button === 0) event.stopPropagation();
           }}
@@ -586,10 +618,15 @@
   <div
     class="canvas-remote-selection"
     data-canvas-remote-selection={frame.key}
+    style:--canvas-inverse={canvasInverse}
     style:left={`${frame.x}px`}
     style:top={`${frame.y}px`}
     style:width={`${frame.width}px`}
     style:height={`${frame.height}px`}
+    style:transform={movingShapeIds?.has(frame.objectId) ||
+    rigidArrowIds?.has(frame.objectId)
+      ? dragTransform
+      : undefined}
     style:--person={frame.color}
     style:--ring={frame.ring}
   >
@@ -606,10 +643,12 @@
     class="canvas-selection"
     class:grouped={selectedGroup}
     data-canvas-group={selectedGroup ? "" : undefined}
+    style:--canvas-inverse={canvasInverse}
     style:left={`${selectionBounds.x}px`}
     style:top={`${selectionBounds.y}px`}
     style:width={`${selectionBounds.width}px`}
     style:height={`${selectionBounds.height}px`}
+    style:transform={translateSelectionBox ? dragTransform : undefined}
   >
     {#if selectedGroup}
       <span class="canvas-group-badge" aria-hidden="true">Group</span>

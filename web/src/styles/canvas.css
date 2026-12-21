@@ -244,12 +244,23 @@
   cursor: default;
 
   touch-action: pan-y;
+}
 
+.canvas-grid {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: -100px;
+  bottom: -100px;
+  pointer-events: none;
+  contain: strict;
   background-image:
     linear-gradient(to right, var(--canvas-grid-line) 1px, transparent 1px),
     linear-gradient(to bottom, var(--canvas-grid-line) 1px, transparent 1px);
-  background-size: var(--canvas-grid, 20px) var(--canvas-grid, 20px);
-  background-position: var(--canvas-grid-x, 0) var(--canvas-grid-y, 0);
+}
+
+.canvas-surface.dragging .canvas-grid {
+  will-change: transform;
 }
 
 .canvas-surface:focus,
@@ -311,7 +322,8 @@
   transform-origin: 0 0;
 }
 
-.canvas-surface.dragging .canvas-world {
+.canvas-surface.dragging .canvas-world,
+.canvas-surface.zooming .canvas-world {
   will-change: transform;
 }
 
@@ -332,10 +344,20 @@
   opacity: 0.72;
 }
 
-.canvas-object.dragging-self:not(.canvas-block-object),
-.canvas-object.dragging-remote:not(.canvas-block-object) {
+.canvas-surface:not(.dragging-many)
+  .canvas-object.dragging-self:not(.canvas-block-object):not(.canvas-arrow),
+.canvas-surface:not(.dragging-many)
+  .canvas-object.dragging-remote:not(.canvas-block-object):not(.canvas-arrow) {
   filter: drop-shadow(0 3px 6px var(--canvas-drag-shadow-key))
     drop-shadow(0 12px 22px var(--canvas-drag-shadow-ambient));
+}
+
+.canvas-surface.dragging-many .canvas-object {
+  transition: none;
+}
+
+.canvas-surface.dragging-many .canvas-arrow.selected .canvas-arrow-path {
+  filter: none;
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -488,10 +510,6 @@
 
 .canvas-shape.ellipse {
   border-radius: 50%;
-}
-
-.canvas-shape[style*="clip-path"] {
-  border-radius: 0;
 }
 
 .canvas-object-text,
@@ -1744,7 +1762,7 @@
     position-try-fallbacks:
       --preset-bottom-start, --preset-bottom-end, flip-block,
       --preset-top-start, --preset-top-end;
-    position-visibility: anchors-visible;
+    position-visibility: anchor-visible;
     margin-block: 10px;
     margin-inline: 0;
   }
