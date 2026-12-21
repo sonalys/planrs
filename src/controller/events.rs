@@ -36,6 +36,7 @@ pub(super) enum AwarenessEvent {
 pub(crate) enum NotificationEvent {
     Created(Box<UserNotificationRecord>),
     CursorUpdated(NotificationReadCursor),
+    Refresh,
 }
 pub(super) struct PublishedUpdate {
     document_id: DocumentId,

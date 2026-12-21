@@ -781,7 +781,7 @@ async fn run_one_cancellable(
         };
         let ScheduledRun { outcome, run } = match ran {
             Ok(Some(ran)) => ran,
-            Ok(None) => return None,
+            Ok(None) | Err(RepositoryError::DocumentTrashed) => return None,
             Err(error) => return Some((failed(client_message(error)), false)),
         };
         let AutomationResult::NeedsCall { call, part } = run.result else {

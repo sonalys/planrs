@@ -226,6 +226,96 @@ function fallbackMetaFromRef(
   }
 }
 
+function isNotificationDocumentTrashed(
+  notification: Pick<UserNotification, 'document_id'>,
+): boolean {
+  const docId = notification.document_id
+    ? tryDocumentId(notification.document_id)
+    : null
+  return docId !== null && isDocumentTrashed(docId)
+}
+
+function sanitizeNotificationForTrashedTargets(
+  notification: UserNotification,
+): UserNotification {
+  if (notification.action.kind !== 'redirect' || !notification.document_id) {
+    return notification
+  }
+  const targetId = tryDocumentId(notification.action.document_id)
+  if (
+    targetId !== null &&
+    targetId !== notification.document_id &&
+    isDocumentTrashed(targetId)
+  ) {
+    return {
+      ...notification,
+      action: {
+        kind: 'redirect',
+        document_id: notification.document_id,
+      },
+    }
+  }
+  return notification
+}
+
+function pruneTrashedNotifications(extraTrashedIds?: readonly string[]): void {
+  const extraSet =
+    extraTrashedIds && extraTrashedIds.length > 0
+      ? new Set(extraTrashedIds)
+      : null
+  const isTrashedId = (rawId: string | null | undefined): boolean => {
+    if (!rawId) return false
+    if (extraSet?.has(rawId)) return true
+    const parsed = tryDocumentId(rawId)
+    return parsed !== null && isDocumentTrashed(parsed)
+  }
+  const transformList = (
+    list: readonly UserNotification[],
+  ): { next: UserNotification[]; changed: boolean; dropped: UserNotification[] } => {
+    let changed = false
+    const next: UserNotification[] = []
+    const dropped: UserNotification[] = []
+    for (const item of list) {
+      if (isTrashedId(item.document_id)) {
+        changed = true
+        dropped.push(item)
+        continue
+      }
+      if (
+        item.action.kind === 'redirect' &&
+        item.document_id &&
+        item.action.document_id !== item.document_id &&
+        isTrashedId(item.action.document_id)
+      ) {
+        changed = true
+        next.push({
+          ...item,
+          action: {
+            kind: 'redirect',
+            document_id: item.document_id,
+          },
+        })
+        continue
+      }
+      next.push(item)
+    }
+    return { next, changed, dropped }
+  }
+  const serverResult = transformList(notificationsState.serverItems)
+  if (serverResult.changed) {
+    notificationsState.serverItems = serverResult.next
+    cacheServerNotifications(serverResult.next)
+  }
+  const offlineResult = transformList(notificationsState.offlineItems)
+  if (offlineResult.changed) {
+    notificationsState.offlineItems = offlineResult.next
+    cacheOfflineNotifications(offlineResult.next)
+  }
+  for (const dropped of [...serverResult.dropped, ...offlineResult.dropped]) {
+    dismissNotificationInTray(dropped)
+  }
+}
+
 function pruneSupersededOfflineItems(): void {
   if (notificationsState.offlineItems.length === 0) return
   const serverDedupKeys = new Set<string>()
@@ -435,6 +525,7 @@ function hydrateFromCache(): void {
     notificationsState.readIds = mergedIds
   }
   pruneSupersededOfflineItems()
+  pruneTrashedNotifications()
   syncPendingFlag()
 }
 
@@ -450,7 +541,9 @@ function appendOfflineNotifications(
     if (item.dedup_key) seenDedup.add(item.dedup_key)
   }
   const added: UserNotification[] = []
-  for (const item of incoming) {
+  for (const rawItem of incoming) {
+    if (isNotificationDocumentTrashed(rawItem)) continue
+    const item = sanitizeNotificationForTrashedTargets(rawItem)
     if (seenIds.has(item.id)) continue
     if (item.dedup_key && seenDedup.has(item.dedup_key)) continue
     seenIds.add(item.id)
@@ -503,7 +596,13 @@ export function clearNotificationsState(): void {
 }
 
 export function applySyncedNotification(notification: UserNotification): void {
-  const merged = upsertServerNotification(notification)
+  if (isNotificationDocumentTrashed(notification)) {
+    dismissNotificationInTray(notification)
+    return
+  }
+  const merged = upsertServerNotification(
+    sanitizeNotificationForTrashedTargets(notification),
+  )
   if (merged.read_at) {
     pruneConfirmedReadIds()
     dismissNotificationInTray(merged)
@@ -561,6 +660,7 @@ export function syncNotificationsFromStorage(): void {
     )
   }
   pruneSupersededOfflineItems()
+  pruneTrashedNotifications()
   const nextCursor = mergeReadCursors(
     notificationsState.readCursor,
     readCachedNotificationCursor(),
@@ -591,42 +691,49 @@ export function handleLiveNotificationEvent(payload: {
   if (!authState.session) return
   const parsedNotification = parseServerNotification(payload.notification)
   if (parsedNotification) {
-    const previouslySeen = notificationsState.serverItems.some(
-      (item) =>
-        item.id === parsedNotification.id ||
-        (parsedNotification.dedup_key !== null &&
-          item.dedup_key === parsedNotification.dedup_key),
-    )
-    const merged = upsertServerNotification(parsedNotification)
-    if (merged.read_at) {
-      pruneConfirmedReadIds()
-      dismissNotificationInTray(merged)
-    }
-    if (scannerActive && merged.kind === 'recurring_task_due') {
-      void checkDueRecurringTasksWithSync(Date.now(), { forceServerSync: true })
-    }
-    if (
-      !previouslySeen &&
-      isUnreadNotification(merged) &&
-      isNotificationWindowUnfocused() &&
-      !hasActiveServerPush()
-    ) {
-      void showMobileNotification(
-        {
-          title: merged.title,
-          body: merged.body,
-          tag: merged.dedup_key ?? merged.id,
-          url: notificationActionUrl(merged),
-          id: merged.id,
-          kind: merged.kind,
-          documentId: merged.document_id,
-          blockId: merged.action.block_id ?? null,
-          createdAt: merged.created_at,
-        },
-        (url, id, tag) => {
-          void openMobileNotificationTarget(url, id, tag)
-        },
+    if (isNotificationDocumentTrashed(parsedNotification)) {
+      dismissNotificationInTray(parsedNotification)
+    } else {
+      const sanitized = sanitizeNotificationForTrashedTargets(parsedNotification)
+      const previouslySeen = notificationsState.serverItems.some(
+        (item) =>
+          item.id === sanitized.id ||
+          (sanitized.dedup_key !== null &&
+            item.dedup_key === sanitized.dedup_key),
       )
+      const merged = upsertServerNotification(sanitized)
+      if (merged.read_at) {
+        pruneConfirmedReadIds()
+        dismissNotificationInTray(merged)
+      }
+      if (scannerActive && merged.kind === 'recurring_task_due') {
+        void checkDueRecurringTasksWithSync(Date.now(), {
+          forceServerSync: true,
+        })
+      }
+      if (
+        !previouslySeen &&
+        isUnreadNotification(merged) &&
+        isNotificationWindowUnfocused() &&
+        !hasActiveServerPush()
+      ) {
+        void showMobileNotification(
+          {
+            title: merged.title,
+            body: merged.body,
+            tag: merged.dedup_key ?? merged.id,
+            url: notificationActionUrl(merged),
+            id: merged.id,
+            kind: merged.kind,
+            documentId: merged.document_id,
+            blockId: merged.action.block_id ?? null,
+            createdAt: merged.created_at,
+          },
+          (url, id, tag) => {
+            void openMobileNotificationTarget(url, id, tag)
+          },
+        )
+      }
     }
   }
   const parsedCursor = parseReadCursor(payload.read_cursor)
@@ -673,6 +780,7 @@ export async function loadNotifications(): Promise<void> {
         cacheServerNotifications(mergedItems)
       }
       pruneSupersededOfflineItems()
+      pruneTrashedNotifications()
       notificationsState.nextCursor = page.next_cursor
       const mergedCursor = mergeReadCursors(
         notificationsState.readCursor,
@@ -1046,6 +1154,8 @@ export function recordOfflineAutomationNotifications(
   emitted: readonly EmittedNotification[] | undefined,
 ): void {
   if (!emitted || emitted.length === 0) return
+  const ownerDocId = tryDocumentId(documentId)
+  if (!ownerDocId || isDocumentTrashed(ownerDocId)) return
   const currentUserId = authState.session?.user_id ?? null
   const nowIso = new Date().toISOString()
   const fallbackBody = automationName.trim()
@@ -1060,11 +1170,16 @@ export function recordOfflineAutomationNotifications(
     ) {
       continue
     }
-    const targetDocId =
+    const requestedTargetId =
       typeof item.document_id === 'string' && item.document_id.trim() !== ''
         ? item.document_id.trim()
         : documentId
-    if (!targetDocId) continue
+    if (!requestedTargetId) continue
+    const parsedTarget = tryDocumentId(requestedTargetId)
+    const targetTrashed =
+      requestedTargetId !== documentId &&
+      parsedTarget !== null &&
+      isDocumentTrashed(parsedTarget)
     const body = typeof item.body === 'string' ? item.body.trim() : ''
     const property =
       typeof item.property === 'string' && item.property.trim() !== ''
@@ -1081,14 +1196,19 @@ export function recordOfflineAutomationNotifications(
       title: item.title,
       body: body !== '' ? body : fallbackBody,
       actor_id: null,
-      document_id: targetDocId,
-      action: {
-        kind: 'redirect',
-        document_id: targetDocId,
-        ...(item.block_id ? { block_id: item.block_id } : {}),
-        ...(property ? { property } : {}),
-        ...(actionLabel ? { label: actionLabel } : {}),
-      },
+      document_id: documentId,
+      action: targetTrashed
+        ? {
+            kind: 'redirect',
+            document_id: documentId,
+          }
+        : {
+            kind: 'redirect',
+            document_id: requestedTargetId,
+            ...(item.block_id ? { block_id: item.block_id } : {}),
+            ...(property ? { property } : {}),
+            ...(actionLabel ? { label: actionLabel } : {}),
+          },
       dedup_key: null,
       created_at: nowIso,
     })
@@ -2064,6 +2184,7 @@ export function removeRecurringScheduleForDocuments(
 ): void {
   const currentUserId = authState.session?.user_id ?? null
   if (!currentUserId || docIds.length === 0) return
+  pruneTrashedNotifications(docIds)
   let removedAny = false
   for (const docId of docIds) {
     locallySyncedDocIds.add(docId)
@@ -2140,12 +2261,17 @@ export function watchOpenPageRecurringNotifications(): void {
   if (!currentUserId) return
   untrack(() => {
     let prunedDeleted = false
+    let hasAnyDeleted = false
     for (const [docId, deletedAt] of Object.entries(deletedAtMap)) {
       if (deletedAt == null) continue
+      hasAnyDeleted = true
       locallySyncedDocIds.add(docId)
       if (scheduledByDoc.delete(docId)) {
         prunedDeleted = true
       }
+    }
+    if (hasAnyDeleted) {
+      pruneTrashedNotifications()
     }
     if (!id || !Array.isArray(blocks)) {
       if (prunedDeleted) {

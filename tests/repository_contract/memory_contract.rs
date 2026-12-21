@@ -34,7 +34,8 @@ impl MemoryBackend {
         let users = Arc::new(InMemoryUserRepository::new());
         let access = InMemoryAccessRepository::sharing(&users);
         let documents = InMemoryDocumentRepository::default()
-            .with_permission_generation(access.generation_counter());
+            .with_permission_generation(access.generation_counter())
+            .with_users(&users);
         let sessions = InMemorySessionRepository::with_users(users.clone());
         let onboarding = InMemoryOnboardingRepository::with_users(users.clone());
         let invitations = InMemoryInvitationRepository::default();
@@ -121,6 +122,12 @@ async fn memory_notifications_dedup_and_keyset_pagination() {
 async fn memory_notifications_monotonic_read_cursor() {
     let backend = MemoryBackend::new();
     notifications_contract::monotonic_read_cursor_contract(&backend).await;
+}
+
+#[tokio::test]
+async fn memory_notifications_trashed_document() {
+    let backend = MemoryBackend::new();
+    notifications_contract::trashed_document_notifications_contract(&backend).await;
 }
 
 #[tokio::test]

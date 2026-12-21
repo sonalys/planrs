@@ -307,3 +307,162 @@ pub(crate) async fn monotonic_read_cursor_contract(backend: &dyn ContractBackend
             .is_none()
     );
 }
+
+pub(crate) async fn trashed_document_notifications_contract(backend: &dyn ContractBackend) {
+    let users = backend.users();
+    let docs = backend.documents();
+    users.ensure_group("member").await.unwrap();
+    let alice = member("trash_notif_alice");
+    let bob = member("trash_notif_bob");
+    users.create_user(&alice).await.unwrap();
+    users.create_user(&bob).await.unwrap();
+
+    let owned_doc = docs
+        .create_document(&json!({ "content_type": "page", "title": "Owned" }))
+        .await
+        .unwrap();
+    let target_doc = docs
+        .create_document(&json!({ "content_type": "page", "title": "Target" }))
+        .await
+        .unwrap();
+    let live_doc = docs
+        .create_document(&json!({ "content_type": "page", "title": "Live" }))
+        .await
+        .unwrap();
+
+    let created = users
+        .insert_user_notifications(&[
+            NewUserNotification {
+                user_id: alice.id,
+                kind: NotificationKind::Mention,
+                title: "Owned mention".to_owned(),
+                body: "Will cascade on soft delete".to_owned(),
+                actor_id: Some(bob.id),
+                document_id: Some(owned_doc.id),
+                action: NotificationAction::Redirect {
+                    document_id: owned_doc.id.to_string(),
+                    block_id: Some("blk-1".to_owned()),
+                    property: None,
+                    label: None,
+                },
+                dedup_key: Some("trash-contract:owned".to_owned()),
+                created_at: None,
+            },
+            NewUserNotification {
+                user_id: bob.id,
+                kind: NotificationKind::Automation,
+                title: "Cross-doc redirect".to_owned(),
+                body: "Target will be trashed".to_owned(),
+                actor_id: Some(alice.id),
+                document_id: Some(live_doc.id),
+                action: NotificationAction::Redirect {
+                    document_id: target_doc.id.to_string(),
+                    block_id: Some("blk-target".to_owned()),
+                    property: Some("secret_prop".to_owned()),
+                    label: Some("Open Target".to_owned()),
+                },
+                dedup_key: Some("trash-contract:cross".to_owned()),
+                created_at: None,
+            },
+        ])
+        .await
+        .unwrap();
+    assert_eq!(created.len(), 2);
+
+    let deleted_owned = docs
+        .delete_document_subtree(owned_doc.id, bob.id)
+        .await
+        .unwrap();
+    assert_eq!(deleted_owned.document_ids, vec![owned_doc.id]);
+    assert_eq!(deleted_owned.notified_user_ids, vec![alice.id]);
+    assert!(
+        users
+            .list_user_notifications(alice.id, None, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let late_trashed = users
+        .insert_user_notifications(&[NewUserNotification {
+            user_id: alice.id,
+            kind: NotificationKind::Mention,
+            title: "Late mention on trashed doc".to_owned(),
+            body: "Must be skipped".to_owned(),
+            actor_id: Some(bob.id),
+            document_id: Some(owned_doc.id),
+            action: NotificationAction::Redirect {
+                document_id: owned_doc.id.to_string(),
+                block_id: None,
+                property: None,
+                label: None,
+            },
+            dedup_key: Some("trash-contract:late".to_owned()),
+            created_at: None,
+        }])
+        .await
+        .unwrap();
+    assert!(late_trashed.is_empty());
+
+    let deleted_target = docs
+        .delete_document_subtree(target_doc.id, alice.id)
+        .await
+        .unwrap();
+    assert_eq!(deleted_target.document_ids, vec![target_doc.id]);
+    assert_eq!(deleted_target.notified_user_ids, vec![bob.id]);
+
+    let bob_items = users
+        .list_user_notifications(bob.id, None, 10)
+        .await
+        .unwrap();
+    assert_eq!(bob_items.len(), 1);
+    assert_eq!(
+        bob_items[0].action,
+        NotificationAction::Redirect {
+            document_id: live_doc.id.to_string(),
+            block_id: None,
+            property: None,
+            label: None,
+        }
+    );
+
+    let inserted_with_trashed_target = users
+        .insert_user_notifications(&[NewUserNotification {
+            user_id: bob.id,
+            kind: NotificationKind::Automation,
+            title: "Inserted pointing at trashed target".to_owned(),
+            body: "Sanitized on insert".to_owned(),
+            actor_id: Some(alice.id),
+            document_id: Some(live_doc.id),
+            action: NotificationAction::Redirect {
+                document_id: target_doc.id.to_string(),
+                block_id: Some("blk-target".to_owned()),
+                property: Some("prop".to_owned()),
+                label: Some("Label".to_owned()),
+            },
+            dedup_key: Some("trash-contract:insert-trashed-target".to_owned()),
+            created_at: None,
+        }])
+        .await
+        .unwrap();
+    assert_eq!(inserted_with_trashed_target.len(), 1);
+    assert_eq!(
+        inserted_with_trashed_target[0].action,
+        NotificationAction::Redirect {
+            document_id: live_doc.id.to_string(),
+            block_id: None,
+            property: None,
+            label: None,
+        }
+    );
+
+    docs.restore_document(owned_doc.id).await.unwrap();
+    assert!(
+        users
+            .list_user_notifications(alice.id, None, 10)
+            .await
+            .unwrap()
+            .is_empty(),
+        "restoring a document must not resurrect deleted notifications"
+    );
+}

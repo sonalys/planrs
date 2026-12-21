@@ -9,7 +9,7 @@ use std::{
 use chrono::{DateTime, Utc};
 use tokio::sync::Mutex;
 
-use super::{RelationStore, rejected};
+use super::{LiveDocumentSet, NotificationStore, RelationStore, rejected};
 use crate::{
     auth::{ADMIN_GROUP, MEMBER_GROUP},
     ports::repository::{
@@ -21,9 +21,6 @@ use crate::{
     },
 };
 
-type StoredNotificationEntry = (DateTime<Utc>, uuid::Uuid, UserNotificationRecord);
-type StoredNotificationCursor = (DateTime<Utc>, Option<String>);
-
 pub struct InMemoryUserRepository {
     users: std::sync::Mutex<Vec<User>>,
     groups: std::sync::Mutex<BTreeSet<String>>,
@@ -31,7 +28,8 @@ pub struct InMemoryUserRepository {
     identities: std::sync::Mutex<HashMap<(String, String), UserId>>,
     favorites: std::sync::Mutex<HashMap<UserId, Vec<UserFavoriteRecord>>>,
     view_preferences: std::sync::Mutex<HashMap<UserId, BTreeMap<String, UserViewPreferenceRecord>>>,
-    notifications: std::sync::Mutex<HashMap<UserId, Vec<StoredNotificationEntry>>>,
+    pub(super) notifications: NotificationStore,
+    pub(super) live_documents: LiveDocumentSet,
     notification_cursors: std::sync::Mutex<HashMap<UserId, StoredNotificationCursor>>,
     vapid_key: std::sync::Mutex<Option<VapidKeyRecord>>,
     push_subscriptions: std::sync::Mutex<Vec<PushSubscriptionRecord>>,
@@ -48,7 +46,8 @@ impl InMemoryUserRepository {
             identities: std::sync::Mutex::new(HashMap::new()),
             favorites: std::sync::Mutex::new(HashMap::new()),
             view_preferences: std::sync::Mutex::new(HashMap::new()),
-            notifications: std::sync::Mutex::new(HashMap::new()),
+            notifications: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            live_documents: Arc::new(std::sync::Mutex::new(None)),
             notification_cursors: std::sync::Mutex::new(HashMap::new()),
             vapid_key: std::sync::Mutex::new(None),
             push_subscriptions: std::sync::Mutex::new(Vec::new()),
@@ -79,6 +78,8 @@ impl Default for InMemoryUserRepository {
         Self::new()
     }
 }
+
+type StoredNotificationCursor = (DateTime<Utc>, Option<String>);
 
 fn admin_grant_key() -> (String, String, String) {
     (
@@ -403,9 +404,16 @@ impl UserRepository for InMemoryUserRepository {
         if notifications.is_empty() {
             return Ok(Vec::new());
         }
+        let live_guard = self.live_documents.lock().unwrap();
         let mut guard = self.notifications.lock().unwrap();
         let mut inserted = Vec::with_capacity(notifications.len());
         for item in notifications {
+            if let Some(live) = live_guard.as_ref()
+                && let Some(doc_id) = item.document_id
+                && !live.contains(&doc_id)
+            {
+                continue;
+            }
             let bucket = guard.entry(item.user_id).or_default();
             if let Some(key) = item.dedup_key.as_deref()
                 && bucket
@@ -413,6 +421,26 @@ impl UserRepository for InMemoryUserRepository {
                     .any(|(_, _, existing)| existing.dedup_key.as_deref() == Some(key))
             {
                 continue;
+            }
+            let mut action = item.action.clone();
+            if let Some(live) = live_guard.as_ref()
+                && let Some(owner_doc) = item.document_id
+            {
+                let crate::ports::repository::NotificationAction::Redirect {
+                    document_id: ref target_str,
+                    ..
+                } = action;
+                if let Ok(target_doc) = DocumentId::parse(target_str)
+                    && target_doc != owner_doc
+                    && !live.contains(&target_doc)
+                {
+                    action = crate::ports::repository::NotificationAction::Redirect {
+                        document_id: owner_doc.to_string(),
+                        block_id: None,
+                        property: None,
+                        label: None,
+                    };
+                }
             }
             let id = uuid::Uuid::now_v7();
             let created_at = item.created_at.unwrap_or_else(Utc::now);
@@ -424,7 +452,7 @@ impl UserRepository for InMemoryUserRepository {
                 body: item.body.clone(),
                 actor_id: item.actor_id,
                 document_id: item.document_id,
-                action: item.action.clone(),
+                action,
                 dedup_key: item.dedup_key.clone(),
                 created_at: created_at.to_rfc3339(),
                 read_at: None,

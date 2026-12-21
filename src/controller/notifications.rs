@@ -500,6 +500,9 @@ pub(crate) async fn dispatch_document_notifications(
         };
         (summary, HashMap::new())
     };
+    if doc_summary.deleted_at.is_some() {
+        return;
+    }
     let mut candidate_ids = Vec::new();
     let mut seen_candidates = HashSet::new();
     for item in detected {

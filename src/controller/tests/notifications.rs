@@ -1085,7 +1085,7 @@ async fn web_push_subscribes_delivers_encrypted_notifications_and_prunes_gone_en
         outcome: Mutex::new(PushDeliveryOutcome::Delivered),
     });
     let users = Arc::new(InMemoryUserRepository::new());
-    let documents = Arc::new(InMemoryDocumentRepository::default());
+    let documents = Arc::new(InMemoryDocumentRepository::default().with_users(&users));
     let sessions = Arc::new(InMemorySessionRepository::with_users(users.clone()));
     let access = Arc::new(InMemoryAccessRepository::sharing(&users));
     let state = Arc::new(AppState::with_web_push(
@@ -2271,7 +2271,7 @@ async fn scheduled_recurring_tasks_push_in_background_for_default_and_exclude_po
         requests: Mutex::new(Vec::new()),
     });
     let users = Arc::new(InMemoryUserRepository::new());
-    let documents = Arc::new(InMemoryDocumentRepository::default());
+    let documents = Arc::new(InMemoryDocumentRepository::default().with_users(&users));
     let sessions = Arc::new(InMemorySessionRepository::with_users(users.clone()));
     let access = Arc::new(InMemoryAccessRepository::sharing(&users));
     let state = Arc::new(AppState::with_web_push(
@@ -4531,11 +4531,6 @@ async fn push_unread_notifications_filter_unreadable_and_sanitize_cross_doc_redi
             "viewer",
         )
         .await;
-    server
-        .documents
-        .delete_document(trashed_doc.id, alice_id)
-        .await
-        .unwrap();
 
     let secret_block_id = "0190a000-0000-7000-8000-000000003301";
     let shared_block_id = "0190a000-0000-7000-8000-000000003302";
@@ -4615,6 +4610,35 @@ async fn push_unread_notifications_filter_unreadable_and_sanitize_cross_doc_redi
     let trashed_notif = &created[1];
     let cross_doc_notif = &created[2];
     let readable_notif = &created[3];
+
+    server
+        .documents
+        .delete_document(trashed_doc.id, alice_id)
+        .await
+        .unwrap();
+    let late_trashed = server
+        .state
+        .dependencies
+        .user_repository
+        .insert_user_notifications(&[NewUserNotification {
+            user_id: bob_id,
+            kind: NotificationKind::Mention,
+            title: "Late trashed doc".to_owned(),
+            body: "Rejected by live_documents".to_owned(),
+            actor_id: Some(alice_id),
+            document_id: Some(trashed_doc.id),
+            action: NotificationAction::Redirect {
+                document_id: trashed_doc.id.to_string(),
+                block_id: Some(secret_block_id.to_owned()),
+                property: None,
+                label: None,
+            },
+            dedup_key: Some("push-filter-late-trashed".to_owned()),
+            created_at: None,
+        }])
+        .await
+        .unwrap();
+    assert!(late_trashed.is_empty());
 
     let app = app_with_state(server.state.clone());
     let recurring_res = tower::ServiceExt::oneshot(
@@ -5454,5 +5478,129 @@ async fn dispatch_spec_trigger_notification_filters_unreadable_cross_doc_depende
     assert!(
         bob_notifs.is_empty(),
         "recipient without read access to cross-doc trigger dependency must be filtered out"
+    );
+}
+
+#[tokio::test]
+async fn dispatch_document_notifications_skips_soft_deleted_document() {
+    use crate::controller::notifications::dispatch_document_notifications;
+    use crate::crdt::DetectedDocumentNotification;
+
+    let server = TestServer::start().await;
+    let (alice_id, _) = server.session("alice", "member").await;
+    let (bob_id, _) = server.session("bob", "member").await;
+    let doc = server
+        .document(json!({ "title": "Will Trash", "folder": PROJECTS_FOLDER }))
+        .await;
+    server
+        .grant(
+            &SubjectId::user(bob_id),
+            "document",
+            &doc.id.to_string(),
+            "editor",
+        )
+        .await;
+    server
+        .documents
+        .delete_document(doc.id, alice_id)
+        .await
+        .unwrap();
+
+    dispatch_document_notifications(
+        &server.state,
+        doc.id,
+        alice_id,
+        &[DetectedDocumentNotification::Mention {
+            recipient_id: bob_id.to_string(),
+            block_id: Some("b1".to_owned()),
+            property: None,
+            excerpt: "hello".to_owned(),
+            dedup_key: "mention:trashed:1".to_owned(),
+        }],
+    )
+    .await;
+
+    assert!(
+        server
+            .state
+            .dependencies
+            .user_repository
+            .list_user_notifications(bob_id, None, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn delete_document_service_broadcasts_notification_refresh_to_affected_users() {
+    use crate::controller::access::AccessPrincipal;
+    use crate::controller::events::{NotificationEvent, subscribe_notifications};
+    use crate::ports::repository::{NewUserNotification, NotificationAction, NotificationKind};
+    use crate::services::documents::delete_document_service;
+
+    let server = TestServer::start().await;
+    let (alice_id, _) = server.session("alice", "member").await;
+    let (bob_id, _) = server.session("bob", "member").await;
+    let doc = server
+        .document(json!({ "title": "Notify Then Trash", "folder": PROJECTS_FOLDER }))
+        .await;
+    server
+        .grant(
+            &SubjectId::user(alice_id),
+            "document",
+            &doc.id.to_string(),
+            "owner",
+        )
+        .await;
+    server
+        .grant(
+            &SubjectId::user(bob_id),
+            "document",
+            &doc.id.to_string(),
+            "viewer",
+        )
+        .await;
+    server
+        .state
+        .dependencies
+        .user_repository
+        .insert_user_notifications(&[NewUserNotification {
+            user_id: bob_id,
+            kind: NotificationKind::Mention,
+            title: "Mentioned".to_owned(),
+            body: "Hi bob".to_owned(),
+            actor_id: Some(alice_id),
+            document_id: Some(doc.id),
+            action: NotificationAction::Redirect {
+                document_id: doc.id.to_string(),
+                block_id: None,
+                property: None,
+                label: None,
+            },
+            dedup_key: Some("delete-refresh:bob".to_owned()),
+            created_at: None,
+        }])
+        .await
+        .unwrap();
+
+    let mut bob_rx = subscribe_notifications(&server.state, bob_id);
+    let alice_principal =
+        AccessPrincipal::authenticated(SubjectId::user(alice_id), vec!["member".to_owned()]);
+    assert!(
+        delete_document_service(&server.state, &alice_principal, doc.id)
+            .await
+            .unwrap()
+    );
+    assert!(matches!(bob_rx.try_recv(), Ok(NotificationEvent::Refresh)));
+    assert!(
+        server
+            .state
+            .dependencies
+            .user_repository
+            .list_user_notifications(bob_id, None, 10)
+            .await
+            .unwrap()
+            .is_empty()
     );
 }

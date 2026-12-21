@@ -1214,4 +1214,75 @@ describe('notifications store', () => {
     routing.routingState.selectedId = null
     await clearPushMetaDb()
   })
+
+  it('drops offline automation notifications and live events for soft-deleted documents and prunes trashed targets', () => {
+    const liveDocId = documentId('0190a000-0000-7000-8000-000000000031')
+    const trashedDocId = documentId('0190a000-0000-7000-8000-000000000032')
+    documentsState.documentDeletedAt = {
+      [trashedDocId]: '2026-12-21T10:00:00.000Z',
+    }
+
+    recordOfflineAutomationNotifications(trashedDocId, 'Trashed Rule', [
+      { title: 'Should not fire', body: 'Nope', recipients: [ALICE_ID] },
+    ])
+    expect(notificationsState.offlineItems).toEqual([])
+
+    recordOfflineAutomationNotifications(liveDocId, 'Live Rule', [
+      {
+        title: 'Cross doc alert',
+        body: 'Target is trashed',
+        recipients: [ALICE_ID],
+        document_id: trashedDocId,
+        block_id: 'block-secret',
+        property: 'secret_prop',
+        action_label: 'Open Secret',
+      },
+    ])
+    expect(notificationsState.offlineItems).toHaveLength(1)
+    expect(notificationsState.offlineItems[0]?.document_id).toBe(liveDocId)
+    expect(notificationsState.offlineItems[0]?.action).toEqual({
+      kind: 'redirect',
+      document_id: liveDocId,
+    })
+
+    handleLiveNotificationEvent({
+      notification: {
+        id: '0190a000-0000-7000-8000-000000000099',
+        kind: 'mention',
+        title: 'Trashed mention',
+        body: 'Should be ignored',
+        actor_id: BOB_ID,
+        document_id: trashedDocId,
+        action: { kind: 'redirect', document_id: trashedDocId },
+        dedup_key: null,
+        created_at: '2026-12-21T10:01:00.000Z',
+      },
+    })
+    expect(notificationsState.serverItems).toEqual([])
+
+    handleLiveNotificationEvent({
+      notification: {
+        id: '0190a000-0000-7000-8000-00000000009a',
+        kind: 'mention',
+        title: 'Live mention',
+        body: 'Will be pruned on trash',
+        actor_id: BOB_ID,
+        document_id: liveDocId,
+        action: { kind: 'redirect', document_id: liveDocId },
+        dedup_key: null,
+        created_at: '2026-12-21T10:02:00.000Z',
+      },
+    })
+    expect(notificationsState.serverItems).toHaveLength(1)
+
+    documentsState.documentDeletedAt = {
+      ...documentsState.documentDeletedAt,
+      [liveDocId]: '2026-12-21T10:03:00.000Z',
+    }
+    removeRecurringScheduleForDocuments([liveDocId])
+    expect(notificationsState.serverItems).toEqual([])
+    expect(notificationsState.offlineItems).toEqual([])
+
+    documentsState.documentDeletedAt = {}
+  })
 })

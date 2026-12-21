@@ -198,6 +198,7 @@ pub(super) fn test_state_with_plugins(
     let users = Arc::new(InMemoryUserRepository::new());
     let access = Arc::new(InMemoryAccessRepository::sharing(&users));
     documents.attach_permission_generation(access.generation_counter());
+    documents.attach_users(&users);
     Arc::new(AppState::new(Dependencies {
         user_repository: users.clone(),
         document_repository: documents.clone(),
@@ -240,6 +241,7 @@ impl TestServer {
         let users = Arc::new(InMemoryUserRepository::new());
         let access = Arc::new(InMemoryAccessRepository::sharing(&users));
         documents.attach_permission_generation(access.generation_counter());
+        documents.attach_users(&users);
         let state = Arc::new(AppState::new(Dependencies {
             user_repository: users.clone(),
             document_repository: documents.clone(),

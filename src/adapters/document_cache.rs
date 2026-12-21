@@ -121,9 +121,20 @@ pub(crate) enum WroteBack {
     Moved,
     Gone,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DocumentLiveness {
+    Live,
+    Trashed,
+    Missing,
+}
+
 #[async_trait::async_trait]
 pub(crate) trait DocumentStore: Send + Sync + 'static {
     async fn load(&self, id: DocumentId) -> RepositoryResult<Option<StoredDocument>>;
+    async fn check_live(&self, id: DocumentId) -> RepositoryResult<DocumentLiveness> {
+        let _ = id;
+        Ok(DocumentLiveness::Live)
+    }
     async fn load_many(
         &self,
         ids: &[DocumentId],
@@ -1429,6 +1440,19 @@ impl<S: DocumentStore> DocumentCache<S> {
                         (entry, *applied)
                     }
                     Ok(LocalChangeOutcome::Unchanged(ran)) => {
+                        if ran.is_some() {
+                            match self.inner.store.check_live(id).await? {
+                                DocumentLiveness::Live => {}
+                                DocumentLiveness::Trashed => {
+                                    *guard = None;
+                                    return Ok(Err(Appended::Trashed));
+                                }
+                                DocumentLiveness::Missing => {
+                                    *guard = None;
+                                    return Ok(Err(Appended::Missing));
+                                }
+                            }
+                        }
                         let last_event_id =
                             restored.as_ref().map_or(0, |entry| entry.last_event_id);
                         *guard = restored;

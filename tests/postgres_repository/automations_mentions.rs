@@ -416,7 +416,7 @@ async fn cron_schedules_are_projected_and_claimed_from_their_pattern() {
                 .is_empty()
         );
         sqlx::query(
-            "UPDATE document_automations SET next_run_at = NULL, schedule_error = 'unknown zone' \
+            "UPDATE active_automation_schedules SET next_run_at = NULL, schedule_error = 'unknown zone' \
              WHERE document_id = $1",
         )
         .bind(id.as_uuid())
@@ -451,8 +451,12 @@ async fn projected(
     id: DocumentId,
 ) -> Vec<(String, uuid::Uuid, i32, chrono::DateTime<Utc>)> {
     sqlx::query_as(
-        "SELECT automation_id, author_id, every_minutes, next_run_at \
-         FROM document_automations WHERE document_id = $1 ORDER BY automation_id",
+        "SELECT a.automation_id, a.author_id, a.every_minutes, s.next_run_at \
+         FROM document_automations a \
+         JOIN active_automation_schedules s \
+           ON s.document_id = a.document_id \
+          AND s.automation_id = a.automation_id \
+         WHERE a.document_id = $1 ORDER BY a.automation_id",
     )
     .bind(id.as_uuid())
     .fetch_all(pool)
@@ -574,7 +578,7 @@ async fn scheduled_automations_are_projected_and_claimed_once() {
                 .is_empty()
         );
         let mut holder = database.pool.begin().await.unwrap();
-        sqlx::query("SELECT 1 FROM document_automations WHERE document_id = $1 FOR UPDATE")
+        sqlx::query("SELECT 1 FROM active_automation_schedules WHERE document_id = $1 FOR UPDATE")
             .bind(id.as_uuid())
             .execute(&mut *holder)
             .await
@@ -1692,7 +1696,7 @@ async fn postgres_record_run_and_reschedule_guard_trashed_and_edited_automations
         );
 
         sqlx::query(
-            "UPDATE document_automations SET next_run_at = NULL, schedule_error = 'legacy error' \
+            "UPDATE active_automation_schedules SET next_run_at = NULL, schedule_error = 'legacy error' \
              WHERE document_id = $1 AND automation_id = 'guarded'",
         )
         .bind(id.as_uuid())
@@ -2559,4 +2563,714 @@ async fn postgres_list_notifications_by_dedup_keys_and_mark_recurring_read_parti
         assert!(dismissed.iter().all(|item| item.read_at.is_some()));
     })
     .await;
+}
+
+fn assert_pg_code(err: &sqlx::Error, expected_code: &str, label: &str) {
+    let db_err = err
+        .as_database_error()
+        .unwrap_or_else(|| panic!("{label}: expected database error, got {err:?}"));
+    assert_eq!(
+        db_err.code().as_deref(),
+        Some(expected_code),
+        "{label}: unexpected SQLSTATE ({db_err})"
+    );
+}
+
+#[tokio::test]
+async fn postgres_live_documents_normalization_rejects_and_cascades_trashed_runtime_rows() {
+    with_database(|database| async move {
+        use planrs::ports::repository::{
+            NewUserNotification, NotificationAction, NotificationKind, User, UserRepository,
+        };
+
+        let repo = &database.repository;
+        repo.ensure_group("member").await.unwrap();
+        let alice = User::new("norm_alice".to_owned(), "hash:a".to_owned());
+        repo.create_user(&alice).await.unwrap();
+
+        let doc_a = database
+            .seed(
+                alice.id,
+                json!({ "content_type": "page", "folder": "work" }),
+            )
+            .await;
+        let doc_b = database
+            .seed(
+                alice.id,
+                json!({
+                    "content_type": "page",
+                    "folder": "work",
+                    "cutoff": { "type": "date", "value": "2032-06-10" }
+                }),
+            )
+            .await;
+        let doc_c = database
+            .seed(
+                alice.id,
+                json!({ "content_type": "page", "folder": "work" }),
+            )
+            .await;
+
+        let poll_a = "33333333-3333-4333-8333-333333333301";
+        let page_a = doc_a.to_string();
+        let mut crdt_a = CrdtDocument::restore(&database.state(doc_a).await, &[]).unwrap();
+        crdt_a.declare_page(&page_a).unwrap();
+        let sv_a = crdt_a.state_vector();
+        let prop_a = crdt_a
+            .create_property(&page_a, "Out", &json!({ "type": "string", "value": "" }), 1)
+            .unwrap();
+        crdt_a
+            .add_block(
+                &json!({
+                    "id": poll_a,
+                    "type": "poll",
+                    "poll": { "question": "A?", "deadline": "2032-05-01T00:00:00Z" }
+                }),
+                None,
+                None,
+            )
+            .unwrap();
+        let chip_a = format!(r#"<value block="{poll_a}" doc="{page_a}"/>"#);
+        crdt_a.set_automation("sched_a", &stamp(30)).unwrap();
+        crdt_a
+            .set_automation(
+                "poll_a",
+                &json!({
+                    "name": "Poll A",
+                    "enabled": true,
+                    "rules": [{
+                        "on": format!(r#"<expression v="1">{chip_a}.deadline</expression>"#),
+                        "then": [{
+                            "kind": "set",
+                            "target": { "value": { "doc": page_a, "property": prop_a } },
+                            "value": r#"<expression v="1">trigger.deadline</expression>"#
+                        }]
+                    }]
+                }),
+            )
+            .unwrap();
+        repo.append_update(doc_a, alice.id, &crdt_a.encode_state_since(&sv_a))
+            .await
+            .unwrap()
+            .unwrap();
+
+        let poll_c = "33333333-3333-4333-8333-333333333302";
+        let page_c = doc_c.to_string();
+        let mut crdt_c = CrdtDocument::restore(&database.state(doc_c).await, &[]).unwrap();
+        crdt_c.declare_page(&page_c).unwrap();
+        let sv_c = crdt_c.state_vector();
+        let prop_c = crdt_c
+            .create_property(&page_c, "Out", &json!({ "type": "string", "value": "" }), 1)
+            .unwrap();
+        crdt_c
+            .add_block(
+                &json!({
+                    "id": poll_c,
+                    "type": "poll",
+                    "poll": {
+                        "question": "Depends on B?",
+                        "deadlineRef": { "$ref": doc_b.to_string(), "property": "cutoff" }
+                    }
+                }),
+                None,
+                None,
+            )
+            .unwrap();
+        let chip_c = format!(r#"<value block="{poll_c}" doc="{page_c}"/>"#);
+        crdt_c
+            .set_automation(
+                "poll_c",
+                &json!({
+                    "name": "Poll C",
+                    "enabled": true,
+                    "rules": [{
+                        "on": format!(r#"<expression v="1">{chip_c}.deadline</expression>"#),
+                        "then": [{
+                            "kind": "set",
+                            "target": { "value": { "doc": page_c, "property": prop_c } },
+                            "value": r#"<expression v="1">trigger.deadline</expression>"#
+                        }]
+                    }]
+                }),
+            )
+            .unwrap();
+        repo.append_update(doc_c, alice.id, &crdt_c.encode_state_since(&sv_c))
+            .await
+            .unwrap()
+            .unwrap();
+
+        repo.insert_user_notifications(&[
+            NewUserNotification {
+                user_id: alice.id,
+                kind: NotificationKind::Mention,
+                title: "A mention".to_owned(),
+                body: "On A".to_owned(),
+                actor_id: Some(alice.id),
+                document_id: Some(doc_a),
+                action: NotificationAction::Redirect {
+                    document_id: doc_a.to_string(),
+                    block_id: Some(poll_a.to_owned()),
+                    property: None,
+                    label: None,
+                },
+                dedup_key: Some("norm:a".to_owned()),
+                created_at: None,
+            },
+            NewUserNotification {
+                user_id: alice.id,
+                kind: NotificationKind::Automation,
+                title: "C pointing at B".to_owned(),
+                body: "Cross-doc".to_owned(),
+                actor_id: None,
+                document_id: Some(doc_c),
+                action: NotificationAction::Redirect {
+                    document_id: doc_b.to_string(),
+                    block_id: Some("secret-b".to_owned()),
+                    property: Some("cutoff".to_owned()),
+                    label: Some("Open B".to_owned()),
+                },
+                dedup_key: Some("norm:c-to-b".to_owned()),
+                created_at: None,
+            },
+        ])
+        .await
+        .unwrap();
+
+        sqlx::query("UPDATE documents SET deleted_at = now() WHERE id = $1")
+            .bind(doc_a.as_uuid())
+            .execute(&database.pool)
+            .await
+            .unwrap();
+
+        let counts: (i64, i64, i64, i64, i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT \
+                 (SELECT count(*) FROM live_documents WHERE document_id = $1), \
+                 (SELECT count(*) FROM active_automation_schedules WHERE document_id = $1), \
+                 (SELECT count(*) FROM automation_trigger_subscriptions WHERE document_id = $1), \
+                 (SELECT count(*) FROM document_trigger_index WHERE document_id = $1), \
+                 (SELECT count(*) FROM document_trigger_owners WHERE document_id = $1), \
+                 (SELECT count(*) FROM document_triggers WHERE document_id = $1), \
+                 (SELECT count(*) FROM user_notifications WHERE document_id = $1), \
+                 (SELECT count(*) FROM document_automations WHERE document_id = $1)",
+        )
+        .bind(doc_a.as_uuid())
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+        assert_eq!(counts, (0, 0, 0, 0, 0, 0, 0, 2));
+
+        assert_pg_code(
+            &sqlx::query("INSERT INTO live_documents (document_id) VALUES ($1)")
+                .bind(doc_a.as_uuid())
+                .execute(&database.pool)
+                .await
+                .unwrap_err(),
+            "23514",
+            "guard_live_document must reject trashed document",
+        );
+        assert_pg_code(
+            &sqlx::query(
+                "INSERT INTO active_automation_schedules \
+                     (document_id, automation_id, next_run_at) \
+                 VALUES ($1, 'sched_a', now())",
+            )
+            .bind(doc_a.as_uuid())
+            .execute(&database.pool)
+            .await
+            .unwrap_err(),
+            "23503",
+            "active_automation_schedules FK must reject trashed document",
+        );
+        assert_pg_code(
+            &sqlx::query(
+                "INSERT INTO automation_trigger_subscriptions \
+                     (document_id, automation_id, target_owner_kind, target_owner_id, \
+                      trigger_kind, match_scope, inputs_json) \
+                 VALUES ($1, 'poll_a', 'block', $2, 'poll.deadline', 'exact', '{}')",
+            )
+            .bind(doc_a.as_uuid())
+            .bind(poll_a)
+            .execute(&database.pool)
+            .await
+            .unwrap_err(),
+            "23503",
+            "automation_trigger_subscriptions FK must reject trashed document",
+        );
+        assert_pg_code(
+            &sqlx::query(
+                "INSERT INTO document_trigger_index (document_id, indexed) VALUES ($1, true)",
+            )
+            .bind(doc_a.as_uuid())
+            .execute(&database.pool)
+            .await
+            .unwrap_err(),
+            "23503",
+            "document_trigger_index FK must reject trashed document",
+        );
+        assert_pg_code(
+            &sqlx::query(
+                "INSERT INTO document_trigger_owners \
+                     (document_id, owner_kind, owner_id, owner_type) \
+                 VALUES ($1, 'block', 'b1', 'poll')",
+            )
+            .bind(doc_a.as_uuid())
+            .execute(&database.pool)
+            .await
+            .unwrap_err(),
+            "23503",
+            "document_trigger_owners FK must reject trashed document",
+        );
+        assert_pg_code(
+            &sqlx::query(
+                "INSERT INTO user_notifications \
+                     (id, user_id, kind, title, body, document_id, action_json) \
+                 VALUES ($1, $2, 'mention', 'Bad', '', $3, $4)",
+            )
+            .bind(uuid::Uuid::now_v7())
+            .bind(alice.id.as_uuid())
+            .bind(doc_a.as_uuid())
+            .bind(json!({ "kind": "redirect", "document_id": doc_a.to_string() }))
+            .execute(&database.pool)
+            .await
+            .unwrap_err(),
+            "23503",
+            "user_notifications FK must reject trashed document",
+        );
+        assert_pg_code(
+            &sqlx::query(
+                "INSERT INTO user_notifications \
+                     (id, user_id, kind, title, body, document_id, action_json) \
+                 VALUES ($1, $2, 'mention', 'Null Doc', '', NULL, $3)",
+            )
+            .bind(uuid::Uuid::now_v7())
+            .bind(alice.id.as_uuid())
+            .bind(json!({ "kind": "redirect", "document_id": doc_a.to_string() }))
+            .execute(&database.pool)
+            .await
+            .unwrap_err(),
+            "23514",
+            "user_notifications CHECK must require document_id for document-scoped kinds",
+        );
+
+        sqlx::query("UPDATE documents SET deleted_at = now() WHERE id = $1")
+            .bind(doc_b.as_uuid())
+            .execute(&database.pool)
+            .await
+            .unwrap();
+
+        let sanitized_notif: (Option<uuid::Uuid>, Value) = sqlx::query_as(
+            "SELECT target_document_id, action_json \
+             FROM user_notifications \
+             WHERE user_id = $1 AND dedup_key = 'norm:c-to-b'",
+        )
+        .bind(alice.id.as_uuid())
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+        assert_eq!(sanitized_notif.0, None);
+        assert_eq!(
+            sanitized_notif.1,
+            json!({ "kind": "redirect", "document_id": doc_c.to_string() })
+        );
+
+        let cleared_dep: (Option<chrono::DateTime<Utc>>, Option<String>) = sqlx::query_as(
+            "SELECT fire_at, occurrence_key \
+             FROM document_triggers \
+             WHERE document_id = $1 AND owner_id = $2",
+        )
+        .bind(doc_c.as_uuid())
+        .bind(poll_c)
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+        assert_eq!(cleared_dep, (None, None));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn postgres_restore_recomputes_future_schedule_and_preserves_trigger_firing_history() {
+    with_database(|database| async move {
+        use planrs::ports::repository::{
+            NewUserNotification, NotificationAction, NotificationKind, User, UserRepository,
+        };
+
+        let repo = &database.repository;
+        repo.ensure_group("member").await.unwrap();
+        let alice = User::new("restore_norm_alice".to_owned(), "hash:r".to_owned());
+        repo.create_user(&alice).await.unwrap();
+
+        let doc_id = database
+            .seed(
+                alice.id,
+                json!({ "content_type": "page", "folder": "work" }),
+            )
+            .await;
+        let page = doc_id.to_string();
+        let fired_poll = "44444444-4444-4444-8444-444444444401";
+        let future_poll = "44444444-4444-4444-8444-444444444402";
+        let mut crdt = CrdtDocument::restore(&database.state(doc_id).await, &[]).unwrap();
+        crdt.declare_page(&page).unwrap();
+        let sv1 = crdt.state_vector();
+        let out_prop = crdt
+            .create_property(&page, "Out", &json!({ "type": "string", "value": "" }), 1)
+            .unwrap();
+        let fired_deadline = (Utc::now() + chrono::Duration::seconds(30))
+            .format("%Y-%m-%dT%H:%M:%SZ")
+            .to_string();
+        crdt.add_block(
+            &json!({
+                "id": fired_poll,
+                "type": "poll",
+                "poll": { "question": "Fired?", "deadline": fired_deadline }
+            }),
+            None,
+            None,
+        )
+        .unwrap();
+        crdt.add_block(
+            &json!({
+                "id": future_poll,
+                "type": "poll",
+                "poll": { "question": "Future?", "deadline": "2035-05-01T00:00:00Z" }
+            }),
+            None,
+            None,
+        )
+        .unwrap();
+        let chip_fired = format!(r#"<value block="{fired_poll}" doc="{page}"/>"#);
+        let chip_future = format!(r#"<value block="{future_poll}" doc="{page}"/>"#);
+        crdt.set_automation("hourly", &stamp(60)).unwrap();
+        crdt.set_automation(
+            "on_fired_poll",
+            &json!({
+                "name": "On Fired Poll",
+                "enabled": true,
+                "rules": [{
+                    "on": format!(r#"<expression v="1">{chip_fired}.deadline</expression>"#),
+                    "then": [{
+                        "kind": "set",
+                        "target": { "value": { "doc": page, "property": out_prop } },
+                        "value": r#"<expression v="1">trigger.deadline</expression>"#
+                    }]
+                }]
+            }),
+        )
+        .unwrap();
+        crdt.set_automation(
+            "on_future_poll",
+            &json!({
+                "name": "On Future Poll",
+                "enabled": true,
+                "rules": [{
+                    "on": format!(r#"<expression v="1">{chip_future}.deadline</expression>"#),
+                    "then": [{
+                        "kind": "set",
+                        "target": { "value": { "doc": page, "property": out_prop } },
+                        "value": r#"<expression v="1">trigger.deadline</expression>"#
+                    }]
+                }]
+            }),
+        )
+        .unwrap();
+        repo.append_update(doc_id, alice.id, &crdt.encode_state_since(&sv1))
+            .await
+            .unwrap()
+            .unwrap();
+
+        let claim_at = Utc::now() + chrono::Duration::minutes(2);
+        let claimed = repo.claim_due_triggers(claim_at, 10).await.unwrap();
+        assert_eq!(claimed.len(), 1);
+        assert_eq!(claimed[0].owner_id, fired_poll);
+
+        repo.insert_user_notifications(&[NewUserNotification {
+            user_id: alice.id,
+            kind: NotificationKind::Mention,
+            title: "Before trash".to_owned(),
+            body: "Deleted on trash".to_owned(),
+            actor_id: Some(alice.id),
+            document_id: Some(doc_id),
+            action: NotificationAction::Redirect {
+                document_id: doc_id.to_string(),
+                block_id: None,
+                property: None,
+                label: None,
+            },
+            dedup_key: Some("restore-norm:mention".to_owned()),
+            created_at: None,
+        }])
+        .await
+        .unwrap();
+
+        sqlx::query(
+            "UPDATE active_automation_schedules \
+             SET next_run_at = now() - interval '2 days' \
+             WHERE document_id = $1 AND automation_id = 'hourly'",
+        )
+        .bind(doc_id.as_uuid())
+        .execute(&database.pool)
+        .await
+        .unwrap();
+
+        let deleted = repo
+            .delete_document_subtree(doc_id, alice.id)
+            .await
+            .unwrap();
+        assert_eq!(deleted.document_ids, vec![doc_id]);
+        assert_eq!(deleted.notified_user_ids, vec![alice.id]);
+
+        let firings_while_trashed: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM document_trigger_firings WHERE document_id = $1",
+        )
+        .bind(doc_id.as_uuid())
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+        assert_eq!(firings_while_trashed, 1);
+
+        let before_restore = Utc::now();
+        repo.restore_document_returning_ids(doc_id).await.unwrap();
+
+        let due_autos = repo
+            .claim_due_automations(before_restore, 10)
+            .await
+            .unwrap();
+        assert!(
+            due_autos.is_empty(),
+            "restored automation must be scheduled in the future, not fire overdue trashed runs"
+        );
+        let listed = repo.list_document_automations(doc_id).await.unwrap();
+        let hourly = listed.iter().find(|a| a.automation == "hourly").unwrap();
+        assert!(hourly.next_run_at.is_some_and(|at| at > before_restore));
+        let future_auto = listed
+            .iter()
+            .find(|a| a.automation == "on_future_poll")
+            .unwrap();
+        assert_eq!(future_auto.scheduled_triggers.len(), 1);
+        let fired_auto = listed
+            .iter()
+            .find(|a| a.automation == "on_fired_poll")
+            .unwrap();
+        assert!(
+            fired_auto.scheduled_triggers.is_empty(),
+            "already-fired trigger must stay fired after soft-delete and restore"
+        );
+        let re_claimed = repo.claim_due_triggers(claim_at, 10).await.unwrap();
+        assert!(
+            re_claimed.is_empty(),
+            "already-fired trigger must not re-fire after restore"
+        );
+        assert!(
+            repo.list_user_notifications(alice.id, None, 10)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn postgres_migration_202612210002_upgrades_legacy_dirty_trashed_state_cleanly() {
+    use sqlx::{Connection as _, PgConnection};
+
+    let Ok(url) = std::env::var("PLANRS_TEST_DATABASE_URL") else {
+        return;
+    };
+    let schema = format!(
+        "planrs_upgrade_norm_{}_{}",
+        std::process::id(),
+        uuid::Uuid::now_v7().simple()
+    );
+    let mut admin = PgConnection::connect(&url).await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA \"{schema}\"")))
+        .execute(&mut admin)
+        .await
+        .unwrap();
+
+    let mut conn = PgConnection::connect(&url).await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SET search_path TO \"{schema}\", public"
+    )))
+    .execute(&mut conn)
+    .await
+    .unwrap();
+
+    let mut migration_paths: Vec<std::path::PathBuf> =
+        std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/migrations"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("sql"))
+            .collect();
+    migration_paths.sort();
+
+    let target_name = "202612210002_normalize_live_document_runtime.sql";
+    let mut target_sql = None;
+    for path in migration_paths {
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        let sql = std::fs::read_to_string(&path).unwrap();
+        if name == target_name {
+            target_sql = Some(sql);
+            break;
+        }
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+    }
+    let target_sql = target_sql.expect("202612210002 migration exists");
+
+    let user_id = uuid::Uuid::now_v7();
+    let live_doc = uuid::Uuid::now_v7();
+    let trashed_doc = uuid::Uuid::now_v7();
+    sqlx::query("INSERT INTO users (id, username, password_hash) VALUES ($1, 'legacy', 'h')")
+        .bind(user_id)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO documents (id, snapshot, properties) VALUES ($1, $2, $3)")
+        .bind(live_doc)
+        .bind(b"\x00\x00".as_slice())
+        .bind(json!({ "content_type": "page" }))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO documents (id, snapshot, properties, deleted_at) \
+         VALUES ($1, $2, $3, now())",
+    )
+    .bind(trashed_doc)
+    .bind(b"\x00\x00".as_slice())
+    .bind(json!({ "content_type": "page" }))
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    for (doc, auto_id, next_at, err) in [
+        (live_doc, "live_auto", Some(Utc::now()), None::<&str>),
+        (
+            trashed_doc,
+            "trashed_auto",
+            Some(Utc::now()),
+            Some("legacy err"),
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO document_automations \
+                 (document_id, automation_id, author_id, definition, next_run_at, schedule_error) \
+             VALUES ($1, $2, $3, '{}'::jsonb, $4, $5)",
+        )
+        .bind(doc)
+        .bind(auto_id)
+        .bind(user_id)
+        .bind(next_at)
+        .bind(err)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO automation_trigger_subscriptions \
+                 (document_id, automation_id, target_owner_kind, target_owner_id, \
+                  trigger_kind, match_scope, inputs_json) \
+             VALUES ($1, $2, 'block', 'blk', 'poll.deadline', 'exact', '{}')",
+        )
+        .bind(doc)
+        .bind(auto_id)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO document_trigger_index (document_id, indexed) VALUES ($1, true) \
+             ON CONFLICT (document_id) DO NOTHING",
+        )
+        .bind(doc)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO document_trigger_owners \
+                 (document_id, owner_kind, owner_id, owner_type) \
+             VALUES ($1, 'block', 'blk', 'poll')",
+        )
+        .bind(doc)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO document_triggers \
+                 (document_id, owner_kind, owner_id, trigger_kind, slot_key, \
+                  recurrence_kind, missed_policy, locality, fire_at, occurrence_key, \
+                  last_fired_occurrence_key, last_fired_at, spec_hash) \
+             VALUES ($1, 'block', 'blk', 'poll.deadline', '', \
+                     'one_shot', 'suppress_past_on_learn', 'server_only', now(), 'occ:1', \
+                     'occ:1', now(), 'h1')",
+        )
+        .bind(doc)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO user_notifications \
+             (id, user_id, kind, title, body, document_id, action_json) \
+         VALUES \
+             ($1, $4, 'mention', 'Dirty trashed', '', $2, $5), \
+             ($6, $4, 'automation', 'Cross to trashed', '', $3, $7), \
+             ($8, $4, 'mention', 'Orphan null doc', '', NULL, $5)",
+    )
+    .bind(uuid::Uuid::now_v7())
+    .bind(trashed_doc)
+    .bind(live_doc)
+    .bind(user_id)
+    .bind(json!({ "kind": "redirect", "document_id": trashed_doc.to_string() }))
+    .bind(uuid::Uuid::now_v7())
+    .bind(json!({
+        "kind": "redirect",
+        "document_id": trashed_doc.to_string(),
+        "block_id": "secret-blk"
+    }))
+    .bind(uuid::Uuid::now_v7())
+    .execute(&mut conn)
+    .await
+    .unwrap();
+
+    sqlx::raw_sql(sqlx::AssertSqlSafe(target_sql))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+
+    let summary: (i64, i64, i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT \
+             (SELECT count(*) FROM live_documents), \
+             (SELECT count(*) FROM active_automation_schedules), \
+             (SELECT count(*) FROM automation_trigger_subscriptions), \
+             (SELECT count(*) FROM document_triggers), \
+             (SELECT count(*) FROM document_trigger_firings), \
+             (SELECT count(*) FROM user_notifications)",
+    )
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    assert_eq!(summary, (1, 1, 1, 1, 2, 1));
+
+    let remaining_notif: (uuid::Uuid, Option<uuid::Uuid>, Value) = sqlx::query_as(
+        "SELECT document_id, target_document_id, action_json FROM user_notifications",
+    )
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    assert_eq!(remaining_notif.0, live_doc);
+    assert_eq!(remaining_notif.1, None);
+    assert_eq!(
+        remaining_notif.2,
+        json!({ "kind": "redirect", "document_id": live_doc.to_string() })
+    );
+
+    drop(conn);
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DROP SCHEMA IF EXISTS \"{schema}\" CASCADE"
+    )))
+    .execute(&mut admin)
+    .await
+    .unwrap();
 }

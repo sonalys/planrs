@@ -111,6 +111,7 @@ const { pageDocumentState, refreshSnapshot } = await import(
 )
 const { pageSectionsState } = await import('@/lib/app/page/pageSections.svelte')
 const { routingState } = await import('@/lib/app/core/routing.svelte')
+const { documentsState } = await import('@/lib/app/core/documents.svelte')
 const { accessState } = await import('@/lib/app/core/access.svelte')
 const { withDocumentSocket } = await import('@/lib/api/documentSockets')
 const {
@@ -2657,5 +2658,63 @@ describe('table block automations in-write and on the device (FR-AUTO-223–227)
     await automationRunsSettled()
     expect(told.errors).toEqual([])
     expect(property(page, 'Out')).toEqual({ type: 'string', value: '1:2:1:1' })
+  })
+
+  it('does not run client-side automations when the open page or watched source page is soft-deleted', async () => {
+    const remote = otherDocument({ Flag: { type: 'string', value: 'off' } })
+    const page = openPage([], {
+      watch_remote: {
+        name: 'Watch remote',
+        enabled: true,
+        context: {
+          flag: {
+            kind: 'property',
+            name: 'Flag',
+            document: remote,
+            type: 'string',
+          },
+          out: { kind: 'property', name: 'Out', type: 'string' },
+        },
+        when: [{ kind: 'changed', handle: 'flag' }],
+        if: [],
+        then: [{ kind: 'set', handle: 'out', value: 'flag' }],
+      },
+    })
+    const pageId = routingState.selectedId as DocumentId
+    const remoteDoc = elsewhere.documents.get(remote) as WasmCrdtDocument
+
+    documentsState.documentDeletedAt = {
+      [pageId]: '2026-12-21T10:00:00.000Z',
+    }
+    remoteDoc.setProperty(
+      'Flag',
+      JSON.stringify({ type: 'string', value: 'while-page-trashed' }),
+    )
+    reportLocalChanges(remote, remoteDoc.takeLocalChanges())
+    await automationRunsSettled()
+    expect(device.runs).toBe(0)
+    expect(property(page, 'Out')).toBeUndefined()
+
+    documentsState.documentDeletedAt = {
+      [remote]: '2026-12-21T10:00:00.000Z',
+    }
+    remoteDoc.setProperty(
+      'Flag',
+      JSON.stringify({ type: 'string', value: 'while-remote-trashed' }),
+    )
+    reportLocalChanges(remote, remoteDoc.takeLocalChanges())
+    await automationRunsSettled()
+    expect(device.runs).toBe(0)
+    expect(property(page, 'Out')).toBeUndefined()
+
+    documentsState.documentDeletedAt = {}
+    remoteDoc.setProperty(
+      'Flag',
+      JSON.stringify({ type: 'string', value: 'live-now' }),
+    )
+    reportLocalChanges(remote, remoteDoc.takeLocalChanges())
+    await automationRunsSettled()
+    expect(device.runs).toBe(1)
+    expect(property(page, 'Out')).toEqual({ type: 'string', value: 'live-now' })
   })
 })

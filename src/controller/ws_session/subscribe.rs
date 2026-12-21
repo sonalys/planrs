@@ -157,7 +157,7 @@ pub(super) fn spawn_notifications_task(
                         break;
                     }
                 }
-                Err(broadcast::error::RecvError::Lagged(_)) => {
+                Ok(NotificationEvent::Refresh) | Err(broadcast::error::RecvError::Lagged(_)) => {
                     if events_tx
                         .send(HubEvent::NotificationsChanged {
                             notification: None,
