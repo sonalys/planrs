@@ -98,7 +98,6 @@ export {
   rectContains,
   rectFromPoints,
   resizeRect,
-  type ResolveArrowRoutesOptions,
   resolveCachedArrowRoutes,
   revealViewport,
   routeArrow,
@@ -127,7 +126,6 @@ export {
   arrowPathMaxDeviation,
   CANVAS_LOD_BIT,
   CANVAS_LOD_MAX_DETAIL_SELECTION,
-  CANVAS_LOD_THRESHOLDS,
   type CanvasLodCache,
   pruneCanvasLodCache,
   readCanvasLodBit,
@@ -136,7 +134,6 @@ export {
   resolveArrowElbowSimplified,
   resolveArrowHeadHidden,
   resolveBlockSkeleton,
-  resolveHysteresis,
   resolveShapeTextHidden,
   writeCanvasLodBit,
 } from './canvasLod'

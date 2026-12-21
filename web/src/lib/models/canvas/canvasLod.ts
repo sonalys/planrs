@@ -3,7 +3,7 @@ import type { Point } from './canvasTypes'
 
 export const CANVAS_LOD_MAX_DETAIL_SELECTION = 4
 
-export const CANVAS_LOD_THRESHOLDS = {
+const CANVAS_LOD_THRESHOLDS = {
   textFontHidePx: 5,
   textFontShowPx: 6,
   textBoxWidthHidePx: 18,
@@ -77,7 +77,7 @@ export function pruneCanvasLodCache(
   }
 }
 
-export function resolveHysteresis(
+function resolveHysteresis(
   prevSimplified: boolean,
   shouldSimplify: boolean,
   shouldRestore: boolean,

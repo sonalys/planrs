@@ -303,7 +303,7 @@
   let toolbarRef = $state<CanvasToolbar | null>(null);
   let popoverRef = $state<CanvasPropertyPopover | null>(null);
 
-  const EMPTY_OBJECT_IDS: CanvasObjectId[] = [];
+  const EMPTY_OBJECT_IDS: readonly CanvasObjectId[] = [];
   let tool = $state<Tool>("select");
   let selection = $state.raw<CanvasObjectId[]>([]);
   let viewport = $state.raw<Viewport>({ x: 0, y: 0, zoom: 1 });
@@ -1247,7 +1247,7 @@
     );
   });
 
-  const localDragIds = $derived.by<CanvasObjectId[]>(() => {
+  const localDragIds = $derived.by<readonly CanvasObjectId[]>(() => {
     if (!gesture) return EMPTY_OBJECT_IDS;
     if (gesture.kind === "move") {
       if (!gesture.moved) return EMPTY_OBJECT_IDS;
@@ -1497,6 +1497,8 @@
     getEditedArrow: () => editedArrow,
     getGesture: () => gesture,
     setGesture: (next) => {
+      if (next?.kind !== "marquee" && marqueeRect !== null) marqueeRect = null;
+      if (next?.kind !== "draw" && drawPreview !== null) drawPreview = null;
       gesture = next;
     },
     getDrafts: () => drafts,

@@ -72,7 +72,9 @@ export function canvasFontMetrics(size: CanvasFontSize): {
   px: number
   lineHeight: number
 } {
-  return FONT_METRICS[size] ?? CANVAS_FONT_SIZES[1]
+  return Object.hasOwn(FONT_METRICS, size)
+    ? FONT_METRICS[size]
+    : CANVAS_FONT_SIZES[1]
 }
 
 export const CANVAS_ARROW_STYLES = [

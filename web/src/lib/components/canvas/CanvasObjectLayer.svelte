@@ -541,14 +541,14 @@
       {@const hideHead = arrowHeadHidden(
         object.id,
         spanWorld,
-        object.stroke_width,
+        strokeWidth,
         preserveArrowDetail,
       )}
       {@const hideDash = arrowDashHidden(
         object.id,
         object.stroke_style,
         spanWorld,
-        object.stroke_width,
+        strokeWidth,
         preserveArrowDetail,
       )}
       {@const collapseBend = arrowBendCollapsed(

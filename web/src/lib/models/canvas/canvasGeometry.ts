@@ -1291,7 +1291,7 @@ interface ArrowRouteCacheEntry {
 
 export type ArrowRouteCache = Map<string, ArrowRouteCacheEntry>
 
-export interface ResolveArrowRoutesOptions {
+interface ResolveArrowRoutesOptions {
   zoom?: number
   lodCache?: CanvasLodCache
   detailIds?: ReadonlySet<string>

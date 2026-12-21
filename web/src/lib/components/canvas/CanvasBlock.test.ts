@@ -6072,4 +6072,209 @@ describe('CanvasBlock virtualization and viewport-gated embeds', () => {
     await tick()
     expect(container.querySelector('.canvas-marquee')).toBeNull()
   })
+
+  it('keeps dasharrays and arrowheads on long 1px dashed and dotted arrows at 50% and 25% zoom while hiding them on short arrows', async () => {
+    const third = canvasObjectId('0190a000-0000-7000-8000-00000000f503')
+    const fourth = canvasObjectId('0190a000-0000-7000-8000-00000000f504')
+    const longDashed = canvasObjectId('0190a000-0000-7000-8000-00000000f505')
+    const longDotted = canvasObjectId('0190a000-0000-7000-8000-00000000f506')
+    const shortDashed = canvasObjectId('0190a000-0000-7000-8000-00000000f507')
+    const { container, surface } = setup({
+      fitOnMount: false,
+      objects: [
+        shape(first, { x: 40, y: 60, width: 100, height: 60 }),
+        shape(second, { x: 210, y: 60, width: 100, height: 60 }),
+        shape(third, { x: 640, y: 60, width: 100, height: 60 }),
+        shape(fourth, { x: 640, y: 260, width: 100, height: 60 }),
+        shape(longDashed, {
+          shape: 'arrow',
+          start: first,
+          end: third,
+          start_anchor: 'e',
+          end_anchor: 'w',
+          arrow_style: 'elbow',
+          stroke_style: 'dashed',
+          stroke_width: 1,
+          x: 0,
+          y: 0,
+          width: 0,
+          height: 0,
+        }),
+        shape(longDotted, {
+          shape: 'arrow',
+          start: first,
+          end: fourth,
+          start_anchor: 's',
+          end_anchor: 'w',
+          arrow_style: 'curved',
+          stroke_style: 'dotted',
+          stroke_width: 1,
+          x: 0,
+          y: 0,
+          width: 0,
+          height: 0,
+        }),
+        shape(shortDashed, {
+          shape: 'arrow',
+          start: first,
+          end: second,
+          start_anchor: 'e',
+          end_anchor: 'w',
+          arrow_style: 'straight',
+          stroke_style: 'dashed',
+          stroke_width: 1,
+          x: 0,
+          y: 0,
+          width: 0,
+          height: 0,
+        }),
+      ],
+    })
+
+    const halveZoom = async () => {
+      surface.dispatchEvent(
+        new WheelEvent('wheel', {
+          bubbles: true,
+          cancelable: true,
+          ctrlKey: true,
+          deltaY: Math.log(2) / 0.0015,
+        }),
+      )
+      await tick()
+    }
+    const shaftOf = (id: CanvasObjectId) =>
+      container.querySelector<SVGPathElement>(
+        `[data-canvas-object="${id}"] .canvas-arrow-shaft`,
+      )
+    const headOf = (id: CanvasObjectId) =>
+      container.querySelector<SVGPathElement>(
+        `[data-canvas-object="${id}"] .canvas-arrow-head`,
+      )
+
+    await halveZoom()
+    expect(shaftOf(longDashed)?.getAttribute('stroke-dasharray')).not.toBeNull()
+    expect(headOf(longDashed)).not.toBeNull()
+    expect(shaftOf(longDotted)?.getAttribute('stroke-dasharray')).not.toBeNull()
+    expect(headOf(longDotted)).not.toBeNull()
+    expect(
+      shaftOf(shortDashed)?.getAttribute('stroke-dasharray'),
+    ).not.toBeNull()
+    expect(headOf(shortDashed)).not.toBeNull()
+
+    await halveZoom()
+    expect(shaftOf(longDashed)?.getAttribute('stroke-dasharray')).not.toBeNull()
+    expect(headOf(longDashed)).not.toBeNull()
+    expect(shaftOf(longDotted)?.getAttribute('stroke-dasharray')).not.toBeNull()
+    expect(headOf(longDotted)).not.toBeNull()
+    expect(shaftOf(shortDashed)?.getAttribute('stroke-dasharray')).toBeNull()
+    expect(headOf(shortDashed)).toBeNull()
+  })
+
+  it('clears marquee and draw previews on middle-button pan interruption, Escape, and pointercancel', async () => {
+    const { container, surface, pointer } = setup()
+
+    await pointer('pointerdown', 20, 20)
+    await pointer('pointermove', 200, 160)
+    await nextFrame()
+    expect(container.querySelector('.canvas-marquee')).not.toBeNull()
+
+    await pointer('pointerdown', 200, 160, { button: 1, buttons: 4 })
+    await tick()
+    expect(container.querySelector('.canvas-marquee')).toBeNull()
+    await pointer('pointerup', 220, 180, { button: 1, buttons: 0 })
+
+    const rectTool = within(container).getByRole('button', {
+      name: 'Rectangle',
+    })
+    await fireEvent.click(rectTool)
+    await pointer('pointerdown', 40, 40)
+    await pointer('pointermove', 180, 140)
+    await nextFrame()
+    expect(container.querySelector('.canvas-object.pending')).not.toBeNull()
+
+    await pointer('pointerdown', 180, 140, { button: 1, buttons: 4 })
+    await tick()
+    expect(container.querySelector('.canvas-object.pending')).toBeNull()
+    await pointer('pointerup', 200, 160, { button: 1, buttons: 0 })
+
+    await pointer('pointerdown', 40, 40)
+    await pointer('pointermove', 160, 120)
+    await nextFrame()
+    expect(container.querySelector('.canvas-object.pending')).not.toBeNull()
+    await fireEvent.keyDown(surface, { key: 'Escape' })
+    await tick()
+    expect(container.querySelector('.canvas-object.pending')).toBeNull()
+
+    await pointer('pointerdown', 40, 40)
+    await pointer('pointermove', 160, 120)
+    await nextFrame()
+    expect(container.querySelector('.canvas-object.pending')).not.toBeNull()
+    await pointer('pointercancel', 160, 120)
+    await tick()
+    expect(container.querySelector('.canvas-object.pending')).toBeNull()
+  })
+
+  it('restores full LOD detail for selections up to 4 objects while keeping LOD active for 5 or more selected objects', async () => {
+    const ids = Array.from({ length: 5 }, (_, i) =>
+      canvasObjectId(
+        `0190a000-0000-7000-8000-${(0xf600 + i).toString(16).padStart(12, '0')}`,
+      ),
+    )
+    const { container, rerender } = setup({
+      fitOnMount: false,
+      objects: ids.map((id, i) =>
+        shape(id, {
+          x: 40 + i * 160,
+          y: 80,
+          width: 120,
+          height: 70,
+          text: `Node ${i + 1}`,
+          font_size: 'm',
+        }),
+      ),
+    })
+
+    const zoomOut = within(container).getByRole('button', { name: 'Zoom out' })
+    for (let i = 0; i < 8; i += 1) {
+      await fireEvent.click(zoomOut)
+    }
+    await tick()
+
+    for (const id of ids) {
+      expect(
+        container.querySelector(
+          `[data-canvas-object="${id}"] .canvas-object-text`,
+        ),
+      ).toBeNull()
+    }
+
+    await rerender({
+      selectRequest: { ids: ids.slice(0, 4), key: 1 },
+    })
+    await tick()
+    for (const id of ids.slice(0, 4)) {
+      expect(
+        container.querySelector(
+          `[data-canvas-object="${id}"] .canvas-object-text`,
+        ),
+      ).not.toBeNull()
+    }
+    expect(
+      container.querySelector(
+        `[data-canvas-object="${ids[4]}"] .canvas-object-text`,
+      ),
+    ).toBeNull()
+
+    await rerender({
+      selectRequest: { ids, key: 2 },
+    })
+    await tick()
+    for (const id of ids) {
+      expect(
+        container.querySelector(
+          `[data-canvas-object="${id}"] .canvas-object-text`,
+        ),
+      ).toBeNull()
+    }
+  })
 })
