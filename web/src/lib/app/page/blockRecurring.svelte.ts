@@ -1,5 +1,4 @@
 import {
-  markFallbackOccurrence,
   markFallbackSchedulePreview,
   recurringWasmVersion,
   waitForRecurringWasm,
@@ -8,11 +7,18 @@ import {
   isWasmLoaded,
   readBlock,
   readBlocksInside,
-  scheduleNextOccurrence,
   scheduleNextRuns,
   setBlockFields,
   type WasmCrdtDocument,
 } from '@/lib/api/wasm'
+import {
+  evaluateRecurringTask,
+  newRecurringTaskBlock,
+  nextRecurringScheduleOccurrence,
+  normalizeRecurringTask,
+  recurringTasksFromBlocks,
+  resolveRecurringCompletions,
+} from '@/lib/api/wasmRecurring'
 import { requirePageWrite } from '@/lib/app/core/access.svelte'
 import { authState } from '@/lib/app/core/auth.svelte'
 import { documentsState } from '@/lib/app/core/documents.svelte'
@@ -29,12 +35,8 @@ import {
   type UserId,
 } from '@/lib/models/ids'
 import {
-  evaluateRecurringTask,
-  fallbackNextOccurrence,
   isRecurringCompletionBlock,
   isRecurringTaskBlock,
-  newRecurringTaskBlock,
-  normalizeRecurringTask,
   normalizeRecurringTaskInput,
   parseAssigneeGroups,
   RECURRING_COMPLETION_BLOCK_TYPE,
@@ -42,8 +44,6 @@ import {
   type RecurringSchedule,
   type RecurringTaskInput,
   type RecurringTaskState,
-  recurringTasksFromBlocks,
-  resolveRecurringCompletions,
 } from '@/lib/models/page/recurring'
 import type { CoreBlock } from '@/lib/models/types'
 import { sameValue } from '@/lib/utils/equality'
@@ -63,31 +63,7 @@ export function nextRecurringOccurrence(
   anchorMs: number,
   afterMs: number,
 ): number | null {
-  void recurringWasmVersion()
-  if (isWasmLoaded()) {
-    try {
-      const normalized: RecurringSchedule =
-        typeof schedule.cron === 'string'
-          ? {
-              cron: schedule.cron.trim(),
-              time_zone: schedule.time_zone?.trim() || 'UTC',
-            }
-          : schedule
-      const parsed = JSON.parse(
-        scheduleNextOccurrence(JSON.stringify(normalized), anchorMs, afterMs),
-      ) as { next?: number | null; error?: string }
-      if ('error' in parsed && parsed.error) return null
-      return typeof parsed.next === 'number' && Number.isFinite(parsed.next)
-        ? parsed.next
-        : null
-    } catch {
-      markFallbackOccurrence()
-      return fallbackNextOccurrence(schedule, anchorMs, afterMs)
-    }
-  }
-  markFallbackOccurrence()
-  void waitForRecurringWasm()
-  return fallbackNextOccurrence(schedule, anchorMs, afterMs)
+  return nextRecurringScheduleOccurrence(schedule, anchorMs, afterMs)
 }
 
 export function previewRecurringSchedule(
@@ -96,15 +72,7 @@ export function previewRecurringSchedule(
   void recurringWasmVersion()
   if (!isWasmLoaded()) {
     void waitForRecurringWasm()
-    const fallback = fallbackNextOccurrence(
-      trigger,
-      Date.now(),
-      Date.now(),
-    )
-    const result: SchedulePreview =
-      fallback !== null
-        ? { next: [new Date(fallback).toISOString()] }
-        : { next: [] }
+    const result: SchedulePreview = { next: [] }
     markFallbackSchedulePreview(result)
     return result
   }
@@ -518,7 +486,6 @@ export async function completeRecurringTask(
     const evaluation = evaluateRecurringTask(
       task,
       nowMs,
-      nextRecurringOccurrence,
       documentsState.pageWriters,
       coreLifecycle.getUserDirectory(),
     )

@@ -18,15 +18,17 @@ import {
   snapshotFromState,
 } from '@/lib/api/offline'
 import { errorText } from '@/lib/api/wasm'
-import type { EmittedNotification } from '@/lib/models/automations/automations'
-import { tryDocumentId, tryUuid, type UserId } from '@/lib/models/ids'
 import {
   evaluateRecurringTask,
   formatRecurringDueNotificationBody,
   normalizeRecurringTask,
-  RECURRING_REMINDER_TITLE,
   recurringScheduleSummary,
   recurringTaskTargetsUser,
+} from '@/lib/api/wasmRecurring'
+import type { EmittedNotification } from '@/lib/models/automations/automations'
+import { tryDocumentId, tryUuid, type UserId } from '@/lib/models/ids'
+import {
+  RECURRING_REMINDER_TITLE,
   type RecurringTaskEvaluation,
   type RecurringTaskState,
 } from '@/lib/models/page/recurring'
@@ -90,7 +92,6 @@ import {
   routingState,
 } from '@/lib/app/core/routing.svelte'
 import { deviceDataOnHold } from '@/lib/app/core/session.svelte'
-import { nextRecurringOccurrence } from '@/lib/app/page/blockRecurring.svelte'
 import {
   closeSelectedPage,
   pageDocumentState,
@@ -1314,7 +1315,6 @@ export function collectScheduledRecurringTasksFromSnapshot(
       const evaluated = evaluateRecurringTask(
         task,
         nowMs,
-        nextRecurringOccurrence,
         resolveLocalTaskWriters(docId, task, currentUserId),
         evaluationUsers,
       )
@@ -2003,7 +2003,6 @@ export function collectDueRecurringNotificationsFromSnapshot(
       const evaluated = evaluateRecurringTask(
         task,
         nowMs,
-        nextRecurringOccurrence,
         resolveLocalTaskWriters(docId, task, currentUserId),
         evaluationUsers,
       )

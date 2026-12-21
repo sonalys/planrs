@@ -43,14 +43,16 @@ pub use poll_deadline::{
     resolve_poll_deadline_from_value,
 };
 pub use recurring::{
-    MAX_RECURRING_ASSIGNEES, MAX_RECURRING_TITLE_CHARS, RECURRING_REMINDER_TITLE,
-    RecurringCompletionRecord, RecurringTaskEvaluation, RecurringTaskIndexMetadata,
-    RecurringTaskRecord, evaluate_indexed_recurring_task,
+    EligibleAssignees, MAX_RECURRING_ASSIGNEES, MAX_RECURRING_TITLE_CHARS,
+    RECURRING_REMINDER_TITLE, RecurringAssigneeResolution, RecurringCompletionRecord,
+    RecurringGroupUser, RecurringTaskEvaluation, RecurringTaskIndexMetadata, RecurringTaskRecord,
+    deterministic_hash, evaluate_indexed_recurring_task,
     evaluate_indexed_recurring_task_with_groups, evaluate_recurring_task,
     evaluate_recurring_task_with_groups, format_recurring_due_body, format_recurring_history,
-    format_utc_millis, parse_completion_block, parse_recurring_task_block,
-    recurring_eval_targets_user, recurring_task_crdt_field, resolve_completions,
-    serialize_recurring_schedule, validate_recurring_task_append,
+    format_recurring_schedule_summary, format_utc_millis, group_members_from_users,
+    parse_completion_block, parse_recurring_task_block, recurring_eval_targets_user,
+    recurring_task_crdt_field, resolve_completions, resolve_eligible_assignees,
+    resolve_task_assignee, serialize_recurring_schedule, validate_recurring_task_append,
     validate_recurring_task_field_write,
 };
 pub use rules::{

@@ -31,9 +31,11 @@ import { isEntryBlock } from '@/lib/models/page/blockFields'
 import { commentBodyPlainText } from '@/lib/models/page/comments'
 import {
   evaluateRecurringTask,
+  normalizeRecurringTask,
+} from '@/lib/api/wasmRecurring'
+import {
   isRecurringCompletionBlock,
   isRecurringTaskBlock,
-  normalizeRecurringTask,
 } from '@/lib/models/page/recurring'
 import { type DocumentId, tryDocumentId } from '@/lib/models/ids'
 import type { CoreBlock } from '@/lib/models/types'
@@ -52,7 +54,6 @@ import {
   isDocumentTrashed,
 } from '@/lib/app/core/documents.svelte'
 import { coreLifecycle } from '@/lib/app/core/lifecycle'
-import { nextRecurringOccurrence } from '@/lib/app/page/blockRecurring.svelte'
 import {
   automationValuesFor,
   otherPagesOf,
@@ -1558,7 +1559,6 @@ async function run(
       const evalState = evaluateRecurringTask(
         task,
         startedAtMs,
-        nextRecurringOccurrence,
         documentsState.pageWriters,
         coreLifecycle.getUserDirectory(),
       )

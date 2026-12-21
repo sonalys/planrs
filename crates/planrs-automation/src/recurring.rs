@@ -134,6 +134,66 @@ impl RecurringTaskIndexMetadata {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EligibleAssignees {
+    pub eligible: Vec<String>,
+    pub ineligible: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecurringAssigneeResolution {
+    pub current_assignee: Option<String>,
+    pub next_assignee: Option<String>,
+    pub turn_index: u64,
+    pub turn_total: u64,
+    pub eligible_assignees: Vec<String>,
+    pub ineligible_assignees: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecurringGroupUser {
+    pub id: String,
+    #[serde(default)]
+    pub groups: Vec<String>,
+    #[serde(default)]
+    pub deleted_at: Option<String>,
+}
+
+#[must_use]
+pub fn group_members_from_users(users: &[RecurringGroupUser]) -> BTreeMap<String, Vec<String>> {
+    let mut by_group: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for user in users {
+        let deleted = user
+            .deleted_at
+            .as_deref()
+            .is_some_and(|raw| !raw.trim().is_empty());
+        if deleted {
+            continue;
+        }
+        let id = user.id.trim();
+        if id.is_empty() {
+            continue;
+        }
+        by_group
+            .entry("member".to_owned())
+            .or_default()
+            .insert(id.to_owned());
+        for raw_group in &user.groups {
+            let normalized = raw_group.trim().to_ascii_lowercase();
+            if !normalized.is_empty() {
+                by_group
+                    .entry(normalized)
+                    .or_default()
+                    .insert(id.to_owned());
+            }
+        }
+    }
+    by_group
+        .into_iter()
+        .map(|(group, members)| (group, members.into_iter().collect()))
+        .collect()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecurringTaskEvaluation {
     pub task_id: String,
@@ -142,7 +202,10 @@ pub struct RecurringTaskEvaluation {
     pub status: &'static str,
     pub assignee: Option<String>,
     pub next_assignee: Option<String>,
+    pub turn_index: u64,
+    pub turn_total: u64,
     pub eligible_assignees: Vec<String>,
+    pub ineligible_assignees: Vec<String>,
     pub assignee_groups: Vec<String>,
     pub due_at_ms: Option<i64>,
     pub due_at: String,
@@ -303,7 +366,8 @@ fn parse_rfc3339_ms(raw: &str) -> Option<(String, i64)> {
     Some((trimmed.to_owned(), ms))
 }
 
-fn deterministic_hash(input: &str) -> u32 {
+#[must_use]
+pub fn deterministic_hash(input: &str) -> u32 {
     let mut hash: u32 = 0x811c_9dc5;
     for unit in input.encode_utf16() {
         hash ^= u32::from(unit);
@@ -582,6 +646,25 @@ fn expand_group_members(
     out
 }
 
+#[must_use]
+pub fn resolve_eligible_assignees(
+    rotation_mode: &str,
+    pool_mode: &str,
+    assignees: &[String],
+    assignee_groups: &[String],
+    writable_user_ids: Option<&[String]>,
+    group_members: Option<&BTreeMap<String, Vec<String>>>,
+) -> EligibleAssignees {
+    resolve_eligible_assignees_from_parts(
+        rotation_mode,
+        pool_mode,
+        assignees,
+        assignee_groups,
+        writable_user_ids,
+        group_members,
+    )
+}
+
 fn resolve_eligible_assignees_from_parts(
     rotation_mode: &str,
     pool_mode: &str,
@@ -589,20 +672,35 @@ fn resolve_eligible_assignees_from_parts(
     assignee_groups: &[String],
     writable_user_ids: Option<&[String]>,
     group_members: Option<&BTreeMap<String, Vec<String>>>,
-) -> Vec<String> {
+) -> EligibleAssignees {
     if rotation_mode == "unassigned" {
         if assignee_groups.is_empty() {
-            return Vec::new();
+            return EligibleAssignees {
+                eligible: Vec::new(),
+                ineligible: Vec::new(),
+            };
         }
         let group_targets = expand_group_members(assignee_groups, group_members);
         let Some(writers) = writable_user_ids else {
-            return group_targets;
+            return EligibleAssignees {
+                eligible: group_targets,
+                ineligible: Vec::new(),
+            };
         };
         let writable_set: BTreeSet<&str> = writers.iter().map(String::as_str).collect();
-        return group_targets
-            .into_iter()
-            .filter(|id| writable_set.contains(id.as_str()))
-            .collect();
+        let mut eligible = Vec::new();
+        let mut ineligible = Vec::new();
+        for id in group_targets {
+            if writable_set.contains(id.as_str()) {
+                eligible.push(id);
+            } else {
+                ineligible.push(id);
+            }
+        }
+        return EligibleAssignees {
+            eligible,
+            ineligible,
+        };
     }
     let group_targets = expand_group_members(assignee_groups, group_members);
     let has_explicit_targets = !assignees.is_empty() || !assignee_groups.is_empty();
@@ -620,25 +718,80 @@ fn resolve_eligible_assignees_from_parts(
     }
     let Some(writers) = writable_user_ids else {
         if pool_mode == "exclude" {
-            return Vec::new();
+            return EligibleAssignees {
+                eligible: Vec::new(),
+                ineligible: Vec::new(),
+            };
         }
-        return combined_targets;
+        return EligibleAssignees {
+            eligible: combined_targets,
+            ineligible: Vec::new(),
+        };
     };
     let writable_set: BTreeSet<&str> = writers.iter().map(String::as_str).collect();
     if pool_mode == "exclude" {
-        return writable_set
+        let eligible = writable_set
             .into_iter()
             .filter(|id| !seen_targets.contains(*id))
             .map(str::to_owned)
             .collect();
+        return EligibleAssignees {
+            eligible,
+            ineligible: Vec::new(),
+        };
     }
     if !has_explicit_targets {
-        return writable_set.into_iter().map(str::to_owned).collect();
+        return EligibleAssignees {
+            eligible: writable_set.into_iter().map(str::to_owned).collect(),
+            ineligible: Vec::new(),
+        };
     }
-    combined_targets
-        .into_iter()
-        .filter(|id| writable_set.contains(id.as_str()))
-        .collect()
+    let mut eligible = Vec::new();
+    let mut ineligible = Vec::new();
+    for id in combined_targets {
+        if writable_set.contains(id.as_str()) {
+            eligible.push(id);
+        } else {
+            ineligible.push(id);
+        }
+    }
+    EligibleAssignees {
+        eligible,
+        ineligible,
+    }
+}
+
+#[must_use]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "evaluates recurring rotation and random selection from explicit task fields"
+)]
+pub fn resolve_task_assignee<'a>(
+    task_id: &str,
+    rotation_mode: &str,
+    pool_mode: &str,
+    assignees: &[String],
+    assignee_groups: &[String],
+    rotate_after: u64,
+    rotation_seed: u32,
+    completed_count: u64,
+    completion_actors: impl Iterator<Item = &'a str>,
+    writable_user_ids: Option<&[String]>,
+    group_members: Option<&BTreeMap<String, Vec<String>>>,
+) -> RecurringAssigneeResolution {
+    resolve_assignees_from_parts(
+        task_id,
+        rotation_mode,
+        pool_mode,
+        assignees,
+        assignee_groups,
+        rotate_after,
+        rotation_seed,
+        completed_count,
+        completion_actors,
+        writable_user_ids,
+        group_members,
+    )
 }
 
 #[expect(
@@ -657,8 +810,11 @@ fn resolve_assignees_from_parts<'a>(
     completion_actors: impl Iterator<Item = &'a str>,
     writable_user_ids: Option<&[String]>,
     group_members: Option<&BTreeMap<String, Vec<String>>>,
-) -> (Option<String>, Option<String>, Vec<String>) {
-    let pool = resolve_eligible_assignees_from_parts(
+) -> RecurringAssigneeResolution {
+    let EligibleAssignees {
+        eligible: pool,
+        ineligible,
+    } = resolve_eligible_assignees_from_parts(
         rotation_mode,
         pool_mode,
         assignees,
@@ -666,11 +822,15 @@ fn resolve_assignees_from_parts<'a>(
         writable_user_ids,
         group_members,
     );
-    if rotation_mode == "unassigned" {
-        return (None, None, pool);
-    }
-    if pool.is_empty() {
-        return (None, None, Vec::new());
+    if rotation_mode == "unassigned" || pool.is_empty() {
+        return RecurringAssigneeResolution {
+            current_assignee: None,
+            next_assignee: None,
+            turn_index: 0,
+            turn_total: 0,
+            eligible_assignees: pool,
+            ineligible_assignees: ineligible,
+        };
     }
     let rotate_after = rotate_after.max(1);
     if rotation_mode == "rotate" {
@@ -679,13 +839,24 @@ fn resolve_assignees_from_parts<'a>(
             let mut queue = pool;
             let mut streak: u64 = 0;
             for actor_id in completion_actors {
-                if let Some(pos) = queue.iter().position(|id| id == actor_id)
-                    && pos > 0
-                {
-                    let actor = queue.remove(pos);
-                    queue.push(actor);
-                } else {
+                let Some(pos) = queue.iter().position(|id| id == actor_id) else {
+                    continue;
+                };
+                if pos == 0 {
                     streak = streak.saturating_add(1);
+                    if streak >= rotate_after {
+                        let head = queue.remove(0);
+                        queue.push(head);
+                        streak = 0;
+                    }
+                } else {
+                    let actor = queue.remove(pos);
+                    if streak > 0 {
+                        let interrupted = queue.remove(0);
+                        queue.push(interrupted);
+                    }
+                    queue.insert(0, actor);
+                    streak = 1;
                     if streak >= rotate_after {
                         let head = queue.remove(0);
                         queue.push(head);
@@ -699,11 +870,19 @@ fn resolve_assignees_from_parts<'a>(
             } else {
                 queue.get(1).or_else(|| queue.first()).cloned()
             };
-            return (current, next, queue);
+            return RecurringAssigneeResolution {
+                current_assignee: current,
+                next_assignee: next,
+                turn_index: streak.saturating_add(1),
+                turn_total: rotate_after,
+                eligible_assignees: queue,
+                ineligible_assignees: ineligible,
+            };
         }
         let len = pool.len() as u64;
         let slot = completed_count / rotate_after;
         let next_slot = completed_count.saturating_add(1) / rotate_after;
+        let turn_index = (completed_count % rotate_after).saturating_add(1);
         let start = usize::try_from(slot % len).unwrap_or(0);
         let current = pool.get(start).cloned();
         let next = usize::try_from(next_slot % len)
@@ -713,11 +892,19 @@ fn resolve_assignees_from_parts<'a>(
         let mut ordered = Vec::with_capacity(pool.len());
         ordered.extend_from_slice(&pool[start..]);
         ordered.extend_from_slice(&pool[..start]);
-        return (current, next, ordered);
+        return RecurringAssigneeResolution {
+            current_assignee: current,
+            next_assignee: next,
+            turn_index,
+            turn_total: rotate_after,
+            eligible_assignees: ordered,
+            ineligible_assignees: ineligible,
+        };
     }
     let len = pool.len() as u64;
     let slot = completed_count / rotate_after;
     let next_slot = completed_count.saturating_add(1) / rotate_after;
+    let turn_index = (completed_count % rotate_after).saturating_add(1);
     let pick = |target_slot: u64| -> Option<String> {
         let key = format!("{task_id}:{rotation_seed}:{target_slot}");
         let hash = u64::from(deterministic_hash(&key));
@@ -726,7 +913,14 @@ fn resolve_assignees_from_parts<'a>(
             .and_then(|i| pool.get(i))
             .cloned()
     };
-    (pick(slot), pick(next_slot), pool)
+    RecurringAssigneeResolution {
+        current_assignee: pick(slot),
+        next_assignee: pick(next_slot),
+        turn_index,
+        turn_total: rotate_after,
+        eligible_assignees: pool,
+        ineligible_assignees: ineligible,
+    }
 }
 
 fn resolve_assignees(
@@ -734,7 +928,7 @@ fn resolve_assignees(
     completed_count: u64,
     writable_user_ids: Option<&[String]>,
     group_members: Option<&BTreeMap<String, Vec<String>>>,
-) -> (Option<String>, Option<String>, Vec<String>) {
+) -> RecurringAssigneeResolution {
     resolve_assignees_from_parts(
         &task.id,
         &task.rotation_mode,
@@ -801,7 +995,7 @@ pub fn evaluate_indexed_recurring_task_with_groups(
 ) -> RecurringTaskEvaluation {
     const MINUTE_MS: i64 = 60_000;
     let next_count = meta.completed_count.saturating_add(1);
-    let (assignee, next_assignee, eligible_assignees) = resolve_assignees_from_parts(
+    let resolution = resolve_assignees_from_parts(
         task_id,
         &meta.rotation_mode,
         &meta.pool_mode,
@@ -840,9 +1034,12 @@ pub fn evaluate_indexed_recurring_task_with_groups(
         block_id: block_id.to_owned(),
         title: meta.title.clone(),
         status,
-        assignee,
-        next_assignee,
-        eligible_assignees,
+        assignee: resolution.current_assignee,
+        next_assignee: resolution.next_assignee,
+        turn_index: resolution.turn_index,
+        turn_total: resolution.turn_total,
+        eligible_assignees: resolution.eligible_assignees,
+        ineligible_assignees: resolution.ineligible_assignees,
         assignee_groups: meta.assignee_groups.clone(),
         due_at_ms,
         due_at,
@@ -882,8 +1079,7 @@ pub fn evaluate_recurring_task_with_groups(
     let last_completion = task.completions.last();
     let completed_count = last_completion.map_or(0, |entry| entry.count);
     let next_count = completed_count.saturating_add(1);
-    let (assignee, next_assignee, eligible_assignees) =
-        resolve_assignees(task, completed_count, writable_user_ids, group_members);
+    let resolution = resolve_assignees(task, completed_count, writable_user_ids, group_members);
     let last_completed_by = last_completion.map(|entry| entry.completed_by.clone());
     let last_completed_at = last_completion.map_or_default(|entry| entry.completed_at.clone());
 
@@ -946,9 +1142,12 @@ pub fn evaluate_recurring_task_with_groups(
         block_id: task.block_id.clone(),
         title: task.title.clone(),
         status,
-        assignee,
-        next_assignee,
-        eligible_assignees,
+        assignee: resolution.current_assignee,
+        next_assignee: resolution.next_assignee,
+        turn_index: resolution.turn_index,
+        turn_total: resolution.turn_total,
+        eligible_assignees: resolution.eligible_assignees,
+        ineligible_assignees: resolution.ineligible_assignees,
         assignee_groups: task.assignee_groups.clone(),
         due_at_ms,
         due_at,
@@ -1767,5 +1966,348 @@ mod tests {
         );
         assert!(eval_empty.eligible_assignees.is_empty());
         assert_eq!(eval_empty.assignee, None);
+    }
+
+    #[test]
+    fn mid_streak_takeover_resets_counter_to_taker_and_moves_interrupted_to_back() {
+        let pool = vec!["alice".to_owned(), "bob".to_owned(), "carol".to_owned()];
+
+        let after_bob_mid_streak = resolve_task_assignee(
+            "t-takeover",
+            "rotate",
+            "include",
+            &pool,
+            &[],
+            2,
+            7,
+            2,
+            ["alice", "bob"].into_iter(),
+            Some(&pool),
+            None,
+        );
+        assert_eq!(
+            after_bob_mid_streak.current_assignee.as_deref(),
+            Some("bob")
+        );
+        assert_eq!(after_bob_mid_streak.next_assignee.as_deref(), Some("carol"));
+        assert_eq!(after_bob_mid_streak.turn_index, 2);
+        assert_eq!(after_bob_mid_streak.turn_total, 2);
+        assert_eq!(
+            after_bob_mid_streak.eligible_assignees,
+            vec!["bob", "carol", "alice"]
+        );
+
+        let after_bob_finishes = resolve_task_assignee(
+            "t-takeover",
+            "rotate",
+            "include",
+            &pool,
+            &[],
+            2,
+            7,
+            3,
+            ["alice", "bob", "bob"].into_iter(),
+            Some(&pool),
+            None,
+        );
+        assert_eq!(
+            after_bob_finishes.current_assignee.as_deref(),
+            Some("carol")
+        );
+        assert_eq!(after_bob_finishes.next_assignee.as_deref(), Some("carol"));
+        assert_eq!(after_bob_finishes.turn_index, 1);
+        assert_eq!(after_bob_finishes.turn_total, 2);
+        assert_eq!(
+            after_bob_finishes.eligible_assignees,
+            vec!["carol", "alice", "bob"]
+        );
+
+        let after_chained_takeover = resolve_task_assignee(
+            "t-takeover",
+            "rotate",
+            "include",
+            &pool,
+            &[],
+            3,
+            7,
+            3,
+            ["alice", "bob", "carol"].into_iter(),
+            Some(&pool),
+            None,
+        );
+        assert_eq!(
+            after_chained_takeover.current_assignee.as_deref(),
+            Some("carol")
+        );
+        assert_eq!(
+            after_chained_takeover.next_assignee.as_deref(),
+            Some("carol")
+        );
+        assert_eq!(after_chained_takeover.turn_index, 2);
+        assert_eq!(after_chained_takeover.turn_total, 3);
+        assert_eq!(
+            after_chained_takeover.eligible_assignees,
+            vec!["carol", "alice", "bob"]
+        );
+
+        let before_streak_started = resolve_task_assignee(
+            "t-takeover",
+            "rotate",
+            "include",
+            &pool,
+            &[],
+            2,
+            7,
+            1,
+            ["bob"].into_iter(),
+            Some(&pool),
+            None,
+        );
+        assert_eq!(
+            before_streak_started.current_assignee.as_deref(),
+            Some("bob")
+        );
+        assert_eq!(
+            before_streak_started.next_assignee.as_deref(),
+            Some("alice")
+        );
+        assert_eq!(before_streak_started.turn_index, 2);
+        assert_eq!(
+            before_streak_started.eligible_assignees,
+            vec!["bob", "alice", "carol"]
+        );
+
+        let two_person = vec!["alice".to_owned(), "bob".to_owned()];
+        let two_person_takeover = resolve_task_assignee(
+            "t-two",
+            "rotate",
+            "include",
+            &two_person,
+            &[],
+            3,
+            7,
+            1,
+            ["bob"].into_iter(),
+            Some(&two_person),
+            None,
+        );
+        assert_eq!(two_person_takeover.current_assignee.as_deref(), Some("bob"));
+        assert_eq!(two_person_takeover.next_assignee.as_deref(), Some("bob"));
+        assert_eq!(two_person_takeover.turn_index, 2);
+        assert_eq!(two_person_takeover.eligible_assignees, vec!["bob", "alice"]);
+
+        let two_person_mid = resolve_task_assignee(
+            "t-two",
+            "rotate",
+            "include",
+            &two_person,
+            &[],
+            2,
+            7,
+            2,
+            ["alice", "bob"].into_iter(),
+            Some(&two_person),
+            None,
+        );
+        assert_eq!(two_person_mid.current_assignee.as_deref(), Some("bob"));
+        assert_eq!(two_person_mid.next_assignee.as_deref(), Some("alice"));
+        assert_eq!(two_person_mid.turn_index, 2);
+        assert_eq!(two_person_mid.eligible_assignees, vec!["bob", "alice"]);
+    }
+
+    #[test]
+    fn non_pool_completers_do_not_advance_streak_or_reorder_rotation_queue() {
+        let pool = vec!["alice".to_owned(), "bob".to_owned(), "carol".to_owned()];
+
+        let outsider_before_turn = resolve_task_assignee(
+            "t-outsider",
+            "rotate",
+            "include",
+            &pool,
+            &[],
+            2,
+            7,
+            2,
+            ["dave", "eve"].into_iter(),
+            Some(&pool),
+            None,
+        );
+        assert_eq!(
+            outsider_before_turn.current_assignee.as_deref(),
+            Some("alice")
+        );
+        assert_eq!(outsider_before_turn.next_assignee.as_deref(), Some("alice"));
+        assert_eq!(outsider_before_turn.turn_index, 1);
+        assert_eq!(outsider_before_turn.eligible_assignees, pool);
+
+        let outsider_mid_streak = resolve_task_assignee(
+            "t-outsider",
+            "rotate",
+            "include",
+            &pool,
+            &[],
+            2,
+            7,
+            2,
+            ["alice", "dave"].into_iter(),
+            Some(&pool),
+            None,
+        );
+        assert_eq!(
+            outsider_mid_streak.current_assignee.as_deref(),
+            Some("alice")
+        );
+        assert_eq!(outsider_mid_streak.next_assignee.as_deref(), Some("bob"));
+        assert_eq!(outsider_mid_streak.turn_index, 2);
+        assert_eq!(outsider_mid_streak.eligible_assignees, pool);
+
+        let writers_after_removal = vec!["alice".to_owned(), "carol".to_owned()];
+        let removed_member_history = resolve_task_assignee(
+            "t-outsider",
+            "rotate",
+            "include",
+            &pool,
+            &[],
+            2,
+            7,
+            2,
+            ["alice", "bob"].into_iter(),
+            Some(&writers_after_removal),
+            None,
+        );
+        assert_eq!(
+            removed_member_history.current_assignee.as_deref(),
+            Some("alice")
+        );
+        assert_eq!(
+            removed_member_history.next_assignee.as_deref(),
+            Some("carol")
+        );
+        assert_eq!(removed_member_history.turn_index, 2);
+        assert_eq!(removed_member_history.ineligible_assignees, vec!["bob"]);
+    }
+
+    #[test]
+    fn random_pool_combined_targets_single_member_and_unknown_writers() {
+        let pool = vec!["alice".to_owned(), "bob".to_owned(), "carol".to_owned()];
+        let slot0_a = resolve_task_assignee(
+            "t-rand",
+            "random",
+            "include",
+            &pool,
+            &[],
+            2,
+            777,
+            0,
+            std::iter::empty(),
+            Some(&pool),
+            None,
+        );
+        let slot0_b = resolve_task_assignee(
+            "t-rand",
+            "random",
+            "include",
+            &pool,
+            &[],
+            2,
+            777,
+            1,
+            std::iter::empty(),
+            Some(&pool),
+            None,
+        );
+        let slot1 = resolve_task_assignee(
+            "t-rand",
+            "random",
+            "include",
+            &pool,
+            &[],
+            2,
+            777,
+            2,
+            std::iter::empty(),
+            Some(&pool),
+            None,
+        );
+        assert_eq!(slot0_a.current_assignee, slot0_b.current_assignee);
+        assert_eq!(slot0_a.turn_index, 1);
+        assert_eq!(slot0_b.turn_index, 2);
+        assert_eq!(slot0_b.next_assignee, slot1.current_assignee);
+        assert_eq!(slot1.turn_index, 1);
+
+        let users = vec![
+            RecurringGroupUser {
+                id: "alice".to_owned(),
+                groups: vec!["admin".to_owned()],
+                deleted_at: None,
+            },
+            RecurringGroupUser {
+                id: "bob".to_owned(),
+                groups: vec!["ops".to_owned()],
+                deleted_at: None,
+            },
+            RecurringGroupUser {
+                id: "carol".to_owned(),
+                groups: vec!["ops".to_owned()],
+                deleted_at: None,
+            },
+            RecurringGroupUser {
+                id: "dave".to_owned(),
+                groups: vec!["admin".to_owned()],
+                deleted_at: Some("2026-12-01T00:00:00Z".to_owned()),
+            },
+        ];
+        let groups = group_members_from_users(&users);
+        let writers = vec!["alice".to_owned(), "bob".to_owned(), "carol".to_owned()];
+
+        let combined_include = resolve_eligible_assignees(
+            "rotate",
+            "include",
+            &["carol".to_owned()],
+            &["admin".to_owned(), "ops".to_owned()],
+            Some(&writers),
+            Some(&groups),
+        );
+        assert_eq!(combined_include.eligible, vec!["carol", "alice", "bob"]);
+        assert!(combined_include.ineligible.is_empty());
+
+        let combined_exclude = resolve_eligible_assignees(
+            "rotate",
+            "exclude",
+            &["bob".to_owned()],
+            &["admin".to_owned()],
+            Some(&writers),
+            Some(&groups),
+        );
+        assert_eq!(combined_exclude.eligible, vec!["carol"]);
+
+        let exclude_unknown_writers = resolve_eligible_assignees(
+            "rotate",
+            "exclude",
+            &["bob".to_owned()],
+            &[],
+            None,
+            Some(&groups),
+        );
+        assert!(exclude_unknown_writers.eligible.is_empty());
+
+        let single = vec!["alice".to_owned()];
+        let single_res = resolve_task_assignee(
+            "t-one",
+            "rotate",
+            "include",
+            &single,
+            &[],
+            3,
+            1,
+            2,
+            ["alice", "alice"].into_iter(),
+            Some(&single),
+            None,
+        );
+        assert_eq!(single_res.current_assignee.as_deref(), Some("alice"));
+        assert_eq!(single_res.next_assignee.as_deref(), Some("alice"));
+        assert_eq!(single_res.turn_index, 3);
+        assert_eq!(single_res.turn_total, 3);
     }
 }

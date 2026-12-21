@@ -14,7 +14,7 @@ import {
   type SectionId,
   userId,
 } from '@/lib/models/ids'
-import { evaluateRecurringTask } from '@/lib/models/page/recurring'
+import { evaluateRecurringTask } from '@/lib/api/wasmRecurring'
 import {
   addRecurringTask,
   blockRecurringTasks,
@@ -260,7 +260,6 @@ describe('blockRecurring', () => {
     const ev = evaluateRecurringTask(
       aliceTask,
       Date.parse('2026-12-07T10:00:00.000Z'),
-      nextRecurringOccurrence,
       [ALICE, BOB],
     )
     expect(ev.completedCount).toBe(1)
@@ -309,7 +308,6 @@ describe('blockRecurring', () => {
     const evalCreated = evaluateRecurringTask(
       created!,
       Date.parse('2026-12-21T10:00:00.000Z'),
-      nextRecurringOccurrence,
       [ALICE, BOB],
     )
     expect(evalCreated.status).toBe('upcoming')
@@ -322,7 +320,6 @@ describe('blockRecurring', () => {
     const evalAfterComplete = evaluateRecurringTask(
       afterComplete,
       Date.parse('2026-12-29T10:00:00.000Z'),
-      nextRecurringOccurrence,
       [ALICE, BOB],
     )
     expect(evalAfterComplete.status).toBe('done')
@@ -381,7 +378,6 @@ describe('blockRecurring', () => {
       evaluateRecurringTask(
         afterUndoCompletion,
         Date.parse('2026-12-21T10:00:00.000Z'),
-        nextRecurringOccurrence,
         [ALICE, BOB],
       ).dueAtMs,
     ).toBe(Date.parse(customFirst))

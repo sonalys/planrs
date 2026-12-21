@@ -5,6 +5,11 @@
     recurringFallbackOccurrenceCount,
     recurringWasmVersion,
   } from "@/lib/api/recurringWasm.svelte";
+  import {
+    evaluateRecurringTask,
+    nextRecurringScheduleOccurrence,
+    recurringScheduleSummary,
+  } from "@/lib/api/wasmRecurring";
   import BlockLayoutFooter from "@/lib/components/common/BlockLayoutFooter.svelte";
   import BlockResizeHandle from "@/lib/components/common/BlockResizeHandle.svelte";
   import ColumnFilterMenu from "@/lib/components/common/ColumnFilterMenu.svelte";
@@ -36,8 +41,6 @@
   } from "@/lib/models/automations/automations";
   import type { SectionId, UserId } from "@/lib/models/ids";
   import {
-    evaluateRecurringTask,
-    fallbackNextOccurrence,
     formatCompletionFull,
     formatCompletionRelative,
     formatDueDateTime,
@@ -45,7 +48,6 @@
     type RecurringTaskEvaluation,
     type RecurringTaskInput,
     type RecurringTaskState,
-    recurringScheduleSummary,
     type ScheduleNextOccurrenceFn,
     sortEvaluatedRecurringTasks,
   } from "@/lib/models/page/recurring";
@@ -91,7 +93,7 @@
     users = [],
     groups = [],
     writableUserIds = null,
-    nextOccurrence = fallbackNextOccurrence,
+    nextOccurrence = nextRecurringScheduleOccurrence,
     previewSchedule,
     onAddTask,
     onUpdateTask,
@@ -258,7 +260,6 @@
       evaluation: evaluateRecurringTask(
         task,
         now,
-        cachedNextOccurrence,
         writableUserIds,
         users,
       ),
