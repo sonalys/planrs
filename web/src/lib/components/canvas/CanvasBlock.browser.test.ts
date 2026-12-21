@@ -3643,4 +3643,187 @@ describe('CanvasBlock low-zoom thin arrows, magnetic snapping, and Ctrl+C/Ctrl+V
       host.remove()
     }
   })
+
+  it('allows pasting inside nested RichTextEditors (widgets & canvas checklists), portals ReferencePicker unclipped, and stacks toolbars & column editors above expanded canvas', async () => {
+    await page.viewport(960, 680)
+    block += 1
+    const widgetHost = document.createElement('div')
+    widgetHost.setAttribute('data-section-widget-frame', 'checklist-widget')
+    document.body.prepend(widgetHost)
+
+    const nestedChecklist = render(RichTextEditor, {
+      target: widgetHost,
+      props: {
+        value: '<p>Start </p>',
+        compact: true,
+        inlineOnly: true,
+        singleLine: true,
+        ariaLabel: 'Widget checklist item',
+        onchange: () => {},
+      },
+    })
+
+    const checklistObjId = canvasObjectId('0190a000-0000-7000-8000-00000000e0b1')
+    const targetDocId = documentId('0190a000-0000-7000-8000-00000000f099')
+    const blockContent = createRawSnippet<[CanvasEmbedContext]>(() => ({
+      render: () => `<div data-test-canvas-rte></div>`,
+      setup(target) {
+        const instance = mount(RichTextEditor, {
+          target,
+          props: {
+            value: '<p>CanvasItem </p>',
+            compact: true,
+            inlineOnly: true,
+            singleLine: true,
+            ariaLabel: 'Canvas checklist entry',
+            referenceOptions: [
+              { id: targetDocId, title: 'Roadmap', kind: 'page' },
+            ],
+            onchange: () => {},
+          },
+        })
+        return () => {
+          void unmount(instance)
+        }
+      },
+    }))
+    const canvasView = render(CanvasBlock, {
+      props: {
+        sectionId: `canvas-browser-qa-${block}`,
+        objects: [
+          shape(checklistObjId, {
+            shape: 'block',
+            x: 80,
+            y: 80,
+            width: 300,
+            height: 180,
+            block: { type: 'checklist' },
+          }),
+        ],
+        blockContent,
+        height: 360,
+        canWrite: true,
+        oncreate: vi.fn(async () => null),
+        onchange: vi.fn(),
+        onremove: vi.fn(),
+        onduplicate: vi.fn(async () => []),
+        onlayer: vi.fn(),
+        onheight: vi.fn(),
+        onlink: vi.fn(),
+        onunlink: vi.fn(),
+        onpointer: vi.fn(),
+        onselection: vi.fn(),
+        onview: vi.fn(),
+        onexit: vi.fn(),
+        onvalue: vi.fn(),
+      },
+    })
+    const fakeColEditor = document.createElement('div')
+    fakeColEditor.className = 'table-column-editor floating'
+    document.body.append(fakeColEditor)
+
+    try {
+      const widgetEditor = await expect
+        .poll(() =>
+          nestedChecklist.container.querySelector<HTMLElement>(
+            '.rich-text-content',
+          ),
+        )
+        .not.toBeNull()
+        .then(() =>
+          nestedChecklist.container.querySelector<HTMLElement>(
+            '.rich-text-content',
+          ),
+        )
+      if (!widgetEditor) throw new Error('widget editor missing')
+      await userEvent.click(widgetEditor)
+      const widgetPaste = new ClipboardEvent('paste', {
+        bubbles: true,
+        cancelable: true,
+        clipboardData: new DataTransfer(),
+      })
+      widgetPaste.clipboardData?.setData('text/plain', 'pasted-widget')
+      widgetEditor.dispatchEvent(widgetPaste)
+      await expect
+        .poll(() => widgetEditor.textContent ?? '')
+        .toContain('pasted-widget')
+
+      const canvasEditor = await expect
+        .poll(() =>
+          canvasView.container.querySelector<HTMLElement>(
+            '[data-test-canvas-rte] .rich-text-content',
+          ),
+        )
+        .not.toBeNull()
+        .then(() =>
+          canvasView.container.querySelector<HTMLElement>(
+            '[data-test-canvas-rte] .rich-text-content',
+          ),
+        )
+      if (!canvasEditor) throw new Error('canvas editor missing')
+      await userEvent.click(canvasEditor)
+      const canvasPaste = new ClipboardEvent('paste', {
+        bubbles: true,
+        cancelable: true,
+        clipboardData: new DataTransfer(),
+      })
+      canvasPaste.clipboardData?.setData('text/plain', 'pasted-canvas')
+      canvasEditor.dispatchEvent(canvasPaste)
+      await expect
+        .poll(() => canvasEditor.textContent ?? '')
+        .toContain('pasted-canvas')
+
+      await userEvent.keyboard(' $')
+      const picker = await expect
+        .poll(() => document.querySelector<HTMLElement>('.reference-picker'))
+        .not.toBeNull()
+        .then(() => document.querySelector<HTMLElement>('.reference-picker'))
+      if (!picker) throw new Error('reference picker missing')
+      expect(picker.parentElement).toBe(document.body)
+      const pickerRect = picker.getBoundingClientRect()
+      expect(pickerRect.left).toBeGreaterThanOrEqual(0)
+      expect(pickerRect.right).toBeLessThanOrEqual(window.innerWidth + 1)
+      expect(pickerRect.bottom).toBeLessThanOrEqual(window.innerHeight + 1)
+      await userEvent.keyboard('{Escape}')
+
+      const expandBtn = canvasView.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Expand canvas to full screen"]',
+      )
+      if (!expandBtn) throw new Error('expand button missing')
+      await userEvent.click(expandBtn)
+      const expandedRoot = await expect
+        .poll(() =>
+          canvasView.container.querySelector<HTMLElement>(
+            '.canvas-root.expanded',
+          ),
+        )
+        .not.toBeNull()
+        .then(() =>
+          canvasView.container.querySelector<HTMLElement>(
+            '.canvas-root.expanded',
+          ),
+        )
+      if (!expandedRoot) throw new Error('expanded root missing')
+      const expandedZ = Number(getComputedStyle(expandedRoot).zIndex)
+      expect(Number(getComputedStyle(fakeColEditor).zIndex)).toBeGreaterThan(
+        expandedZ,
+      )
+
+      await userEvent.click(canvasEditor)
+      await userEvent.keyboard('{Control>}a{/Control}')
+      const toolbar = await expect
+        .poll(() => document.querySelector<HTMLElement>('.rich-text-toolbar'))
+        .not.toBeNull()
+        .then(() => document.querySelector<HTMLElement>('.rich-text-toolbar'))
+      if (!toolbar) throw new Error('rich text toolbar missing')
+      expect(Number(getComputedStyle(toolbar).zIndex)).toBeGreaterThan(
+        expandedZ,
+      )
+    } finally {
+      fakeColEditor.remove()
+      canvasView.unmount()
+      nestedChecklist.unmount()
+      widgetHost.remove()
+    }
+  })
 })

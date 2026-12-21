@@ -2177,10 +2177,12 @@
         reconcileAndSync(true);
       }
       if (moves && cardEl) {
+        animatingExpand = true;
         const animation = cardEl.animate([inPlace, filling], timing);
         void animation.finished
           .catch(() => undefined)
           .finally(() => {
+            animatingExpand = false;
             if (!destroyed) {
               resizeMapIfNeeded(true);
               syncViewportSize();

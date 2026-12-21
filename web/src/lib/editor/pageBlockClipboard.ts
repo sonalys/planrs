@@ -552,7 +552,9 @@ export function createPageBlockClipboard(deps: PageBlockClipboardDeps) {
     const active = document.activeElement
     const at = active && active !== document.body ? active : document.body
     if (takesTextPaste(at)) return false
-    if (at.closest('[data-canvas-paste]')) return false
+    if (at.closest('[data-canvas-paste], .canvas-root.expanded, .map-card.expanded')) {
+      return false
+    }
     const inPage = bridge.contains(at)
     if (!inPage && !at.contains(bridge)) return false
     if (

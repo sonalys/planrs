@@ -1138,7 +1138,9 @@
     if (!target) return false;
     const el = target instanceof Element ? target : target.parentElement;
     return Boolean(
-      el?.closest(".view-source-picker, .search-picker-menu"),
+      el?.closest(
+        ".view-source-picker, .search-picker-menu, .reference-picker, .mention-picker, .slash-picker, .table-column-editor, .rich-text-toolbar, .rich-text-link-popup, .rich-text-link-panel, .rich-text-colors, .floating-menu",
+      ),
     );
   }
 
@@ -1162,7 +1164,7 @@
       ) {
         return;
       }
-      if (document.querySelector(".view-source-picker")) return;
+      if (document.querySelector(".view-source-picker, .table-column-editor, .reference-picker")) return;
       if (
         (leftTarget && !leftTarget.isConnected) ||
         (lastFocusedInside && !lastFocusedInside.isConnected)
@@ -3297,11 +3299,13 @@
       await tick();
       if (destroyed) return;
       gestures.invalidateSurfaceRect();
-      if (moves) {
-        const animation = root?.animate([inPlace, filling], timing);
-        void animation?.finished
+      if (moves && root) {
+        animating = true;
+        const animation = root.animate([inPlace, filling], timing);
+        void animation.finished
           .catch(() => undefined)
           .finally(() => {
+            animating = false;
             if (!destroyed) gestures.invalidateSurfaceRect();
           });
       }

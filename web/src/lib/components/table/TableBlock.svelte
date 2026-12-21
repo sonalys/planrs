@@ -87,6 +87,7 @@
     sort?: TableSortState | null;
     sortAnnouncement?: string;
     onToggleSort?: (columnId: string) => void;
+    showLayoutControls?: boolean;
   }
 
   let {
@@ -115,6 +116,7 @@
     sort = null,
     sortAnnouncement = "",
     onToggleSort,
+    showLayoutControls = true,
   }: Props = $props();
   const tableUid = $props.id();
   const tableElementId = `table-${tableUid}`;
@@ -665,7 +667,7 @@
         ? undefined
         : `${layout.width + 2}px`}
 >
-  {#if pageCanWrite && resizeMode}
+  {#if pageCanWrite && showLayoutControls && resizeMode}
     <BlockResizeHandle
       {align}
       getHost={() => frameEl}
@@ -907,25 +909,27 @@
       {#if addColumnSnippet}
         {@render addColumnSnippet()}
       {/if}
-      <BlockLayoutFooter
-        {align}
-        fullWidth={blockWidth === "full"}
-        resizing={resizeMode}
-        hasCustomWidth={blockWidth !== null}
-        onAlignChange={setBlockAlign}
-        onFullWidth={() => {
-          commitBlockWidth("full");
-          if (resizeMode) setActiveResizeBlock(null);
-        }}
-        onToggleResize={() => {
-          setActiveResizeBlock(resizeMode ? null : tableUid);
-        }}
-        onExitResize={() => {
-          if (resizeMode) setActiveResizeBlock(null);
-        }}
-        onStepWidth={stepBlockWidth}
-        onResetWidth={resetBlockWidth}
-      />
+      {#if showLayoutControls}
+        <BlockLayoutFooter
+          {align}
+          fullWidth={blockWidth === "full"}
+          resizing={resizeMode}
+          hasCustomWidth={blockWidth !== null}
+          onAlignChange={setBlockAlign}
+          onFullWidth={() => {
+            commitBlockWidth("full");
+            if (resizeMode) setActiveResizeBlock(null);
+          }}
+          onToggleResize={() => {
+            setActiveResizeBlock(resizeMode ? null : tableUid);
+          }}
+          onExitResize={() => {
+            if (resizeMode) setActiveResizeBlock(null);
+          }}
+          onStepWidth={stepBlockWidth}
+          onResetWidth={resetBlockWidth}
+        />
+      {/if}
     </div>
   {/if}
 </div>

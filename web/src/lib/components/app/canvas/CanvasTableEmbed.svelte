@@ -151,6 +151,7 @@
       {rowHandleSnippet}
       {addColumnSnippet}
       sortLookups={pageTableSortLookups()}
+      showLayoutControls={false}
     />
   {:else}
         <LinkedTableView
@@ -203,16 +204,26 @@
     border-radius: 0;
   }
 
+  .canvas-table-embed :global(.data-table-shell::before),
+  .canvas-table-embed :global(.data-table-shell::after) {
+    display: none;
+  }
+
   .canvas-table-embed :global(.data-table thead th) {
     position: sticky;
     inset-block-start: 0;
-    z-index: 2;
+    z-index: 4;
     background: color-mix(in srgb, var(--bg) 70%, var(--page));
   }
 
   .canvas-table-embed :global(.table-row-drag) {
     inset-inline-start: 1px;
     inline-size: 10px;
+  }
+
+  .canvas-table-embed
+    :global(.data-table tbody td:first-child > .table-cell) {
+    padding-inline-start: 14px;
   }
 
   @media (hover: none), (pointer: coarse) {
