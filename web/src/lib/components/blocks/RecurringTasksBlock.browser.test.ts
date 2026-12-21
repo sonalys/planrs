@@ -138,6 +138,13 @@ describe('RecurringTasksBlock (browser)', () => {
         2,
       )
 
+      const rows = [
+        ...host.querySelectorAll<HTMLElement>('.recurring-row'),
+      ]
+      expect(rows.length).toBeGreaterThanOrEqual(2)
+      const secondEditAction = rows[1]?.querySelector(
+        '.recurring-row-action',
+      ) as HTMLButtonElement
       const firstCheckbox = host.querySelector(
         '.recurring-check-btn',
       ) as HTMLButtonElement
@@ -145,6 +152,10 @@ describe('RecurringTasksBlock (browser)', () => {
       await waitFor(() => {
         expect(Number(getComputedStyle(firstEditAction).opacity)).toBe(1)
       })
+      expect(Number(getComputedStyle(secondEditAction).opacity)).toBeCloseTo(
+        expectedIdleOpacity,
+        2,
+      )
       expect(wrap.scrollWidth).toBeLessThanOrEqual(wrap.clientWidth + 2)
 
       host.style.width = '420px'
@@ -598,8 +609,7 @@ describe('RecurringTasksBlock (browser)', () => {
         'input[name="taskTitle"]',
         'button[aria-label="Cancel task form"]',
         'select[aria-label="Repeats"]',
-        'input[name="nextDueDate"]',
-        'input[name="nextDueTime"]',
+        'button[id$="-next-due"]',
         'select[id$="-target-group"]',
         'button[type="submit"]',
       ]) {
@@ -609,6 +619,29 @@ describe('RecurringTasksBlock (browser)', () => {
           cardRect.right + 1.5,
         )
       }
+
+      const nextDueTrigger = form.querySelector(
+        'button[id$="-next-due"]',
+      ) as HTMLButtonElement
+      await userEvent.click(nextDueTrigger)
+      const pickerDialog = await waitFor(() => {
+        const el = document.querySelector(
+          '.dtp-popover',
+        ) as HTMLElement | null
+        if (!el) throw new Error('expected date-time picker dialog')
+        return el
+      })
+      const pickerRect = pickerDialog.getBoundingClientRect()
+      expect(pickerRect.left).toBeGreaterThanOrEqual(-1)
+      expect(pickerRect.right).toBeLessThanOrEqual(window.innerWidth + 1.5)
+      expect(pickerDialog.scrollWidth).toBeLessThanOrEqual(
+        pickerDialog.clientWidth + 1.5,
+      )
+      await userEvent.keyboard('{Escape}')
+      await waitFor(() => {
+        expect(document.querySelector('.dtp-popover')).toBeNull()
+      })
+      expect(container.querySelector('.recurring-form')).not.toBeNull()
 
       const editBtn = container.querySelector(
         'button[aria-label="Edit Clean cat bowl"]',
@@ -902,6 +935,158 @@ describe('RecurringTasksBlock (browser)', () => {
         )
       })
       expect(onUpdateTask).not.toHaveBeenCalled()
+    } finally {
+      host.remove()
+    }
+  })
+
+  it('reveals edit/delete actions only for the hovered row with standard icon-button hover styling and selects year, month, day, and time in one picker', async () => {
+    await page.viewport(1024, 768)
+    const onAddTask = vi.fn()
+    const host = document.createElement('div')
+    host.style.width = '664px'
+    document.body.append(host)
+
+    try {
+      const { container } = render(RecurringTasksBlock, {
+        target: host,
+        props: {
+          tasks: sampleTasks(),
+          canWrite: true,
+          currentUserId: ALICE_ID,
+          users: USERS,
+          writableUserIds: [ALICE_ID, BOB_ID],
+          onAddTask,
+          onUpdateTask: vi.fn(),
+          onRemoveTask: vi.fn(),
+        },
+      })
+
+      const rows = [
+        ...container.querySelectorAll<HTMLElement>('tr.recurring-row'),
+      ]
+      expect(rows.length).toBeGreaterThanOrEqual(2)
+      const row0 = rows[0] as HTMLElement
+      const row1 = rows[1] as HTMLElement
+      const row0Check = row0.querySelector(
+        '.recurring-check-btn',
+      ) as HTMLButtonElement
+      const row0Edit = row0.querySelector(
+        'button[aria-label^="Edit "]',
+      ) as HTMLButtonElement
+      const row0Delete = row0.querySelector(
+        '.recurring-delete-btn',
+      ) as HTMLButtonElement
+      const row1Edit = row1.querySelector(
+        'button[aria-label^="Edit "]',
+      ) as HTMLButtonElement
+      expect(row0Delete.classList.contains('danger')).toBe(true)
+
+      const idleOpacity = window.matchMedia(
+        '(hover: none), (pointer: coarse)',
+      ).matches
+        ? 0.7
+        : 0
+
+      row0Check.focus()
+      await waitFor(() => {
+        expect(Number(getComputedStyle(row0Edit).opacity)).toBe(1)
+        expect(Number(getComputedStyle(row0Delete).opacity)).toBe(1)
+      })
+      expect(Number(getComputedStyle(row1Edit).opacity)).toBeCloseTo(
+        idleOpacity,
+        2,
+      )
+
+      const allRulesText = [...document.styleSheets]
+        .flatMap((sheet) => {
+          try {
+            return [...sheet.cssRules].map((rule) => rule.cssText)
+          } catch {
+            return []
+          }
+        })
+        .join('\n')
+      expect(allRulesText).not.toContain('.recurring-card:hover .recurring-row-action')
+      expect(allRulesText).not.toContain('.recurring-card:focus-within .recurring-row-action')
+      expect(allRulesText).not.toContain('.recurring-card[data-editing="true"] .recurring-row-action')
+      expect(allRulesText).toContain('.recurring-row:hover .recurring-row-action')
+      expect(allRulesText).not.toMatch(/\.recurring-delete-btn:hover[^{]*\{[^}]*--bad-bg/)
+
+      await userEvent.click(row0Edit)
+      await waitFor(() => {
+        expect(row0.classList.contains('is-editing-task')).toBe(true)
+        expect(Number(getComputedStyle(row0Edit).opacity)).toBe(1)
+      })
+      expect(Number(getComputedStyle(row1Edit).opacity)).toBeCloseTo(
+        idleOpacity,
+        2,
+      )
+      await userEvent.keyboard('{Escape}')
+      await waitFor(() => {
+        expect(container.querySelector('.recurring-form')).toBeNull()
+      })
+
+      await userEvent.click(
+        container.querySelector('.recurring-ghost-add') as HTMLButtonElement,
+      )
+      const form = container.querySelector('.recurring-form') as HTMLElement
+      await userEvent.fill(
+        form.querySelector('input[name="taskTitle"]') as HTMLInputElement,
+        'Annual inspection',
+      )
+      await userEvent.selectOptions(
+        form.querySelector('select[aria-label="Time zone"]') as HTMLSelectElement,
+        'UTC',
+      )
+      await userEvent.click(
+        form.querySelector('button[id$="-next-due"]') as HTMLButtonElement,
+      )
+      const dialog = await waitFor(() => {
+        const el = document.querySelector('.dtp-popover') as HTMLElement | null
+        if (!el) throw new Error('expected picker dialog')
+        return el
+      })
+      await userEvent.click(
+        dialog.querySelector('button[aria-label="Choose year"]') as HTMLButtonElement,
+      )
+      await userEvent.click(
+        dialog.querySelector('button[data-year="2028"]') as HTMLButtonElement,
+      )
+      await userEvent.click(
+        dialog.querySelector('button[data-month="2"]') as HTMLButtonElement,
+      )
+      await userEvent.click(
+        dialog.querySelector(
+          'button[data-date="2028-02-29"]',
+        ) as HTMLButtonElement,
+      )
+      await userEvent.click(
+        dialog.querySelector('.dtp-time-toggle') as HTMLButtonElement,
+      )
+      await userEvent.click(
+        dialog.querySelector('button[data-hour="16"]') as HTMLButtonElement,
+      )
+      await userEvent.click(
+        dialog.querySelector('button[data-minute="45"]') as HTMLButtonElement,
+      )
+      await userEvent.click(
+        dialog.querySelector('.dtp-done-btn') as HTMLButtonElement,
+      )
+      await waitFor(() => {
+        expect(document.querySelector('.dtp-popover')).toBeNull()
+      })
+
+      await userEvent.click(
+        form.querySelector('button[type="submit"]') as HTMLButtonElement,
+      )
+      await waitFor(() => {
+        expect(onAddTask).toHaveBeenCalledTimes(1)
+      })
+      expect(onAddTask.mock.calls[0]?.[0]).toMatchObject({
+        title: 'Annual inspection',
+        nextDueAt: '2028-02-29T16:45:00.000Z',
+      })
     } finally {
       host.remove()
     }
