@@ -62,6 +62,7 @@
     values: CanvasValueContext;
     linkLabel: (link: CanvasLink) => string;
     blockContent?: Snippet<[CanvasEmbedContext]>;
+    blockBarActions?: Snippet<[CanvasEmbedContext]>;
     onEditInput: (value: string) => void;
     onEditorKeydown: (event: KeyboardEvent) => void;
     onTitleKeydown: (event: KeyboardEvent) => void;
@@ -89,6 +90,7 @@
     values,
     linkLabel,
     blockContent,
+    blockBarActions,
     onEditInput,
     onEditorKeydown,
     onTitleKeydown,
@@ -287,6 +289,7 @@
               <Icon name="link" size={10} />
             </a>
           {/if}
+          {@render blockBarActions?.(embedContext(object, block, isSelected))}
         </div>
         <div
           class="canvas-block-content"

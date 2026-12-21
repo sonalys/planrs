@@ -1209,6 +1209,24 @@ export function createEditorClipboardController(
     event: ClipboardEvent,
     slice: Slice,
   ): boolean {
+    if (
+      event.target instanceof Node &&
+      !ownsClipboardTarget(view, event.target)
+    ) {
+      return true
+    }
+    const active = document.activeElement
+    if (
+      active instanceof Element &&
+      active !== document.body &&
+      active !== document.documentElement &&
+      active.closest('[data-section-widget-frame], [data-canvas-paste]') !==
+        null &&
+      view.dom.contains(active)
+    ) {
+      event.preventDefault()
+      return true
+    }
     const data: ClipboardData | null =
       pastedContent ??
       (event.clipboardData

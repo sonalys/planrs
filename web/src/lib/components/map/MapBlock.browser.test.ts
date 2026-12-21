@@ -1069,8 +1069,29 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
       )
       const selStyle = getComputedStyle(selectionPanel)
       const focusAfterZ = Number(getComputedStyle(mapCard, '::after').zIndex)
+      const mapHeightHandle = must(
+        container.querySelector<HTMLElement>('.map-height-handle'),
+        'map height handle',
+      )
+      const mapLayoutControl = must(
+        container.querySelector<HTMLElement>('.map-layout-control'),
+        'map layout control',
+      )
       expect(selStyle.position).toBe('fixed')
       expect(Number(selStyle.zIndex)).toBeGreaterThan(focusAfterZ)
+      expect(Number(selStyle.zIndex)).toBeGreaterThan(
+        Number(getComputedStyle(mapHeightHandle).zIndex),
+      )
+      expect(Number(selStyle.zIndex)).toBeGreaterThan(
+        Number(getComputedStyle(mapLayoutControl).zIndex),
+      )
+      for (const handle of container.querySelectorAll<HTMLElement>(
+        '.block-resize-handle',
+      )) {
+        expect(Number(selStyle.zIndex)).toBeGreaterThan(
+          Number(getComputedStyle(handle).zIndex),
+        )
+      }
       expect(Number(selStyle.zIndex)).toBeLessThan(5)
       expect(selStyle.backdropFilter).toContain('blur(28px)')
       mockMaps[0]?.__emit('dragstart')

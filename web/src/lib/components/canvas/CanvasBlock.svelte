@@ -215,6 +215,7 @@
     ) => void;
 
     blockContent?: Snippet<[CanvasEmbedContext]>;
+    blockBarActions?: Snippet<[CanvasEmbedContext]>;
 
     inView?: boolean;
     fitOnMount?: boolean;
@@ -286,6 +287,7 @@
     nextStyle,
     onstyle,
     blockContent,
+    blockBarActions,
     inView = false,
     fitOnMount = true,
     oninsert,
@@ -804,14 +806,18 @@
         const from = size;
         size = next;
         viewSize = next;
+        if (
+          from.width !== 0 &&
+          from.height !== 0 &&
+          liveGesture?.kind !== "height"
+        ) {
+          setViewport(recenter(liveViewport, from, next));
+        }
         engine?.setSize(
           next.width,
           next.height,
           typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1,
         );
-        if (from.width === 0 || from.height === 0) return;
-        if (liveGesture?.kind === "height") return;
-        setViewport(recenter(liveViewport, from, next));
       });
       observer.observe(node);
     }
@@ -2505,6 +2511,8 @@
       entered = true;
       tool = "select";
       menu = null;
+      pushSelectionToEngine(ids, false);
+      surface?.focus({ preventScroll: true });
     }
   }
 
@@ -2545,20 +2553,43 @@
           editingValue ||
           isEditableCanvasTarget(target, host) ||
           hasCanvasTextSelection(host) ||
-          selection.length === 0 ||
           !oncopyobjects
         ) {
           return false;
         }
+        const focusedViewId =
+          focusedEmbedId &&
+          shownIndex.byId.get(focusedEmbedId)?.block?.type === "view"
+            ? focusedEmbedId
+            : null;
+        const copyIds =
+          focusedViewId && !selection.includes(focusedViewId)
+            ? withGroups(shown, [focusedViewId])
+            : selection;
+        if (copyIds.length === 0) return false;
         if (cut && !canWrite) return false;
-        const copied = oncopyobjects(selection);
+        const copied = oncopyobjects(copyIds);
         if (!copied) return false;
         data.setData(CANVAS_CLIPBOARD_MIME, copied.payload);
         if (copied.plain !== "") data.setData("text/plain", copied.plain);
         lastCanvasClipboard = copied;
         lastPastedPayload = null;
         pasteCascade = 0;
-        if (cut) removeSelected();
+        if (cut) {
+          if (copyIds === selection) {
+            removeSelected();
+          } else {
+            const removable = copyIds.filter((id) => {
+              const obj = shownIndex.byId.get(id);
+              return obj ? !isLocked(obj, "shape") : false;
+            });
+            if (removable.length > 0) {
+              focusedEmbedId = null;
+              onremove(removable);
+              surface?.focus({ preventScroll: true });
+            }
+          }
+        }
         return true;
       },
       paste: ({ target, data, event }) => {
@@ -2582,8 +2613,10 @@
         );
         const htmlMatchesPlain =
           rawHtml === "" ||
-          (new DOMParser().parseFromString(rawHtml, "text/html").body
-            .textContent ?? "") === rawPlain;
+          (
+            new DOMParser().parseFromString(rawHtml, "text/html").body
+              .textContent ?? ""
+          ).trim() === rawPlain.trim();
         const fallbackCanvas =
           !directCanvas &&
           !hasOtherPlanrs &&
@@ -3434,6 +3467,7 @@
             {values}
             {linkLabel}
             {blockContent}
+            {blockBarActions}
             onEditInput={(value) => {
               if (editing) editing.value = value;
             }}

@@ -4,6 +4,9 @@
     lazyCanvasEmbed,
     lazyCanvasLinkPanel,
   } from "@/lib/components/app/canvas/lazyCanvas";
+  import { lazyViewSourceEditorPanel } from "./lazyRoutes";
+  import Icon from "@/lib/components/common/Icon.svelte";
+  import { openCanvasViewPicker } from "@/lib/app/canvas/canvasViewObjects.svelte";
   import type { CanvasEmbedContext } from "@/lib/models/canvas/canvasBlock";
   import {
     insertCanvasBlock,
@@ -117,6 +120,30 @@
   {#if CanvasEmbed}<CanvasEmbed {ctx} />{/if}
 {/snippet}
 
+{#snippet blockBarActions(ctx: CanvasEmbedContext)}
+  {#if ctx.block.type === "view" && ctx.block.view && ctx.canWrite && !ctx.inView}
+    {@const view = ctx.block.view}
+    <button
+      type="button"
+      class="canvas-block-bar-action"
+      data-canvas-view-link={ctx.objectId}
+      title="Change this view's source"
+      aria-label="Change view source"
+      onpointerenter={() => void lazyViewSourceEditorPanel.preload()}
+      onfocus={() => void lazyViewSourceEditorPanel.preload()}
+      onpointerdown={(event) => event.stopPropagation()}
+      ondblclick={(event) => event.stopPropagation()}
+      onclick={(event) => {
+        event.stopPropagation();
+        void lazyViewSourceEditorPanel.preload();
+        openCanvasViewPicker(ctx.objectId, view);
+      }}
+    >
+      <Icon name="clip" size={12} />
+    </button>
+  {/if}
+{/snippet}
+
 {#if CanvasBlock}
   <CanvasBlock
     sectionId={section.id}
@@ -174,6 +201,7 @@
     {linkForm}
     addPageOpen={Boolean(editor && editor.objectId === null)}
     {blockContent}
+    {blockBarActions}
     selectRequest={canvasState.selectRequest?.sectionId === section.id
       ? canvasState.selectRequest
       : null}

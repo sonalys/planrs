@@ -630,4 +630,79 @@ describe('form fields and table cell editors keep native clipboard actions', () 
       canvasRoot.remove()
     }
   })
+
+  it('cascades nested target owners innermost to outermost and prevents stale external paste from leaking past a focused canvas', () => {
+    const outside = document.createElement('p')
+    outside.textContent = 'Outside'
+    const canvasRoot = document.createElement('div')
+    canvasRoot.setAttribute('data-canvas', 'c2')
+    canvasRoot.setAttribute('data-canvas-paste', '')
+    const innerReadOnly = document.createElement('div')
+    innerReadOnly.tabIndex = 0
+    canvasRoot.append(innerReadOnly)
+    document.body.append(outside, canvasRoot)
+    innerReadOnly.focus()
+
+    const innerCopy = vi.fn(() => false)
+    const outerCopy = vi.fn(({ data }) => {
+      data.setData('text/plain', 'copied view')
+      return true
+    })
+    const innerPaste = vi.fn(() => false)
+    let acceptOuterPaste = true
+    const outerPaste = vi.fn(() => acceptOuterPaste)
+
+    setClipboardAccess({
+      canWrite: () => true,
+      write: vi.fn(async () => {}),
+    })
+    const releaseOuter = registerClipboardOwner(canvasRoot, {
+      order: 'target',
+      copy: outerCopy,
+      paste: outerPaste,
+    })
+    const releaseInner = registerClipboardOwner(innerReadOnly, {
+      order: 'target',
+      copy: innerCopy,
+      paste: innerPaste,
+    })
+    try {
+      const key = new KeyboardEvent('keydown', {
+        key: 'c',
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      })
+      innerReadOnly.dispatchEvent(key)
+      expect(key.defaultPrevented).toBe(true)
+      expect(innerCopy).toHaveBeenCalledOnce()
+      expect(outerCopy).toHaveBeenCalledOnce()
+
+      const pasted = new Event('paste', { bubbles: true, cancelable: true })
+      Object.defineProperty(pasted, 'clipboardData', {
+        value: { types: [], getData: () => '' },
+      })
+      innerReadOnly.dispatchEvent(pasted)
+      expect(pasted.defaultPrevented).toBe(true)
+      expect(innerPaste).toHaveBeenCalledOnce()
+      expect(outerPaste).toHaveBeenCalledOnce()
+
+      acceptOuterPaste = false
+      const staleDeclined = new Event('paste', {
+        bubbles: true,
+        cancelable: true,
+      })
+      Object.defineProperty(staleDeclined, 'clipboardData', {
+        value: { types: ['text/plain'], getData: () => 'plain' },
+      })
+      outside.dispatchEvent(staleDeclined)
+      expect(staleDeclined.defaultPrevented).toBe(true)
+    } finally {
+      setClipboardAccess(null)
+      releaseInner()
+      releaseOuter()
+      outside.remove()
+      canvasRoot.remove()
+    }
+  })
 })

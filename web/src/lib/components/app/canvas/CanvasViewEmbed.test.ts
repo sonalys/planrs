@@ -15,6 +15,15 @@ const fake = vi.hoisted(() => ({
   held: {} as Record<string, number>,
   opened: [] as Array<{ objectId: string; view: unknown }>,
   closed: [] as Array<string | undefined>,
+  pendingFit: false,
+  consumedFits: [] as string[],
+  fitted: [] as Array<{ objectId: string; width: number; height: number }>,
+}))
+
+vi.mock('@/lib/app/canvas/canvas.svelte', () => ({
+  fitCanvasBlockSize: (objectId: string, width: number, height: number) => {
+    fake.fitted.push({ objectId, width, height })
+  },
 }))
 
 vi.mock('@/lib/app/page/viewSource.svelte', () => ({
@@ -37,6 +46,11 @@ vi.mock('@/lib/app/canvas/canvasViewObjects.svelte', () => ({
   },
   closeCanvasViewPicker: (objectId?: string) => {
     fake.closed.push(objectId)
+  },
+  hasPendingCanvasViewFit: () => fake.pendingFit,
+  consumePendingCanvasViewFit: (objectId: string) => {
+    fake.pendingFit = false
+    fake.consumedFits.push(objectId)
   },
 }))
 vi.mock('@/lib/app/page/blockChecklists.svelte', () => ({
@@ -84,6 +98,9 @@ beforeEach(() => {
   fake.held = {}
   fake.opened = []
   fake.closed = []
+  fake.pendingFit = false
+  fake.consumedFits = []
+  fake.fitted = []
 })
 
 describe('view object without a source', () => {
@@ -121,23 +138,43 @@ describe('view object with a source', () => {
     expect(fake.held).toEqual({ [PAGE]: 0 })
     expect(fake.closed).toEqual([OBJECT])
   })
-  it('shows a viewed heading read only, and lets a writer change the source', async () => {
+  it('shows a viewed heading read only without floating a change button over its content', () => {
     const block = newSectionId()
     fake.targets[block] = {
       status: 'ready',
       block: { id: block, type: 'heading', value: 'Plan', level: 2 },
       content: { kind: 'heading', level: 2, text: 'Plan' },
     }
-    const user = userEvent.setup()
     render(CanvasViewEmbed, { props: { ctx: context({ $ref: PAGE, block }) } })
 
     expect(screen.getByRole('heading', { name: 'Plan' })).toBeInTheDocument()
-    const change = screen.getByRole('button', { name: 'Change view source' })
-    expect(change).toHaveAttribute('data-canvas-view-link', OBJECT)
-    await user.click(change)
-    expect(fake.opened).toEqual([
-      { objectId: OBJECT, view: { $ref: PAGE, block } },
-    ])
+    expect(screen.queryByRole('button', { name: 'Change view source' })).toBeNull()
+  })
+  it('auto-fits the canvas view card to the rendered content when a new source is chosen', async () => {
+    const block = newSectionId()
+    fake.pendingFit = true
+    fake.targets[block] = {
+      status: 'ready',
+      block: { id: block, type: 'heading', value: 'Plan', level: 2 },
+      content: { kind: 'heading', level: 2, text: 'Plan' },
+    }
+    const { container } = render(CanvasViewEmbed, {
+      props: { ctx: context({ $ref: PAGE, block }) },
+    })
+    const content = container.querySelector<HTMLElement>('.canvas-view-content')
+    if (!content) throw new Error('missing view content')
+    Object.defineProperty(content, 'scrollHeight', {
+      configurable: true,
+      get: () => 340,
+    })
+
+    await waitFor(() => expect(fake.fitted).toHaveLength(1))
+    expect(fake.fitted[0]).toEqual({
+      objectId: OBJECT,
+      width: 402,
+      height: 372,
+    })
+    expect(fake.consumedFits).toContain(OBJECT)
   })
   it('offers a reader no change of source', () => {
     const block = newSectionId()

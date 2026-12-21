@@ -1232,6 +1232,37 @@ export async function saveCanvasBlock(
   return true
 }
 
+export function fitCanvasBlockSize(
+  objectId: CanvasObjectId,
+  width: number,
+  height: number,
+): boolean {
+  if (!requirePageWrite()) return false
+  const found = findOpenCanvasObject(objectId)
+  if (!found || !readCanvasBlock(found.block[CANVAS_BLOCK_PROPERTY])) {
+    return false
+  }
+  const fields: Record<string, unknown> = {}
+  const currentW = readCanvasValue('width', found.block.width)
+  const currentH = readCanvasValue('height', found.block.height)
+  const nextW = roundCanvas(Math.max(CANVAS_BLOCK_MIN_SIZE.width, width))
+  const nextH = roundCanvas(Math.max(CANVAS_BLOCK_MIN_SIZE.height, height))
+  if (
+    !canvasLink(found.block.width) &&
+    (currentW == null || Math.abs(currentW - nextW) > 2)
+  ) {
+    fields.width = canvasStoredValue('width', nextW)
+  }
+  if (
+    !canvasLink(found.block.height) &&
+    (currentH == null || Math.abs(currentH - nextH) > 2)
+  ) {
+    fields.height = canvasStoredValue('height', nextH)
+  }
+  if (Object.keys(fields).length === 0) return true
+  return writeBlockFields([{ id: objectId, fields }])
+}
+
 export async function renameCanvasObject(
   objectId: CanvasObjectId,
   title: string,
