@@ -2,7 +2,7 @@ import type { FlowEdge } from './flowTypes'
 
 export const EMPTY_FLOW_EDGES: readonly FlowEdge[] = Object.freeze([])
 
-export interface FlowEdgeIndex {
+interface FlowEdgeIndex {
   readonly length: number
   readonly edgeById: ReadonlyMap<string, FlowEdge>
   readonly inByNode: ReadonlyMap<string, readonly FlowEdge[]>

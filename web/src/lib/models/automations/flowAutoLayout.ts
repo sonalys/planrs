@@ -269,7 +269,7 @@ interface FlowLayoutEdgeSpec {
   valueType?: DslType | null
 }
 
-export interface FlowLayoutStructure {
+interface FlowLayoutStructure {
   nodes: readonly FlowLayoutNodeSpec[]
   edges: readonly FlowLayoutEdgeSpec[]
 }

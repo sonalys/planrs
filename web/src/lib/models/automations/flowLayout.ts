@@ -4,7 +4,6 @@ export {
   computeFlowLayoutWithStructure,
   computeTidyPositions,
   type FlowLayout,
-  type FlowLayoutStructure,
   findFreeNodePosition,
 } from './flowAutoLayout'
 export {
@@ -27,18 +26,9 @@ export {
   VALUE_NODE_WIDTH,
 } from './flowGeometry'
 export {
-  computeFlowLodMetrics,
-  FLOW_LOD_DEFAULTS,
-  FLOW_LOD_THRESHOLDS,
   type FlowEdgeLod,
-  type FlowEffectiveNodeLodOptions,
-  type FlowLodMetrics,
-  type FlowLodMetricsInput,
-  type FlowLodState,
   type FlowNodeLod,
-  resolveEdgeLod,
   resolveEffectiveNodeLod,
   resolveFlowLod,
-  resolveNodeLod,
   simplifyEdgePath,
 } from './flowLod'

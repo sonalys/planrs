@@ -3,7 +3,7 @@ import { NODE_HEIGHT, NODE_WIDTH, r } from './flowGeometry'
 export type FlowNodeLod = 'full' | 'compact' | 'skeleton'
 export type FlowEdgeLod = 'full' | 'simplified' | 'minimal'
 
-export interface FlowLodMetricsInput {
+interface FlowLodMetricsInput {
   zoom: number
   rootFontSizePx?: number
   devicePixelRatio?: number
@@ -11,7 +11,7 @@ export interface FlowLodMetricsInput {
   nodeHeightPx?: number
 }
 
-export interface FlowLodMetrics {
+interface FlowLodMetrics {
   readonly zoom: number
   readonly rootFontSizePx: number
   readonly devicePixelRatio: number
@@ -26,13 +26,13 @@ export interface FlowLodMetrics {
   readonly detourClearancePx: number
 }
 
-export interface FlowLodState {
+interface FlowLodState {
   readonly nodeLod: FlowNodeLod
   readonly edgeLod: FlowEdgeLod
   readonly metrics: FlowLodMetrics
 }
 
-export interface FlowEffectiveNodeLodOptions {
+interface FlowEffectiveNodeLodOptions {
   selected?: boolean
   hovered?: boolean
   focused?: boolean
@@ -47,7 +47,7 @@ export interface FlowEffectiveNodeLodOptions {
   devicePixelRatio?: number
 }
 
-export const FLOW_LOD_DEFAULTS = Object.freeze({
+const FLOW_LOD_DEFAULTS = Object.freeze({
   rootFontSizePx: 16,
   titleFontRem: 0.8125,
   subtitleFontRem: 0.625,
@@ -59,7 +59,7 @@ export const FLOW_LOD_DEFAULTS = Object.freeze({
   detourClearancePx: 22,
 })
 
-export const FLOW_LOD_THRESHOLDS = Object.freeze({
+const FLOW_LOD_THRESHOLDS = Object.freeze({
   nodeCompactEnter: Object.freeze({
     portPx: 6.0,
     subtitlePx: 5.5,
