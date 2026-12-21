@@ -5841,9 +5841,18 @@ describe('CanvasBlock virtualization and viewport-gated embeds', () => {
     ).not.toBeNull()
 
     const zoomOut = within(container).getByRole('button', { name: 'Zoom out' })
-    for (let i = 0; i < 8; i += 1) {
+    const zoomIn = within(container).getByRole('button', { name: 'Zoom in' })
+    for (let i = 0; i < 7; i += 1) {
       await fireEvent.click(zoomOut)
     }
+    await tick()
+    expect(
+      container.querySelector(
+        `[data-canvas-object="${first}"] .canvas-object-text`,
+      ),
+    ).not.toBeNull()
+
+    await fireEvent.click(zoomOut)
     await tick()
 
     const firstEl = container.querySelector<HTMLElement>(
@@ -5871,6 +5880,17 @@ describe('CanvasBlock virtualization and viewport-gated embeds', () => {
     await pointer('pointerup', sx, sy)
     await tick()
 
+    expect(firstEl?.querySelector('.canvas-object-text')?.textContent).toBe(
+      'Small label',
+    )
+
+    await pointer('pointerdown', 10, 10)
+    await pointer('pointerup', 10, 10)
+    await tick()
+    expect(firstEl?.querySelector('.canvas-object-text')).toBeNull()
+
+    await fireEvent.click(zoomIn)
+    await tick()
     expect(firstEl?.querySelector('.canvas-object-text')?.textContent).toBe(
       'Small label',
     )
@@ -5911,6 +5931,7 @@ describe('CanvasBlock virtualization and viewport-gated embeds', () => {
     })
 
     const zoomOut = within(container).getByRole('button', { name: 'Zoom out' })
+    const zoomIn = within(container).getByRole('button', { name: 'Zoom in' })
     for (let i = 0; i < 7; i += 1) {
       await fireEvent.click(zoomOut)
     }
@@ -5925,6 +5946,11 @@ describe('CanvasBlock virtualization and viewport-gated embeds', () => {
     const photoContent = container.querySelector<HTMLElement>(
       `[data-canvas-block-content="${photoBlock}"]`,
     )
+    expect(smallContent?.dataset.canvasBlockSkeleton).toBeUndefined()
+
+    await fireEvent.click(zoomOut)
+    await tick()
+
     expect(smallContent?.dataset.canvasBlockSkeleton).toBe('table')
     expect(smallContent?.querySelector('.canvas-block-skeleton')).not.toBeNull()
     expect(largeContent?.dataset.canvasBlockSkeleton).toBeUndefined()
@@ -5938,7 +5964,7 @@ describe('CanvasBlock virtualization and viewport-gated embeds', () => {
     const tx = Number(m?.[1] ?? '0')
     const ty = Number(m?.[2] ?? '0')
     const zoom = Number(m?.[3] ?? '1')
-    expect(zoom).toBeCloseTo(0.3, 4)
+    expect(zoom).toBeCloseTo(0.2, 4)
     const sx = tx + 200 * zoom
     const sy = ty + 200 * zoom
 
@@ -5963,6 +5989,14 @@ describe('CanvasBlock virtualization and viewport-gated embeds', () => {
     ])
 
     await fireEvent.keyDown(surface, { key: 'Enter' })
+    await tick()
+    expect(smallContent?.dataset.canvasBlockSkeleton).toBeUndefined()
+
+    surface.focus()
+    await tick()
+    expect(smallContent?.dataset.canvasBlockSkeleton).toBe('table')
+
+    await fireEvent.click(zoomIn)
     await tick()
     expect(smallContent?.dataset.canvasBlockSkeleton).toBeUndefined()
   })
@@ -6009,6 +6043,7 @@ describe('CanvasBlock virtualization and viewport-gated embeds', () => {
     })
 
     const zoomOut = within(container).getByRole('button', { name: 'Zoom out' })
+    const zoomIn = within(container).getByRole('button', { name: 'Zoom in' })
     for (let i = 0; i < 8; i += 1) {
       await fireEvent.click(zoomOut)
     }
@@ -6031,6 +6066,15 @@ describe('CanvasBlock virtualization and viewport-gated embeds', () => {
         `[data-canvas-object="${wideArrow}"] .canvas-arrow-head`,
       )
 
+    expect(tinyHead()).not.toBeNull()
+    expect(tinyShaft()?.getAttribute('stroke-dasharray')).not.toBeNull()
+    expect(
+      tinyShaft()?.getAttribute('d')?.match(/ L /g)?.length ?? 0,
+    ).toBeGreaterThan(1)
+
+    await fireEvent.click(zoomOut)
+    await tick()
+
     expect(tinyHead()).toBeNull()
     expect(tinyShaft()?.getAttribute('stroke-dasharray')).toBeNull()
     expect(tinyShaft()?.getAttribute('d')?.match(/ L /g)?.length).toBe(1)
@@ -6042,6 +6086,18 @@ describe('CanvasBlock virtualization and viewport-gated embeds', () => {
     ).toBeGreaterThan(1)
 
     await rerender({ selectRequest: { ids: [tinyArrow], key: 1 } })
+    await tick()
+    expect(tinyHead()).not.toBeNull()
+    expect(tinyShaft()?.getAttribute('stroke-dasharray')).not.toBeNull()
+    expect(
+      tinyShaft()?.getAttribute('d')?.match(/ L /g)?.length ?? 0,
+    ).toBeGreaterThan(1)
+
+    await rerender({ selectRequest: { ids: [], key: 2 } })
+    await tick()
+    expect(tinyHead()).toBeNull()
+
+    await fireEvent.click(zoomIn)
     await tick()
     expect(tinyHead()).not.toBeNull()
     expect(tinyShaft()?.getAttribute('stroke-dasharray')).not.toBeNull()
@@ -6073,7 +6129,7 @@ describe('CanvasBlock virtualization and viewport-gated embeds', () => {
     expect(container.querySelector('.canvas-marquee')).toBeNull()
   })
 
-  it('keeps dasharrays and arrowheads on long 1px dashed and dotted arrows at 50% and 25% zoom while hiding them on short arrows', async () => {
+  it('keeps dasharrays and arrowheads on long 1px dashed and dotted arrows down to 12.5% zoom while hiding them symmetrically on tiny arrows', async () => {
     const third = canvasObjectId('0190a000-0000-7000-8000-00000000f503')
     const fourth = canvasObjectId('0190a000-0000-7000-8000-00000000f504')
     const longDashed = canvasObjectId('0190a000-0000-7000-8000-00000000f505')
@@ -6131,13 +6187,13 @@ describe('CanvasBlock virtualization and viewport-gated embeds', () => {
       ],
     })
 
-    const halveZoom = async () => {
+    const scaleZoom = async (factor: number) => {
       surface.dispatchEvent(
         new WheelEvent('wheel', {
           bubbles: true,
           cancelable: true,
           ctrlKey: true,
-          deltaY: Math.log(2) / 0.0015,
+          deltaY: -Math.log(factor) / 0.0015,
         }),
       )
       await tick()
@@ -6151,7 +6207,7 @@ describe('CanvasBlock virtualization and viewport-gated embeds', () => {
         `[data-canvas-object="${id}"] .canvas-arrow-head`,
       )
 
-    await halveZoom()
+    await scaleZoom(0.5)
     expect(shaftOf(longDashed)?.getAttribute('stroke-dasharray')).not.toBeNull()
     expect(headOf(longDashed)).not.toBeNull()
     expect(shaftOf(longDotted)?.getAttribute('stroke-dasharray')).not.toBeNull()
@@ -6161,13 +6217,29 @@ describe('CanvasBlock virtualization and viewport-gated embeds', () => {
     ).not.toBeNull()
     expect(headOf(shortDashed)).not.toBeNull()
 
-    await halveZoom()
+    await scaleZoom(0.5)
+    expect(shaftOf(longDashed)?.getAttribute('stroke-dasharray')).not.toBeNull()
+    expect(headOf(longDashed)).not.toBeNull()
+    expect(shaftOf(longDotted)?.getAttribute('stroke-dasharray')).not.toBeNull()
+    expect(headOf(longDotted)).not.toBeNull()
+    expect(
+      shaftOf(shortDashed)?.getAttribute('stroke-dasharray'),
+    ).not.toBeNull()
+    expect(headOf(shortDashed)).not.toBeNull()
+
+    await scaleZoom(0.5)
     expect(shaftOf(longDashed)?.getAttribute('stroke-dasharray')).not.toBeNull()
     expect(headOf(longDashed)).not.toBeNull()
     expect(shaftOf(longDotted)?.getAttribute('stroke-dasharray')).not.toBeNull()
     expect(headOf(longDotted)).not.toBeNull()
     expect(shaftOf(shortDashed)?.getAttribute('stroke-dasharray')).toBeNull()
     expect(headOf(shortDashed)).toBeNull()
+
+    await scaleZoom(2)
+    expect(
+      shaftOf(shortDashed)?.getAttribute('stroke-dasharray'),
+    ).not.toBeNull()
+    expect(headOf(shortDashed)).not.toBeNull()
   })
 
   it('clears marquee and draw previews on middle-button pan interruption, Escape, and pointercancel', async () => {
@@ -6306,7 +6378,7 @@ describe('CanvasBlock virtualization and viewport-gated embeds', () => {
           }),
           blockObject(farBottomTable, {
             x: 180,
-            y: 1600,
+            y: 2400,
             width: 460,
             height: 220,
             block: { type: 'table' },

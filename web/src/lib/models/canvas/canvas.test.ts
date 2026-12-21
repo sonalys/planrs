@@ -18,7 +18,6 @@ import {
   CANVAS_ANCHORS,
   CANVAS_FONT_SIZES,
   type CanvasAnchor,
-  type CanvasLodCache,
   type CanvasValues,
   type CanvasHandle,
   isPointOccludedAbove,
@@ -2197,7 +2196,7 @@ describe('hover border connectors, curved/straight arrows, and text sizing', () 
       ),
     ).toEqual(arrowRoute(nanPoint.mainArrow, nanPoint.outlines))
   })
-  it('simplifies tiny elbow arrows by screen-space span with hysteresis, preserves waypoints and detail IDs, and reuses unchanged route maps', () => {
+  it('simplifies tiny elbow arrows at a single screen-space span threshold without hysteresis, preserves waypoints and detail IDs, and reuses unchanged route maps', () => {
     const aId = canvasObjectId('0190a000-0000-7000-8000-00000000c301')
     const bId = canvasObjectId('0190a000-0000-7000-8000-00000000c302')
     const cId = canvasObjectId('0190a000-0000-7000-8000-00000000c303')
@@ -2285,11 +2284,9 @@ describe('hover border connectors, curved/straight arrows, and text sizing', () 
       [c.id, c],
     ])
     const cache: ArrowRouteCache = new Map()
-    const lodCache: CanvasLodCache = new Map()
 
     const atLowZoom = resolveCachedArrowRoutes(cache, objects, outlines, {
-      zoom: 0.18,
-      lodCache,
+      zoom: 0.15,
       detailIds: new Set(),
       previous: null,
     })
@@ -2297,29 +2294,40 @@ describe('hover border connectors, curved/straight arrows, and text sizing', () 
     expect(atLowZoom.get(longElbowId)?.path.length ?? 0).toBeGreaterThan(2)
     expect(atLowZoom.get(waypointElbowId)?.path.length ?? 0).toBeGreaterThan(2)
 
-    const inDeadband = resolveCachedArrowRoutes(cache, objects, outlines, {
-      zoom: 0.28,
-      lodCache,
+    const withDetail = resolveCachedArrowRoutes(cache, objects, outlines, {
+      zoom: 0.15,
+      detailIds: new Set([shortElbowId]),
+      previous: atLowZoom,
+    })
+    expect(withDetail).not.toBe(atLowZoom)
+    expect(withDetail.get(shortElbowId)?.path.length ?? 0).toBeGreaterThan(2)
+
+    const atExactThreshold = resolveCachedArrowRoutes(cache, objects, outlines, {
+      zoom: 0.16,
       detailIds: new Set(),
       previous: atLowZoom,
     })
-    expect(inDeadband).toBe(atLowZoom)
-    expect(inDeadband.get(shortElbowId)?.path).toHaveLength(2)
+    expect(atExactThreshold).not.toBe(atLowZoom)
+    expect(atExactThreshold.get(shortElbowId)?.path.length ?? 0).toBeGreaterThan(
+      2,
+    )
 
-    const withDetail = resolveCachedArrowRoutes(cache, objects, outlines, {
-      zoom: 0.28,
-      lodCache,
-      detailIds: new Set([shortElbowId]),
-      previous: inDeadband,
-    })
-    expect(withDetail).not.toBe(inDeadband)
-    expect(withDetail.get(shortElbowId)?.path.length ?? 0).toBeGreaterThan(2)
+    const backBelowThreshold = resolveCachedArrowRoutes(
+      cache,
+      objects,
+      outlines,
+      {
+        zoom: 0.15,
+        detailIds: new Set(),
+        previous: atExactThreshold,
+      },
+    )
+    expect(backBelowThreshold.get(shortElbowId)?.path).toHaveLength(2)
 
     const restored = resolveCachedArrowRoutes(cache, objects, outlines, {
-      zoom: 0.4,
-      lodCache,
+      zoom: 0.2,
       detailIds: new Set(),
-      previous: inDeadband,
+      previous: backBelowThreshold,
     })
     expect(restored.get(shortElbowId)?.path.length ?? 0).toBeGreaterThan(2)
     const steady: Map<string, ArrowRoute> = resolveCachedArrowRoutes(
@@ -2328,7 +2336,6 @@ describe('hover border connectors, curved/straight arrows, and text sizing', () 
       outlines,
       {
         zoom: 0.5,
-        lodCache,
         detailIds: new Set(),
         previous: restored,
       },
