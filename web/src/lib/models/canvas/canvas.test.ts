@@ -10,6 +10,7 @@ import {
   arrowPolylineSvgPath,
   arrowRenderStrokeWidth,
   arrowRoute,
+  type ArrowRouteCache,
   arrowSvgBox,
   atLeastSize,
   snapRectToTargets,
@@ -56,6 +57,7 @@ import {
   remappedArrowEnds,
   reorderCanvasObjects,
   resizeRect,
+  resolveCachedArrowRoutes,
   resolveCanvasObject,
   canvasBlockTitle,
   scaleRectInto,
@@ -1810,5 +1812,148 @@ describe('hover border connectors, curved/straight arrows, and text sizing', () 
       6,
     )
     expect(outOfTolerance).toEqual({ dx: 0, dy: 0, guides: [] })
+  })
+  it('rigidly translates cached elbow, straight, and curved arrow routes without drift and re-routes on non-rigid edits', () => {
+    const startId = canvasObjectId('0190a000-0000-7000-8000-00000000c101')
+    const endId = canvasObjectId('0190a000-0000-7000-8000-00000000c102')
+    const elbowId = canvasObjectId('0190a000-0000-7000-8000-00000000c103')
+    const straightId = canvasObjectId('0190a000-0000-7000-8000-00000000c104')
+    const curvedId = canvasObjectId('0190a000-0000-7000-8000-00000000c105')
+    const cache: ArrowRouteCache = new Map()
+
+    const buildScene = (
+      dxStart: number,
+      dyStart: number,
+      dxEnd: number,
+      dyEnd: number,
+      dxPoint: number,
+      dyPoint: number,
+      endWidth = 120,
+    ) => {
+      const a = {
+        id: startId,
+        shape: 'rectangle' as const,
+        x: 60 + dxStart,
+        y: 80 + dyStart,
+        width: 120,
+        height: 70,
+        start: null,
+        end: null,
+        start_anchor: null,
+        end_anchor: null,
+        arrow_style: 'elbow' as const,
+        points: [] as Point[],
+      }
+      const b = {
+        id: endId,
+        shape: 'diamond' as const,
+        x: 340 + dxEnd,
+        y: 210 + dyEnd,
+        width: endWidth,
+        height: 80,
+        start: null,
+        end: null,
+        start_anchor: null,
+        end_anchor: null,
+        arrow_style: 'elbow' as const,
+        points: [] as Point[],
+      }
+      const arrows = [
+        {
+          id: elbowId,
+          shape: 'arrow' as const,
+          start: startId,
+          end: endId,
+          start_anchor: null,
+          end_anchor: null,
+          arrow_style: 'elbow' as const,
+          points: [{ x: 250 + dxPoint, y: 120 + dyPoint }],
+        },
+        {
+          id: straightId,
+          shape: 'arrow' as const,
+          start: startId,
+          end: endId,
+          start_anchor: 'e' as const,
+          end_anchor: 'w' as const,
+          arrow_style: 'straight' as const,
+          points: [] as Point[],
+        },
+        {
+          id: curvedId,
+          shape: 'arrow' as const,
+          start: startId,
+          end: endId,
+          start_anchor: null,
+          end_anchor: null,
+          arrow_style: 'curved' as const,
+          points: [] as Point[],
+        },
+      ]
+      const outlines = new Map<
+        string,
+        Rect & { shape: 'rectangle' | 'diamond' }
+      >([
+        [a.id as string, a],
+        [b.id as string, b],
+      ])
+      return { objects: [a, b, ...arrows], arrows, outlines }
+    }
+
+    const base = buildScene(0, 0, 0, 0, 0, 0)
+    resolveCachedArrowRoutes(cache, base.objects, base.outlines)
+
+    for (let step = 1; step <= 40; step += 1) {
+      const dx = step * 3.25
+      const dy = step * -1.75
+      const moved = buildScene(dx, dy, dx, dy, dx, dy)
+      const cachedRoutes = resolveCachedArrowRoutes(
+        cache,
+        moved.objects,
+        moved.outlines,
+      )
+      for (const arrow of moved.arrows) {
+        const fresh = arrowRoute(arrow, moved.outlines)
+        const cached = cachedRoutes.get(arrow.id)
+        expect(cached?.legs).toEqual(fresh?.legs)
+        expect(cached?.svgPath).toBe(fresh?.svgPath)
+        expect(cached?.path.length).toBe(fresh?.path.length)
+        for (let i = 0; i < (fresh?.path.length ?? 0); i += 1) {
+          expect(cached?.path[i]?.x).toBeCloseTo(fresh?.path[i]?.x ?? 0, 8)
+          expect(cached?.path[i]?.y).toBeCloseTo(fresh?.path[i]?.y ?? 0, 8)
+        }
+        expect(cached?.bounds?.x).toBeCloseTo(fresh?.bounds?.x ?? 0, 8)
+        expect(cached?.bounds?.y).toBeCloseTo(fresh?.bounds?.y ?? 0, 8)
+        expect(cached?.bounds?.width).toBeCloseTo(fresh?.bounds?.width ?? 0, 8)
+        expect(cached?.bounds?.height).toBeCloseTo(
+          fresh?.bounds?.height ?? 0,
+          8,
+        )
+      }
+    }
+
+    const nonRigid = buildScene(20, 10, 90, 40, 20, 10)
+    const nonRigidRoutes = resolveCachedArrowRoutes(
+      cache,
+      nonRigid.objects,
+      nonRigid.outlines,
+    )
+    for (const arrow of nonRigid.arrows) {
+      expect(nonRigidRoutes.get(arrow.id)).toEqual(
+        arrowRoute(arrow, nonRigid.outlines),
+      )
+    }
+
+    const resized = buildScene(20, 10, 90, 40, 20, 10, 200)
+    const resizedRoutes = resolveCachedArrowRoutes(
+      cache,
+      resized.objects,
+      resized.outlines,
+    )
+    for (const arrow of resized.arrows) {
+      expect(resizedRoutes.get(arrow.id)).toEqual(
+        arrowRoute(arrow, resized.outlines),
+      )
+    }
   })
 })

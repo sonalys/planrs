@@ -4,7 +4,7 @@ import type { CanvasObject, Rect, Viewport } from './canvasTypes'
 
 export const CANVAS_VIRTUAL_OVERSCAN_PX = 240
 const CANVAS_VIRTUAL_DEADBAND_PX = 80
-const CANVAS_CULL_ZOOM_DRIFT = 0.2
+const CANVAS_CULL_ZOOM_DRIFT = 0.4
 
 export function rectsIntersect(a: Rect, b: Rect): boolean {
   return (
@@ -31,26 +31,21 @@ export function canvasViewportRect(
   }
 }
 
-function arrowRouteBounds(route: ArrowRoute, strokeWidth: number): Rect | null {
-  const bounds = route.bounds
-  if (!bounds) return null
-  const pad = 16 + strokeWidth * 2
-  return {
-    x: bounds.x - pad,
-    y: bounds.y - pad,
-    width: bounds.width + pad * 2,
-    height: bounds.height + pad * 2,
-  }
-}
-
-function canvasObjectBounds(
+function objectIntersectsRect(
   object: CanvasObject,
   routes: ReadonlyMap<string, ArrowRoute>,
-): Rect | null {
-  if (object.shape !== 'arrow') return object
-  const route = routes.get(object.id)
-  if (!route) return null
-  return arrowRouteBounds(route, object.stroke_width)
+  rect: Rect,
+): boolean {
+  if (object.shape !== 'arrow') return rectsIntersect(object, rect)
+  const bounds = routes.get(object.id)?.bounds
+  if (!bounds) return false
+  const pad = 16 + object.stroke_width * 2
+  return (
+    bounds.x - pad <= rect.x + rect.width &&
+    bounds.x + bounds.width + pad >= rect.x &&
+    bounds.y - pad <= rect.y + rect.height &&
+    bounds.y + bounds.height + pad >= rect.y
+  )
 }
 
 export function shouldRefreshCullRect(
@@ -87,8 +82,7 @@ export function visibleCanvasObjects(
       result.push(object)
       continue
     }
-    const bounds = canvasObjectBounds(object, routes)
-    if (bounds && rectsIntersect(bounds, cullRect)) {
+    if (objectIntersectsRect(object, routes, cullRect)) {
       result.push(object)
     }
   }
