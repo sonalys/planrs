@@ -291,12 +291,14 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
   let moveRawDx = 0
   let moveRawDy = 0
   let moveSnapTargets: CanvasObject[] | null = null
+  let moveSnapSource: CanvasObject[] | null = null
   let currentGuides: CanvasSnapGuide[] = []
 
   function clearMoveState(): void {
     moveRawDx = 0
     moveRawDy = 0
     moveSnapTargets = null
+    moveSnapSource = null
     ctx.setMoveOffset(null)
     if (currentGuides.length > 0) {
       currentGuides = []
@@ -588,21 +590,35 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
         arrows.length !== active.arrows.length
       ) {
         moveSnapTargets = null
+        moveSnapSource = null
         if (currentGuides.length > 0) {
           currentGuides = []
           ctx.setSnapGuides([])
         }
-        if (origins.length === 0) clearMoveState()
+        const next: Record<string, Draft> = {}
+        for (const [id, draft] of Object.entries(ctx.getDrafts())) {
+          if (liveIds.has(id)) next[id] = draft
+        }
+        if (origins.length === 0) {
+          if (active.origins.length > 0 && active.moved && arrows.length > 0) {
+            for (const arrow of arrows) {
+              if (arrow.points.length === 0) continue
+              next[arrow.id] = {
+                points: arrow.points.map((entry) => ({
+                  x: roundCanvas(entry.x + moveRawDx),
+                  y: roundCanvas(entry.y + moveRawDy),
+                })),
+              }
+            }
+          }
+          clearMoveState()
+        }
         ctx.setGesture({
           ...active,
           origins,
           arrows,
           bounds: boundsOf(origins),
         })
-        const next: Record<string, Draft> = {}
-        for (const [id, draft] of Object.entries(ctx.getDrafts())) {
-          if (liveIds.has(id)) next[id] = draft
-        }
         ctx.setDrafts(next)
       }
       return
@@ -870,15 +886,15 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
       let snappedDy = dy
       let guides: CanvasSnapGuide[] = []
       if (active.bounds && !sample.altKey) {
-        if (moveSnapTargets === null) {
+        const visible = ctx.getVisibleShown()
+        if (moveSnapTargets === null || moveSnapSource !== visible) {
           const movingIds = new Set<string>(
             active.origins.map((entry) => entry.id),
           )
-          moveSnapTargets = ctx
-            .getVisibleShown()
-            .filter(
-              (object) => object.shape !== 'arrow' && !movingIds.has(object.id),
-            )
+          moveSnapTargets = visible.filter(
+            (object) => object.shape !== 'arrow' && !movingIds.has(object.id),
+          )
+          moveSnapSource = visible
         }
         const rawBounds: Rect = {
           x: active.bounds.x + dx,
@@ -1229,13 +1245,7 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
           })
         }
       }
-      moveRawDx = 0
-      moveRawDy = 0
-      moveSnapTargets = null
-      if (currentGuides.length > 0) {
-        currentGuides = []
-        ctx.setSnapGuides([])
-      }
+      clearMoveState()
       ctx.setGesture({
         kind: 'move',
         start: point,
@@ -1401,6 +1411,7 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
         return
       }
       commitDrafts()
+      clearMoveState()
       return
     }
     if (active.kind === 'resize') commitDrafts()

@@ -1762,7 +1762,7 @@
     position-try-fallbacks:
       --preset-bottom-start, --preset-bottom-end, flip-block,
       --preset-top-start, --preset-top-end;
-    position-visibility: anchor-visible;
+    position-visibility: anchors-visible;
     margin-block: 10px;
     margin-inline: 0;
   }

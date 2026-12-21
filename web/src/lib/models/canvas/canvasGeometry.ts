@@ -1364,9 +1364,10 @@ function rigidTranslationDelta(
   if (base.points.length !== object.points.length) return null
   const dx = start.x - base.start.x
   const dy = start.y - base.start.y
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) return null
   if (
-    Math.abs(end.x - base.end.x - dx) > 1e-9 ||
-    Math.abs(end.y - base.end.y - dy) > 1e-9
+    !(Math.abs(end.x - base.end.x - dx) <= 1e-9) ||
+    !(Math.abs(end.y - base.end.y - dy) <= 1e-9)
   ) {
     return null
   }
@@ -1374,8 +1375,8 @@ function rigidTranslationDelta(
     const bp = base.points[index] as Point
     const np = object.points[index] as Point
     if (
-      Math.abs(np.x - bp.x - dx) > 1e-9 ||
-      Math.abs(np.y - bp.y - dy) > 1e-9
+      !(Math.abs(np.x - bp.x - dx) <= 1e-9) ||
+      !(Math.abs(np.y - bp.y - dy) <= 1e-9)
     ) {
       return null
     }

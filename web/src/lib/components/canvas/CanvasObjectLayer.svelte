@@ -660,6 +660,10 @@
           style:top={`${member.y - selectionBounds.y}px`}
           style:width={`${member.width}px`}
           style:height={`${member.height}px`}
+          style:transform={!translateSelectionBox &&
+          movingShapeIds?.has(member.id)
+            ? dragTransform
+            : undefined}
         ></span>
       {/each}
     {/if}

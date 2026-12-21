@@ -1956,4 +1956,243 @@ describe('hover border connectors, curved/straight arrows, and text sizing', () 
       )
     }
   })
+  it('handles curved multi-segment rigid translations, invalidates on anchor, style, and shape changes, evicts stale entries, and guards non-finite coordinates', () => {
+    const startId = canvasObjectId('0190a000-0000-7000-8000-00000000c201')
+    const endId = canvasObjectId('0190a000-0000-7000-8000-00000000c202')
+    const curvedId = canvasObjectId('0190a000-0000-7000-8000-00000000c203')
+    const extraId = canvasObjectId('0190a000-0000-7000-8000-00000000c204')
+    const replacementId = canvasObjectId('0190a000-0000-7000-8000-00000000c205')
+    const cache: ArrowRouteCache = new Map()
+
+    type AnchorValue = 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w' | 'nw' | null
+    type ArrowStyleValue = 'elbow' | 'straight' | 'curved'
+    type EndpointShape = 'rectangle' | 'diamond'
+
+    const makeScene = (opts: {
+      startX?: number
+      startY?: number
+      endX?: number
+      endY?: number
+      endShape?: EndpointShape
+      startAnchor?: AnchorValue
+      endAnchor?: AnchorValue
+      arrowStyle?: ArrowStyleValue
+      points?: Point[]
+      arrowId?: typeof curvedId
+      includeExtra?: boolean
+    }) => {
+      const a = {
+        id: startId,
+        shape: 'rectangle' as const,
+        x: opts.startX ?? 40,
+        y: opts.startY ?? 60,
+        width: 100,
+        height: 60,
+        start: null,
+        end: null,
+        start_anchor: null,
+        end_anchor: null,
+        arrow_style: 'elbow' as const,
+        points: [] as Point[],
+      }
+      const b = {
+        id: endId,
+        shape: (opts.endShape ?? 'rectangle') as EndpointShape,
+        x: opts.endX ?? 340,
+        y: opts.endY ?? 200,
+        width: 100,
+        height: 60,
+        start: null,
+        end: null,
+        start_anchor: null,
+        end_anchor: null,
+        arrow_style: 'elbow' as const,
+        points: [] as Point[],
+      }
+      const mainArrow = {
+        id: opts.arrowId ?? curvedId,
+        shape: 'arrow' as const,
+        start: startId,
+        end: endId,
+        start_anchor: opts.startAnchor ?? null,
+        end_anchor: opts.endAnchor ?? null,
+        arrow_style: opts.arrowStyle ?? ('curved' as const),
+        points: opts.points ?? [
+          { x: 180, y: 40 },
+          { x: 260, y: 220 },
+        ],
+      }
+      const arrows = opts.includeExtra
+        ? [
+            mainArrow,
+            {
+              id: extraId,
+              shape: 'arrow' as const,
+              start: startId,
+              end: endId,
+              start_anchor: 'e' as const,
+              end_anchor: 'w' as const,
+              arrow_style: 'straight' as const,
+              points: [] as Point[],
+            },
+          ]
+        : [mainArrow]
+      const outlines = new Map<string, Rect & { shape: EndpointShape }>([
+        [a.id as string, a],
+        [b.id as string, b],
+      ])
+      return { objects: [a, b, ...arrows], mainArrow, outlines }
+    }
+
+    const base = makeScene({})
+    const baseRoutes = resolveCachedArrowRoutes(
+      cache,
+      base.objects,
+      base.outlines,
+    )
+    const baseRoute = baseRoutes.get(curvedId)
+    expect(baseRoute?.svgPath?.match(/ C /g)?.length ?? 0).toBeGreaterThan(1)
+
+    for (const [dx, dy] of [
+      [17.5, -11.25],
+      [42.5, 19.75],
+    ] as const) {
+      const moved = makeScene({
+        startX: 40 + dx,
+        startY: 60 + dy,
+        endX: 340 + dx,
+        endY: 200 + dy,
+        points: [
+          { x: 180 + dx, y: 40 + dy },
+          { x: 260 + dx, y: 220 + dy },
+        ],
+      })
+      const cached = resolveCachedArrowRoutes(
+        cache,
+        moved.objects,
+        moved.outlines,
+      ).get(curvedId)
+      const fresh = arrowRoute(moved.mainArrow, moved.outlines)
+      expect(cached?.svgPath).toBe(fresh?.svgPath)
+      expect(cached?.path.length).toBe(fresh?.path.length)
+      for (let i = 0; i < (fresh?.path.length ?? 0); i += 1) {
+        expect(cached?.path[i]?.x).toBeCloseTo(fresh?.path[i]?.x ?? 0, 8)
+        expect(cached?.path[i]?.y).toBeCloseTo(fresh?.path[i]?.y ?? 0, 8)
+      }
+      expect(cached?.bounds?.x).toBeCloseTo(fresh?.bounds?.x ?? 0, 8)
+      expect(cached?.bounds?.y).toBeCloseTo(fresh?.bounds?.y ?? 0, 8)
+    }
+
+    const withStartAnchor = makeScene({ startAnchor: 'n' })
+    expect(
+      resolveCachedArrowRoutes(
+        cache,
+        withStartAnchor.objects,
+        withStartAnchor.outlines,
+      ).get(curvedId),
+    ).toEqual(arrowRoute(withStartAnchor.mainArrow, withStartAnchor.outlines))
+
+    const withEndAnchor = makeScene({ startAnchor: 'n', endAnchor: 's' })
+    expect(
+      resolveCachedArrowRoutes(
+        cache,
+        withEndAnchor.objects,
+        withEndAnchor.outlines,
+      ).get(curvedId),
+    ).toEqual(arrowRoute(withEndAnchor.mainArrow, withEndAnchor.outlines))
+
+    const asElbow = makeScene({
+      startAnchor: 'n',
+      endAnchor: 's',
+      arrowStyle: 'elbow',
+    })
+    expect(
+      resolveCachedArrowRoutes(cache, asElbow.objects, asElbow.outlines).get(
+        curvedId,
+      ),
+    ).toEqual(arrowRoute(asElbow.mainArrow, asElbow.outlines))
+
+    const diamondEnd = makeScene({
+      startAnchor: 'n',
+      endAnchor: 's',
+      arrowStyle: 'elbow',
+      endShape: 'diamond',
+    })
+    expect(
+      resolveCachedArrowRoutes(
+        cache,
+        diamondEnd.objects,
+        diamondEnd.outlines,
+      ).get(curvedId),
+    ).toEqual(arrowRoute(diamondEnd.mainArrow, diamondEnd.outlines))
+
+    const withExtra = makeScene({ includeExtra: true })
+    resolveCachedArrowRoutes(cache, withExtra.objects, withExtra.outlines)
+    expect(cache.size).toBe(2)
+
+    const afterDelete = makeScene({ includeExtra: false })
+    resolveCachedArrowRoutes(cache, afterDelete.objects, afterDelete.outlines)
+    expect(cache.size).toBe(1)
+    expect(cache.has(extraId)).toBe(false)
+
+    const afterReplace = makeScene({ arrowId: replacementId })
+    resolveCachedArrowRoutes(cache, afterReplace.objects, afterReplace.outlines)
+    expect(cache.size).toBe(1)
+    expect(cache.has(curvedId)).toBe(false)
+    expect(cache.has(replacementId)).toBe(true)
+
+    const validBase = makeScene({ arrowId: replacementId })
+    const validRoute = resolveCachedArrowRoutes(
+      cache,
+      validBase.objects,
+      validBase.outlines,
+    ).get(replacementId)
+    expect(Number.isFinite(validRoute?.path.at(-1)?.x)).toBe(true)
+    const nanEnd = makeScene({
+      arrowId: replacementId,
+      startX: 50,
+      endX: Number.NaN,
+      points: [
+        { x: 190, y: 40 },
+        { x: 270, y: 220 },
+      ],
+    })
+    const nanEndRoute = resolveCachedArrowRoutes(
+      cache,
+      nanEnd.objects,
+      nanEnd.outlines,
+    ).get(replacementId)
+    expect(Number.isNaN(nanEndRoute?.path.at(-1)?.x ?? 0)).toBe(true)
+    expect(nanEndRoute).toEqual(arrowRoute(nanEnd.mainArrow, nanEnd.outlines))
+
+    resolveCachedArrowRoutes(cache, validBase.objects, validBase.outlines)
+    const infCoords = makeScene({
+      arrowId: replacementId,
+      startX: Number.POSITIVE_INFINITY,
+      endX: Number.POSITIVE_INFINITY,
+    })
+    expect(
+      resolveCachedArrowRoutes(
+        cache,
+        infCoords.objects,
+        infCoords.outlines,
+      ).get(replacementId),
+    ).toEqual(arrowRoute(infCoords.mainArrow, infCoords.outlines))
+
+    resolveCachedArrowRoutes(cache, validBase.objects, validBase.outlines)
+    const nanPoint = makeScene({
+      arrowId: replacementId,
+      startX: 50,
+      endX: 350,
+      points: [
+        { x: Number.NaN, y: 40 },
+        { x: 270, y: 220 },
+      ],
+    })
+    expect(
+      resolveCachedArrowRoutes(cache, nanPoint.objects, nanPoint.outlines).get(
+        replacementId,
+      ),
+    ).toEqual(arrowRoute(nanPoint.mainArrow, nanPoint.outlines))
+  })
 })

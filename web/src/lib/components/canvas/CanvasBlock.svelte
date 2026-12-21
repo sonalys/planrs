@@ -1235,6 +1235,7 @@
         for (const entry of gesture.origins) ids.add(entry.id);
         for (const entry of gesture.arrows) ids.add(entry.id);
         if (moveTopology) {
+          for (const id of moveTopology.rigidArrows) ids.add(id);
           for (const arrow of moveTopology.boundaryArrows) ids.add(arrow.id);
         }
       } else if (gesture.kind === "resize") {

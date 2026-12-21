@@ -5593,4 +5593,218 @@ describe('CanvasBlock virtualization and viewport-gated embeds', () => {
       vi.useRealTimers()
     }
   })
+
+  it('pins unselected rigid arrows dragged from outside the viewport while dragging', async () => {
+    const widthSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientWidth', 'get')
+      .mockReturnValue(800)
+    const heightSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientHeight', 'get')
+      .mockReturnValue(420)
+    try {
+      const third = canvasObjectId('0190a000-0000-7000-8000-00000000f103')
+      const farArrow = canvasObjectId('0190a000-0000-7000-8000-00000000f104')
+      const { container, pointer } = setup({
+        fitOnMount: false,
+        objects: [
+          shape(first, { x: 100, y: 100, width: 100, height: 60, group: 'g1' }),
+          shape(second, {
+            x: 2400,
+            y: 100,
+            width: 100,
+            height: 60,
+            group: 'g1',
+          }),
+          shape(third, {
+            x: 2650,
+            y: 100,
+            width: 100,
+            height: 60,
+            group: 'g1',
+          }),
+          shape(farArrow, {
+            shape: 'arrow',
+            start: second,
+            end: third,
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+          }),
+        ],
+      })
+      await tick()
+      expect(
+        container.querySelector(`[data-canvas-object="${farArrow}"]`),
+      ).toBeNull()
+
+      await pointer('pointerdown', 150, 130)
+      await pointer('pointermove', 190, 150)
+      await nextFrame()
+
+      const mountedArrow = container.querySelector<HTMLElement>(
+        `[data-canvas-object="${farArrow}"]`,
+      )
+      expect(mountedArrow).not.toBeNull()
+      expect(mountedArrow?.style.transform).toBe('translate3d(40px, 20px, 0px)')
+
+      await pointer('pointerup', 190, 150)
+      expect(
+        container.querySelector(`[data-canvas-object="${farArrow}"]`),
+      ).toBeNull()
+    } finally {
+      widthSpy.mockRestore()
+      heightSpy.mockRestore()
+    }
+  })
+
+  it('refreshes move snap targets when visible objects change remotely mid-drag', async () => {
+    const { container, pointer, rerender, onchange } = setup({
+      objects: [
+        shape(first, { x: 60, y: 80, width: 100, height: 60 }),
+        shape(second, { x: 360, y: 240, width: 100, height: 60 }),
+      ],
+    })
+    await pointer('pointerdown', 100, 100)
+    await pointer('pointermove', 150, 120)
+    await nextFrame()
+    const elFirst = container.querySelector<HTMLElement>(
+      `[data-canvas-object="${first}"]`,
+    )
+    expect(elFirst?.style.transform).toBe('translate3d(50px, 20px, 0px)')
+
+    await rerender({
+      objects: [
+        shape(first, { x: 60, y: 80, width: 100, height: 60 }),
+        shape(second, { x: 160, y: 240, width: 100, height: 60 }),
+      ],
+    })
+    await tick()
+
+    await pointer('pointermove', 198, 120)
+    await nextFrame()
+    expect(elFirst?.style.transform).toBe('translate3d(100px, 20px, 0px)')
+    const xGuide = container.querySelector<HTMLElement>(
+      '[data-canvas-guide="x"]',
+    )
+    expect(xGuide).not.toBeNull()
+    expect(xGuide?.style.display).not.toBe('none')
+
+    await pointer('pointerup', 198, 120)
+    expect(onchange).toHaveBeenCalledExactlyOnceWith([
+      { id: first, values: { x: 160, y: 100 } },
+    ])
+  })
+
+  it('applies dragTransform to moving group member outlines in partially locked groups', async () => {
+    const { container, pointer, onchange } = setup({
+      objects: [
+        shape(first, { x: 60, y: 80, width: 100, height: 60, group: 'g1' }),
+        shape(second, {
+          x: 260,
+          y: 80,
+          width: 100,
+          height: 60,
+          group: 'g1',
+          locked: ['x', 'y'],
+        }),
+      ],
+    })
+    await pointer('pointerdown', 100, 100)
+    await pointer('pointermove', 150, 130)
+    await nextFrame()
+
+    const selectionBox =
+      container.querySelector<HTMLElement>('.canvas-selection')
+    const members = [
+      ...container.querySelectorAll<HTMLElement>('.canvas-group-member'),
+    ]
+    expect(selectionBox?.style.transform).toBe('')
+    expect(members).toHaveLength(2)
+    expect(members[0]?.style.transform).toBe('translate3d(50px, 30px, 0px)')
+    expect(members[1]?.style.transform).toBe('')
+
+    await pointer('pointerup', 150, 130)
+    expect(onchange).toHaveBeenCalledExactlyOnceWith([
+      { id: first, values: { x: 110, y: 110 } },
+    ])
+    expect(members[0]?.style.transform).toBe('')
+  })
+
+  it('preserves in-flight arrow-waypoint drag when the last moving shape is remotely deleted', async () => {
+    const third = canvasObjectId('0190a000-0000-7000-8000-00000000f203')
+    const bent = canvasObjectId('0190a000-0000-7000-8000-00000000f204')
+    const shapeSecond = shape(second, { x: 340, y: 80, width: 80, height: 60 })
+    const shapeThird = shape(third, { x: 340, y: 240, width: 80, height: 60 })
+    const bentArrow = shape(bent, {
+      shape: 'arrow',
+      start: second,
+      end: third,
+      x: 0,
+      y: 0,
+      width: 0,
+      height: 0,
+      points: [{ x: 260, y: 180 }],
+    })
+    const { pointer, rerender, onchange } = setup({
+      objects: [
+        shape(first, { x: 60, y: 80, width: 80, height: 60 }),
+        shapeSecond,
+        shapeThird,
+        bentArrow,
+      ],
+      selectRequest: { ids: [first, bent], key: 1 },
+    })
+    await tick()
+
+    await pointer('pointerdown', 100, 110)
+    await pointer('pointermove', 140, 140)
+    await nextFrame()
+
+    await rerender({
+      objects: [shapeSecond, shapeThird, bentArrow],
+    })
+    await tick()
+
+    await pointer('pointerup', 140, 140)
+    expect(onchange).toHaveBeenCalledExactlyOnceWith([
+      { id: bent, values: { points: [{ x: 300, y: 210 }] } },
+    ])
+  })
+
+  it('clears translate3d transforms and snap guides on Escape and pointercancel mid-move', async () => {
+    const { container, surface, pointer, onchange } = setup({
+      objects: [
+        shape(first, { x: 60, y: 80, width: 100, height: 60 }),
+        shape(second, { x: 160, y: 240, width: 100, height: 60 }),
+      ],
+    })
+    const elFirst = container.querySelector<HTMLElement>(
+      `[data-canvas-object="${first}"]`,
+    )
+
+    await pointer('pointerdown', 100, 100)
+    await pointer('pointermove', 199, 100)
+    await nextFrame()
+    expect(elFirst?.style.transform).toBe('translate3d(100px, 0px, 0px)')
+    expect(container.querySelector('[data-canvas-guide="x"]')).not.toBeNull()
+
+    await fireEvent.keyDown(surface, { key: 'Escape' })
+    await tick()
+    expect(elFirst?.style.transform).toBe('')
+    expect(container.querySelector('[data-canvas-guide="x"]')).toBeNull()
+    expect(onchange).not.toHaveBeenCalled()
+
+    await pointer('pointerdown', 100, 100)
+    await pointer('pointermove', 199, 100)
+    await nextFrame()
+    expect(elFirst?.style.transform).toBe('translate3d(100px, 0px, 0px)')
+    expect(container.querySelector('[data-canvas-guide="x"]')).not.toBeNull()
+
+    await pointer('pointercancel', 199, 100)
+    await tick()
+    expect(elFirst?.style.transform).toBe('')
+    expect(container.querySelector('[data-canvas-guide="x"]')).toBeNull()
+    expect(onchange).not.toHaveBeenCalled()
+  })
 })
