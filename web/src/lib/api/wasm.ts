@@ -1,5 +1,6 @@
 import init, {
   derivedPropertyId,
+  initSync,
   localCredentialVerifier,
   mergeTwoUpdates,
   mergeUpdatesPacked,
@@ -41,6 +42,14 @@ export function initWasm(): Promise<void> {
     })
   }
   return ready
+}
+
+export function initWasmSync(module: BufferSource): void {
+  if (loaded) return
+  initSync({ module })
+  loaded = true
+  ready = Promise.resolve()
+  refreshTriggerCatalog()
 }
 
 export function isWasmLoaded(): boolean {

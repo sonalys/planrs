@@ -76,6 +76,10 @@
     recurringWasmVersion,
     waitForRecurringWasm,
   } from "@/lib/api/recurringWasm.svelte";
+  import {
+    evaluateRecurringTask,
+    nextRecurringScheduleOccurrence,
+  } from "@/lib/api/wasmRecurring";
   import Icon from "@/lib/components/common/Icon.svelte";
   import MemberAvatar from "@/lib/components/common/MemberAvatar.svelte";
   import DateTimePicker from "@/lib/components/forms/DateTimePicker.svelte";
@@ -97,8 +101,6 @@
   import {
     defaultTimeZone,
     dueDateTimePartsInZone,
-    evaluateRecurringTask,
-    fallbackNextOccurrence,
     intervalMinutesFromParts,
     intervalPartsFromMinutes,
     MAX_RECURRING_TASK_TITLE_LENGTH,
@@ -166,7 +168,7 @@
     groups = [],
     writableUserIds = null,
     busy = false,
-    nextOccurrence = fallbackNextOccurrence,
+    nextOccurrence = nextRecurringScheduleOccurrence,
     previewSchedule,
     onsubmit,
     oncancel,
@@ -770,7 +772,6 @@
             : {}),
         },
         formNowMs,
-        nextOccurrence,
       );
       if (evaluated.dueAtMs !== null) return evaluated.dueAtMs;
     } else {

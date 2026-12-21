@@ -268,6 +268,10 @@ export function completeRuleExpressionDocument(pm_json: string, position: number
 
 export function derivedPropertyId(page_id: string, name: string): string;
 
+export function deterministicRecurringHash(input: string): number;
+
+export function evaluateRecurringTask(input_json: string): string;
+
 export function expressionFromPm(pm_json: string): string;
 
 export function expressionRhai(pm_json: string, item: string): string;
@@ -275,6 +279,10 @@ export function expressionRhai(pm_json: string, item: string): string;
 export function expressionToPm(xml: string): string;
 
 export function formatEnumOptions(options_json: string): string;
+
+export function formatRecurringDueBody(task_title: string): string;
+
+export function formatRecurringScheduleSummary(schedule_json: string): string;
 
 export function importExpression(text: string, item: string, template: boolean): string;
 
@@ -290,11 +298,19 @@ export function parseEnumOptions(raw: string): string;
 
 export function reconcileTriggersJson(existing_owners_json: string, existing_triggers_json: string, derived_json: string, now_ms: number, suppress_past: boolean): string;
 
+export function recurringTaskTargetsUser(input_json: string): boolean;
+
 export function resolveAutomation(definition_json: string, page: string, handles_json: string): string;
 
 export function resolveInheritedRelations(chain_json: string, folder_relations_json: string, system_relations_json: string): string;
 
 export function resolvePollDeadlineJson(poll_config_json: string, properties_by_doc_json: string): string;
+
+export function resolveRecurringCompletions(blocks_json: string): string;
+
+export function resolveRecurringEligibleAssignees(input_json: string): string;
+
+export function resolveRecurringTaskAssignee(input_json: string): string;
 
 export function richTextConform(tree_json: string): string;
 
@@ -357,10 +373,14 @@ export interface InitOutput {
     readonly createdproperty_id: (a: number) => [number, number];
     readonly createdproperty_update: (a: number) => [number, number];
     readonly derivedPropertyId: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly deterministicRecurringHash: (a: number, b: number) => number;
+    readonly evaluateRecurringTask: (a: number, b: number) => [number, number, number, number];
     readonly expressionFromPm: (a: number, b: number) => [number, number];
     readonly expressionRhai: (a: number, b: number, c: number, d: number) => [number, number];
     readonly expressionToPm: (a: number, b: number) => [number, number];
     readonly formatEnumOptions: (a: number, b: number) => [number, number, number, number];
+    readonly formatRecurringDueBody: (a: number, b: number) => [number, number];
+    readonly formatRecurringScheduleSummary: (a: number, b: number) => [number, number, number, number];
     readonly importExpression: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly localCredentialVerifier: (a: number, b: number, c: number, d: number) => [number, number];
     readonly mergeTwoUpdates: (a: number, b: number, c: number, d: number) => [number, number, number, number];
@@ -368,9 +388,13 @@ export interface InitOutput {
     readonly pagesById: () => number;
     readonly parseEnumOptions: (a: number, b: number) => [number, number, number, number];
     readonly reconcileTriggersJson: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
+    readonly recurringTaskTargetsUser: (a: number, b: number) => [number, number, number];
     readonly resolveAutomation: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly resolveInheritedRelations: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly resolvePollDeadlineJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly resolveRecurringCompletions: (a: number, b: number) => [number, number, number, number];
+    readonly resolveRecurringEligibleAssignees: (a: number, b: number) => [number, number, number, number];
+    readonly resolveRecurringTaskAssignee: (a: number, b: number) => [number, number, number, number];
     readonly richTextConform: (a: number, b: number) => [number, number];
     readonly richTextFromPmJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly richTextIsCanonicalV1: (a: number, b: number, c: number, d: number) => [number, number, number];

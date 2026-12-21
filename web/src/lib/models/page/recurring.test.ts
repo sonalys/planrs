@@ -1,24 +1,25 @@
 import { describe, expect, it } from 'vitest'
+import {
+  evaluateRecurringTask,
+  newRecurringTaskBlock,
+  normalizeRecurringTask,
+  recurringScheduleSummary,
+  recurringTaskTargetsUser,
+  resolveEligibleAssignees,
+  resolveRecurringCompletions,
+  resolveTaskAssignee,
+} from '@/lib/api/wasmRecurring'
 import { newSectionId, type SectionId, userId } from '@/lib/models/ids'
 import type { CoreBlock } from '@/lib/models/types'
 import {
   dueDateTimePartsInZone,
-  evaluateRecurringTask,
-  fallbackNextOccurrence,
   intervalMinutesFromParts,
   intervalPartsFromMinutes,
-  newRecurringTaskBlock,
-  normalizeRecurringTask,
   normalizeRecurringTaskInput,
   RECURRING_COMPLETION_BLOCK_TYPE,
   RECURRING_TASK_BLOCK_TYPE,
   type RecurringTaskState,
-  recurringScheduleSummary,
-  recurringTaskTargetsUser,
   resolveDueDateTimeInZone,
-  resolveEligibleAssignees,
-  resolveRecurringCompletions,
-  resolveTaskAssignee,
   sortEvaluatedRecurringTasks,
 } from './recurring'
 
@@ -315,9 +316,24 @@ describe('recurring task model', () => {
     expect(
       resolveTaskAssignee(rotateTwo, 2, [ALICE, BOB, CAROL]),
     ).toMatchObject({
-      currentAssignee: ALICE,
+      currentAssignee: BOB,
       nextAssignee: CAROL,
-      eligibleAssignees: [ALICE, CAROL, BOB],
+      eligibleAssignees: [BOB, CAROL, ALICE],
+      turnIndex: 2,
+      turnTotal: 2,
+    })
+
+    const outsiderDoesNotAdvance = {
+      ...base,
+      rotateAfter: 2,
+      completions: [{ completedBy: ALICE }, { completedBy: DAVE }],
+    }
+    expect(
+      resolveTaskAssignee(outsiderDoesNotAdvance, 2, [ALICE, BOB, CAROL]),
+    ).toMatchObject({
+      currentAssignee: ALICE,
+      nextAssignee: BOB,
+      eligibleAssignees: [ALICE, BOB, CAROL],
       turnIndex: 2,
       turnTotal: 2,
     })
@@ -365,12 +381,7 @@ describe('recurring task model', () => {
       othersLater,
     ].map((task) => ({
       task,
-      evaluation: evaluateRecurringTask(
-        task,
-        now,
-        fallbackNextOccurrence,
-        [ALICE, BOB],
-      ),
+      evaluation: evaluateRecurringTask(task, now, [ALICE, BOB]),
     }))
 
     const sorted = sortEvaluatedRecurringTasks(rows, ALICE, now)
@@ -392,16 +403,12 @@ describe('recurring task model', () => {
       assignees: [],
     })
 
-    const onCreate = evaluateRecurringTask(task, T0, fallbackNextOccurrence)
+    const onCreate = evaluateRecurringTask(task, T0)
     expect(onCreate.status).toBe('upcoming')
     expect(onCreate.dueAtMs).toBe(T0 + 14 * DAY_MS)
     expect(onCreate.nextCount).toBe(1)
 
-    const initialOverdue = evaluateRecurringTask(
-      task,
-      T0 + 20 * DAY_MS,
-      fallbackNextOccurrence,
-    )
+    const initialOverdue = evaluateRecurringTask(task, T0 + 20 * DAY_MS)
     expect(initialOverdue.status).toBe('overdue')
     expect(initialOverdue.dueAtMs).toBe(T0 + 14 * DAY_MS)
     expect(initialOverdue.nextCount).toBe(1)
@@ -422,7 +429,6 @@ describe('recurring task model', () => {
         ],
       },
       completedAt + DAY_MS,
-      fallbackNextOccurrence,
     )
     expect(afterOne.status).toBe('done')
     expect(afterOne.dueAtMs).toBe(completedAt + 14 * DAY_MS)
@@ -443,7 +449,6 @@ describe('recurring task model', () => {
         ],
       },
       completedAt + 28 * DAY_MS,
-      fallbackNextOccurrence,
     )
     expect(laterOverdue.status).toBe('overdue')
     expect(laterOverdue.dueAtMs).toBe(completedAt + 14 * DAY_MS)
@@ -470,7 +475,6 @@ describe('recurring task model', () => {
     const beforeFirst = evaluateRecurringTask(
       parsed as RecurringTaskState,
       T0 + DAY_MS,
-      fallbackNextOccurrence,
     )
     expect(beforeFirst.status).toBe('upcoming')
     expect(beforeFirst.dueAtMs).toBe(customFirstMs)
@@ -493,7 +497,6 @@ describe('recurring task model', () => {
         ],
       },
       completedAtMs + 60_000,
-      fallbackNextOccurrence,
     )
     expect(afterFirst.status).toBe('done')
     expect(afterFirst.dueAtMs).toBe(customFirstMs + 14 * DAY_MS)
@@ -518,7 +521,6 @@ describe('recurring task model', () => {
         ],
       },
       completedAtMs + 60_000,
-      fallbackNextOccurrence,
     )
     expect(afterEdit.status).toBe('done')
     expect(afterEdit.dueAtMs).toBe(editedSecondMs)
@@ -571,11 +573,7 @@ describe('recurring task model', () => {
       rotateAfter: 2,
     })
 
-    const beforeFirstDue = evaluateRecurringTask(
-      task,
-      T0 + 2 * DAY_MS,
-      fallbackNextOccurrence,
-    )
+    const beforeFirstDue = evaluateRecurringTask(task, T0 + 2 * DAY_MS)
     expect(beforeFirstDue.status).toBe('upcoming')
     expect(beforeFirstDue.dueAtMs).toBe(T0 + 7 * DAY_MS)
 
@@ -597,7 +595,6 @@ describe('recurring task model', () => {
         ],
       },
       earlyCompleteMs + 1_000,
-      fallbackNextOccurrence,
     )
     expect(afterEarly.status).toBe('done')
     expect(afterEarly.dueAtMs).toBe(T0 + 14 * DAY_MS)
@@ -620,7 +617,6 @@ describe('recurring task model', () => {
         ],
       },
       lateCompleteMs + 1_000,
-      fallbackNextOccurrence,
     )
     expect(afterLate.status).toBe('done')
     expect(afterLate.dueAtMs).toBe(T0 + 21 * DAY_MS)
@@ -709,7 +705,6 @@ describe('recurring task model', () => {
     const sharedEval = evaluateRecurringTask(
       parsedShared,
       T0 + 86_400_000,
-      fallbackNextOccurrence,
       [ALICE, BOB, DAVE],
       users,
     )
@@ -775,7 +770,6 @@ describe('recurring task model', () => {
         evaluation: evaluateRecurringTask(
           bobTask,
           T0 + 86_400_000,
-          fallbackNextOccurrence,
           [ALICE, BOB],
           users,
         ),

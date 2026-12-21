@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, within } from '@testing-library/svelte'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
 
 let forceWasmUnloaded = false
 let deferredWasmInit: Promise<void> | null = null
@@ -63,6 +63,7 @@ function makeTask(
 }
 
 describe('RecurringTasksBlock', () => {
+  beforeAll(() => initWasm())
   it('renders empty state and submits a new task with write-access filtering and Include/Exclude pool modes', async () => {
     const onAddTask = vi.fn<(input: RecurringTaskInput) => void>()
     render(RecurringTasksBlock, {

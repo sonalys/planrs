@@ -6,6 +6,8 @@ pub mod automations;
 pub mod crdt;
 pub mod editor_bridge;
 pub mod expression;
+#[cfg(target_arch = "wasm32")]
+pub mod recurring;
 pub mod rich_text;
 #[cfg(target_arch = "wasm32")]
 pub mod triggers;

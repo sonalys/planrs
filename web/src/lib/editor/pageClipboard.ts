@@ -46,6 +46,7 @@ import {
   type PollClipboardConfig,
   parsePollConfig,
 } from '@/lib/models/page/poll'
+import { recurringScheduleSummary } from '@/lib/api/wasmRecurring'
 import {
   parseAssigneeGroups,
   parseAssignees,
@@ -60,7 +61,6 @@ import {
   type RecurringClipboardCompletion,
   type RecurringClipboardConfig,
   type RecurringClipboardTask,
-  recurringScheduleSummary,
 } from '@/lib/models/page/recurring'
 import { remappedArrowEnds } from '@/lib/models/canvas/canvas'
 import {

@@ -19,9 +19,11 @@ import type { ChecklistItemState } from '@/lib/models/page/checklist'
 import type { DocumentId } from '@/lib/models/ids'
 import {
   evaluateRecurringTask,
+  normalizeRecurringTask,
+} from '@/lib/api/wasmRecurring'
+import {
   isRecurringCompletionBlock,
   isRecurringTaskBlock,
-  normalizeRecurringTask,
 } from '@/lib/models/page/recurring'
 import {
   INTERNAL_PROPERTY_KEYS,
@@ -33,7 +35,6 @@ import type { CoreBlock, PageSectionEntry } from '@/lib/models/types'
 import { documentsState } from '@/lib/app/core/documents.svelte'
 import { coreLifecycle } from '@/lib/app/core/lifecycle'
 import { blockChecklistForSection } from '@/lib/app/page/blockChecklists.svelte'
-import { nextRecurringOccurrence } from '@/lib/app/page/blockRecurring.svelte'
 import { pageDocumentState } from '@/lib/app/page/pageDocument.svelte'
 import {
   pagePropertiesState,
@@ -1036,7 +1037,6 @@ function blockVariables(): Placed[] {
         const evalState = evaluateRecurringTask(
           task,
           nowMs,
-          nextRecurringOccurrence,
           documentsState.pageWriters,
           coreLifecycle.getUserDirectory(),
         )

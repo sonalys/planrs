@@ -1,37 +1,13 @@
 import {
-  scheduleFromTrigger,
-  WEEK_ORDER,
-  weekdayName,
-  WORKING_DAYS,
-} from '@/lib/models/automations/automations'
-import {
-  newSectionId,
   type SectionId,
-  trySectionId,
   tryUserId,
   type UserId,
 } from '@/lib/models/ids'
-import type { CoreBlock, UserDirectoryEntry } from '@/lib/models/types'
-import { isDeletedUser, MEMBER_GROUP } from '@/lib/models/workspace/users'
+import type { CoreBlock } from '@/lib/models/types'
 
 export const RECURRING_TASK_BLOCK_TYPE = 'recurring_task' as const
 export const RECURRING_COMPLETION_BLOCK_TYPE = 'recurring_completion' as const
 export const RECURRING_REMINDER_TITLE = 'Task Reminder'
-
-export function formatRecurringDueNotificationBody(taskTitle: string): string {
-  const trimmed = taskTitle.trim()
-  if (trimmed === '') return 'Recurring task is due'
-  const lower = trimmed.toLowerCase()
-  if (
-    lower === 'task' ||
-    lower.endsWith(' task') ||
-    lower.endsWith('-task') ||
-    lower.endsWith('_task')
-  ) {
-    return `${trimmed} is due`
-  }
-  return `${trimmed} task is due`
-}
 
 export const MAX_RECURRING_TITLE_LENGTH = 120
 export const MAX_RECURRING_TASK_TITLE_LENGTH = 200
@@ -175,7 +151,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function parseTimestampMs(value: unknown): { iso: string; ms: number } | null {
+export function parseTimestampMs(
+  value: unknown,
+): { iso: string; ms: number } | null {
   if (typeof value !== 'string') return null
   const trimmed = value.trim()
   if (trimmed === '') return null
@@ -184,27 +162,12 @@ function parseTimestampMs(value: unknown): { iso: string; ms: number } | null {
   return { iso: trimmed, ms }
 }
 
-function deterministicHash(input: string): number {
-  let hash = 0x811c9dc5
-  for (let i = 0; i < input.length; i += 1) {
-    hash ^= input.charCodeAt(i)
-    hash = Math.imul(hash, 0x01000193)
-  }
-  return hash >>> 0
-}
-
 export function defaultTimeZone(): string {
   try {
     return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
   } catch {
     return 'UTC'
   }
-}
-
-function defaultRecurringSchedule(
-  timeZone: string = defaultTimeZone(),
-): RecurringSchedule {
-  return { cron: '0 9 * * 1,4', time_zone: timeZone }
 }
 
 export function parseRecurringConfig(
@@ -306,7 +269,7 @@ export function parseRotateAfter(raw: unknown): number {
   return 1
 }
 
-function parseNextDueCount(raw: unknown): number | null {
+export function parseNextDueCount(raw: unknown): number | null {
   if (typeof raw === 'number' && Number.isInteger(raw) && raw >= 1) {
     return raw
   }
@@ -366,435 +329,6 @@ export function isRecurringCompletionBlock(block: CoreBlock): boolean {
   return block.type === RECURRING_COMPLETION_BLOCK_TYPE
 }
 
-function parseCompletionBlock(
-  block: CoreBlock,
-): RecurringCompletionState | null {
-  if (!isRecurringCompletionBlock(block)) return null
-  const id = trySectionId(block.id)
-  if (!id) return null
-  const count = block.count
-  if (typeof count !== 'number' || !Number.isInteger(count) || count < 1) {
-    return null
-  }
-  const completedBy = tryUserId(block.completedBy)
-  if (!completedBy) return null
-  const completed = parseTimestampMs(block.completedAt)
-  if (!completed) return null
-  const scheduled = parseTimestampMs(block.scheduledFor)
-  return {
-    id,
-    count,
-    completedBy,
-    completedAt: completed.iso,
-    completedAtMs: completed.ms,
-    ...(scheduled
-      ? { scheduledFor: scheduled.iso, scheduledForMs: scheduled.ms }
-      : {}),
-    conflictCount: 0,
-  }
-}
-
-function isEarlierCompletion(
-  candidate: RecurringCompletionState,
-  incumbent: RecurringCompletionState,
-): boolean {
-  if (candidate.completedAtMs !== incumbent.completedAtMs) {
-    return candidate.completedAtMs < incumbent.completedAtMs
-  }
-  return candidate.id < incumbent.id
-}
-
-export function resolveRecurringCompletions(
-  blocks: readonly CoreBlock[],
-): RecurringCompletionState[] {
-  const byCount = new Map<number, RecurringCompletionState>()
-  for (const block of blocks) {
-    const candidate = parseCompletionBlock(block)
-    if (!candidate) continue
-    const incumbent = byCount.get(candidate.count)
-    if (!incumbent) {
-      byCount.set(candidate.count, candidate)
-      continue
-    }
-    if (isEarlierCompletion(candidate, incumbent)) {
-      byCount.set(candidate.count, {
-        ...candidate,
-        conflictCount: incumbent.conflictCount + 1,
-      })
-    } else {
-      byCount.set(candidate.count, {
-        ...incumbent,
-        conflictCount: incumbent.conflictCount + 1,
-      })
-    }
-  }
-  return [...byCount.values()].sort((left, right) => left.count - right.count)
-}
-
-export function normalizeRecurringTask(
-  block: CoreBlock,
-  completionBlocks: readonly CoreBlock[],
-): RecurringTaskState | null {
-  if (!isRecurringTaskBlock(block)) return null
-  const id = trySectionId(block.id)
-  if (!id) return null
-  const title = typeof block.title === 'string' ? block.title.trim() : ''
-  const schedule =
-    parseRecurringSchedule(block.schedule) ?? defaultRecurringSchedule('UTC')
-  const scheduleMode = parseScheduleMode(block.scheduleMode)
-  const rotationMode = parseRotationMode(block.rotationMode)
-  const poolMode =
-    rotationMode === 'unassigned' ? 'include' : parsePoolMode(block.poolMode)
-  const assignees = parseAssignees(block.assignees)
-  const assigneeGroups = parseAssigneeGroups(block.assigneeGroups)
-  const rotateAfter = parseRotateAfter(block.rotateAfter)
-  const rotationSeed =
-    typeof block.rotationSeed === 'number' &&
-    Number.isInteger(block.rotationSeed) &&
-    block.rotationSeed >= 0
-      ? block.rotationSeed
-      : deterministicHash(id)
-  const created = parseTimestampMs(block.createdAt) ?? {
-    iso: new Date(0).toISOString(),
-    ms: 0,
-  }
-  const nextDue = parseTimestampMs(block.nextDueAt)
-  const nextDueCount = nextDue
-    ? (parseNextDueCount(block.nextDueCount) ?? 1)
-    : null
-  const completions = resolveRecurringCompletions(completionBlocks)
-  return {
-    id,
-    title,
-    schedule,
-    scheduleMode,
-    rotationMode,
-    poolMode,
-    assignees,
-    assigneeGroups,
-    rotateAfter,
-    rotationSeed,
-    createdAt: created.iso,
-    createdAtMs: created.ms,
-    ...(nextDue ? { nextDueAt: nextDue.iso } : {}),
-    nextDueAtMs: nextDue ? nextDue.ms : null,
-    nextDueCount,
-    completions,
-  }
-}
-
-export function recurringTasksFromBlocks(
-  taskBlocks: readonly CoreBlock[],
-  inside?: Readonly<Record<string, readonly CoreBlock[]>>,
-): RecurringTaskState[] {
-  const tasks: RecurringTaskState[] = []
-  for (const block of taskBlocks) {
-    if (!isRecurringTaskBlock(block)) continue
-    const task = normalizeRecurringTask(block, inside?.[block.id] ?? [])
-    if (task) tasks.push(task)
-  }
-  return tasks
-}
-
-type GroupMembershipUser = Pick<
-  UserDirectoryEntry,
-  'id' | 'groups' | 'deleted_at'
->
-
-function groupMembersFromUsers(
-  users?: readonly GroupMembershipUser[] | null,
-): Map<string, UserId[]> | null {
-  if (users == null) return null
-  const byGroup = new Map<string, Set<UserId>>()
-  const add = (group: string, userId: UserId) => {
-    let set = byGroup.get(group)
-    if (!set) {
-      set = new Set<UserId>()
-      byGroup.set(group, set)
-    }
-    set.add(userId)
-  }
-  for (const user of users) {
-    if (isDeletedUser(user)) continue
-    add(MEMBER_GROUP, user.id)
-    for (const rawGroup of user.groups ?? []) {
-      const normalized = rawGroup.trim().toLowerCase()
-      if (normalized !== '') add(normalized, user.id)
-    }
-  }
-  const result = new Map<string, UserId[]>()
-  for (const [group, members] of byGroup) {
-    result.set(group, [...members].sort())
-  }
-  return result
-}
-
-function expandGroupMembers(
-  assigneeGroups: readonly string[] | undefined,
-  groupMembers: ReadonlyMap<string, readonly UserId[]> | null,
-): UserId[] {
-  if (!assigneeGroups || assigneeGroups.length === 0 || !groupMembers) {
-    return []
-  }
-  const seen = new Set<UserId>()
-  const out: UserId[] = []
-  for (const rawGroup of assigneeGroups) {
-    const needle = rawGroup.trim().toLowerCase()
-    if (needle === '') continue
-    const members = groupMembers.get(needle)
-    if (!members) continue
-    for (const id of members) {
-      if (seen.has(id)) continue
-      seen.add(id)
-      out.push(id)
-    }
-  }
-  return out
-}
-
-export function resolveEligibleAssignees(
-  task: Pick<RecurringTaskState, 'rotationMode' | 'assignees'> & {
-    poolMode?: RecurringPoolMode
-    assigneeGroups?: readonly string[]
-  },
-  writableUserIds?: readonly UserId[] | null,
-  users?: readonly GroupMembershipUser[] | null,
-): { eligible: UserId[]; ineligible: UserId[] } {
-  const groups = task.assigneeGroups ?? []
-  const groupMembers = groupMembersFromUsers(users)
-  const groupTargets = expandGroupMembers(groups, groupMembers)
-  if (task.rotationMode === 'unassigned') {
-    if (groups.length === 0) {
-      return { eligible: [], ineligible: [] }
-    }
-    if (writableUserIds == null) {
-      return { eligible: groupTargets, ineligible: [] }
-    }
-    const writableSet = new Set(writableUserIds)
-    const eligible: UserId[] = []
-    const ineligible: UserId[] = []
-    for (const id of groupTargets) {
-      if (writableSet.has(id)) eligible.push(id)
-      else ineligible.push(id)
-    }
-    return { eligible, ineligible }
-  }
-  const poolMode = parsePoolMode(task.poolMode)
-  const hasExplicitTargets = task.assignees.length > 0 || groups.length > 0
-  const seenTargets = new Set<UserId>()
-  const combinedTargets: UserId[] = []
-  for (const id of task.assignees) {
-    if (seenTargets.has(id)) continue
-    seenTargets.add(id)
-    combinedTargets.push(id)
-  }
-  for (const id of groupTargets) {
-    if (seenTargets.has(id)) continue
-    seenTargets.add(id)
-    combinedTargets.push(id)
-  }
-  if (poolMode === 'exclude') {
-    if (writableUserIds == null) {
-      return { eligible: [], ineligible: [] }
-    }
-    const eligible = [...new Set(writableUserIds)]
-      .filter((id) => !seenTargets.has(id))
-      .sort()
-    return { eligible, ineligible: [] }
-  }
-  if (writableUserIds == null) {
-    return { eligible: combinedTargets, ineligible: [] }
-  }
-  const writableSet = new Set(writableUserIds)
-  if (!hasExplicitTargets) {
-    return {
-      eligible: [...writableSet].sort(),
-      ineligible: [],
-    }
-  }
-  const eligible: UserId[] = []
-  const ineligible: UserId[] = []
-  for (const id of combinedTargets) {
-    if (writableSet.has(id)) eligible.push(id)
-    else ineligible.push(id)
-  }
-  return { eligible, ineligible }
-}
-
-export function resolveTaskAssignee(
-  task: Pick<
-    RecurringTaskState,
-    'id' | 'rotationMode' | 'assignees' | 'rotateAfter' | 'rotationSeed'
-  > & {
-    poolMode?: RecurringPoolMode
-    assigneeGroups?: readonly string[]
-    completions?: readonly Pick<RecurringCompletionState, 'completedBy'>[]
-  },
-  completedCount: number,
-  writableUserIds?: readonly UserId[] | null,
-  users?: readonly GroupMembershipUser[] | null,
-): RecurringAssigneeResult {
-  const { eligible: pool, ineligible } = resolveEligibleAssignees(
-    task,
-    writableUserIds,
-    users,
-  )
-  if (task.rotationMode === 'unassigned' || pool.length === 0) {
-    return {
-      currentAssignee: null,
-      nextAssignee: null,
-      turnIndex: 0,
-      turnTotal: 0,
-      eligibleAssignees: pool,
-      ineligibleAssignees: ineligible,
-    }
-  }
-  const count = Math.max(0, Math.floor(completedCount))
-  const rotateAfter = Math.max(1, task.rotateAfter)
-
-  if (task.rotationMode === 'rotate') {
-    if (task.completions && task.completions.length > 0) {
-      const queue = [...pool]
-      let streak = 0
-      for (const completion of task.completions) {
-        const actor = completion.completedBy
-        const actorIndex = queue.indexOf(actor)
-        if (actorIndex > 0) {
-          queue.splice(actorIndex, 1)
-          queue.push(actor)
-        } else {
-          streak += 1
-          if (streak >= rotateAfter) {
-            const head = queue.shift()
-            if (head !== undefined) queue.push(head)
-            streak = 0
-          }
-        }
-      }
-      const currentAssignee = queue[0] ?? null
-      const nextAssignee =
-        streak + 1 < rotateAfter
-          ? currentAssignee
-          : (queue[1] ?? queue[0] ?? null)
-      return {
-        currentAssignee,
-        nextAssignee,
-        turnIndex: streak + 1,
-        turnTotal: rotateAfter,
-        eligibleAssignees: queue,
-        ineligibleAssignees: ineligible,
-      }
-    }
-    const slot = Math.floor(count / rotateAfter)
-    const nextSlot = Math.floor((count + 1) / rotateAfter)
-    const turnIndex = (count % rotateAfter) + 1
-    return {
-      currentAssignee: pool[slot % pool.length] ?? null,
-      nextAssignee: pool[nextSlot % pool.length] ?? null,
-      turnIndex,
-      turnTotal: rotateAfter,
-      eligibleAssignees: pool,
-      ineligibleAssignees: ineligible,
-    }
-  }
-
-  const slot = Math.floor(count / rotateAfter)
-  const nextSlot = Math.floor((count + 1) / rotateAfter)
-  const turnIndex = (count % rotateAfter) + 1
-  const pickRandom = (targetSlot: number): UserId | null => {
-    const hash = deterministicHash(
-      `${task.id}:${task.rotationSeed}:${targetSlot}`,
-    )
-    return pool[hash % pool.length] ?? null
-  }
-  return {
-    currentAssignee: pickRandom(slot),
-    nextAssignee: pickRandom(nextSlot),
-    turnIndex,
-    turnTotal: rotateAfter,
-    eligibleAssignees: pool,
-    ineligibleAssignees: ineligible,
-  }
-}
-
-export function fallbackNextOccurrence(
-  schedule: RecurringSchedule,
-  anchorMs: number,
-  afterMs: number,
-): number | null {
-  if (typeof schedule.every_minutes === 'number') {
-    const step = schedule.every_minutes * MINUTE_MS
-    if (!Number.isFinite(step) || step <= 0) return null
-    const k =
-      afterMs < anchorMs ? 1 : Math.floor((afterMs - anchorMs) / step) + 1
-    return anchorMs + step * k
-  }
-  return null
-}
-
-export function evaluateRecurringTask(
-  task: RecurringTaskState,
-  nowMs: number = Date.now(),
-  nextOccurrence: ScheduleNextOccurrenceFn = fallbackNextOccurrence,
-  writableUserIds?: readonly UserId[] | null,
-  users?: readonly GroupMembershipUser[] | null,
-): RecurringTaskEvaluation {
-  const lastCompletion = task.completions.at(-1) ?? null
-  const completedCount = lastCompletion ? lastCompletion.count : 0
-  const nextCount = completedCount + 1
-  const assignee = resolveTaskAssignee(
-    task,
-    completedCount,
-    writableUserIds,
-    users,
-  )
-
-  const hasActiveOverride =
-    task.nextDueAtMs != null && (task.nextDueCount ?? 1) === nextCount
-
-  let dueAtMs: number | null
-  if (hasActiveOverride) {
-    dueAtMs = task.nextDueAtMs ?? null
-  } else if (task.scheduleMode === 'after_completion') {
-    const anchorMs = lastCompletion
-      ? lastCompletion.completedAtMs
-      : task.createdAtMs
-    dueAtMs = nextOccurrence(task.schedule, anchorMs, anchorMs)
-  } else {
-    const anchorMs =
-      task.nextDueAtMs != null && (task.nextDueCount ?? 1) <= completedCount
-        ? task.nextDueAtMs
-        : task.createdAtMs
-    if (!lastCompletion) {
-      dueAtMs = nextOccurrence(task.schedule, anchorMs, anchorMs)
-    } else {
-      const baselineMs = Math.max(
-        lastCompletion.completedAtMs,
-        lastCompletion.scheduledForMs ?? lastCompletion.completedAtMs,
-      )
-      dueAtMs = nextOccurrence(task.schedule, anchorMs, baselineMs)
-    }
-  }
-
-  let status: RecurringTaskStatus
-  if (dueAtMs === null) {
-    status = lastCompletion ? 'done' : 'due'
-  } else if (nowMs < dueAtMs) {
-    status = lastCompletion ? 'done' : 'upcoming'
-  } else {
-    status = nowMs - dueAtMs >= MINUTE_MS ? 'overdue' : 'due'
-  }
-
-  return {
-    ...assignee,
-    completedCount,
-    nextCount,
-    lastCompletion,
-    dueAtMs,
-    status,
-  }
-}
-
 export function intervalPartsFromMinutes(minutes: number): {
   every: string
   unit: RecurringIntervalUnit
@@ -827,58 +361,6 @@ export function intervalMinutesFromParts(
           : 1
   const total = every * factor
   return total <= MAX_SCHEDULE_MINUTES ? total : 0
-}
-
-function formatWeekdays(days: readonly number[]): string {
-  const held = new Set(days.map((day) => day % 7))
-  if (held.size === 0) return 'No days'
-  if (held.size === 7) return 'Every day'
-  if (
-    held.size === WORKING_DAYS.length &&
-    WORKING_DAYS.every((day) => held.has(day))
-  ) {
-    return 'Weekdays'
-  }
-  return WEEK_ORDER.filter((day) => held.has(day))
-    .map(weekdayName)
-    .join(', ')
-}
-
-export function recurringScheduleSummary(schedule: RecurringSchedule): string {
-  if (typeof schedule.every_minutes === 'number') {
-    const minutes = schedule.every_minutes
-    if (minutes % WEEK_MINUTES === 0) {
-      const weeks = minutes / WEEK_MINUTES
-      return weeks === 1 ? 'Every week' : `Every ${weeks} weeks`
-    }
-    if (minutes % DAY_MINUTES === 0) {
-      const days = minutes / DAY_MINUTES
-      return days === 1 ? 'Every day' : `Every ${days} days`
-    }
-    if (minutes % 60 === 0) {
-      const hours = minutes / 60
-      return hours === 1 ? 'Every hour' : `Every ${hours} hours`
-    }
-    return minutes === 1 ? 'Every minute' : `Every ${minutes} min`
-  }
-  if (typeof schedule.cron === 'string') {
-    const block = scheduleFromTrigger({
-      kind: 'schedule',
-      cron: schedule.cron,
-      time_zone: schedule.time_zone ?? 'UTC',
-    })
-    switch (block.mode) {
-      case 'daily':
-        return `Daily · ${block.time}`
-      case 'weekly':
-        return `${formatWeekdays(block.days)} · ${block.time}`
-      case 'monthly':
-        return `${block.day === 'L' ? 'Last day monthly' : `Monthly (day ${block.day})`} · ${block.time}`
-      default:
-        return schedule.cron.trim()
-    }
-  }
-  return 'Scheduled'
 }
 
 function formatDurationShort(parts: DurationParts): string {
@@ -1008,25 +490,6 @@ export function formatCompletionFull(completedAtMs: number): string {
   return fullDateTimeFormatter.format(new Date(completedAtMs))
 }
 
-export function recurringTaskTargetsUser(
-  task: Pick<RecurringTaskState, 'rotationMode' | 'assigneeGroups'>,
-  evaluation: Pick<
-    RecurringTaskEvaluation,
-    'currentAssignee' | 'eligibleAssignees'
-  >,
-  userId: UserId | null,
-): boolean {
-  if (evaluation.currentAssignee !== null) {
-    return userId !== null && evaluation.currentAssignee === userId
-  }
-  if (task.rotationMode !== 'unassigned' || userId === null) {
-    return false
-  }
-  const groups = task.assigneeGroups ?? []
-  if (groups.length === 0) return true
-  return evaluation.eligibleAssignees.includes(userId)
-}
-
 export function sortEvaluatedRecurringTasks<
   T extends {
     task: RecurringTaskState
@@ -1069,41 +532,6 @@ export function sortEvaluatedRecurringTasks<
       return left.index - right.index
     })
     .map((entry) => entry.row)
-}
-
-export function newRecurringTaskBlock(
-  input: RecurringTaskInput,
-  nowMs: number = Date.now(),
-): { id: SectionId; block: CoreBlock } {
-  const id = newSectionId()
-  const rotationSeed =
-    input.rotationSeed ??
-    deterministicHash(`${id}:${Math.floor(Math.random() * 1_000_000_000)}`)
-  const poolMode =
-    input.rotationMode === 'unassigned'
-      ? 'include'
-      : parsePoolMode(input.poolMode)
-  const assigneeGroups = parseAssigneeGroups(input.assigneeGroups)
-  return {
-    id,
-    block: {
-      id,
-      type: RECURRING_TASK_BLOCK_TYPE,
-      title: input.title,
-      schedule: input.schedule,
-      scheduleMode: input.scheduleMode,
-      rotationMode: input.rotationMode,
-      ...(poolMode === 'exclude' ? { poolMode } : {}),
-      assignees: input.assignees,
-      ...(assigneeGroups.length > 0 ? { assigneeGroups } : {}),
-      rotateAfter: input.rotateAfter,
-      rotationSeed,
-      createdAt: new Date(nowMs).toISOString(),
-      ...(typeof input.nextDueAt === 'string'
-        ? { nextDueAt: input.nextDueAt, nextDueCount: 1 }
-        : {}),
-    },
-  }
 }
 
 interface TemporalPlainDateLike {

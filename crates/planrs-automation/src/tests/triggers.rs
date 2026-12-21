@@ -807,7 +807,10 @@ fn indexed_recurring_metadata_matches_full_evaluation() {
             assert_eq!(indexed.status, direct.status);
             assert_eq!(indexed.assignee, direct.assignee);
             assert_eq!(indexed.next_assignee, direct.next_assignee);
+            assert_eq!(indexed.turn_index, direct.turn_index);
+            assert_eq!(indexed.turn_total, direct.turn_total);
             assert_eq!(indexed.eligible_assignees, direct.eligible_assignees);
+            assert_eq!(indexed.ineligible_assignees, direct.ineligible_assignees);
             assert_eq!(indexed.assignee_groups, direct.assignee_groups);
             assert_eq!(indexed.schedule_summary, direct.schedule_summary);
             assert_eq!(indexed.due_at_ms, direct.due_at_ms);
