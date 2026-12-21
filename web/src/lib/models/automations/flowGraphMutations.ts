@@ -3846,7 +3846,7 @@ function deepEqualStructuralValue(a: unknown, b: unknown): boolean {
   if (keysA.length !== keysB.length) return false
   for (let i = 0; i < keysA.length; i += 1) {
     const k = keysA[i]
-    if (!Object.prototype.hasOwnProperty.call(recB, k)) return false
+    if (!Object.hasOwn(recB, k)) return false
     if (!deepEqualStructuralValue(recA[k], recB[k])) return false
   }
   return true
@@ -3865,7 +3865,7 @@ function nodeStructurallyEqual(a: FlowNode, b: FlowNode): boolean {
   for (let i = 0; i < keysA.length; i += 1) {
     const k = keysA[i]
     if (k === 'pos') continue
-    if (!Object.prototype.hasOwnProperty.call(recB, k)) return false
+    if (!Object.hasOwn(recB, k)) return false
     if (!deepEqualStructuralValue(recA[k], recB[k])) return false
   }
   return true
