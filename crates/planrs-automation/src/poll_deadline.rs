@@ -1,6 +1,70 @@
-use chrono::{NaiveDate, NaiveDateTime, NaiveTime, SecondsFormat};
+use std::collections::{BTreeMap, BTreeSet};
+
+use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime, SecondsFormat};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 pub const MAX_POLL_DEADLINE_PROPERTY_LEN: usize = 256;
+pub const POLL_OPTION_BLOCK_TYPE: &str = "poll_option";
+pub const POLL_VOTE_FIELD_PREFIX: &str = "vote:";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PollDeadlineReference {
+    #[serde(rename = "$ref")]
+    pub document_id: String,
+    pub property: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PollBlockConfig {
+    pub question: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multiple: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline_ref: Option<PollDeadlineReference>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PollCalendarDate {
+    pub year: i32,
+    pub month: u32,
+    pub day: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParsedPollDeadline {
+    pub ms: i64,
+    pub date_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calendar_date: Option<PollCalendarDate>,
+    pub iso: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PollOptionState {
+    pub id: String,
+    pub label: String,
+    pub voters: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PollOptionTotals {
+    pub votes: usize,
+    pub percent: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PollTotals {
+    pub total_votes: usize,
+    pub unique_voters: usize,
+    pub by_option: BTreeMap<String, PollOptionTotals>,
+}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PollDeadlineSource {
     Static(i64),
@@ -125,29 +189,195 @@ pub fn format_poll_deadline_utc(ms: i64) -> Option<String> {
         .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Millis, true))
 }
 #[must_use]
+pub fn parse_poll_deadline(raw: &str) -> Option<ParsedPollDeadline> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let ms = parse_poll_deadline_ms(trimmed)?;
+    let iso = format_poll_deadline_utc(ms)?;
+    let bytes = trimmed.as_bytes();
+    if bytes.len() == 10 {
+        let date = parse_iso_date(bytes)?;
+        return Some(ParsedPollDeadline {
+            ms,
+            date_only: true,
+            calendar_date: Some(PollCalendarDate {
+                year: date.year(),
+                month: date.month(),
+                day: date.day(),
+            }),
+            iso,
+        });
+    }
+    Some(ParsedPollDeadline {
+        ms,
+        date_only: false,
+        calendar_date: None,
+        iso,
+    })
+}
+#[must_use]
+pub fn parse_poll_deadline_reference(raw: &Value) -> Option<PollDeadlineReference> {
+    let ref_obj = raw.as_object()?;
+    let raw_ref = ref_obj.get("$ref").and_then(Value::as_str)?;
+    let document_id = normalize_uuid(raw_ref)?;
+    let raw_prop = ref_obj.get("property").and_then(Value::as_str)?;
+    let property = raw_prop.trim();
+    if property.is_empty()
+        || property.chars().count() > MAX_POLL_DEADLINE_PROPERTY_LEN
+        || property.chars().any(char::is_control)
+    {
+        return None;
+    }
+    Some(PollDeadlineReference {
+        document_id,
+        property: property.to_owned(),
+    })
+}
+#[must_use]
+pub fn parse_poll_config(raw: &Value) -> Option<PollBlockConfig> {
+    let obj = raw.as_object()?;
+    let question = obj
+        .get("question")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let multiple = (obj.get("multiple").and_then(Value::as_bool) == Some(true)).then_some(true);
+    let closed = (obj.get("closed").and_then(Value::as_bool) == Some(true)).then_some(true);
+    let deadline_ref = obj
+        .get("deadlineRef")
+        .and_then(parse_poll_deadline_reference);
+    let deadline = if deadline_ref.is_none() {
+        obj.get("deadline")
+            .and_then(Value::as_str)
+            .filter(|s| parse_poll_deadline_ms(s).is_some())
+            .map(|s| s.trim().to_owned())
+    } else {
+        None
+    };
+    Some(PollBlockConfig {
+        question,
+        multiple,
+        deadline,
+        deadline_ref,
+        closed,
+    })
+}
+#[must_use]
+pub fn normalize_poll_option(block: &Map<String, Value>) -> PollOptionState {
+    let mut voters = BTreeSet::new();
+    for (key, value) in block {
+        if value.as_bool() != Some(true) {
+            continue;
+        }
+        if let Some(raw_voter) = key.strip_prefix(POLL_VOTE_FIELD_PREFIX)
+            && raw_voter.len() == 36
+            && let Some(voter) = normalize_uuid(raw_voter)
+        {
+            voters.insert(voter);
+        }
+    }
+    PollOptionState {
+        id: block
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
+        label: block
+            .get("label")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
+        voters: voters.into_iter().collect(),
+    }
+}
+#[must_use]
+pub fn poll_options_from_blocks(blocks: &[Value]) -> Vec<PollOptionState> {
+    let mut options = Vec::new();
+    for block in blocks {
+        if let Some(obj) = block.as_object()
+            && obj.get("type").and_then(Value::as_str) == Some(POLL_OPTION_BLOCK_TYPE)
+        {
+            options.push(normalize_poll_option(obj));
+        }
+    }
+    options
+}
+#[must_use]
+pub fn effective_poll_deadline(
+    poll: &PollBlockConfig,
+    resolved_deadline: Option<&str>,
+) -> Option<String> {
+    if poll.deadline_ref.is_some() {
+        return resolved_deadline
+            .filter(|value| parse_poll_deadline_ms(value).is_some())
+            .map(|value| value.trim().to_owned());
+    }
+    poll.deadline.clone()
+}
+#[must_use]
+pub fn is_poll_closed(
+    poll: &PollBlockConfig,
+    now_ms: i64,
+    resolved_deadline: Option<&str>,
+) -> bool {
+    if poll.closed == Some(true) {
+        return true;
+    }
+    if let Some(deadline) = effective_poll_deadline(poll, resolved_deadline)
+        && let Some(deadline_ms) = parse_poll_deadline_ms(&deadline)
+        && deadline_ms <= now_ms
+    {
+        return true;
+    }
+    false
+}
+#[must_use]
+pub fn poll_totals(options: &[PollOptionState]) -> PollTotals {
+    let mut total_votes: usize = 0;
+    let mut unique = BTreeSet::new();
+    for option in options {
+        total_votes += option.voters.len();
+        for voter in &option.voters {
+            unique.insert(voter.as_str());
+        }
+    }
+    let mut by_option = BTreeMap::new();
+    for option in options {
+        let votes = option.voters.len();
+        let percent = if total_votes > 0 {
+            let num = (votes as u128) * 200 + (total_votes as u128);
+            let den = (total_votes as u128) * 2;
+            u32::try_from(num / den).unwrap_or(100)
+        } else {
+            0
+        };
+        by_option.insert(option.id.clone(), PollOptionTotals { votes, percent });
+    }
+    PollTotals {
+        total_votes,
+        unique_voters: unique.len(),
+        by_option,
+    }
+}
+#[must_use]
 pub fn parse_poll_deadline_source(poll_config: &Value) -> (PollDeadlineSource, bool) {
     let Some(obj) = poll_config.as_object() else {
         return (PollDeadlineSource::None, false);
     };
     let closed = obj.get("closed").and_then(Value::as_bool).unwrap_or(false);
-    if let Some(ref_obj) = obj.get("deadlineRef").and_then(Value::as_object)
-        && let Some(raw_ref) = ref_obj.get("$ref").and_then(Value::as_str)
-        && let Some(document_id) = normalize_uuid(raw_ref)
-        && let Some(raw_prop) = ref_obj.get("property").and_then(Value::as_str)
+    if let Some(reference) = obj
+        .get("deadlineRef")
+        .and_then(parse_poll_deadline_reference)
     {
-        let property = raw_prop.trim();
-        if !property.is_empty()
-            && property.chars().count() <= MAX_POLL_DEADLINE_PROPERTY_LEN
-            && !property.chars().any(char::is_control)
-        {
-            return (
-                PollDeadlineSource::Ref {
-                    document_id,
-                    property: property.to_owned(),
-                },
-                closed,
-            );
-        }
+        return (
+            PollDeadlineSource::Ref {
+                document_id: reference.document_id,
+                property: reference.property,
+            },
+            closed,
+        );
     }
     if let Some(raw_deadline) = obj.get("deadline").and_then(Value::as_str)
         && let Some(ms) = parse_poll_deadline_ms(raw_deadline)
@@ -387,4 +617,116 @@ fn decode_html_entities(input: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const ALICE: &str = "0190a000-0000-7000-8000-000000000301";
+    const BOB: &str = "0190a000-0000-7000-8000-000000000302";
+    const CAROL: &str = "0190a000-0000-7000-8000-000000000303";
+    const DOC_A: &str = "0190a000-0000-7000-8000-000000000401";
+
+    #[test]
+    fn parses_poll_deadlines_and_configs() {
+        let parsed = parse_poll_deadline("2026-12-20").unwrap();
+        assert!(parsed.date_only);
+        assert_eq!(
+            parsed.calendar_date,
+            Some(PollCalendarDate {
+                year: 2026,
+                month: 12,
+                day: 20,
+            })
+        );
+        assert_eq!(parsed.iso, "2026-12-21T00:00:00.000Z");
+
+        let dt = parse_poll_deadline("2026-12-20T18:00:00+02:00").unwrap();
+        assert!(!dt.date_only);
+        assert_eq!(dt.calendar_date, None);
+        assert_eq!(dt.iso, "2026-12-20T16:00:00.000Z");
+
+        assert!(parse_poll_deadline("2026-02-29").is_none());
+        assert_eq!(
+            parse_poll_deadline("2024-02-29").unwrap().iso,
+            "2024-03-01T00:00:00.000Z"
+        );
+
+        assert!(parse_poll_config(&json!(null)).is_none());
+        assert!(parse_poll_config(&json!([])).is_none());
+        assert_eq!(
+            parse_poll_config(&json!({
+                "question": "Linked",
+                "deadline": "2026-12-20T15:30:00.000Z",
+                "deadlineRef": { "$ref": DOC_A, "property": "  due  " }
+            })),
+            Some(PollBlockConfig {
+                question: "Linked".into(),
+                multiple: None,
+                deadline: None,
+                deadline_ref: Some(PollDeadlineReference {
+                    document_id: DOC_A.into(),
+                    property: "due".into(),
+                }),
+                closed: None,
+            })
+        );
+    }
+
+    #[test]
+    fn normalizes_options_evaluates_closure_and_aggregates_totals() {
+        let options = poll_options_from_blocks(&[
+            json!({ "id": "c1", "type": "comment", "body": "skip" }),
+            json!({
+                "id": "opt1",
+                "type": "poll_option",
+                "label": "Ramen",
+                format!("vote:{BOB}"): true,
+                format!("vote:{ALICE}"): true,
+                format!("vote:{CAROL}"): false,
+                "vote:not-a-uuid": true,
+            }),
+            json!({
+                "id": "opt2",
+                "type": "poll_option",
+                "label": 99,
+                format!("vote:{ALICE}"): true,
+                format!("vote:{CAROL}"): true,
+            }),
+        ]);
+        assert_eq!(options.len(), 2);
+        assert_eq!(options[0].voters, vec![ALICE, BOB]);
+        assert_eq!(options[1].label, "");
+        assert_eq!(options[1].voters, vec![ALICE, CAROL]);
+
+        let totals = poll_totals(&options);
+        assert_eq!(totals.total_votes, 4);
+        assert_eq!(totals.unique_voters, 3);
+        assert_eq!(
+            totals.by_option["opt1"],
+            PollOptionTotals {
+                votes: 2,
+                percent: 50,
+            }
+        );
+
+        let linked = PollBlockConfig {
+            question: "Linked".into(),
+            multiple: None,
+            deadline: Some("2020-01-01T00:00:00.000Z".into()),
+            deadline_ref: Some(PollDeadlineReference {
+                document_id: DOC_A.into(),
+                property: "due".into(),
+            }),
+            closed: None,
+        };
+        let before_end = parse_poll_deadline_ms("2026-12-20T23:59:59.999Z").unwrap();
+        let at_end = parse_poll_deadline_ms("2026-12-21T00:00:00.000Z").unwrap();
+        assert!(!is_poll_closed(&linked, before_end, Some("2026-12-20")));
+        assert!(is_poll_closed(&linked, at_end, Some("2026-12-20")));
+        assert!(!is_poll_closed(&linked, at_end, None));
+        assert!(!is_poll_closed(&linked, at_end, Some("[Redacted]")));
+    }
 }

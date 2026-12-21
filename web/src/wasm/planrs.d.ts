@@ -274,6 +274,8 @@ export function deterministicRecurringHash(input: string): number;
 
 export function documentNameGroup(title: string): string;
 
+export function effectivePollDeadline(poll_json: string, resolved_deadline?: string | null): string | undefined;
+
 export function effectiveSchemaVersionFor(folder_key: string, records_json: string): bigint;
 
 export function evaluateRecurringTask(input_json: string): string;
@@ -285,6 +287,8 @@ export function expressionRhai(pm_json: string, item: string): string;
 export function expressionToPm(xml: string): string;
 
 export function filterCollectionIndices(docs_json: string, group_json: string): string;
+
+export function flowCycleNodeIds(node_ids_json: string, edges_json: string): string;
 
 export function folderAncestorsChain(folder_key: string): string;
 
@@ -300,6 +304,8 @@ export function highlightQuerySegments(text: string, query: string, extra_terms_
 
 export function importExpression(text: string, item: string, template: boolean): string;
 
+export function isPollClosed(poll_json: string, now_ms: number, resolved_deadline?: string | null): boolean;
+
 export function localCredentialVerifier(password: string, salt: string): string;
 
 export function matchesCollectionFilter(doc_json: string, group_json: string): boolean;
@@ -312,6 +318,8 @@ export function mergeTwoUpdates(first: Uint8Array | number[], second: Uint8Array
 
 export function mergeUpdatesPacked(packed: Uint8Array | number[]): Uint8Array;
 
+export function normalizePollOption(block_json: string): string;
+
 export function normalizeSortName(title: string): string;
 
 export function pagesById(): boolean;
@@ -319,6 +327,16 @@ export function pagesById(): boolean;
 export function parseCollectionFilterGroup(raw_json: string): string;
 
 export function parseEnumOptions(raw: string): string;
+
+export function parsePollConfig(raw_json: string): string;
+
+export function parsePollDeadline(raw: string): string;
+
+export function parsePollDeadlineReference(raw_json: string): string;
+
+export function pollOptionsFromBlocks(blocks_json: string): string;
+
+export function pollTotals(options_json: string): string;
 
 export function projectPropertyValue(raw_json: string): string;
 
@@ -362,9 +380,17 @@ export function richTextToPmJson(tree_json: string): string;
 
 export function runAutomation(definition_json: string, stored_json: string, members_json: string, members_before_json: string, fired_json: string, now: number, page: string, handles_json: string, labels_json: string, users_json?: string | null, groups_json?: string | null): string;
 
+export function sanitizeFlowGraph(raw_json: string): string;
+
+export function sanitizeFlowUi(raw_json: string): string;
+
+export function scheduleDstShiftNotice(block_json: string, resolved_iso?: string | null): string | undefined;
+
 export function scheduleNextOccurrence(schedule_json: string, anchor: number, after: number): string;
 
 export function scheduleNextRuns(trigger_json: string, now: number, count: number): string;
+
+export function scheduleProblem(block_json: string, now_ms?: number | null): string | undefined;
 
 export function setPluginCatalog(catalog_json: string): void;
 
@@ -414,12 +440,14 @@ export interface InitOutput {
     readonly derivedPropertyId: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly deterministicRecurringHash: (a: number, b: number) => number;
     readonly documentNameGroup: (a: number, b: number) => [number, number];
+    readonly effectivePollDeadline: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly effectiveSchemaVersionFor: (a: number, b: number, c: number, d: number) => [bigint, number, number];
     readonly evaluateRecurringTask: (a: number, b: number) => [number, number, number, number];
     readonly expressionFromPm: (a: number, b: number) => [number, number];
     readonly expressionRhai: (a: number, b: number, c: number, d: number) => [number, number];
     readonly expressionToPm: (a: number, b: number) => [number, number];
     readonly filterCollectionIndices: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly flowCycleNodeIds: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly folderAncestorsChain: (a: number, b: number) => [number, number, number, number];
     readonly formatEnumOptions: (a: number, b: number) => [number, number, number, number];
     readonly formatRecurringDueBody: (a: number, b: number) => [number, number];
@@ -427,16 +455,23 @@ export interface InitOutput {
     readonly fuzzyScoreCandidate: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
     readonly highlightQuerySegments: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly importExpression: (a: number, b: number, c: number, d: number, e: number) => [number, number];
+    readonly isPollClosed: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
     readonly localCredentialVerifier: (a: number, b: number, c: number, d: number) => [number, number];
     readonly matchesCollectionFilter: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly matchesFilterRules: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
     readonly matchesRawFilterRule: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly mergeTwoUpdates: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly mergeUpdatesPacked: (a: number, b: number) => [number, number, number, number];
+    readonly normalizePollOption: (a: number, b: number) => [number, number, number, number];
     readonly normalizeSortName: (a: number, b: number) => [number, number];
     readonly pagesById: () => number;
     readonly parseCollectionFilterGroup: (a: number, b: number) => [number, number];
     readonly parseEnumOptions: (a: number, b: number) => [number, number, number, number];
+    readonly parsePollConfig: (a: number, b: number) => [number, number, number, number];
+    readonly parsePollDeadline: (a: number, b: number) => [number, number, number, number];
+    readonly parsePollDeadlineReference: (a: number, b: number) => [number, number, number, number];
+    readonly pollOptionsFromBlocks: (a: number, b: number) => [number, number, number, number];
+    readonly pollTotals: (a: number, b: number) => [number, number, number, number];
     readonly projectPropertyValue: (a: number, b: number) => [number, number, number, number];
     readonly propertyValueMatchesSchemaEntry: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly reconcileTriggersJson: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
@@ -458,8 +493,12 @@ export interface InitOutput {
     readonly richTextSerialize: (a: number, b: number) => [number, number];
     readonly richTextToPmJson: (a: number, b: number) => [number, number];
     readonly runAutomation: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number, s: number, t: number, u: number) => [number, number, number, number];
+    readonly sanitizeFlowGraph: (a: number, b: number) => [number, number, number, number];
+    readonly sanitizeFlowUi: (a: number, b: number) => [number, number, number, number];
+    readonly scheduleDstShiftNotice: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly scheduleNextOccurrence: (a: number, b: number, c: number, d: number) => [number, number];
     readonly scheduleNextRuns: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly scheduleProblem: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly setPluginCatalog: (a: number, b: number) => [number, number];
     readonly skimPropertySchemaVersions: (a: number, b: number) => [number, number, number, number];
     readonly triggerCatalog: () => [number, number, number, number];

@@ -1,4 +1,5 @@
 import type { ExpressionValues } from './expressionValues'
+import { requireWasmBridge } from '@/lib/models/wasmBridge'
 import {
   type AutomationProblem,
   type ConditionExpr,
@@ -683,38 +684,16 @@ function collectConditionalSlotProblems(
 }
 
 function cycleNodeIds(graph: FlowGraph): Set<string> {
-  const edgeIndex = getFlowEdgeIndex(graph.edges)
-  const state = new Map<string, 0 | 1 | 2>()
-  const inCycle = new Set<string>()
-  const stack: string[] = []
-
-  const dfs = (id: string): void => {
-    state.set(id, 1)
-    stack.push(id)
-    const outgoing = edgeIndex.outByNode.get(id)
-    if (outgoing) {
-      for (const edge of outgoing) {
-        const nxt = edge.toNodeId
-        if (!graph.nodes[nxt]) continue
-        const st = state.get(nxt) ?? 0
-        if (st === 1) {
-          const idx = stack.indexOf(nxt)
-          for (let i = idx; i < stack.length; i += 1) {
-            inCycle.add(stack[i])
-          }
-        } else if (st === 0) {
-          dfs(nxt)
-        }
-      }
-    }
-    stack.pop()
-    state.set(id, 2)
-  }
-
-  for (const id of Object.keys(graph.nodes)) {
-    if ((state.get(id) ?? 0) === 0) dfs(id)
-  }
-  return inCycle
+  const nodeIds = Object.keys(graph.nodes)
+  if (nodeIds.length === 0 || graph.edges.length === 0) return new Set()
+  const edges = graph.edges.map((edge) => [edge.fromNodeId, edge.toNodeId])
+  const ids = JSON.parse(
+    requireWasmBridge('flowCycleNodeIds').flowCycleNodeIds(
+      JSON.stringify(nodeIds),
+      JSON.stringify(edges),
+    ),
+  ) as string[]
+  return new Set(ids)
 }
 
 function activeNodeSet(

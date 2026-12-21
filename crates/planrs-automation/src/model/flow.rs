@@ -104,6 +104,332 @@ fn valid_flow_key(key: &str) -> bool {
         && !key.chars().any(char::is_control)
 }
 
+fn normalized_coord(value: &serde_json::Value) -> Option<f64> {
+    let n = value.as_f64()?;
+    if !n.is_finite() || !(MIN_UI_COORD..=MAX_UI_COORD).contains(&n) {
+        return None;
+    }
+    let rounded = (n * 10.0).round() / 10.0;
+    Some(if rounded == 0.0 { 0.0 } else { rounded })
+}
+
+#[must_use]
+pub fn sanitize_flow_ui(raw: &serde_json::Value) -> Option<FlowUi> {
+    let nodes_obj = raw.as_object()?.get("nodes")?.as_object()?;
+    let mut nodes = BTreeMap::new();
+    for (key, entry) in nodes_obj {
+        if nodes.len() >= MAX_UI_NODES {
+            break;
+        }
+        if !valid_flow_key(key) {
+            continue;
+        }
+        let Some(pos) = entry.as_object() else {
+            continue;
+        };
+        let (Some(x), Some(y)) = (
+            pos.get("x").and_then(normalized_coord),
+            pos.get("y").and_then(normalized_coord),
+        ) else {
+            continue;
+        };
+        nodes.insert(key.clone(), NodePosition { x, y });
+    }
+    (!nodes.is_empty()).then_some(FlowUi { nodes })
+}
+
+#[must_use]
+pub fn sanitize_flow_graph(raw: &serde_json::Value) -> Option<StoredFlowGraph> {
+    let obj = raw.as_object()?;
+    if obj.get("v")?.as_u64() != Some(u64::from(FLOW_SCHEMA_VERSION)) {
+        return None;
+    }
+    let mode = obj.get("mode")?.as_str()?;
+    if mode != "rules" && mode != "formula" {
+        return None;
+    }
+    let raw_nodes = obj.get("nodes")?.as_array()?;
+    let raw_edges = obj.get("edges")?.as_array()?;
+
+    let mut nodes = Vec::new();
+    let mut node_ids = BTreeSet::new();
+    for entry in raw_nodes {
+        if nodes.len() >= MAX_FLOW_NODES {
+            break;
+        }
+        let Some(entry_obj) = entry.as_object() else {
+            continue;
+        };
+        let Some(id) = entry_obj
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| valid_flow_key(s))
+        else {
+            continue;
+        };
+        let Some(kind) = entry_obj
+            .get("kind")
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| valid_flow_key(s))
+        else {
+            continue;
+        };
+        if node_ids.contains(id) {
+            continue;
+        }
+        let Some(pos_obj) = entry_obj.get("pos").and_then(serde_json::Value::as_object) else {
+            continue;
+        };
+        let (Some(x), Some(y)) = (
+            pos_obj.get("x").and_then(normalized_coord),
+            pos_obj.get("y").and_then(normalized_coord),
+        ) else {
+            continue;
+        };
+        let parent_loop_id = match entry_obj.get("parentLoopId") {
+            None => None,
+            Some(serde_json::Value::String(pid)) if valid_flow_key(pid) && pid != id => {
+                Some(pid.clone())
+            }
+            Some(_) => continue,
+        };
+        let data = entry_obj
+            .get("data")
+            .filter(|d| d.is_object())
+            .cloned()
+            .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()));
+        node_ids.insert(id.to_owned());
+        nodes.push(StoredFlowNode {
+            id: id.to_owned(),
+            kind: kind.to_owned(),
+            pos: NodePosition { x, y },
+            parent_loop_id,
+            data: FlowNodeData(data),
+        });
+    }
+
+    let valid_nodes: Vec<StoredFlowNode> =
+        nodes.into_iter().filter(|n| n.kind != "for_each").collect();
+    let is_sub_canvas_container = |kind: &str| matches!(kind, "map_list" | "filter_list");
+    let map_ids: BTreeSet<String> = valid_nodes
+        .iter()
+        .filter(|n| is_sub_canvas_container(&n.kind))
+        .map(|n| n.id.clone())
+        .collect();
+    let mut parent_by_id = BTreeMap::new();
+    for node in &valid_nodes {
+        if let Some(pid) = &node.parent_loop_id
+            && map_ids.contains(pid)
+        {
+            parent_by_id.insert(node.id.clone(), pid.clone());
+        }
+    }
+
+    let clean_nodes: Vec<StoredFlowNode> = valid_nodes
+        .into_iter()
+        .filter(|node| {
+            let Some(first_parent) = &node.parent_loop_id else {
+                return !matches!(node.kind.as_str(), "loop_start" | "loop_end" | "map_input");
+            };
+            if !map_ids.contains(first_parent) {
+                return false;
+            }
+            let mut seen = BTreeSet::new();
+            seen.insert(node.id.as_str());
+            let mut current = Some(first_parent.as_str());
+            let mut ancestors = 0_usize;
+            while let Some(cur) = current {
+                if !seen.insert(cur) || !map_ids.contains(cur) {
+                    return false;
+                }
+                ancestors += 1;
+                if is_sub_canvas_container(&node.kind) && ancestors >= MAX_FLOW_NESTING_DEPTH {
+                    return false;
+                }
+                current = parent_by_id.get(cur).map(String::as_str);
+            }
+            true
+        })
+        .collect();
+
+    let clean_node_ids: BTreeSet<&str> = clean_nodes.iter().map(|n| n.id.as_str()).collect();
+    let mut edges = Vec::new();
+    let mut edge_ids = BTreeSet::new();
+    for entry in raw_edges {
+        if edges.len() >= MAX_FLOW_EDGES {
+            break;
+        }
+        let Some(entry_obj) = entry.as_object() else {
+            continue;
+        };
+        let (
+            Some(id),
+            Some(kind),
+            Some(from_node_id),
+            Some(from_port_id),
+            Some(to_node_id),
+            Some(to_port_id),
+        ) = (
+            entry_obj
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| valid_flow_key(s)),
+            entry_obj.get("kind").and_then(serde_json::Value::as_str),
+            entry_obj
+                .get("fromNodeId")
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| valid_flow_key(s)),
+            entry_obj
+                .get("fromPortId")
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| valid_flow_key(s)),
+            entry_obj
+                .get("toNodeId")
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| valid_flow_key(s)),
+            entry_obj
+                .get("toPortId")
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| valid_flow_key(s)),
+        )
+        else {
+            continue;
+        };
+        if !matches!(kind, "exec" | "bool" | "data") {
+            continue;
+        }
+        if !edge_ids.insert(id.to_owned()) {
+            continue;
+        }
+        if from_node_id == to_node_id {
+            continue;
+        }
+        if !clean_node_ids.contains(from_node_id) || !clean_node_ids.contains(to_node_id) {
+            continue;
+        }
+        edges.push(StoredFlowEdge {
+            id: id.to_owned(),
+            kind: kind.to_owned(),
+            from_node_id: from_node_id.to_owned(),
+            from_port_id: from_port_id.to_owned(),
+            to_node_id: to_node_id.to_owned(),
+            to_port_id: to_port_id.to_owned(),
+        });
+    }
+
+    let result = StoredFlowGraph {
+        v: FLOW_SCHEMA_VERSION,
+        mode: mode.to_owned(),
+        nodes: clean_nodes,
+        edges,
+    };
+    let encoded_len = serde_json::to_string(&result).ok()?.len();
+    if encoded_len + result.nodes.len() * 4 > MAX_FLOW_JSON_BYTES {
+        return None;
+    }
+    Some(result)
+}
+
+#[must_use]
+pub fn flow_cycle_node_ids(node_ids: &[String], edges: &[(String, String)]) -> Vec<String> {
+    let mut id_to_idx: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut ordered_ids: Vec<&str> = Vec::new();
+    for id in node_ids {
+        if !id_to_idx.contains_key(id.as_str()) {
+            let idx = ordered_ids.len();
+            id_to_idx.insert(id.as_str(), idx);
+            ordered_ids.push(id.as_str());
+        }
+    }
+    let count = ordered_ids.len();
+    if count == 0 {
+        return Vec::new();
+    }
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); count];
+    let mut self_loop = vec![false; count];
+    for (from, to) in edges {
+        if let (Some(&u), Some(&v)) = (id_to_idx.get(from.as_str()), id_to_idx.get(to.as_str())) {
+            if u == v {
+                self_loop[u] = true;
+            } else {
+                adj[u].push(v);
+            }
+        }
+    }
+
+    let mut next_index = 0_usize;
+    let mut index: Vec<Option<usize>> = vec![None; count];
+    let mut lowlink: Vec<usize> = vec![0; count];
+    let mut on_stack = vec![false; count];
+    let mut tarjan_stack: Vec<usize> = Vec::new();
+    let mut in_cycle = vec![false; count];
+
+    for start in 0..count {
+        if index[start].is_some() {
+            continue;
+        }
+        let mut call_stack: Vec<(usize, usize)> = vec![(start, 0)];
+        index[start] = Some(next_index);
+        lowlink[start] = next_index;
+        next_index += 1;
+        tarjan_stack.push(start);
+        on_stack[start] = true;
+
+        while let Some((v, edge_pos)) = call_stack.last_mut() {
+            let node = *v;
+            if *edge_pos < adj[node].len() {
+                let w = adj[node][*edge_pos];
+                *edge_pos += 1;
+                if index[w].is_none() {
+                    index[w] = Some(next_index);
+                    lowlink[w] = next_index;
+                    next_index += 1;
+                    tarjan_stack.push(w);
+                    on_stack[w] = true;
+                    call_stack.push((w, 0));
+                } else if on_stack[w]
+                    && let Some(w_idx) = index[w]
+                {
+                    lowlink[node] = lowlink[node].min(w_idx);
+                }
+            } else {
+                call_stack.pop();
+                if let Some(&(parent, _)) = call_stack.last() {
+                    lowlink[parent] = lowlink[parent].min(lowlink[node]);
+                }
+                if index[node] == Some(lowlink[node]) {
+                    let mut component = Vec::new();
+                    while let Some(member) = tarjan_stack.pop() {
+                        on_stack[member] = false;
+                        component.push(member);
+                        if member == node {
+                            break;
+                        }
+                    }
+                    if component.len() > 1 {
+                        for member in component {
+                            in_cycle[member] = true;
+                        }
+                    } else if let Some(&only) = component.first()
+                        && self_loop[only]
+                    {
+                        in_cycle[only] = true;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut result: Vec<String> = ordered_ids
+        .into_iter()
+        .enumerate()
+        .filter(|&(i, _)| in_cycle[i])
+        .map(|(_, id)| id.to_owned())
+        .collect();
+    result.sort();
+    result
+}
+
 pub(super) fn validate_ui(ui: FlowUi) -> Result<FlowUi, Unread> {
     if ui.nodes.len() > MAX_UI_NODES {
         return Err(Unread {
@@ -320,36 +646,13 @@ pub(super) fn validate_flow(mut flow: StoredFlowGraph) -> Result<StoredFlowGraph
         }
     }
 
-    let mut in_degree: BTreeMap<&str, usize> = node_ids.iter().map(|id| (id.as_str(), 0)).collect();
-    let mut outgoing: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for edge in &flow.edges {
-        if let Some(deg) = in_degree.get_mut(edge.to_node_id.as_str()) {
-            *deg += 1;
-        }
-        outgoing
-            .entry(edge.from_node_id.as_str())
-            .or_default()
-            .push(edge.to_node_id.as_str());
-    }
-    let mut ready: Vec<&str> = in_degree
+    let all_nodes: Vec<String> = node_ids.into_iter().collect();
+    let all_edges: Vec<(String, String)> = flow
+        .edges
         .iter()
-        .filter_map(|(&id, &deg)| (deg == 0).then_some(id))
+        .map(|edge| (edge.from_node_id.clone(), edge.to_node_id.clone()))
         .collect();
-    let mut visited = 0usize;
-    while let Some(node_id) = ready.pop() {
-        visited += 1;
-        if let Some(targets) = outgoing.get(node_id) {
-            for &next in targets {
-                if let Some(deg) = in_degree.get_mut(next) {
-                    *deg -= 1;
-                    if *deg == 0 {
-                        ready.push(next);
-                    }
-                }
-            }
-        }
-    }
-    if visited < node_ids.len() {
+    if !flow_cycle_node_ids(&all_nodes, &all_edges).is_empty() {
         return Err(Unread {
             why: NotUnderstood::Damaged,
             message: "flow graph contains a cycle".to_owned(),
@@ -357,4 +660,99 @@ pub(super) fn validate_flow(mut flow: StoredFlowGraph) -> Result<StoredFlowGraph
     }
 
     Ok(flow)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn sanitize_flow_graph_enforces_limits_nesting_and_retired_kinds() {
+        let too_many: Vec<_> = (1..=(MAX_FLOW_NODES + 5))
+            .map(|i| {
+                json!({
+                    "id": format!("n{i}"),
+                    "kind": "trigger",
+                    "pos": { "x": i * 10, "y": -0.0 },
+                    "data": {}
+                })
+            })
+            .collect();
+        let sanitized = sanitize_flow_graph(&json!({
+            "v": 1,
+            "mode": "rules",
+            "nodes": too_many,
+            "edges": []
+        }))
+        .unwrap();
+        assert_eq!(sanitized.nodes.len(), MAX_FLOW_NODES);
+        assert!(sanitized.nodes[0].pos.y.is_sign_positive());
+
+        assert!(
+            sanitize_flow_graph(&json!({
+                "v": 2,
+                "mode": "rules",
+                "nodes": [],
+                "edges": []
+            }))
+            .is_none()
+        );
+
+        let cleaned = sanitize_flow_graph(&json!({
+            "v": 1,
+            "mode": "rules",
+            "nodes": [
+                { "id": "m1", "kind": "map_list", "pos": { "x": 10.14, "y": 20.16 }, "data": {} },
+                { "id": "retired", "kind": "for_each", "pos": { "x": 0, "y": 0 }, "data": {} },
+                { "id": "orphan", "kind": "loop_start", "pos": { "x": 0, "y": 0 }, "data": {} },
+                { "id": "ok_in", "kind": "map_input", "pos": { "x": 0, "y": 0 }, "parentLoopId": "m1", "data": {} }
+            ],
+            "edges": [
+                { "id": "e1", "kind": "data", "fromNodeId": "m1", "fromPortId": "out", "toNodeId": "ok_in", "toPortId": "in" },
+                { "id": "e2", "kind": "data", "fromNodeId": "m1", "fromPortId": "out", "toNodeId": "m1", "toPortId": "in" },
+                { "id": "e3", "kind": "data", "fromNodeId": "m1", "fromPortId": "out", "toNodeId": "retired", "toPortId": "in" }
+            ]
+        }))
+        .unwrap();
+        assert_eq!(cleaned.nodes.len(), 2);
+        assert_eq!(cleaned.nodes[0].pos.x, 10.1);
+        assert_eq!(cleaned.nodes[0].pos.y, 20.2);
+        assert_eq!(cleaned.edges.len(), 1);
+        assert_eq!(cleaned.edges[0].id, "e1");
+    }
+
+    #[test]
+    fn sanitize_flow_ui_rounds_and_filters_invalid_entries() {
+        let ui = sanitize_flow_ui(&json!({
+            "nodes": {
+                "n1": { "x": 12.34, "y": -0.0 },
+                "bad_coord": { "x": 999_999.0, "y": 0.0 },
+                "  ": { "x": 1.0, "y": 1.0 }
+            }
+        }))
+        .unwrap();
+        assert_eq!(ui.nodes.len(), 1);
+        assert_eq!(ui.nodes["n1"], NodePosition { x: 12.3, y: 0.0 });
+        assert!(sanitize_flow_ui(&json!({ "nodes": {} })).is_none());
+    }
+
+    #[test]
+    fn flow_cycle_node_ids_finds_exact_cycle_participants() {
+        let nodes = vec!["a".into(), "b".into(), "c".into(), "d".into()];
+        let edges = vec![
+            ("a".into(), "b".into()),
+            ("b".into(), "c".into()),
+            ("c".into(), "b".into()),
+            ("b".into(), "d".into()),
+        ];
+        assert_eq!(flow_cycle_node_ids(&nodes, &edges), vec!["b", "c"]);
+        assert_eq!(
+            flow_cycle_node_ids(&["x".into()], &[("x".into(), "x".into())]),
+            vec!["x"]
+        );
+        assert!(
+            flow_cycle_node_ids(&["a".into(), "b".into()], &[("a".into(), "b".into())]).is_empty()
+        );
+    }
 }

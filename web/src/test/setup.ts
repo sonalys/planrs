@@ -13,8 +13,10 @@ const JEST_DOM_PATTERN =
   /@testing-library\/(?:svelte|jest-dom)|\bto(?:BeInTheDocument|BeVisible|BeDisabled|BeEnabled|BeEmptyDOMElement|BeInvalid|BeRequired|BeValid|ContainElement|ContainHTML|HaveAccessible|HaveAttribute|HaveClass|HaveDisplayValue|HaveFocus|HaveFormValues|HaveRole|HaveStyle|HaveTextContent|HaveValue|BeChecked|BePartiallyChecked)\b/
 const INDEXED_DB_PATTERN =
   /\b(?:indexedDB|IDBDatabase|fake-indexeddb|cacheLocal|cacheDocument|putQueuedBlob|readCached|pendingUpdates|stopDeviceWrites|clearDeviceData|DocumentSocket|WorkspaceCore|SyncProgress|watchSyncProgress|pruneWorkspaceCaches|forgetDocument|pruneOfflineDocuments|workspaceCore|persistBlob|readBlob|deleteBlob|queuedBlob|imageUpload|fileUpload|blobPicker|blobQueue|pushMetaDb|clearPushMetaDb)\b|\/api\/(?:offline|socket|blobQueue|workspaceCore|workspaceSocket|cleanup|blobs)\b/
+const WASM_MOCK_TEST_PATTERN =
+  /vi\.(?:mock|doMock)\(\s*['"](?:@\/lib\/api\/wasm|\.\/wasm)['"]/
 const WASM_UNLOADED_TEST_PATTERN =
-  /vi\.(?:mock|doMock)\(\s*['"](?:@\/lib\/api\/wasm|\.\/wasm)['"]|\b(?:isWasmLoaded|entryLabelPayload|entryLabelHtml|clipboardEntryNewBlocks|pageSectionsFromClipboard)\b/
+  /\b(?:isWasmLoaded|entryLabelPayload|entryLabelHtml|clipboardEntryNewBlocks|pageSectionsFromClipboard)\b/
 
 interface WorkerSetupState {
   initialTriggerCatalog: TriggerCatalog | null
@@ -264,13 +266,17 @@ if (
   state.indexedDbLoaded = true
 }
 
-if (testSource === null || !WASM_UNLOADED_TEST_PATTERN.test(testSource)) {
+if (testSource === null || !WASM_MOCK_TEST_PATTERN.test(testSource)) {
   const wasmMod = await import('@/lib/api/wasm')
-  if (typeof wasmMod.initWasmSync === 'function') {
-    if (!state.wasmBytes && existsSync(wasmPath)) {
-      state.wasmBytes = readFileSync(wasmPath)
-    }
-    if (state.wasmBytes) {
+  if (!state.wasmBytes && existsSync(wasmPath)) {
+    state.wasmBytes = readFileSync(wasmPath)
+  }
+  if (state.wasmBytes) {
+    if (testSource !== null && WASM_UNLOADED_TEST_PATTERN.test(testSource)) {
+      if (typeof wasmMod.initWasmBridgeSync === 'function') {
+        wasmMod.initWasmBridgeSync(new Uint8Array(state.wasmBytes))
+      }
+    } else if (typeof wasmMod.initWasmSync === 'function') {
       wasmMod.initWasmSync(new Uint8Array(state.wasmBytes))
     }
   }

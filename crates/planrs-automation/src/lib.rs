@@ -33,13 +33,18 @@ pub use model::{
     MAX_UI_NODE_KEY_BYTES, MAX_UI_NODES, MIN_UI_COORD, Members, NodePosition, POLL_SLOT_FIELDS,
     POLL_WRITABLE_FIELDS, Part, RECURRING_TASK_SLOT_FIELDS, RECURRING_TASK_WRITABLE_FIELDS,
     RULES_FIELD, Rule, RuleAction, RuleFunction, Slot, StoredFlowEdge, StoredFlowGraph,
-    StoredFlowNode, Target, TraceMeta, Trigger, UI_FIELD, Unread, ValueType, has_rules,
-    poll_deadline_payload_type, read_concurrency, recurring_due_payload_type, split_path,
+    StoredFlowNode, Target, TraceMeta, Trigger, UI_FIELD, Unread, ValueType, flow_cycle_node_ids,
+    has_rules, poll_deadline_payload_type, read_concurrency, recurring_due_payload_type,
+    sanitize_flow_graph, sanitize_flow_ui, split_path,
 };
 pub use poll_deadline::{
-    MAX_POLL_DEADLINE_PROPERTY_LEN, PollDeadlineSource, comment_body_plain_text,
-    format_poll_deadline_utc, normalize_uuid, parse_poll_deadline_ms, parse_poll_deadline_source,
-    property_value_at_path, resolve_poll_deadline_from_properties,
+    MAX_POLL_DEADLINE_PROPERTY_LEN, POLL_OPTION_BLOCK_TYPE, POLL_VOTE_FIELD_PREFIX,
+    ParsedPollDeadline, PollBlockConfig, PollCalendarDate, PollDeadlineReference,
+    PollDeadlineSource, PollOptionState, PollOptionTotals, PollTotals, comment_body_plain_text,
+    effective_poll_deadline, format_poll_deadline_utc, is_poll_closed, normalize_poll_option,
+    normalize_uuid, parse_poll_config, parse_poll_deadline, parse_poll_deadline_ms,
+    parse_poll_deadline_reference, parse_poll_deadline_source, poll_options_from_blocks,
+    poll_totals, property_value_at_path, resolve_poll_deadline_from_properties,
     resolve_poll_deadline_from_value,
 };
 pub use recurring::{
@@ -68,7 +73,10 @@ pub use run::{
     Round, RuleRun, TraceClock, TracedFailure, TracedOutcome, TracedRound, Write, fired, fired_in,
     fired_with, run, run_answered, run_answered_traced, run_in, run_in_traced, run_with,
 };
-pub use schedule::{MAX_SCHEDULE_MINUTES, MIN_SCHEDULE_MINUTES, Schedule};
+pub use schedule::{
+    MAX_SCHEDULE_MINUTES, MIN_SCHEDULE_MINUTES, Schedule, ScheduleBlockInput,
+    schedule_dst_shift_notice, validate_schedule_block,
+};
 pub use trace::{
     AutomationTrace, AutomationTraceSummary, MAX_JS_SAFE_INT, MAX_JS_SAFE_UINT,
     MAX_TRACE_ARRAY_ITEMS, MAX_TRACE_BYTES, MAX_TRACE_ERROR_BYTES, MAX_TRACE_KIND_BYTES,

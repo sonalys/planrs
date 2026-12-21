@@ -26,6 +26,29 @@ export interface WasmBridge {
     query: string,
     extraTermsJson: string,
   ): string
+  scheduleProblem(blockJson: string, nowMs?: number): string | undefined
+  scheduleDstShiftNotice(
+    blockJson: string,
+    resolvedIso?: string,
+  ): string | undefined
+  sanitizeFlowGraph(rawJson: string): string
+  sanitizeFlowUi(rawJson: string): string
+  flowCycleNodeIds(nodeIdsJson: string, edgesJson: string): string
+  parsePollDeadlineReference(rawJson: string): string
+  parsePollDeadline(raw: string): string
+  parsePollConfig(rawJson: string): string
+  normalizePollOption(blockJson: string): string
+  pollOptionsFromBlocks(blocksJson: string): string
+  effectivePollDeadline(
+    pollJson: string,
+    resolvedDeadline?: string,
+  ): string | undefined
+  isPollClosed(
+    pollJson: string,
+    nowMs: number,
+    resolvedDeadline?: string,
+  ): boolean
+  pollTotals(optionsJson: string): string
 }
 
 let activeBridge: WasmBridge | null = null

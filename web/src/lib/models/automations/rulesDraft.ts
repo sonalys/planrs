@@ -1,3 +1,4 @@
+import { requireWasmBridge } from '@/lib/models/wasmBridge'
 import {
   type Automation,
   type ConcurrencyPolicy,
@@ -20,14 +21,10 @@ export const MAX_FUNCTIONS = 16
 
 export const MAX_EVENTS = 8
 
-const MAX_UI_NODES = 256
-const MAX_UI_NODE_KEY_BYTES = 128
 export const MIN_UI_COORD = -100_000
 export const MAX_UI_COORD = 100_000
 export const FLOW_SCHEMA_VERSION = 1
 export const MAX_FLOW_NODES = 256
-const MAX_FLOW_EDGES = 512
-const MAX_FLOW_JSON_BYTES = 256 * 1024
 
 export interface NodePosition {
   x: number
@@ -381,171 +378,24 @@ function actionsOf(stored: unknown): RuleActionDraft[] {
     : []
 }
 
-function normalizedCoord(value: unknown): number | null {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return null
-  if (value < MIN_UI_COORD || value > MAX_UI_COORD) return null
-  const rounded = Math.round(value * 10) / 10
-  return Object.is(rounded, -0) ? 0 : rounded
-}
-
-const utf8Length = (value: string): number =>
-  new TextEncoder().encode(value).length
-
-function validFlowKey(value: unknown): value is string {
-  return (
-    typeof value === 'string' &&
-    value.trim() !== '' &&
-    !value.includes('\0') &&
-    utf8Length(value) <= MAX_UI_NODE_KEY_BYTES
-  )
-}
-
 export function sanitizeFlowGraph(raw: unknown): StoredFlowGraph | undefined {
-  if (!isRecord(raw)) return undefined
-  if (raw.v !== FLOW_SCHEMA_VERSION) return undefined
-  if (raw.mode !== 'rules' && raw.mode !== 'formula') return undefined
-  if (!Array.isArray(raw.nodes) || !Array.isArray(raw.edges)) return undefined
-
-  const nodes: StoredFlowNode[] = []
-  const nodeIds = new Set<string>()
-  for (const entry of raw.nodes) {
-    if (nodes.length >= MAX_FLOW_NODES) break
-    if (!isRecord(entry)) continue
-    if (!validFlowKey(entry.id) || !validFlowKey(entry.kind)) continue
-    if (nodeIds.has(entry.id)) continue
-    if (!isRecord(entry.pos)) continue
-    const x = normalizedCoord(entry.pos.x)
-    const y = normalizedCoord(entry.pos.y)
-    if (x === null || y === null) continue
-    const parentLoopId =
-      entry.parentLoopId === undefined
-        ? undefined
-        : validFlowKey(entry.parentLoopId) && entry.parentLoopId !== entry.id
-          ? entry.parentLoopId
-          : null
-    if (parentLoopId === null) continue
-    const data = isRecord(entry.data) ? entry.data : {}
-    nodeIds.add(entry.id)
-    nodes.push({
-      id: entry.id,
-      kind: entry.kind,
-      pos: { x, y },
-      ...(parentLoopId ? { parentLoopId } : {}),
-      data,
-    })
-  }
-  const MAX_NESTING_DEPTH = 6
-  const validNodes = nodes.filter((n) => n.kind !== 'for_each')
-  const isSubCanvasContainer = (kind: string): boolean =>
-    kind === 'map_list' || kind === 'filter_list'
-  const mapIds = new Set(
-    validNodes.filter((n) => isSubCanvasContainer(n.kind)).map((n) => n.id),
+  const json = JSON.stringify(raw)
+  if (json === undefined) return undefined
+  return (
+    (JSON.parse(
+      requireWasmBridge('sanitizeFlowGraph').sanitizeFlowGraph(json),
+    ) as StoredFlowGraph | null) ?? undefined
   )
-  const parentById = new Map<string, string>()
-  for (const n of validNodes) {
-    if (n.parentLoopId && mapIds.has(n.parentLoopId)) {
-      parentById.set(n.id, n.parentLoopId)
-    }
-  }
-  const hasValidParentChain = (n: StoredFlowNode): boolean => {
-    if (!n.parentLoopId) {
-      return (
-        n.kind !== 'loop_start' &&
-        n.kind !== 'loop_end' &&
-        n.kind !== 'map_input'
-      )
-    }
-    if (!mapIds.has(n.parentLoopId)) return false
-    const seen = new Set<string>([n.id])
-    let cur: string | undefined = n.parentLoopId
-    let ancestors = 0
-    while (cur) {
-      if (seen.has(cur) || !mapIds.has(cur)) return false
-      seen.add(cur)
-      ancestors += 1
-      if (isSubCanvasContainer(n.kind) && ancestors >= MAX_NESTING_DEPTH)
-        return false
-      cur = parentById.get(cur)
-    }
-    return true
-  }
-  const cleanNodes = validNodes.filter(hasValidParentChain)
-  const cleanNodeIds = new Set(cleanNodes.map((n) => n.id))
-
-  const edges: StoredFlowEdge[] = []
-  const edgeIds = new Set<string>()
-  for (const entry of raw.edges) {
-    if (edges.length >= MAX_FLOW_EDGES) break
-    if (!isRecord(entry)) continue
-    if (
-      !validFlowKey(entry.id) ||
-      !validFlowKey(entry.fromNodeId) ||
-      !validFlowKey(entry.fromPortId) ||
-      !validFlowKey(entry.toNodeId) ||
-      !validFlowKey(entry.toPortId)
-    ) {
-      continue
-    }
-    if (
-      entry.kind !== 'exec' &&
-      entry.kind !== 'bool' &&
-      entry.kind !== 'data'
-    ) {
-      continue
-    }
-    if (edgeIds.has(entry.id)) continue
-    if (entry.fromNodeId === entry.toNodeId) continue
-    if (
-      !cleanNodeIds.has(entry.fromNodeId) ||
-      !cleanNodeIds.has(entry.toNodeId)
-    )
-      continue
-    edgeIds.add(entry.id)
-    edges.push({
-      id: entry.id,
-      kind: entry.kind,
-      fromNodeId: entry.fromNodeId,
-      fromPortId: entry.fromPortId,
-      toNodeId: entry.toNodeId,
-      toPortId: entry.toPortId,
-    })
-  }
-
-  const result: StoredFlowGraph = {
-    v: FLOW_SCHEMA_VERSION,
-    mode: raw.mode,
-    nodes: cleanNodes,
-    edges,
-  }
-  if (
-    utf8Length(JSON.stringify(result)) + cleanNodes.length * 4 >
-    MAX_FLOW_JSON_BYTES
-  ) {
-    return undefined
-  }
-  return result
 }
 
 export function sanitizeFlowUi(raw: unknown): FlowUi | undefined {
-  if (!isRecord(raw) || !isRecord(raw.nodes)) return undefined
-  const nodes: Record<string, NodePosition> = {}
-  let count = 0
-  for (const [key, entry] of Object.entries(raw.nodes)) {
-    if (count >= MAX_UI_NODES) break
-    if (
-      key.trim() === '' ||
-      key.includes('\0') ||
-      utf8Length(key) > MAX_UI_NODE_KEY_BYTES
-    )
-      continue
-    if (!isRecord(entry)) continue
-    const x = normalizedCoord(entry.x)
-    const y = normalizedCoord(entry.y)
-    if (x === null || y === null) continue
-    nodes[key] = { x, y }
-    count += 1
-  }
-  return count > 0 ? { nodes } : undefined
+  const json = JSON.stringify(raw)
+  if (json === undefined) return undefined
+  return (
+    (JSON.parse(
+      requireWasmBridge('sanitizeFlowUi').sanitizeFlowUi(json),
+    ) as FlowUi | null) ?? undefined
+  )
 }
 
 export function rulesDraftFromAutomation(

@@ -1,9 +1,12 @@
 use std::collections::BTreeMap;
 
 use planrs_automation::{
-    DocumentTriggerProjection, ExistingTriggerState, PollDeadlineSource, TriggerCatalog,
-    TriggerOwnerKind, TriggerRegistry, format_poll_deadline_utc, parse_poll_deadline_source,
-    reconcile_triggers, resolve_poll_deadline_from_properties,
+    DocumentTriggerProjection, ExistingTriggerState, PollBlockConfig, PollDeadlineSource,
+    PollOptionState, TriggerCatalog, TriggerOwnerKind, TriggerRegistry, effective_poll_deadline,
+    format_poll_deadline_utc, is_poll_closed, normalize_poll_option, parse_poll_config,
+    parse_poll_deadline, parse_poll_deadline_reference, parse_poll_deadline_source,
+    poll_options_from_blocks, poll_totals, reconcile_triggers,
+    resolve_poll_deadline_from_properties,
 };
 use serde_json::{Map, Value};
 use wasm_bindgen::prelude::*;
@@ -76,4 +79,71 @@ pub fn resolve_poll_deadline_json(
     };
     let iso = resolved_ms.and_then(format_poll_deadline_utc);
     serde_json::to_string(&iso).map_err(js_error)
+}
+
+#[wasm_bindgen(js_name = parsePollDeadlineReference)]
+pub fn parse_poll_deadline_reference_wasm(raw_json: &str) -> Result<String, JsValue> {
+    let raw: Value = serde_json::from_str(raw_json).map_err(js_error)?;
+    serde_json::to_string(&parse_poll_deadline_reference(&raw)).map_err(js_error)
+}
+
+#[wasm_bindgen(js_name = parsePollDeadline)]
+pub fn parse_poll_deadline_wasm(raw: &str) -> Result<String, JsValue> {
+    serde_json::to_string(&parse_poll_deadline(raw)).map_err(js_error)
+}
+
+#[wasm_bindgen(js_name = parsePollConfig)]
+pub fn parse_poll_config_wasm(raw_json: &str) -> Result<String, JsValue> {
+    let raw: Value = serde_json::from_str(raw_json).map_err(js_error)?;
+    serde_json::to_string(&parse_poll_config(&raw)).map_err(js_error)
+}
+
+#[wasm_bindgen(js_name = normalizePollOption)]
+pub fn normalize_poll_option_wasm(block_json: &str) -> Result<String, JsValue> {
+    let block: Map<String, Value> = serde_json::from_str(block_json).map_err(js_error)?;
+    serde_json::to_string(&normalize_poll_option(&block)).map_err(js_error)
+}
+
+#[wasm_bindgen(js_name = pollOptionsFromBlocks)]
+pub fn poll_options_from_blocks_wasm(blocks_json: &str) -> Result<String, JsValue> {
+    let blocks: Vec<Value> = serde_json::from_str(blocks_json).map_err(js_error)?;
+    serde_json::to_string(&poll_options_from_blocks(&blocks)).map_err(js_error)
+}
+
+#[wasm_bindgen(js_name = effectivePollDeadline)]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "wasm-bindgen hands an optional string over by value"
+)]
+pub fn effective_poll_deadline_wasm(
+    poll_json: &str,
+    resolved_deadline: Option<String>,
+) -> Result<Option<String>, JsValue> {
+    let poll: PollBlockConfig = serde_json::from_str(poll_json).map_err(js_error)?;
+    Ok(effective_poll_deadline(&poll, resolved_deadline.as_deref()))
+}
+
+#[wasm_bindgen(js_name = isPollClosed)]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "wasm-bindgen hands an optional string over by value"
+)]
+pub fn is_poll_closed_wasm(
+    poll_json: &str,
+    now_ms: f64,
+    resolved_deadline: Option<String>,
+) -> Result<bool, JsValue> {
+    let poll: PollBlockConfig = serde_json::from_str(poll_json).map_err(js_error)?;
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "JS timestamps fit i64 milliseconds"
+    )]
+    let now = now_ms as i64;
+    Ok(is_poll_closed(&poll, now, resolved_deadline.as_deref()))
+}
+
+#[wasm_bindgen(js_name = pollTotals)]
+pub fn poll_totals_wasm(options_json: &str) -> Result<String, JsValue> {
+    let options: Vec<PollOptionState> = serde_json::from_str(options_json).map_err(js_error)?;
+    serde_json::to_string(&poll_totals(&options)).map_err(js_error)
 }

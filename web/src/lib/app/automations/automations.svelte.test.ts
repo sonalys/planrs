@@ -451,9 +451,7 @@ describe('automations default visual flow routing (FR-AUTO-249)', () => {
     expect(mixedHeaderProbs.length).toBeGreaterThanOrEqual(2)
     expect(
       mixedHeaderProbs.some(
-        (p) =>
-          p.message ===
-          'Schedule: cron day and month never match a valid calendar date',
+        (p) => p.message === "Schedule: '0 0 30 2 *' never matches a calendar date",
       ),
     ).toBe(true)
     expect(

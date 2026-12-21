@@ -2,26 +2,39 @@ import init, {
   defaultSchemaValue as defaultSchemaValueWasm,
   derivedPropertyId,
   documentNameGroup as documentNameGroupWasm,
+  effectivePollDeadline as effectivePollDeadlineWasm,
   effectiveSchemaVersionFor as effectiveSchemaVersionForWasm,
   filterCollectionIndices as filterCollectionIndicesWasm,
+  flowCycleNodeIds as flowCycleNodeIdsWasm,
   folderAncestorsChain as folderAncestorsChainWasm,
   fuzzyScoreCandidate as fuzzyScoreCandidateWasm,
   highlightQuerySegments as highlightQuerySegmentsWasm,
   initSync,
+  isPollClosed as isPollClosedWasm,
   localCredentialVerifier,
   matchesCollectionFilter as matchesCollectionFilterWasm,
   matchesFilterRules as matchesFilterRulesWasm,
   matchesRawFilterRule as matchesRawFilterRuleWasm,
   mergeTwoUpdates,
   mergeUpdatesPacked,
+  normalizePollOption as normalizePollOptionWasm,
   normalizeSortName as normalizeSortNameWasm,
   pagesById,
   parseCollectionFilterGroup as parseCollectionFilterGroupWasm,
+  parsePollConfig as parsePollConfigWasm,
+  parsePollDeadline as parsePollDeadlineWasm,
+  parsePollDeadlineReference as parsePollDeadlineReferenceWasm,
+  pollOptionsFromBlocks as pollOptionsFromBlocksWasm,
+  pollTotals as pollTotalsWasm,
   projectPropertyValue as projectPropertyValueWasm,
   propertyValueMatchesSchemaEntry as propertyValueMatchesSchemaEntryWasm,
   resolveFolderPropertySchema as resolveFolderPropertySchemaWasm,
   resolveInheritedRelations as resolveInheritedRelationsWasm,
   resolveSearchHighlightTerms as resolveSearchHighlightTermsWasm,
+  sanitizeFlowGraph as sanitizeFlowGraphWasm,
+  sanitizeFlowUi as sanitizeFlowUiWasm,
+  scheduleDstShiftNotice as scheduleDstShiftNoticeWasm,
+  scheduleProblem as scheduleProblemWasm,
   skimPropertySchemaVersions as skimPropertySchemaVersionsWasm,
   trimPropertyName,
   updateId,
@@ -89,7 +102,32 @@ function installWasmBridge(): void {
       resolveSearchHighlightTermsWasm(inputJson),
     highlightQuerySegments: (text, query, extraTermsJson) =>
       highlightQuerySegmentsWasm(text, query, extraTermsJson),
+    scheduleProblem: (blockJson, nowMs) =>
+      scheduleProblemWasm(blockJson, nowMs),
+    scheduleDstShiftNotice: (blockJson, resolvedIso) =>
+      scheduleDstShiftNoticeWasm(blockJson, resolvedIso),
+    sanitizeFlowGraph: (rawJson) => sanitizeFlowGraphWasm(rawJson),
+    sanitizeFlowUi: (rawJson) => sanitizeFlowUiWasm(rawJson),
+    flowCycleNodeIds: (nodeIdsJson, edgesJson) =>
+      flowCycleNodeIdsWasm(nodeIdsJson, edgesJson),
+    parsePollDeadlineReference: (rawJson) =>
+      parsePollDeadlineReferenceWasm(rawJson),
+    parsePollDeadline: (raw) => parsePollDeadlineWasm(raw),
+    parsePollConfig: (rawJson) => parsePollConfigWasm(rawJson),
+    normalizePollOption: (blockJson) => normalizePollOptionWasm(blockJson),
+    pollOptionsFromBlocks: (blocksJson) =>
+      pollOptionsFromBlocksWasm(blocksJson),
+    effectivePollDeadline: (pollJson, resolvedDeadline) =>
+      effectivePollDeadlineWasm(pollJson, resolvedDeadline),
+    isPollClosed: (pollJson, nowMs, resolvedDeadline) =>
+      isPollClosedWasm(pollJson, nowMs, resolvedDeadline),
+    pollTotals: (optionsJson) => pollTotalsWasm(optionsJson),
   })
+}
+
+export function initWasmBridgeSync(module: BufferSource): void {
+  initSync({ module })
+  installWasmBridge()
 }
 
 export function initWasm(): Promise<void> {
