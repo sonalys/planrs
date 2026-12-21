@@ -895,7 +895,106 @@ function directUpstreamCausalProducers(
     }))
 }
 
+interface CachedGraphProblemsEntry {
+  nodes: FlowGraph['nodes']
+  nodeCount: number
+  edges: FlowGraph['edges']
+  edgeCount: number
+  values: ExpressionValues | undefined
+  catalog: PluginCatalog | null | undefined
+  explicitNow: number | undefined
+  computedAt: number
+  problems: readonly FlowProblem[]
+  byNode: Map<string, FlowProblem[]> | null
+}
+
+const graphProblemsCache = new WeakMap<FlowGraph, CachedGraphProblemsEntry[]>()
+
+function getCachedGraphProblemsEntry(
+  graph: FlowGraph,
+  values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
+  explicitNow?: number,
+): CachedGraphProblemsEntry {
+  const nodeCount = Object.keys(graph.nodes).length
+  const edgeCount = graph.edges.length
+  const nowMs = Date.now()
+  let entries = graphProblemsCache.get(graph)
+  if (entries) {
+    for (let i = 0; i < entries.length; i += 1) {
+      const entry = entries[i]
+      if (
+        entry.nodes === graph.nodes &&
+        entry.nodeCount === nodeCount &&
+        entry.edges === graph.edges &&
+        entry.edgeCount === edgeCount &&
+        entry.values === values &&
+        entry.catalog === catalog &&
+        entry.explicitNow === explicitNow &&
+        (explicitNow !== undefined ||
+          Math.abs(nowMs - entry.computedAt) < 60_000)
+      ) {
+        return entry
+      }
+    }
+  }
+  const computed = computeGraphProblems(
+    graph,
+    values,
+    catalog,
+    explicitNow ?? nowMs,
+  )
+  const entry: CachedGraphProblemsEntry = {
+    nodes: graph.nodes,
+    nodeCount,
+    edges: graph.edges,
+    edgeCount,
+    values,
+    catalog,
+    explicitNow,
+    computedAt: nowMs,
+    problems: computed,
+    byNode: null,
+  }
+  if (!entries) {
+    entries = [entry]
+    graphProblemsCache.set(graph, entries)
+  } else {
+    if (entries.length >= 4) entries.shift()
+    entries.push(entry)
+  }
+  return entry
+}
+
+function getCachedGraphProblemsByNode(
+  graph: FlowGraph,
+  values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
+): Map<string, FlowProblem[]> {
+  const entry = getCachedGraphProblemsEntry(graph, values, catalog)
+  if (!entry.byNode) {
+    const map = new Map<string, FlowProblem[]>()
+    for (const gp of entry.problems) {
+      if (!gp.nodeId) continue
+      const list = map.get(gp.nodeId)
+      if (list) list.push(gp)
+      else map.set(gp.nodeId, [gp])
+    }
+    entry.byNode = map
+  }
+  return entry.byNode
+}
+
 export function graphProblems(
+  graph: FlowGraph,
+  values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
+  now?: number,
+): FlowProblem[] {
+  return [...getCachedGraphProblemsEntry(graph, values, catalog, now).problems]
+}
+
+function computeGraphProblems(
   graph: FlowGraph,
   values?: ExpressionValues,
   catalog?: PluginCatalog | null,
@@ -3673,19 +3772,8 @@ export function normalizeFlowRuleProblems(
   )
   if (!graph) return [...problems]
   const fallbackRootId = firstFlowRootNodeId(graph)
-  let cachedProbsByNode: Map<string, FlowProblem[]> | null = null
-  const getGraphProbsByNode = (): Map<string, FlowProblem[]> => {
-    if (cachedProbsByNode) return cachedProbsByNode
-    const map = new Map<string, FlowProblem[]>()
-    for (const gp of graphProblems(graph, undefined, catalog)) {
-      if (!gp.nodeId) continue
-      const list = map.get(gp.nodeId)
-      if (list) list.push(gp)
-      else map.set(gp.nodeId, [gp])
-    }
-    cachedProbsByNode = map
-    return map
-  }
+  const getGraphProbsByNode = (): Map<string, FlowProblem[]> =>
+    getCachedGraphProblemsByNode(graph, undefined, catalog)
 
   return problems.map((problem) => {
     const trimmed = problem.message.trim()
@@ -3775,6 +3863,8 @@ export function mapProblemsToNodes(
   problems: readonly FlowProblem[],
   ruleMap?: readonly CompiledRuleNodeMap[],
   functionMap?: Readonly<Record<string, CompiledFunctionNodeMap>>,
+  values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
 ): {
   byNode: Record<string, FlowProblem[]>
   global: FlowProblem[]
@@ -3790,24 +3880,13 @@ export function mapProblemsToNodes(
   let resolvedRuleMap = ruleMap
   let resolvedFnMap = functionMap
   if (!resolvedRuleMap || !resolvedFnMap) {
-    const compiled = compileFlowWithMap(graph)
+    const compiled = compileFlowWithMap(graph, values, catalog)
     resolvedRuleMap = resolvedRuleMap ?? compiled.ruleNodeMap
     resolvedFnMap = resolvedFnMap ?? compiled.functionNodeMap
   }
   const graphRoot = firstFlowRootNodeId(graph)
-  let cachedProbsByNode: Map<string, FlowProblem[]> | null = null
-  const getGraphProbsByNode = (): Map<string, FlowProblem[]> => {
-    if (cachedProbsByNode) return cachedProbsByNode
-    const map = new Map<string, FlowProblem[]>()
-    for (const gp of graphProblems(graph)) {
-      if (!gp.nodeId) continue
-      const list = map.get(gp.nodeId)
-      if (list) list.push(gp)
-      else map.set(gp.nodeId, [gp])
-    }
-    cachedProbsByNode = map
-    return map
-  }
+  const getGraphProbsByNode = (): Map<string, FlowProblem[]> =>
+    getCachedGraphProblemsByNode(graph, values, catalog)
 
   for (const problem of problems) {
     if (problem.nodeId && graph.nodes[problem.nodeId]) {
@@ -4075,19 +4154,8 @@ export function errorScopeForProblem(
 
   const entry = problem.rule !== undefined ? ruleMap[problem.rule] : undefined
   const graphRoot = firstFlowRootNodeId(graph)
-  let cachedProbsByNode: Map<string, FlowProblem[]> | null = null
-  const getGraphProbsByNode = (): Map<string, FlowProblem[]> => {
-    if (cachedProbsByNode) return cachedProbsByNode
-    const map = new Map<string, FlowProblem[]>()
-    for (const gp of graphProblems(graph, values, catalog)) {
-      if (!gp.nodeId) continue
-      const list = map.get(gp.nodeId)
-      if (list) list.push(gp)
-      else map.set(gp.nodeId, [gp])
-    }
-    cachedProbsByNode = map
-    return map
-  }
+  const getGraphProbsByNode = (): Map<string, FlowProblem[]> =>
+    getCachedGraphProblemsByNode(graph, values, catalog)
   let primaryId: string | undefined
   if (problem.nodeId && graph.nodes[problem.nodeId]) {
     primaryId = refineProblemTargetNodeId(

@@ -325,6 +325,87 @@ export function computeFlowLayoutStructure(
   return { nodes, edges }
 }
 
+interface CachedEdgeRoute {
+  minX: number
+  minY: number
+  maxX: number
+  maxY: number
+  channel: EdgeDetourChannel | null
+}
+
+const edgeRouteCache = new WeakMap<LaidOutEdge, CachedEdgeRoute>()
+
+function computeEdgeRouteBounds(
+  from: Point,
+  to: Point,
+  mid: Point,
+  channel: EdgeDetourChannel | null,
+): CachedEdgeRoute {
+  const entryX = to.x - 18
+  const curve = Math.max(
+    36,
+    Math.min(
+      180,
+      Math.abs(entryX - from.x) * 0.48 +
+        Math.min(72, Math.abs(to.y - from.y) * 0.16) +
+        20,
+    ),
+  )
+  const pad = 56
+  let minX = Math.min(from.x, entryX - curve, to.x, mid.x - 100)
+  let maxX = Math.max(from.x + curve, entryX, to.x, mid.x + 100)
+  let minY = Math.min(from.y, to.y, mid.y - 52)
+  let maxY = Math.max(from.y, to.y, mid.y + 52)
+  if (channel) {
+    if (channel.minX < minX) minX = channel.minX
+    if (channel.maxX > maxX) maxX = channel.maxX
+    if (channel.y < minY) minY = channel.y
+    if (channel.y > maxY) maxY = channel.y
+  }
+  return {
+    minX: minX - pad,
+    minY: minY - pad,
+    maxX: maxX + pad,
+    maxY: maxY + pad,
+    channel,
+  }
+}
+
+function routeIntersectsAnyRect(
+  route: CachedEdgeRoute,
+  rects: readonly Rect[],
+): boolean {
+  for (let i = 0; i < rects.length; i += 1) {
+    const o = rects[i]
+    if (
+      route.maxX >= o.x &&
+      route.minX <= o.x + o.width &&
+      route.maxY >= o.y &&
+      route.minY <= o.y + o.height
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+function detourChannelConflicts(
+  used: readonly EdgeDetourChannel[],
+  candidate: EdgeDetourChannel,
+): boolean {
+  for (let i = 0; i < used.length; i += 1) {
+    const ch = used[i]
+    if (
+      ch.minX <= candidate.maxX &&
+      ch.maxX >= candidate.minX &&
+      Math.abs(ch.y - candidate.y) < 16
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
 export function computeFlowLayoutWithStructure(
   structure: FlowLayoutStructure,
   graph: FlowGraph,
@@ -333,6 +414,10 @@ export function computeFlowLayoutWithStructure(
   const rects: Record<string, NodeRect> = {}
   const allNodeRects: NodeRect[] = []
   const prevNodes = prevLayout?.nodes
+  const changedRects: Rect[] = []
+  let sameNodeSet =
+    prevNodes !== undefined &&
+    Object.keys(prevNodes).length === structure.nodes.length
 
   for (let i = 0; i < structure.nodes.length; i += 1) {
     const spec = structure.nodes[i]
@@ -340,7 +425,8 @@ export function computeFlowLayoutWithStructure(
     const x = r(liveNode?.pos.x ?? 0)
     const y = r(liveNode?.pos.y ?? 0)
     const prev = prevNodes?.[spec.id]
-    const rect: NodeRect =
+    if (!prev) sameNodeSet = false
+    const reused =
       prev &&
       prev.x === x &&
       prev.y === y &&
@@ -348,21 +434,31 @@ export function computeFlowLayoutWithStructure(
       prev.height === spec.height &&
       prev.portY === spec.portY &&
       prev.ports === spec.ports
-        ? prev
-        : {
-            id: spec.id,
-            x,
-            y,
-            width: spec.width,
-            height: spec.height,
-            portY: spec.portY,
-            ports: spec.ports,
-          }
+    const rect: NodeRect = reused
+      ? prev
+      : {
+          id: spec.id,
+          x,
+          y,
+          width: spec.width,
+          height: spec.height,
+          portY: spec.portY,
+          ports: spec.ports,
+        }
+    if (!reused) {
+      if (prev) changedRects.push(prev)
+      changedRects.push(rect)
+    }
     rects[spec.id] = rect
     allNodeRects.push(rect)
   }
 
   const prevEdges = prevLayout?.edges
+  const canSkipUnchangedRoutes =
+    sameNodeSet &&
+    prevEdges !== undefined &&
+    prevEdges.length === structure.edges.length &&
+    changedRects.length <= 8
   const usedDetourChannels: EdgeDetourChannel[] = []
   const laidEdges: LaidOutEdge[] = []
   for (let i = 0; i < structure.edges.length; i += 1) {
@@ -379,16 +475,9 @@ export function computeFlowLayoutWithStructure(
       x: r(toRect.x),
       y: r(toRect.y + spec.toOffsetY),
     }
-    const { d, mid, tooltipPlacement } = cubicBezierPath(
-      from,
-      to,
-      allNodeRects,
-      usedDetourChannels,
-      [fromRect, toRect],
-    )
     const prev = prevEdges?.[i]
-    if (
-      prev &&
+    const prevMetaMatches =
+      prev !== undefined &&
       prev.edge === spec.edge &&
       prev.fromPortId === spec.fromPortId &&
       prev.toPortId === spec.toPortId &&
@@ -396,17 +485,51 @@ export function computeFlowLayoutWithStructure(
       prev.from.y === from.y &&
       prev.to.x === to.x &&
       prev.to.y === to.y &&
-      prev.d === d &&
-      prev.mid.x === mid.x &&
-      prev.mid.y === mid.y &&
-      prev.tooltipPlacement === tooltipPlacement &&
       prev.label === spec.label &&
       prev.dataType === spec.dataType &&
       prev.valueType === spec.valueType
+
+    if (canSkipUnchangedRoutes && prevMetaMatches && prev) {
+      const cached = edgeRouteCache.get(prev)
+      if (
+        cached &&
+        (changedRects.length === 0 ||
+          !routeIntersectsAnyRect(cached, changedRects)) &&
+        (!cached.channel ||
+          !detourChannelConflicts(usedDetourChannels, cached.channel))
+      ) {
+        if (cached.channel) usedDetourChannels.push(cached.channel)
+        laidEdges.push(prev)
+        continue
+      }
+    }
+
+    const channelsBefore = usedDetourChannels.length
+    const { d, mid, tooltipPlacement } = cubicBezierPath(
+      from,
+      to,
+      allNodeRects,
+      usedDetourChannels,
+      [fromRect, toRect],
+    )
+    const addedChannel =
+      usedDetourChannels.length > channelsBefore
+        ? usedDetourChannels[channelsBefore]
+        : null
+    const route = computeEdgeRouteBounds(from, to, mid, addedChannel)
+
+    if (
+      prevMetaMatches &&
+      prev &&
+      prev.d === d &&
+      prev.mid.x === mid.x &&
+      prev.mid.y === mid.y &&
+      prev.tooltipPlacement === tooltipPlacement
     ) {
+      edgeRouteCache.set(prev, route)
       laidEdges.push(prev)
     } else {
-      laidEdges.push({
+      const created: LaidOutEdge = {
         edge: spec.edge,
         fromPortId: spec.fromPortId,
         toPortId: spec.toPortId,
@@ -418,7 +541,9 @@ export function computeFlowLayoutWithStructure(
         label: spec.label,
         dataType: spec.dataType,
         valueType: spec.valueType,
-      })
+      }
+      edgeRouteCache.set(created, route)
+      laidEdges.push(created)
     }
   }
 

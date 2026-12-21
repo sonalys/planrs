@@ -190,8 +190,11 @@
     }
     return false;
   }
+  const hasDraftWire = $derived(draftWire !== null);
+  const EMPTY_EDGE_LIST: readonly FlowEdgeRenderItem[] = [];
+
   function isActionsVisible(edge: FlowEdgeRenderItem): boolean {
-    if (draftWire || !hasEdgeControls(edge)) return false;
+    if (hasDraftWire || !hasEdgeControls(edge)) return false;
     return (
       selectedEdgeId === edge.id ||
       focusedEdgeId === edge.id ||
@@ -200,7 +203,7 @@
   }
 
   function shouldMountActions(edge: FlowEdgeRenderItem): boolean {
-    if (draftWire || !hasEdgeControls(edge)) return false;
+    if (hasDraftWire || !hasEdgeControls(edge)) return false;
     return (
       mountAllActions ||
       hoveredEdgeId === edge.id ||
@@ -211,13 +214,51 @@
   }
 
   function isTypeTooltipVisible(edge: FlowEdgeRenderItem): boolean {
-    if (draftWire) return false;
+    if (hasDraftWire) return false;
     return (
       hoveredEdgeId === edge.id ||
       selectedEdgeId === edge.id ||
       focusedEdgeId === edge.id
     );
   }
+
+  const visibleTooltipEdges = $derived.by<readonly FlowEdgeRenderItem[]>(() => {
+    if (hasDraftWire || (!hoveredEdgeId && !selectedEdgeId && !focusedEdgeId)) {
+      return EMPTY_EDGE_LIST;
+    }
+    const out: FlowEdgeRenderItem[] = [];
+    for (let i = 0; i < edges.length; i += 1) {
+      const edge = edges[i];
+      if (
+        edge.label &&
+        isTypeTooltipVisible(edge) &&
+        (edge.kind === "data" || edge.fromPortId === "else")
+      ) {
+        out.push(edge);
+      }
+    }
+    return out.length > 0 ? out : EMPTY_EDGE_LIST;
+  });
+
+  const mountedActionEdges = $derived.by<readonly FlowEdgeRenderItem[]>(() => {
+    if (!canEdit || hasDraftWire) return EMPTY_EDGE_LIST;
+    if (
+      !mountAllActions &&
+      !hoveredEdgeId &&
+      !selectedEdgeId &&
+      !focusedEdgeId &&
+      !selectedNodeId &&
+      !focusedNodeId
+    ) {
+      return EMPTY_EDGE_LIST;
+    }
+    const out: FlowEdgeRenderItem[] = [];
+    for (let i = 0; i < edges.length; i += 1) {
+      const edge = edges[i];
+      if (shouldMountActions(edge)) out.push(edge);
+    }
+    return out.length > 0 ? out : EMPTY_EDGE_LIST;
+  });
 
   function isSelectedNodeEdge(edge: FlowEdgeRenderItem): boolean {
     if (!selectedNodeId) return false;
@@ -238,33 +279,43 @@
     if (!highlightedNodeId) return false;
     return edge.fromId === highlightedNodeId || edge.toId === highlightedNodeId;
   }
-  const orderedEdges = $derived.by(() => {
-    const items = edges.map((edge, idx) => {
-      let rank = 0;
-      if (
+  const orderedEdges = $derived.by<readonly FlowEdgeRenderItem[]>(() => {
+    const b0: FlowEdgeRenderItem[] = [];
+    const b1: FlowEdgeRenderItem[] = [];
+    const b2: FlowEdgeRenderItem[] = [];
+    const b3: FlowEdgeRenderItem[] = [];
+    const b4: FlowEdgeRenderItem[] = [];
+    for (let i = 0; i < edges.length; i += 1) {
+      const edge = edges[i];
+      if (isDirectEdgeActive(edge)) {
+        b4.push(edge);
+      } else if (isSelectedNodeEdge(edge)) {
+        b3.push(edge);
+      } else if (
+        highlightedNodeId &&
+        (edge.fromId === highlightedNodeId || edge.toId === highlightedNodeId)
+      ) {
+        b2.push(edge);
+      } else if (
         edge.traceState === "taken" ||
         edge.traceState === "error" ||
         edge.error ||
         edge.errorFocused
       ) {
-        rank = 1;
+        b1.push(edge);
+      } else {
+        b0.push(edge);
       }
-      if (
-        highlightedNodeId &&
-        (edge.fromId === highlightedNodeId || edge.toId === highlightedNodeId)
-      ) {
-        rank = 2;
-      }
-      if (isSelectedNodeEdge(edge)) {
-        rank = 3;
-      }
-      if (isDirectEdgeActive(edge)) {
-        rank = 4;
-      }
-      return { edge, idx, rank };
-    });
-    items.sort((a, b) => a.rank - b.rank || a.idx - b.idx);
-    return items;
+    }
+    if (
+      b1.length === 0 &&
+      b2.length === 0 &&
+      b3.length === 0 &&
+      b4.length === 0
+    ) {
+      return edges;
+    }
+    return [...b0, ...b1, ...b2, ...b3, ...b4];
   });
 
   function handleEdgePointerDown(
@@ -559,7 +610,7 @@
     {/each}
   </defs>
 
-  {#each orderedEdges as { edge } (edge.id)}
+  {#each orderedEdges as edge (edge.id)}
     {@const active = isHighlighted(edge)}
     {@const animateThisEdge =
       showAnimatedWires && edge.traceState !== "dimmed"}
@@ -625,26 +676,24 @@
   {/if}
 </svg>
 
-{#each edges as edge (edge.id)}
-  {#if edge.label && isTypeTooltipVisible(edge) && (edge.kind === "data" || edge.fromPortId === "else")}
-    {@const edgeColor =
-      edge.error || edge.errorFocused
-        ? "var(--bad)"
-        : edge.kind === "data"
-          ? dataColorVar(edge.valueTypeName)
-          : "var(--flow-edge-bool)"}
-    <div
-      class="flow-edge-type-tooltip"
-      class:below={edge.tooltipPlacement === "below"}
-      data-edge-tooltip-id={edge.id}
-      style:--edge-data-color={edgeColor}
-      style:left={`${edge.midX}px`}
-      style:top={`${edge.tooltipPlacement === "below" ? edge.midY + 22 : edge.midY - 22}px`}
-      aria-hidden="true"
-    >
-      {edge.label}
-    </div>
-  {/if}
+{#each visibleTooltipEdges as edge (edge.id)}
+  {@const edgeColor =
+    edge.error || edge.errorFocused
+      ? "var(--bad)"
+      : edge.kind === "data"
+        ? dataColorVar(edge.valueTypeName)
+        : "var(--flow-edge-bool)"}
+  <div
+    class="flow-edge-type-tooltip"
+    class:below={edge.tooltipPlacement === "below"}
+    data-edge-tooltip-id={edge.id}
+    style:--edge-data-color={edgeColor}
+    style:left={`${edge.midX}px`}
+    style:top={`${edge.tooltipPlacement === "below" ? edge.midY + 22 : edge.midY - 22}px`}
+    aria-hidden="true"
+  >
+    {edge.label}
+  </div>
 {/each}
 
 {#if draftWire?.feedback}
@@ -658,83 +707,79 @@
   </div>
 {/if}
 
-{#if canEdit}
-  {#each edges as edge (edge.id)}
-    {#if shouldMountActions(edge)}
-      {@const showInsert = Boolean(oninsert && isEdgeInsertable(edge))}
-      {@const showDisconnect = Boolean(edge.disconnectable && ondisconnect)}
-      {#if showInsert || showDisconnect}
-      <!-- svelte-ignore a11y_no_static_element_interactions -->
-      <div
-        class="flow-edge-actions"
-        class:has-insert={showInsert}
-        class:visible={isActionsVisible(edge)}
-        data-edge-actions-id={edge.id}
-        style:left={`${edge.midX}px`}
-        style:top={`${edge.midY}px`}
-        onpointerenter={(event) => {
-          if (event.pointerType !== "touch") setHoveredEdge(edge.id);
-        }}
-        onpointerleave={(event) => {
-          if (event.pointerType !== "touch") scheduleHoverClear(edge.id);
-        }}
-        onfocusin={() => {
-          cancelLeaveTimer();
-          focusedEdgeId = edge.id;
-        }}
-        onfocusout={(event) => {
-          const next = event.relatedTarget as Node | null;
-          if (!next || !event.currentTarget.contains(next)) {
-            if (focusedEdgeId === edge.id) focusedEdgeId = null;
-          }
-        }}
-      >
-        {#if showInsert && oninsert}
-          <button
-            type="button"
-            class="flow-edge-insert-btn"
-            class:flow-edge-insert-bool={edge.kind === "bool"}
-            class:flow-edge-insert-data={edge.kind === "data"}
-            data-edge-id={edge.id}
-            data-edge-kind={edge.kind}
-            data-from-node={edge.fromId}
-            data-to-node={edge.toId}
-            data-to-port={edge.toPortId}
-            aria-label={edge.insertAriaLabel ?? "Insert step"}
-            title={edge.insertAriaLabel ?? "Insert step"}
-            onpointerdown={(event) => event.stopPropagation()}
-            onclick={(event) => {
-              event.stopPropagation();
-              cancelLeaveTimer();
-              hoveredEdgeId = null;
-              selectedEdgeId = null;
-              oninsert(edge, event.currentTarget);
-            }}
-          >
-            <Icon name="plus" size={12} />
-          </button>
-        {/if}
-        {#if showDisconnect && ondisconnect}
-          <button
-            type="button"
-            class="flow-edge-disconnect-btn"
-            data-disconnect-edge-id={edge.id}
-            aria-label={edge.disconnectAriaLabel ?? "Disconnect wire"}
-            title={edge.disconnectAriaLabel ?? "Disconnect wire"}
-            onpointerdown={(event) => event.stopPropagation()}
-            onclick={(event) => {
-              event.stopPropagation();
-              cancelLeaveTimer();
-              hoveredEdgeId = null;
-              selectedEdgeId = null;
-              ondisconnect(edge);
-            }}
-          >
-            <Icon name="close" size={11} />
-          </button>
-        {/if}
-      </div>
+{#each mountedActionEdges as edge (edge.id)}
+  {@const showInsert = Boolean(oninsert && isEdgeInsertable(edge))}
+  {@const showDisconnect = Boolean(edge.disconnectable && ondisconnect)}
+  {#if showInsert || showDisconnect}
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div
+      class="flow-edge-actions"
+      class:has-insert={showInsert}
+      class:visible={isActionsVisible(edge)}
+      data-edge-actions-id={edge.id}
+      style:left={`${edge.midX}px`}
+      style:top={`${edge.midY}px`}
+      onpointerenter={(event) => {
+        if (event.pointerType !== "touch") setHoveredEdge(edge.id);
+      }}
+      onpointerleave={(event) => {
+        if (event.pointerType !== "touch") scheduleHoverClear(edge.id);
+      }}
+      onfocusin={() => {
+        cancelLeaveTimer();
+        focusedEdgeId = edge.id;
+      }}
+      onfocusout={(event) => {
+        const next = event.relatedTarget as Node | null;
+        if (!next || !event.currentTarget.contains(next)) {
+          if (focusedEdgeId === edge.id) focusedEdgeId = null;
+        }
+      }}
+    >
+      {#if showInsert && oninsert}
+        <button
+          type="button"
+          class="flow-edge-insert-btn"
+          class:flow-edge-insert-bool={edge.kind === "bool"}
+          class:flow-edge-insert-data={edge.kind === "data"}
+          data-edge-id={edge.id}
+          data-edge-kind={edge.kind}
+          data-from-node={edge.fromId}
+          data-to-node={edge.toId}
+          data-to-port={edge.toPortId}
+          aria-label={edge.insertAriaLabel ?? "Insert step"}
+          title={edge.insertAriaLabel ?? "Insert step"}
+          onpointerdown={(event) => event.stopPropagation()}
+          onclick={(event) => {
+            event.stopPropagation();
+            cancelLeaveTimer();
+            hoveredEdgeId = null;
+            selectedEdgeId = null;
+            oninsert(edge, event.currentTarget);
+          }}
+        >
+          <Icon name="plus" size={12} />
+        </button>
       {/if}
-    {/if}
-  {/each}
-{/if}
+      {#if showDisconnect && ondisconnect}
+        <button
+          type="button"
+          class="flow-edge-disconnect-btn"
+          data-disconnect-edge-id={edge.id}
+          aria-label={edge.disconnectAriaLabel ?? "Disconnect wire"}
+          title={edge.disconnectAriaLabel ?? "Disconnect wire"}
+          onpointerdown={(event) => event.stopPropagation()}
+          onclick={(event) => {
+            event.stopPropagation();
+            cancelLeaveTimer();
+            hoveredEdgeId = null;
+            selectedEdgeId = null;
+            ondisconnect(edge);
+          }}
+        >
+          <Icon name="close" size={11} />
+        </button>
+      {/if}
+    </div>
+  {/if}
+{/each}

@@ -1030,8 +1030,21 @@
     return label;
   }
 
-  const renderEdges = $derived.by((): FlowEdgeRenderItem[] =>
-    layout.edges.map((laid) => {
+  const renderEdgeMetaCache = $derived.by(() => {
+    void graph;
+    void values;
+    void catalog;
+    void errorEdgeIds;
+    void focusedErrorEdgeIds;
+    void traceOverlay;
+    return new WeakMap<(typeof layout.edges)[number], FlowEdgeRenderItem>();
+  });
+
+  const renderEdges = $derived.by((): FlowEdgeRenderItem[] => {
+    const cache = renderEdgeMetaCache;
+    return layout.edges.map((laid) => {
+      const cached = cache.get(laid);
+      if (cached) return cached;
       const fromName = cachedEdgeEndLabel(laid.edge.fromNodeId);
       const toName = cachedEdgeEndLabel(laid.edge.toNodeId);
       const traceState: FlowEdgeRenderItem["traceState"] = traceOverlay
@@ -1041,7 +1054,7 @@
             ? "taken"
             : "dimmed"
         : undefined;
-      return {
+      const item: FlowEdgeRenderItem = {
         id: laid.edge.id,
         kind: laid.edge.kind,
         fromId: laid.edge.fromNodeId,
@@ -1065,8 +1078,10 @@
         disconnectable: true,
         disconnectAriaLabel: `Disconnect ${fromName} from ${toName}`,
       };
-    }),
-  );
+      cache.set(laid, item);
+      return item;
+    });
+  });
 
   onMount(() => {
     if (!surface) return;

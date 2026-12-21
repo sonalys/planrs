@@ -977,7 +977,9 @@
 }
 
 .flow-canvas-surface.panning .flow-world,
-.flow-canvas-surface.panning .flow-world * {
+.flow-canvas-surface.panning .flow-port,
+.flow-canvas-surface.panning .flow-edge-hit,
+.flow-canvas-surface.panning .flow-edge-actions {
   pointer-events: none;
 }
 

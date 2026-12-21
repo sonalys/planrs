@@ -918,6 +918,8 @@
       displayedProblems,
       compiled.ruleNodeMap,
       compiled.functionNodeMap,
+      baseValues,
+      catalog,
     ),
   );
 

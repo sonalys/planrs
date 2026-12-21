@@ -4,6 +4,7 @@ import {
   computeFlowLayoutStructure,
   computeFlowLayoutWithStructure,
 } from './flowAutoLayout'
+import { graphProblems } from './flowDiagnostics'
 import { getFlowEdgeIndex } from './flowEdgeIndex'
 import { cubicBezierPath } from './flowGeometry'
 import {
@@ -130,5 +131,47 @@ describe('getFlowEdgeIndex', () => {
       firstLayout.nodes[added.nodeId],
     )
     expect(secondLayout).toEqual(computeFlowLayout(moved))
+  })
+
+  it('reuses distant edge routes on single-node move and reroutes edges obstructed by the moved node', () => {
+    let graph = createEmptyFlowGraph('route-cache')
+    const cond = addNode(graph, 'condition', {
+      afterNodeId: 'n1',
+      pos: { x: 760, y: 40 },
+    })
+    if (!cond) throw new Error('expected condition')
+    const blocker = addNode(cond.graph, 'set', {
+      pos: { x: 1400, y: 800 },
+    })
+    if (!blocker) throw new Error('expected set node')
+    graph = blocker.graph
+
+    const structure = computeFlowLayoutStructure(graph)
+    const initial = computeFlowLayoutWithStructure(structure, graph)
+    const farMove = setNodePosition(graph, blocker.nodeId, { x: 1420, y: 820 })
+    const afterFarMove = computeFlowLayoutWithStructure(
+      structure,
+      farMove,
+      initial,
+    )
+    expect(afterFarMove.edges[0]).toBe(initial.edges[0])
+    expect(afterFarMove).toEqual(computeFlowLayout(farMove))
+
+    const obstructingMove = setNodePosition(farMove, blocker.nodeId, {
+      x: 400,
+      y: 40,
+    })
+    const afterObstruct = computeFlowLayoutWithStructure(
+      structure,
+      obstructingMove,
+      afterFarMove,
+    )
+    expect(afterObstruct.edges[0]).not.toBe(afterFarMove.edges[0])
+    expect(afterObstruct).toEqual(computeFlowLayout(obstructingMove))
+
+    const probsA = graphProblems(obstructingMove)
+    const probsB = graphProblems(obstructingMove)
+    expect(probsB).toEqual(probsA)
+    expect(probsB).not.toBe(probsA)
   })
 })
