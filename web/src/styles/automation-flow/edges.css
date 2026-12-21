@@ -300,7 +300,10 @@
     animation: flow-edge-pulse-march 2.2s linear infinite;
   }
 
-  .flow-edge-path,
+  .flow-edge-path {
+    transition: opacity 140ms ease;
+  }
+
   .flow-edge-actions,
   .flow-edge-insert-btn,
   .flow-edge-disconnect-btn {

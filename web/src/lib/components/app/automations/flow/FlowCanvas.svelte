@@ -285,10 +285,31 @@
   let surfaceSize = $state({ width: 960, height: 560 });
   let viewport = $state<Viewport>({ x: 32, y: 40, zoom: 1 });
   const inverseZoom = $derived(1 / viewport.zoom);
-  $effect(() => {
-    if (!worldEl) return;
-    worldEl.style.setProperty("--flow-inverse", String(inverseZoom));
-  });
+  const gridStep = $derived(
+    Math.max(
+      1,
+      (viewport.zoom < 0.5 ? FLOW_GRID_SIZE * 5 : FLOW_GRID_SIZE) *
+        viewport.zoom,
+    ),
+  );
+  const gridOffsetX = $derived(
+    Math.min(
+      0,
+      Math.max(
+        -gridStep,
+        (((viewport.x % gridStep) + gridStep) % gridStep) - gridStep,
+      ),
+    ),
+  );
+  const gridOffsetY = $derived(
+    Math.min(
+      0,
+      Math.max(
+        -gridStep,
+        (((viewport.y % gridStep) + gridStep) % gridStep) - gridStep,
+      ),
+    ),
+  );
   let hasInitialFit = false;
   let viewportAutoFitted = true;
   const scopeViewports = new Map<
@@ -2067,9 +2088,8 @@
     <div
       class="flow-canvas-grid"
       aria-hidden="true"
-      style:--flow-grid-size={`${(viewport.zoom < 0.5 ? FLOW_GRID_SIZE * 5 : FLOW_GRID_SIZE) * viewport.zoom}px`}
-      style:--flow-grid-x={`${viewport.x}px`}
-      style:--flow-grid-y={`${viewport.y}px`}
+      style:--flow-grid-size={`${gridStep}px`}
+      style:transform={`translate3d(${gridOffsetX}px, ${gridOffsetY}px, 0)`}
     ></div>
     <div
       class="flow-world"
@@ -2109,6 +2129,8 @@
           {@const openable = isMapNode
             ? canOpenMapList(node, graph, values, catalog)
             : false}
+          {@const nodeRemoteSelectors =
+            remoteSelectorsByNode.get(node.id) ?? []}
           <FlowNodeCard
             id={node.id}
             category={cardCategory(graph, node, values)}
@@ -2149,7 +2171,10 @@
             collisionText={collisionNodeIds.has(node.id)
               ? "Multiple branches write this same target"
               : null}
-            remoteSelectors={remoteSelectorsByNode.get(node.id) ?? []}
+            remoteSelectors={nodeRemoteSelectors}
+            remoteSelectorScale={nodeRemoteSelectors.length > 0
+              ? inverseZoom
+              : 1}
             remoteEditingInside={isMapNode
               ? (remoteEditingInsideByMap.get(node.id) ?? [])
               : []}
@@ -2201,7 +2226,7 @@
           class="flow-remote-pointer"
           data-flow-pointer={pointer.name}
           aria-hidden="true"
-          style:transform={`translate(${pointer.x}px, ${pointer.y}px) scale(var(--flow-inverse, 1))`}
+          style:transform={`translate(${pointer.x}px, ${pointer.y}px) scale(${inverseZoom})`}
           style:color={pointer.color}
         >
           <Icon name="cursor" />

@@ -61,6 +61,7 @@
     warningText?: string | null;
     collisionText?: string | null;
     remoteSelectors?: readonly FlowRemoteSelector[];
+    remoteSelectorScale?: number;
     remoteEditingInside?: readonly FlowRemoteSelector[];
     traceActive?: boolean;
     traceVisited?: boolean;
@@ -119,6 +120,7 @@
     warningText = null,
     collisionText = null,
     remoteSelectors = [],
+    remoteSelectorScale = 1,
     remoteEditingInside = [],
     traceActive = false,
     traceVisited = false,
@@ -306,7 +308,11 @@
         style:--ring={ring}
       ></span>
     {/each}
-    <div class="flow-remote-selectors" aria-hidden="true">
+    <div
+      class="flow-remote-selectors"
+      aria-hidden="true"
+      style:--flow-inverse={String(remoteSelectorScale)}
+    >
       {#each remoteSelectors as selector (selector.clientId)}
         <span
           class="flow-remote-selector-chip"

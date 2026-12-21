@@ -1219,14 +1219,22 @@ describe('FlowCanvas', () => {
         'path.flow-edge-path',
       )
       expect(edgePaths.length).toBeGreaterThanOrEqual(2)
+      const gradientIds = new Set(
+        Array.from(
+          container.querySelectorAll<SVGLinearGradientElement>(
+            'svg.flow-edges-svg defs linearGradient',
+          ),
+        ).map((el) => el.id),
+      )
+      expect(gradientIds.size).toBeGreaterThan(0)
+      expect(gradientIds.size).toBeLessThanOrEqual(edgePaths.length)
       for (const pathEl of edgePaths) {
-        expect(pathEl.style.stroke).toMatch(/^url\("?#.*-edge-grad-\d+"?\)$/)
-      }
-      const staticGradients =
-        container.querySelectorAll<SVGLinearGradientElement>(
-          'svg.flow-edges-svg defs linearGradient[gradientUnits="userSpaceOnUse"]',
+        const match = pathEl.style.stroke.match(
+          /^url\("?#([^"]+edge-grad-[^"]+)"?\)$/,
         )
-      expect(staticGradients.length).toBe(edgePaths.length)
+        expect(match).not.toBeNull()
+        if (match) expect(gradientIds.has(match[1])).toBe(true)
+      }
       expect(
         container.querySelectorAll(
           'svg.flow-edges-svg defs linearGradient animateTransform',
@@ -1250,10 +1258,9 @@ describe('FlowCanvas', () => {
       ).toBe(0)
       expect(container.querySelectorAll('path.flow-edge-pulse').length).toBe(0)
       expect(
-        container.querySelectorAll(
-          'svg.flow-edges-svg defs linearGradient[gradientUnits="userSpaceOnUse"]',
-        ).length,
-      ).toBe(edgePaths.length)
+        container.querySelectorAll('svg.flow-edges-svg defs linearGradient')
+          .length,
+      ).toBe(gradientIds.size)
       const playBtn = screen.getByRole('button', {
         name: 'Play wire flow animation',
       })
@@ -1334,9 +1341,8 @@ describe('FlowCanvas', () => {
         },
       })
       expect(
-        container.querySelectorAll(
-          'svg.flow-edges-svg defs linearGradient[gradientUnits="userSpaceOnUse"]',
-        ).length,
+        container.querySelectorAll('svg.flow-edges-svg defs linearGradient')
+          .length,
       ).toBeGreaterThan(0)
       expect(
         container.querySelectorAll(
@@ -2801,8 +2807,116 @@ describe('FlowCanvas', () => {
     )
   })
 
-  it('isolates grid custom properties on .flow-canvas-grid and updates --flow-inverse only on zoom', async () => {
+  it('composites grid pan via transform and keeps --flow-inverse off .flow-world while scaling remote pointers and selectors', async () => {
     const graph = createEmptyFlowGraph('grid-layer-perf')
+    const layout = computeFlowLayout(graph, VALUES, CATALOG)
+    const { container } = render(FlowCanvas, {
+      props: {
+        graph,
+        layout,
+        values: VALUES,
+        catalog: CATALOG,
+        problemsByNode: {},
+        collisionNodeIds: new Set<string>(),
+        selectedNodeId: null,
+        canEdit: true,
+        remotePointers: [
+          {
+            clientId: 7,
+            name: 'Ada',
+            color: '#2563eb',
+            x: 120,
+            y: 80,
+            scope: null,
+          },
+        ],
+        remoteSelections: [
+          {
+            clientId: 7,
+            name: 'Ada',
+            color: '#2563eb',
+            nodeIds: ['n1'],
+          },
+        ],
+        ...defaultHandlers(),
+      },
+    })
+
+    const surface = container.querySelector<HTMLElement>('.flow-canvas-surface')
+    const grid = container.querySelector<HTMLElement>('.flow-canvas-grid')
+    const world = container.querySelector<HTMLElement>('.flow-world')
+    const remotePointer = container.querySelector<HTMLElement>(
+      '.flow-remote-pointer',
+    )
+    const remoteSelectors = container.querySelector<HTMLElement>(
+      '.flow-remote-selectors',
+    )
+    if (!surface || !grid || !world || !remotePointer || !remoteSelectors) {
+      throw new Error(
+        'expected surface, grid layer, world, remote pointer, and remote selectors',
+      )
+    }
+
+    expect(surface.style.getPropertyValue('--flow-grid-x')).toBe('')
+    expect(surface.style.getPropertyValue('--flow-grid-y')).toBe('')
+    expect(surface.style.getPropertyValue('--flow-grid-size')).toBe('')
+    expect(grid.style.getPropertyValue('--flow-grid-size')).not.toBe('')
+    expect(grid.style.transform).toContain('translate3d(')
+    expect(world.style.getPropertyValue('--flow-inverse')).toBe('')
+    expect(remoteSelectors.style.getPropertyValue('--flow-inverse')).toBe('1')
+    expect(remotePointer.style.transform).toContain('scale(1)')
+
+    const initialGridTransform = grid.style.transform
+    const initialGridSize = grid.style.getPropertyValue('--flow-grid-size')
+    await fireEvent.pointerDown(surface, {
+      button: 0,
+      buttons: 1,
+      pointerId: 31,
+      clientX: 100,
+      clientY: 100,
+    })
+    await fireEvent.pointerMove(surface, {
+      buttons: 1,
+      pointerId: 31,
+      clientX: 185,
+      clientY: 145,
+    })
+    await fireEvent.pointerUp(surface, {
+      button: 0,
+      buttons: 0,
+      pointerId: 31,
+      clientX: 185,
+      clientY: 145,
+    })
+
+    expect(grid.style.transform).not.toBe(initialGridTransform)
+    expect(grid.style.getPropertyValue('--flow-grid-size')).toBe(
+      initialGridSize,
+    )
+    expect(world.style.getPropertyValue('--flow-inverse')).toBe('')
+    expect(remoteSelectors.style.getPropertyValue('--flow-inverse')).toBe('1')
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
+    expect(world.style.getPropertyValue('--flow-inverse')).toBe('')
+    expect(remoteSelectors.style.getPropertyValue('--flow-inverse')).not.toBe(
+      '1',
+    )
+    expect(remotePointer.style.transform).not.toContain('scale(1)')
+  })
+
+  it('deduplicates SVG edge gradients by style and keeps userSpaceOnUse for horizontal edges', () => {
+    let graph = createEmptyFlowGraph('grad-dedupe')
+    const createdIds: string[] = []
+    for (let i = 0; i < 6; i += 1) {
+      const res = addNode(graph, 'condition', {
+        afterNodeId: 'n1',
+        pos: { x: 400, y: 40 + i * 140 },
+        values: VALUES,
+      })
+      if (!res) throw new Error('expected condition')
+      graph = res.graph
+      createdIds.push(res.nodeId)
+    }
     const layout = computeFlowLayout(graph, VALUES, CATALOG)
     const { container } = render(FlowCanvas, {
       props: {
@@ -2818,46 +2932,24 @@ describe('FlowCanvas', () => {
       },
     })
 
-    const surface = container.querySelector<HTMLElement>('.flow-canvas-surface')
-    const grid = container.querySelector<HTMLElement>('.flow-canvas-grid')
-    const world = container.querySelector<HTMLElement>('.flow-world')
-    if (!surface || !grid || !world) {
-      throw new Error('expected surface, grid layer, and world')
-    }
-
-    expect(surface.style.getPropertyValue('--flow-grid-x')).toBe('')
-    expect(surface.style.getPropertyValue('--flow-grid-y')).toBe('')
-    expect(surface.style.getPropertyValue('--flow-grid-size')).toBe('')
-    expect(grid.style.getPropertyValue('--flow-grid-size')).not.toBe('')
-    expect(world.style.getPropertyValue('--flow-inverse')).toBe('1')
-
-    const initialGridX = grid.style.getPropertyValue('--flow-grid-x')
-    await fireEvent.pointerDown(surface, {
-      button: 0,
-      buttons: 1,
-      pointerId: 31,
-      clientX: 100,
-      clientY: 100,
-    })
-    await fireEvent.pointerMove(surface, {
-      buttons: 1,
-      pointerId: 31,
-      clientX: 180,
-      clientY: 140,
-    })
-    await fireEvent.pointerUp(surface, {
-      button: 0,
-      buttons: 0,
-      pointerId: 31,
-      clientX: 180,
-      clientY: 140,
-    })
-
-    expect(grid.style.getPropertyValue('--flow-grid-x')).not.toBe(initialGridX)
-    expect(world.style.getPropertyValue('--flow-inverse')).toBe('1')
-
-    await fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
-    expect(world.style.getPropertyValue('--flow-inverse')).not.toBe('1')
+    const edgePaths = container.querySelectorAll<SVGPathElement>(
+      'path.flow-edge-path',
+    )
+    const gradients = container.querySelectorAll<SVGLinearGradientElement>(
+      'svg.flow-edges-svg defs linearGradient',
+    )
+    expect(edgePaths.length).toBe(6)
+    expect(gradients.length).toBeLessThan(edgePaths.length)
+    expect(
+      container.querySelectorAll(
+        'svg.flow-edges-svg defs linearGradient[gradientUnits="objectBoundingBox"]',
+      ).length,
+    ).toBeGreaterThan(0)
+    expect(
+      container.querySelectorAll(
+        'svg.flow-edges-svg defs linearGradient[gradientUnits="userSpaceOnUse"]',
+      ).length,
+    ).toBeGreaterThan(0)
   })
 
   it('shows an actionable mismatch notice when wiring a boolean value directly to a NOT gate', async () => {

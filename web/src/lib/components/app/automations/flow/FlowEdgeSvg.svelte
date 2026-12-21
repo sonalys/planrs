@@ -353,9 +353,113 @@
     return dataColorVar(edge.valueTypeName);
   }
 
-  function edgeGradientId(index: number): string {
-    return `${uid}-edge-grad-${index}`;
+  function edgeStyleKey(edge: FlowEdgeRenderItem, active: boolean): string {
+    if (edge.traceState === "error" || edge.error || edge.errorFocused) {
+      return active ? "err-1" : "err-0";
+    }
+    if (edge.traceState === "taken") {
+      return active ? "ok-1" : "ok-0";
+    }
+    if (edge.kind === "bool") {
+      return active ? "bool-1" : "bool-0";
+    }
+    return `data-${dataTypeBucket(edge.valueTypeName)}-${active ? "1" : "0"}`;
   }
+
+  interface EdgeGradientDef {
+    id: string;
+    units: "objectBoundingBox" | "userSpaceOnUse";
+    x1: string | number;
+    y1: string | number;
+    x2: string | number;
+    y2: string | number;
+    troughColor: string;
+    baseColor: string;
+  }
+
+  const edgeGradientPlan = $derived.by(() => {
+    const defsByKey = new Map<string, EdgeGradientDef>();
+    const idByEdgeId = new Map<string, string>();
+    for (let i = 0; i < edges.length; i += 1) {
+      const edge = edges[i];
+      const active = isHighlighted(edge);
+      const styleKey = edgeStyleKey(edge, active);
+      const hasVerticalSpan =
+        edge.fromY !== edge.toY || edge.midY !== edge.fromY;
+      const hasHorizontalSpan =
+        edge.fromX !== edge.toX || edge.midX !== edge.fromX;
+
+      let key: string;
+      let units: "objectBoundingBox" | "userSpaceOnUse";
+      let x1: string | number;
+      let y1: string | number;
+      let x2: string | number;
+      let y2: string | number;
+
+      if (hasVerticalSpan && hasHorizontalSpan) {
+        units = "objectBoundingBox";
+        if (edge.fromX < edge.toX) {
+          key = `obb-${styleKey}-lr`;
+          x1 = "0%";
+          y1 = "0%";
+          x2 = "100%";
+          y2 = "0%";
+        } else if (edge.fromX > edge.toX) {
+          key = `obb-${styleKey}-rl`;
+          x1 = "100%";
+          y1 = "0%";
+          x2 = "0%";
+          y2 = "0%";
+        } else if (edge.fromY <= edge.toY) {
+          key = `obb-${styleKey}-tb`;
+          x1 = "0%";
+          y1 = "0%";
+          x2 = "0%";
+          y2 = "100%";
+        } else {
+          key = `obb-${styleKey}-bt`;
+          x1 = "0%";
+          y1 = "100%";
+          x2 = "0%";
+          y2 = "0%";
+        }
+      } else if (!hasVerticalSpan) {
+        units = "userSpaceOnUse";
+        x1 = edge.fromX;
+        y1 = 0;
+        x2 = edge.fromX === edge.toX ? edge.toX + 1 : edge.toX;
+        y2 = 0;
+        key = `h-${styleKey}-${x1}-${x2}`;
+      } else {
+        units = "userSpaceOnUse";
+        x1 = 0;
+        y1 = edge.fromY;
+        x2 = 0;
+        y2 = edge.fromY === edge.toY ? edge.toY + 1 : edge.toY;
+        key = `v-${styleKey}-${y1}-${y2}`;
+      }
+
+      let def = defsByKey.get(key);
+      if (!def) {
+        def = {
+          id: `${uid}-edge-grad-${key.replace(/[^a-zA-Z0-9_-]/g, "_")}`,
+          units,
+          x1,
+          y1,
+          x2,
+          y2,
+          troughColor: edgeGradientTroughColor(edge, active),
+          baseColor: edgeBaseColor(edge, active),
+        };
+        defsByKey.set(key, def);
+      }
+      idByEdgeId.set(edge.id, def.id);
+    }
+    return {
+      defs: [...defsByKey.values()],
+      idByEdgeId,
+    };
+  });
 
   function edgeGradientTroughColor(
     edge: FlowEdgeRenderItem,
@@ -440,26 +544,22 @@
         <path d="M 1.5 2 L 9 5 L 1.5 8 z" fill={`var(${item.colorVar})`} />
       </marker>
     {/each}
-    {#each edges as edge, idx (edge.id)}
-      {@const active = isHighlighted(edge)}
-      {@const baseColor = edgeBaseColor(edge, active)}
-      {@const troughColor = edgeGradientTroughColor(edge, active)}
-      {@const degenerate = edge.fromX === edge.toX && edge.fromY === edge.toY}
+    {#each edgeGradientPlan.defs as grad (grad.id)}
       <linearGradient
-        id={edgeGradientId(idx)}
-        gradientUnits="userSpaceOnUse"
-        x1={edge.fromX}
-        y1={edge.fromY}
-        x2={degenerate ? edge.toX + 1 : edge.toX}
-        y2={edge.toY}
+        id={grad.id}
+        gradientUnits={grad.units}
+        x1={grad.x1}
+        y1={grad.y1}
+        x2={grad.x2}
+        y2={grad.y2}
       >
-        <stop offset="0%" style:stop-color={troughColor} />
-        <stop offset="100%" style:stop-color={baseColor} />
+        <stop offset="0%" style:stop-color={grad.troughColor} />
+        <stop offset="100%" style:stop-color={grad.baseColor} />
       </linearGradient>
     {/each}
   </defs>
 
-  {#each orderedEdges as { edge, idx } (edge.id)}
+  {#each orderedEdges as { edge } (edge.id)}
     {@const active = isHighlighted(edge)}
     {@const animateThisEdge =
       showAnimatedWires && edge.traceState !== "dimmed"}
@@ -499,7 +599,7 @@
         data-to-port={edge.toPortId}
         data-value-type={edge.valueTypeName ?? ""}
         d={edge.path}
-        style:stroke={`url(#${edgeGradientId(idx)})`}
+        style:stroke={`url(#${edgeGradientPlan.idByEdgeId.get(edge.id)})`}
         marker-end={markerFor(edge, active)}
       />
       {#if animateThisEdge && edge.kind === "bool"}
