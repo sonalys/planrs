@@ -102,6 +102,80 @@ describe('SearchPicker', () => {
     await waitFor(() => expect(input).toHaveFocus())
   })
 
+  it('closes an autoOpen picker on first Escape without bubbling and lets the second Escape bubble', async () => {
+    const host = document.createElement('div')
+    document.body.append(host)
+    const onParentEscape = vi.fn()
+    host.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') onParentEscape()
+    })
+    const { unmount } = render(SearchPicker, {
+      target: host,
+      props: {
+        value: null,
+        options: pages,
+        ariaLabel: 'Search pages',
+        autoOpen: true,
+        onchange: vi.fn(),
+      },
+    })
+    try {
+      expect(await screen.findByRole('listbox')).toBeInTheDocument()
+      const input = screen.getByRole('combobox', { name: 'Search pages' })
+      await waitFor(() => expect(input).toHaveFocus())
+
+      await userEvent.keyboard('{Escape}')
+
+      expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+      expect(onParentEscape).not.toHaveBeenCalled()
+      const trigger = await screen.findByRole('button', {
+        name: 'Search pages',
+      })
+      expect(trigger).toHaveFocus()
+
+      await userEvent.keyboard('{Escape}')
+      expect(onParentEscape).toHaveBeenCalledOnce()
+    } finally {
+      unmount()
+      host.remove()
+    }
+  })
+
+  it('closes without bubbling when Escape is pressed from a focused option', async () => {
+    const host = document.createElement('div')
+    document.body.append(host)
+    const onParentEscape = vi.fn()
+    host.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') onParentEscape()
+    })
+    const { unmount } = render(SearchPicker, {
+      target: host,
+      props: {
+        value: null,
+        options: pages,
+        ariaLabel: 'Search pages',
+        onchange: vi.fn(),
+      },
+    })
+    try {
+      await openPicker()
+      const option = screen.getByRole('option', { name: 'Roadmap' })
+      option.focus()
+      expect(option).toHaveFocus()
+
+      await userEvent.keyboard('{Escape}')
+
+      expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+      expect(onParentEscape).not.toHaveBeenCalled()
+      expect(
+        await screen.findByRole('button', { name: 'Search pages' }),
+      ).toHaveFocus()
+    } finally {
+      unmount()
+      host.remove()
+    }
+  })
+
   it('keeps one chevron and marks the picker open while expanded', async () => {
     setup()
     const chevron = document.querySelector('.search-picker-chevron')

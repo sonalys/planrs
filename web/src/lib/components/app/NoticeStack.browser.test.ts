@@ -320,4 +320,69 @@ describe('NoticeStack in a browser', () => {
       shell.remove()
     }
   })
+
+  it('anchors at top-center on mobile below the topbar and expanded toolbars without blocking bottom controls', async () => {
+    await page.viewport(414, 896)
+    let enabled = 0
+    render(NoticeStackHarness, {
+      initialNotificationPromptAvailable: true,
+      onEnableNotifications: () => {
+        enabled += 1
+      },
+    })
+    const [prompt] = await settledItems(1)
+    const stack = screen.getByRole('region', { name: 'Notifications' })
+
+    expect(getComputedStyle(stack).pointerEvents).toBe('none')
+    expect(getComputedStyle(prompt).pointerEvents).toBe('auto')
+    const baseRect = stack.getBoundingClientRect()
+    expect(baseRect.top).toBeGreaterThanOrEqual(52)
+    expect(Math.abs(baseRect.left - (414 - baseRect.right))).toBeLessThanOrEqual(
+      1,
+    )
+
+    const enableBtn = within(prompt).getByRole('button', { name: 'Enable' })
+    await userEvent.click(enableBtn)
+    expect(enabled).toBe(1)
+
+    const expandedMap = document.createElement('div')
+    expandedMap.className = 'map-card expanded'
+    expandedMap.style.cssText = 'position:fixed;inset:0;z-index:20;'
+    const fitBtn = document.createElement('button')
+    fitBtn.type = 'button'
+    fitBtn.textContent = 'Fit all pins'
+    fitBtn.style.cssText =
+      'position:absolute;bottom:48px;left:10px;width:120px;height:36px;'
+    let fitClicks = 0
+    fitBtn.addEventListener('click', () => {
+      fitClicks += 1
+    })
+    expandedMap.append(fitBtn)
+    document.body.append(expandedMap)
+    try {
+      await waitFor(() => {
+        expect(stack.getBoundingClientRect().top).toBeGreaterThanOrEqual(64)
+      })
+      const mapNoticeRect = stack.getBoundingClientRect()
+      const fitRect = fitBtn.getBoundingClientRect()
+      expect(mapNoticeRect.bottom).toBeLessThan(fitRect.top)
+      await userEvent.click(fitBtn)
+      expect(fitClicks).toBe(1)
+
+      expandedMap.className = 'canvas-root expanded'
+      await waitFor(() => {
+        expect(stack.getBoundingClientRect().top).toBeGreaterThanOrEqual(64)
+      })
+    } finally {
+      expandedMap.remove()
+    }
+
+    await page.viewport(320, 256)
+    showNotice('First mobile reflow notice.')
+    showWarning('Second mobile reflow notice.')
+    showError('Third mobile reflow notice with longer copy for reflow checks.')
+    await settledItems(4)
+    const list = stack.querySelector('.notice-list') as HTMLElement
+    expect(list.getBoundingClientRect().bottom).toBeLessThanOrEqual(256)
+  })
 })
