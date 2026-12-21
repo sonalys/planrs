@@ -303,6 +303,12 @@
   pointer-events: none;
 }
 
+.map-link-layer.is-pin-dragging .map-link-group,
+.map-link-layer.is-pin-dragging .map-link-hit,
+.map-link-labels.is-pin-dragging .map-link-label {
+  pointer-events: none;
+}
+
 .map-link-label-pos {
   position: absolute;
   top: 0;

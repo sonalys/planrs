@@ -2560,58 +2560,108 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
     expect(linkGroup.getAttribute('aria-pressed')).toBe('true')
   })
 
-  it('recovers stuck pin drag on pointercancel, blur, outside pointerup, and disabling draggable mid-drag', async () => {
+  it('recovers stuck pin drag on pointercancel, blur, outside pointerup, pending outside release, and disabling draggable mid-drag', async () => {
     const amsCoords = must(PIN_AMS.coordinates, 'Amsterdam coords')
-    const { rerender } = render(MapBlock, {
+    const onchange = vi.fn()
+    const { container, rerender } = render(MapBlock, {
       sectionId: 'map-stuck-drag',
-      objects: [PIN_AMS, PIN_RTM],
+      objects: [PIN_AMS, PIN_RTM, LINK_TRAIN],
       canWrite: true,
       networkOnline: true,
+      onchange,
     })
     await waitFor(() => expect(mapMocks.maps).toHaveLength(1))
-    const amsMarker = must(
-      mapMocks.markers.find(
-        (entry) => entry.el.dataset.mapPinId === PIN_AMS.id,
-      ),
-      'Amsterdam marker',
+    const latestMarker = (id: string) => {
+      const matches = mapMocks.markers.filter(
+        (entry) => entry.el.dataset.mapPinId === id,
+      )
+      return must(matches[matches.length - 1], `marker ${id}`)
+    }
+
+    const linkLayer = must(
+      container.querySelector<SVGSVGElement>('.map-link-layer'),
+      'link layer',
+    )
+    const linkLabels = must(
+      container.querySelector<HTMLDivElement>('.map-link-labels'),
+      'link labels',
     )
 
-    amsMarker.emit('dragstart')
-    amsMarker.lat = 52.8
-    amsMarker.lng = 5.4
-    amsMarker.emit('drag')
-    window.dispatchEvent(new Event('pointercancel'))
-    expect(amsMarker.lat).toBeCloseTo(amsCoords.lat, 5)
-    expect(amsMarker.lng).toBeCloseTo(amsCoords.lng, 5)
-
-    amsMarker.emit('dragstart')
-    amsMarker.lat = 52.9
-    amsMarker.lng = 5.5
-    amsMarker.emit('drag')
-    window.dispatchEvent(new Event('blur'))
-    expect(amsMarker.lat).toBeCloseTo(amsCoords.lat, 5)
-
-    amsMarker.emit('dragstart')
-    amsMarker.lat = 53.0
-    amsMarker.lng = 5.6
-    amsMarker.emit('drag')
+    const m0 = latestMarker(PIN_AMS.id)
+    m0.el.dispatchEvent(
+      new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+    )
     window.dispatchEvent(new Event('pointerup'))
     await waitFor(() => {
-      expect(amsMarker.lat).toBeCloseTo(amsCoords.lat, 5)
+      expect(m0.remove).toHaveBeenCalled()
     })
+    const m1 = latestMarker(PIN_AMS.id)
+    expect(m1).not.toBe(m0)
 
-    amsMarker.emit('dragstart')
-    amsMarker.lat = 53.1
-    amsMarker.lng = 5.7
-    amsMarker.emit('drag')
+    m1.emit('dragstart')
+    await tick()
+    expect(linkLayer.classList.contains('is-pin-dragging')).toBe(true)
+    expect(linkLabels.classList.contains('is-pin-dragging')).toBe(true)
+    m1.lat = 52.8
+    m1.lng = 5.4
+    m1.emit('drag')
+    window.dispatchEvent(new Event('pointercancel'))
+    await tick()
+    expect(m1.remove).toHaveBeenCalled()
+    expect(linkLayer.classList.contains('is-pin-dragging')).toBe(false)
+    expect(linkLabels.classList.contains('is-pin-dragging')).toBe(false)
+    const m2 = latestMarker(PIN_AMS.id)
+    expect(m2.lat).toBeCloseTo(amsCoords.lat, 5)
+    expect(m2.lng).toBeCloseTo(amsCoords.lng, 5)
+
+    m2.emit('dragstart')
+    m2.lat = 52.9
+    m2.lng = 5.5
+    m2.emit('drag')
+    window.dispatchEvent(new Event('blur'))
+    expect(m2.remove).toHaveBeenCalled()
+    const m3 = latestMarker(PIN_AMS.id)
+    expect(m3.lat).toBeCloseTo(amsCoords.lat, 5)
+
+    m3.emit('dragstart')
+    m3.lat = 53.0
+    m3.lng = 5.6
+    m3.emit('drag')
+    window.dispatchEvent(new Event('pointerup'))
+    await waitFor(() => {
+      expect(m3.remove).toHaveBeenCalled()
+    })
+    const m4 = latestMarker(PIN_AMS.id)
+    expect(m4.lat).toBeCloseTo(amsCoords.lat, 5)
+
+    const rtmMarker = latestMarker(PIN_RTM.id)
+    rtmMarker.emit('dragstart')
+    rtmMarker.lat = 51.95
+    rtmMarker.lng = 4.55
+    rtmMarker.emit('drag')
+    rtmMarker.emit('dragend')
+    expect(onchange).toHaveBeenCalledWith([
+      {
+        id: PIN_RTM.id,
+        values: { coordinates: { lat: 51.95, lng: 4.55 } },
+      },
+    ])
+
+    m4.emit('dragstart')
+    m4.lat = 53.1
+    m4.lng = 5.7
+    m4.emit('drag')
     await rerender({
       sectionId: 'map-stuck-drag',
-      objects: [{ ...PIN_AMS, locked: ['coordinates'] }, PIN_RTM],
+      objects: [{ ...PIN_AMS, locked: ['coordinates'] }, PIN_RTM, LINK_TRAIN],
       canWrite: true,
       networkOnline: true,
+      onchange,
     })
-    expect(amsMarker.setDraggable).toHaveBeenCalledWith(false)
-    expect(amsMarker.lat).toBeCloseTo(amsCoords.lat, 5)
+    expect(m4.setDraggable).toHaveBeenCalledWith(false)
+    expect(m4.remove).toHaveBeenCalled()
+    const m5 = latestMarker(PIN_AMS.id)
+    expect(m5.lat).toBeCloseTo(amsCoords.lat, 5)
 
     const updatedCoords = { lat: 52.41, lng: 4.95 }
     await rerender({
@@ -2619,12 +2669,14 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
       objects: [
         { ...PIN_AMS, coordinates: updatedCoords, locked: ['coordinates'] },
         PIN_RTM,
+        LINK_TRAIN,
       ],
       canWrite: true,
       networkOnline: true,
+      onchange,
     })
-    expect(amsMarker.lat).toBeCloseTo(updatedCoords.lat, 5)
-    expect(amsMarker.lng).toBeCloseTo(updatedCoords.lng, 5)
+    expect(m5.lat).toBeCloseTo(updatedCoords.lat, 5)
+    expect(m5.lng).toBeCloseTo(updatedCoords.lng, 5)
   })
 
   it('performs final forced cull when camera pans away and reverses back to the prior settled position', async () => {

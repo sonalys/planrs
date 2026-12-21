@@ -932,18 +932,22 @@
     record: MarkerRecord,
   ): void {
     clearMarkerDragGuard(record);
-    if (!record.dragging) return;
-    record.dragging = false;
-    activeDragCount = Math.max(0, activeDragCount - 1);
+    if (markerRecords.get(pinId) !== record) return;
+    if (record.dragging) {
+      record.dragging = false;
+      activeDragCount = Math.max(0, activeDragCount - 1);
+    }
     if (activePointerPinId === pinId) {
       deferredPointerCoordSync = false;
       clearActivePointerPin();
     }
     draggingCoords.delete(pinId);
     const latest = pinsById.get(pinId);
-    if (latest?.coordinates && markerRecords.get(pinId) === record) {
+    if (latest?.coordinates) {
       record.marker.setLngLat([latest.coordinates.lng, latest.coordinates.lat]);
     }
+    record.marker.remove?.();
+    markerRecords.delete(pinId);
     if (!destroyed && mapReady && mapInstance) {
       reconcileMarkers(true);
       syncProjectedPoints();
@@ -963,16 +967,27 @@
         releaseTimer = null;
       }
     };
-    const onPointerUp = (): void => {
+    const onPointerUp = (event: Event): void => {
+      const insideMap =
+        event.target instanceof Node &&
+        Boolean(mapContainer?.contains(event.target));
+      if (!record.dragging && insideMap) {
+        clearMarkerDragGuard(record);
+        return;
+      }
       clearReleaseTimer();
       releaseTimer = setTimeout(() => {
         releaseTimer = null;
-        if (destroyed || !record.dragging) return;
+        if (destroyed || markerRecords.get(pinId) !== record) return;
+        if (!record.dragging && insideMap) {
+          clearMarkerDragGuard(record);
+          return;
+        }
         finalizeStuckMarkerDrag(pinId, record);
       }, 0);
     };
     const onCancelOrBlur = (): void => {
-      if (destroyed || !record.dragging) return;
+      if (destroyed || markerRecords.get(pinId) !== record) return;
       finalizeStuckMarkerDrag(pinId, record);
     };
     window.addEventListener("pointerup", onPointerUp, true);
@@ -3919,6 +3934,7 @@
       }
     }
 
+    let needsDragResetReconcile = false;
     for (const pin of wantedPins) {
       const isSelected = selectedSet.has(pin.id);
       const isSingleSelected = isSelected && selectedIds.length === 1;
@@ -3959,9 +3975,6 @@
         }
 
         const pinId = pin.id;
-        el.addEventListener("pointerdown", () => {
-          markActivePointerPin(pinId);
-        });
         el.addEventListener("focus", () => {
           focusedPinId = pinId;
         });
@@ -4002,6 +4015,13 @@
           lastAttrKey: attrKey,
         };
         const currentRecord = record;
+
+        el.addEventListener("pointerdown", (event) => {
+          markActivePointerPin(pinId);
+          if (event.button === 0 && currentRecord.draggable) {
+            attachMarkerDragGuard(pinId, currentRecord);
+          }
+        });
 
         marker.on("dragstart", () => {
           if (markerRecords.get(pinId) !== currentRecord) return;
@@ -4131,12 +4151,24 @@
             clearMarkerDragGuard(record);
             record.dragging = false;
             activeDragCount = Math.max(0, activeDragCount - 1);
+            if (activePointerPinId === pin.id) {
+              deferredPointerCoordSync = false;
+              clearActivePointerPin();
+            }
             draggingCoords.delete(pin.id);
             record.marker.setLngLat([pin.coordinates.lng, pin.coordinates.lat]);
+            record.marker.setDraggable?.(false);
+            record.marker.remove?.();
+            markerRecords.delete(pin.id);
+            needsDragResetReconcile = true;
+            continue;
           }
           record.marker.setDraggable?.(isDraggable);
         }
       }
+    }
+    if (needsDragResetReconcile) {
+      reconcileMarkers(true);
     }
   }
 
@@ -4291,6 +4323,7 @@
           {selectedIds}
           canWrite={isWritable}
           interacting={cameraInteracting}
+          draggingPin={activeDragCount > 0}
           mountEpoch={linkMountEpoch}
           pendingLink={pendingLinkPreview}
           onSelectLink={handleSelectLink}

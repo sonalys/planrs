@@ -24,6 +24,7 @@
     selectedIds: readonly MapObjectId[];
     canWrite: boolean;
     interacting?: boolean;
+    draggingPin?: boolean;
     mountEpoch?: number;
     pendingLink?: {
       startId: MapObjectId;
@@ -43,6 +44,7 @@
     selectedIds,
     canWrite,
     interacting = false,
+    draggingPin = false,
     mountEpoch = 0,
     pendingLink = null,
     onSelectLink,
@@ -295,7 +297,12 @@
   }
 </script>
 
-<svg class="map-link-layer" aria-label="Pin connections" role="group">
+<svg
+  class="map-link-layer"
+  class:is-pin-dragging={draggingPin}
+  aria-label="Pin connections"
+  role="group"
+>
   {#each projectedLinks as item (item.link.id)}
     <g
       class="map-link-group"
@@ -377,7 +384,7 @@
   {/if}
 </svg>
 
-<div class="map-link-labels">
+<div class="map-link-labels" class:is-pin-dragging={draggingPin}>
   {#each projectedLabels as item (item.link.id)}
     <div
       class="map-link-label-pos"
