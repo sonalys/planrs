@@ -20,6 +20,7 @@ import * as routing from '@/lib/app/core/routing.svelte'
 import { pageDocumentState } from '@/lib/app/page/pageDocument.svelte'
 import { documentId, newSectionId, userId } from '@/lib/models/ids'
 import type { Snapshot } from '@/lib/models/types'
+import { membersState } from './members.svelte'
 import {
   checkDueRecurringTasksWithSync,
   clearNotificationsState,
@@ -1284,5 +1285,87 @@ describe('notifications store', () => {
     expect(notificationsState.offlineItems).toEqual([])
 
     documentsState.documentDeletedAt = {}
+  })
+
+  it('filters local recurring schedules and offline notifications by targeted groups', () => {
+    const recurringSectionId = newSectionId()
+    const adminTaskId = newSectionId()
+    const memberTaskId = newSectionId()
+    const nowMs = Date.parse('2026-12-15T09:05:00.000Z')
+
+    membersState.userDirectory = [
+      { id: ALICE_ID, username: 'alice', groups: ['admin', 'member'] },
+      { id: BOB_ID, username: 'bob', groups: ['member'] },
+    ]
+    const snapshot: Snapshot = {
+      shape: null,
+      sections: {},
+      properties: { title: 'Ops' },
+      blocks: [{ id: recurringSectionId, type: 'recurring' }],
+      inside: {
+        [recurringSectionId]: [
+          {
+            id: adminTaskId,
+            type: 'recurring_task',
+            parent: recurringSectionId,
+            title: 'Admin review',
+            schedule: { every_minutes: 60 },
+            scheduleMode: 'fixed',
+            rotationMode: 'unassigned',
+            assignees: [],
+            assigneeGroups: ['admin'],
+            createdAt: '2026-12-15T07:00:00.000Z',
+          },
+          {
+            id: memberTaskId,
+            type: 'recurring_task',
+            parent: recurringSectionId,
+            title: 'Member rotation',
+            schedule: { every_minutes: 60 },
+            scheduleMode: 'fixed',
+            rotationMode: 'rotate',
+            poolMode: 'include',
+            assignees: [],
+            assigneeGroups: ['member'],
+            createdAt: '2026-12-15T07:00:00.000Z',
+          },
+        ],
+      },
+    }
+
+    const aliceScheduled = collectScheduledRecurringTasksFromSnapshot(
+      DOC_ID,
+      snapshot,
+      ALICE_ID,
+      nowMs,
+    )
+    expect(aliceScheduled.map((t) => t.taskId)).toEqual([
+      adminTaskId,
+      memberTaskId,
+    ])
+    const bobScheduled = collectScheduledRecurringTasksFromSnapshot(
+      DOC_ID,
+      snapshot,
+      BOB_ID,
+      nowMs,
+    )
+    expect(bobScheduled).toEqual([])
+
+    const aliceDue = collectDueRecurringNotificationsFromSnapshot(
+      DOC_ID,
+      snapshot,
+      ALICE_ID,
+      nowMs,
+    )
+    expect(aliceDue).toHaveLength(2)
+    const bobDue = collectDueRecurringNotificationsFromSnapshot(
+      DOC_ID,
+      snapshot,
+      BOB_ID,
+      nowMs,
+    )
+    expect(bobDue).toEqual([])
+
+    membersState.userDirectory = []
   })
 })

@@ -5604,3 +5604,232 @@ async fn delete_document_service_broadcasts_notification_refresh_to_affected_use
             .is_empty()
     );
 }
+
+#[tokio::test]
+async fn recurring_tasks_targeting_groups_route_push_and_notifications_to_group_members() {
+    use crate::controller::notifications::dispatch_trigger_notification;
+
+    let server = TestServer::start().await;
+    let (admin_id, admin_token) = server.session("alice_admin", "admin").await;
+    let (member_id, member_token) = server.session("bob_member", "member").await;
+
+    let doc = server
+        .document(json!({ "title": "Ops Chores", "folder": PROJECTS_FOLDER }))
+        .await;
+    for uid in [admin_id, member_id] {
+        server
+            .grant(
+                &SubjectId::user(uid),
+                "document",
+                &doc.id.to_string(),
+                "editor",
+            )
+            .await;
+    }
+
+    let task_admin_shared = "task-admin-shared";
+    let task_exclude_admin = "task-exclude-admin";
+    let task_member_rotate = "task-member-rotate";
+    let due_created = (Utc::now() - chrono::Duration::hours(2)).to_rfc3339();
+    {
+        let mut crdt = server
+            .documents
+            .load_document(doc.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .into_document();
+        let sv = crdt.state_vector();
+        crdt.add_blocks(&[
+            crate::crdt::NewBlock {
+                block: json!({ "id": "rec-groups", "type": "recurring" }),
+                parent: None,
+                before: None,
+                label: None,
+            },
+            crate::crdt::NewBlock {
+                block: json!({
+                    "id": task_admin_shared,
+                    "type": "recurring_task",
+                    "title": "Audit admins",
+                    "schedule": { "every_minutes": 60 },
+                    "scheduleMode": "fixed",
+                    "rotationMode": "unassigned",
+                    "assignees": [],
+                    "assigneeGroups": ["admin"],
+                    "createdAt": due_created,
+                }),
+                parent: Some("rec-groups".to_owned()),
+                before: None,
+                label: None,
+            },
+            crate::crdt::NewBlock {
+                block: json!({
+                    "id": task_exclude_admin,
+                    "type": "recurring_task",
+                    "title": "Non-admin task",
+                    "schedule": { "every_minutes": 60 },
+                    "scheduleMode": "fixed",
+                    "rotationMode": "rotate",
+                    "poolMode": "exclude",
+                    "assignees": [],
+                    "assigneeGroups": ["admin"],
+                    "createdAt": due_created,
+                }),
+                parent: Some("rec-groups".to_owned()),
+                before: None,
+                label: None,
+            },
+            crate::crdt::NewBlock {
+                block: json!({
+                    "id": task_member_rotate,
+                    "type": "recurring_task",
+                    "title": "All members task",
+                    "schedule": { "every_minutes": 60 },
+                    "scheduleMode": "fixed",
+                    "rotationMode": "rotate",
+                    "poolMode": "include",
+                    "assignees": [],
+                    "assigneeGroups": ["member"],
+                    "createdAt": due_created,
+                }),
+                parent: Some("rec-groups".to_owned()),
+                before: None,
+                label: None,
+            },
+        ])
+        .unwrap();
+        server
+            .documents
+            .append_update(doc.id, admin_id, &crdt.encode_state_since(&sv))
+            .await
+            .unwrap();
+    }
+
+    let app = app_with_state(server.state.clone());
+
+    let admin_res = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("GET")
+            .uri("/api/push/recurring-tasks")
+            .header("cookie", format!("session={admin_token}"))
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(admin_res.status(), StatusCode::OK);
+    let admin_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(admin_res.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    let admin_ids: Vec<&str> = admin_json["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["task_id"].as_str().unwrap())
+        .collect();
+    assert!(admin_ids.contains(&task_admin_shared));
+    assert!(!admin_ids.contains(&task_exclude_admin));
+
+    let member_res = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("GET")
+            .uri("/api/push/recurring-tasks")
+            .header("cookie", format!("session={member_token}"))
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(member_res.status(), StatusCode::OK);
+    let member_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(member_res.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    let member_ids: Vec<&str> = member_json["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["task_id"].as_str().unwrap())
+        .collect();
+    assert!(!member_ids.contains(&task_admin_shared));
+    assert!(member_ids.contains(&task_exclude_admin));
+
+    let first_member_assignee = if admin_id.to_string() < member_id.to_string() {
+        (
+            admin_ids.contains(&task_member_rotate),
+            !member_ids.contains(&task_member_rotate),
+        )
+    } else {
+        (
+            !admin_ids.contains(&task_member_rotate),
+            member_ids.contains(&task_member_rotate),
+        )
+    };
+    assert_eq!(first_member_assignee, (true, true));
+
+    let claimed = ClaimedTrigger {
+        document_id: doc.id,
+        owner_kind: TriggerOwnerKind::Block,
+        owner_id: task_admin_shared.to_owned(),
+        trigger_kind: planrs_automation::RECURRING_TASK_DUE_KIND.to_owned(),
+        slot_key: String::new(),
+        parent_block_id: Some("rec-groups".to_owned()),
+        fire_at: Utc::now(),
+        occurrence_key: None,
+        dependencies: Vec::new(),
+        notification: None,
+        automations: Vec::new(),
+    };
+    dispatch_trigger_notification(&server.state, &claimed).await;
+
+    let admin_notifs = server
+        .state
+        .dependencies
+        .user_repository
+        .list_user_notifications(admin_id, None, 10)
+        .await
+        .unwrap();
+    let member_notifs = server
+        .state
+        .dependencies
+        .user_repository
+        .list_user_notifications(member_id, None, 10)
+        .await
+        .unwrap();
+    assert_eq!(admin_notifs.len(), 1);
+    assert_eq!(admin_notifs[0].body, "Audit admins task is due");
+    assert!(member_notifs.is_empty());
+
+    let verify_member = tower::ServiceExt::oneshot(
+        app,
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/push/verify-due")
+            .header("cookie", format!("session={member_token}"))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                serde_json::to_vec(&json!({
+                    "candidates": [
+                        { "document_id": doc.id.to_string(), "task_id": task_admin_shared },
+                        { "document_id": doc.id.to_string(), "task_id": task_exclude_admin }
+                    ]
+                }))
+                .unwrap(),
+            ))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(verify_member.status(), StatusCode::OK);
+    let verify_json: serde_json::Value = serde_json::from_slice(
+        &to_bytes(verify_member.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let results = verify_json["results"].as_array().unwrap();
+    assert_eq!(results[0]["due"], json!(false));
+    assert_eq!(results[1]["due"], json!(true));
+}

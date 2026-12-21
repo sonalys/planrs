@@ -426,6 +426,17 @@
   font-weight: 600;
 }
 
+.recurring-group-badge-icon {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  inline-size: 19px;
+  block-size: 19px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
 .recurring-member-link {
   padding: 0;
   border: 0;
@@ -993,6 +1004,21 @@
   font-weight: 700;
 }
 
+.recurring-chip-group-icon {
+  display: inline-grid;
+  place-items: center;
+  inline-size: 18px;
+  block-size: 18px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.recurring-member-chip.is-excluded .recurring-chip-group-icon {
+  background: var(--hover);
+  color: var(--muted);
+}
+
 .recurring-chip-name {
   color: var(--text);
   font-weight: 500;
@@ -1017,6 +1043,11 @@
     color: var(--text);
     filter: none;
   }
+}
+
+.recurring-chip-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .recurring-chip-btn:disabled {

@@ -600,6 +600,7 @@ describe('RecurringTasksBlock (browser)', () => {
         'select[aria-label="Repeats"]',
         'input[name="nextDueDate"]',
         'input[name="nextDueTime"]',
+        'select[id$="-target-group"]',
         'button[type="submit"]',
       ]) {
         const el = form.querySelector(selector) as HTMLElement

@@ -6,7 +6,7 @@ use crate::dsl::Type;
 use crate::model::recurring_due_payload_type;
 use crate::recurring::{
     RecurringTaskEvaluation, RecurringTaskIndexMetadata, RecurringTaskRecord,
-    evaluate_recurring_task, format_recurring_history, parse_recurring_task_block,
+    evaluate_recurring_task_with_groups, format_recurring_history, parse_recurring_task_block,
 };
 use crate::triggers::descriptor::{
     BlockTriggerDescriptor, SubscriptionScope, TriggerKindDescriptor,
@@ -245,11 +245,22 @@ fn recurring_due_notification_spec(
     task: &RecurringTaskRecord,
     eval: &RecurringTaskEvaluation,
     writers_known: bool,
+    groups_known: bool,
 ) -> Option<TriggerNotificationSpec> {
     let recipient_user_ids = if let Some(assignee) = eval.assignee.as_ref() {
         vec![assignee.clone()]
-    } else if task.rotation_mode == "unassigned"
-        || (!writers_known && (task.pool_mode == "exclude" || task.assignees.is_empty()))
+    } else if task.rotation_mode == "unassigned" {
+        if task.assignee_groups.is_empty() || !groups_known {
+            Vec::new()
+        } else if eval.eligible_assignees.is_empty() {
+            return None;
+        } else {
+            eval.eligible_assignees.clone()
+        }
+    } else if (!writers_known
+        && (task.pool_mode == "exclude"
+            || (task.assignees.is_empty() && task.assignee_groups.is_empty())))
+        || (!groups_known && !task.assignee_groups.is_empty())
     {
         Vec::new()
     } else {
@@ -297,7 +308,8 @@ impl TriggerProvider for RecurringTaskTriggerProvider {
         let Some((parent_id, task)) = parse_task_from_view(block, doc) else {
             return Vec::new();
         };
-        let eval = evaluate_recurring_task(&task, ctx.now_ms, ctx.writers);
+        let eval =
+            evaluate_recurring_task_with_groups(&task, ctx.now_ms, ctx.writers, ctx.group_members);
         let Some(due_ms) = eval.trigger_due_at_ms else {
             return Vec::new();
         };
@@ -311,8 +323,13 @@ impl TriggerProvider for RecurringTaskTriggerProvider {
         let recurrence = TriggerRecurrence::StateGated;
         let missed_policy = MissedFirePolicy::SuppressPastOnLearn;
         let locality = ExecutionLocality::ServerOnly;
-        let notification =
-            recurring_due_notification_spec(&block.id, &task, &eval, ctx.writers.is_some());
+        let notification = recurring_due_notification_spec(
+            &block.id,
+            &task,
+            &eval,
+            ctx.writers.is_some(),
+            ctx.group_members.is_some(),
+        );
         let metadata =
             serde_json::to_value(RecurringTaskIndexMetadata::from_task(&task, &eval)).ok();
         let spec_hash = compute_spec_hash(
@@ -352,7 +369,8 @@ impl TriggerProvider for RecurringTaskTriggerProvider {
         ctx: &TriggerFireContext<'_>,
     ) -> Option<FiredTriggerPayload> {
         let (parent_id, task) = parse_task_from_view(block, doc)?;
-        let eval = evaluate_recurring_task(&task, ctx.now_ms, ctx.writers);
+        let eval =
+            evaluate_recurring_task_with_groups(&task, ctx.now_ms, ctx.writers, ctx.group_members);
         let due_ms = eval.trigger_due_at_ms?;
         if due_ms > ctx.now_ms {
             return None;
@@ -363,8 +381,13 @@ impl TriggerProvider for RecurringTaskTriggerProvider {
         {
             return None;
         }
-        let notification =
-            recurring_due_notification_spec(&block.id, &task, &eval, ctx.writers.is_some());
+        let notification = recurring_due_notification_spec(
+            &block.id,
+            &task,
+            &eval,
+            ctx.writers.is_some(),
+            ctx.group_members.is_some(),
+        );
         Some(FiredTriggerPayload {
             trigger_kind: RECURRING_TASK_DUE_KIND.to_owned(),
             owner_kind: TriggerOwnerKind::Block,

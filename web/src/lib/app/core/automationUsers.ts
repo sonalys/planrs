@@ -1,3 +1,4 @@
+import { isDeletedUser } from '@/lib/models/workspace/users'
 import { authState } from './auth.svelte'
 import { coreLifecycle } from './lifecycle'
 
@@ -38,6 +39,7 @@ export function automationGroupMembers(): Record<string, string[]> {
     }
   }
   for (const user of coreLifecycle.getUserDirectory()) {
+    if (isDeletedUser(user)) continue
     add(user.id, user.groups)
   }
   const session = authState.session

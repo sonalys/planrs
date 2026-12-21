@@ -47,6 +47,7 @@ import {
   parsePollConfig,
 } from '@/lib/models/page/poll'
 import {
+  parseAssigneeGroups,
   parseAssignees,
   parsePoolMode,
   parseRecurringConfig,
@@ -607,6 +608,7 @@ function parseRecurringClipboard(
         : nextDueAt
           ? 1
           : undefined
+    const assigneeGroups = parseAssigneeGroups(raw.assigneeGroups)
     tasks.push({
       title,
       schedule,
@@ -616,6 +618,7 @@ function parseRecurringClipboard(
         ? { poolMode: parsePoolMode(raw.poolMode) }
         : {}),
       assignees: parseAssignees(raw.assignees),
+      ...(assigneeGroups.length > 0 ? { assigneeGroups } : {}),
       rotateAfter: parseRotateAfter(raw.rotateAfter),
       rotationSeed,
       createdAt,
@@ -1056,6 +1059,9 @@ export async function pageSectionsFromClipboard(
             rotationMode: task.rotationMode,
             ...(task.poolMode === 'exclude' ? { poolMode: task.poolMode } : {}),
             assignees: [...task.assignees],
+            ...(task.assigneeGroups && task.assigneeGroups.length > 0
+              ? { assigneeGroups: [...task.assigneeGroups] }
+              : {}),
             rotateAfter: task.rotateAfter,
             rotationSeed: task.rotationSeed,
             createdAt: task.createdAt,

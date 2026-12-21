@@ -386,4 +386,55 @@ describe('blockRecurring', () => {
       ).dueAtMs,
     ).toBe(Date.parse(customFirst))
   })
+
+  it('persists, updates, clears, and undoes assigneeGroups on recurring tasks', async () => {
+    makeRecurringPage()
+    const taskId = await addRecurringTask(sectionId, {
+      title: 'Review permissions',
+      schedule: { every_minutes: 10_080 },
+      scheduleMode: 'fixed',
+      rotationMode: 'unassigned',
+      assignees: [],
+      assigneeGroups: ['admin'],
+      rotateAfter: 1,
+    })
+    expect(taskId).not.toBeNull()
+    expect(blockRecurringTasks(sectionId)[0]?.assigneeGroups).toEqual(['admin'])
+
+    expect(
+      await updateRecurringTask(sectionId, taskId!, {
+        title: 'Review permissions',
+        schedule: { every_minutes: 10_080 },
+        scheduleMode: 'fixed',
+        rotationMode: 'rotate',
+        poolMode: 'include',
+        assignees: [],
+        assigneeGroups: ['admin', 'member'],
+        rotateAfter: 1,
+      }),
+    ).toBe(true)
+    expect(blockRecurringTasks(sectionId)[0]?.assigneeGroups).toEqual([
+      'admin',
+      'member',
+    ])
+
+    expect(
+      await updateRecurringTask(sectionId, taskId!, {
+        title: 'Review permissions',
+        schedule: { every_minutes: 10_080 },
+        scheduleMode: 'fixed',
+        rotationMode: 'unassigned',
+        assignees: [],
+        assigneeGroups: [],
+        rotateAfter: 1,
+      }),
+    ).toBe(true)
+    expect(blockRecurringTasks(sectionId)[0]?.assigneeGroups).toEqual([])
+
+    await stepPageHistory('undo')
+    expect(blockRecurringTasks(sectionId)[0]?.assigneeGroups).toEqual([
+      'admin',
+      'member',
+    ])
+  })
 })

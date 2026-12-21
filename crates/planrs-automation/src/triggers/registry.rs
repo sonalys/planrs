@@ -228,6 +228,7 @@ impl TriggerRegistry {
             now_ms: ctx.now_ms,
             document_id: ctx.document_id,
             writers: ctx.writers,
+            group_members: ctx.group_members,
             external_properties: ctx.external_properties,
         };
         let derived = provider

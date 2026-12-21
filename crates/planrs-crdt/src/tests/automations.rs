@@ -2532,6 +2532,7 @@ fn poll_deadline_server_run_closes_poll_and_posts_comment() {
         now_ms: NOW,
         document_id: Some(PAGE),
         writers: None,
+        group_members: None,
         external_properties: Some(&ext_props),
     });
     assert_eq!(derived.triggers.len(), 1);
@@ -2933,6 +2934,7 @@ fn recurring_task_completed_and_due_automations_end_to_end() {
         now_ms: CREATED_MS,
         document_id: Some(PAGE),
         writers: Some(&[ALICE.to_owned(), BOB.to_owned()]),
+        group_members: None,
         external_properties: None,
     });
     assert_eq!(derived_rec.triggers.len(), 1);

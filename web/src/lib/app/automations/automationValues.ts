@@ -31,6 +31,7 @@ import {
 } from '@/lib/models/page/properties'
 import type { CoreBlock, PageSectionEntry } from '@/lib/models/types'
 import { documentsState } from '@/lib/app/core/documents.svelte'
+import { coreLifecycle } from '@/lib/app/core/lifecycle'
 import { blockChecklistForSection } from '@/lib/app/page/blockChecklists.svelte'
 import { nextRecurringOccurrence } from '@/lib/app/page/blockRecurring.svelte'
 import { pageDocumentState } from '@/lib/app/page/pageDocument.svelte'
@@ -1037,6 +1038,7 @@ function blockVariables(): Placed[] {
           nowMs,
           nextRecurringOccurrence,
           documentsState.pageWriters,
+          coreLifecycle.getUserDirectory(),
         )
         const taskName = short(task.title)
         const taskLabel = `${blockLabel} › ${taskName}`

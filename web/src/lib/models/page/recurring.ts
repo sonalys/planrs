@@ -11,7 +11,8 @@ import {
   tryUserId,
   type UserId,
 } from '@/lib/models/ids'
-import type { CoreBlock } from '@/lib/models/types'
+import type { CoreBlock, UserDirectoryEntry } from '@/lib/models/types'
+import { isDeletedUser, MEMBER_GROUP } from '@/lib/models/workspace/users'
 
 export const RECURRING_TASK_BLOCK_TYPE = 'recurring_task' as const
 export const RECURRING_COMPLETION_BLOCK_TYPE = 'recurring_completion' as const
@@ -35,6 +36,7 @@ export function formatRecurringDueNotificationBody(taskTitle: string): string {
 export const MAX_RECURRING_TITLE_LENGTH = 120
 export const MAX_RECURRING_TASK_TITLE_LENGTH = 200
 export const MAX_ROTATE_AFTER = 1000
+const MAX_RECURRING_ASSIGNEES = 200
 const MAX_SCHEDULE_MINUTES = 525_600
 
 const MINUTE_MS = 60_000
@@ -76,6 +78,7 @@ export interface RecurringTaskState {
   rotationMode: RecurringRotationMode
   poolMode: RecurringPoolMode
   assignees: UserId[]
+  assigneeGroups?: string[]
   rotateAfter: number
   rotationSeed: number
   createdAt: string
@@ -93,6 +96,7 @@ export interface RecurringTaskInput {
   rotationMode: RecurringRotationMode
   poolMode?: RecurringPoolMode
   assignees: UserId[]
+  assigneeGroups?: string[]
   rotateAfter: number
   rotationSeed?: number
   nextDueAt?: string | null
@@ -112,6 +116,7 @@ export interface RecurringClipboardTask {
   rotationMode: RecurringRotationMode
   poolMode?: RecurringPoolMode
   assignees: UserId[]
+  assigneeGroups?: string[]
   rotateAfter: number
   rotationSeed: number
   createdAt: string
@@ -274,6 +279,21 @@ export function parseAssignees(raw: unknown): UserId[] {
   return assignees
 }
 
+export function parseAssigneeGroups(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<string>()
+  const groups: string[] = []
+  for (const item of raw) {
+    if (groups.length >= MAX_RECURRING_ASSIGNEES) break
+    if (typeof item !== 'string') continue
+    const normalized = item.trim().toLowerCase()
+    if (normalized === '' || seen.has(normalized)) continue
+    seen.add(normalized)
+    groups.push(normalized)
+  }
+  return groups
+}
+
 export function parseRotateAfter(raw: unknown): number {
   if (
     typeof raw === 'number' &&
@@ -308,6 +328,7 @@ export function normalizeRecurringTaskInput(
     rotationMode === 'unassigned' ? 'include' : parsePoolMode(raw.poolMode)
   const assignees =
     rotationMode === 'unassigned' ? [] : parseAssignees(raw.assignees)
+  const assigneeGroups = parseAssigneeGroups(raw.assigneeGroups)
   const rotateAfter = parseRotateAfter(raw.rotateAfter)
   const rotationSeed =
     typeof raw.rotationSeed === 'number' &&
@@ -330,6 +351,7 @@ export function normalizeRecurringTaskInput(
     rotationMode,
     poolMode,
     assignees,
+    ...(assigneeGroups.length > 0 ? { assigneeGroups } : {}),
     rotateAfter,
     ...(rotationSeed !== undefined ? { rotationSeed } : {}),
     ...(nextDueAt !== undefined ? { nextDueAt } : {}),
@@ -424,6 +446,7 @@ export function normalizeRecurringTask(
   const poolMode =
     rotationMode === 'unassigned' ? 'include' : parsePoolMode(block.poolMode)
   const assignees = parseAssignees(block.assignees)
+  const assigneeGroups = parseAssigneeGroups(block.assigneeGroups)
   const rotateAfter = parseRotateAfter(block.rotateAfter)
   const rotationSeed =
     typeof block.rotationSeed === 'number' &&
@@ -448,6 +471,7 @@ export function normalizeRecurringTask(
     rotationMode,
     poolMode,
     assignees,
+    assigneeGroups,
     rotateAfter,
     rotationSeed,
     createdAt: created.iso,
@@ -472,31 +496,117 @@ export function recurringTasksFromBlocks(
   return tasks
 }
 
+type GroupMembershipUser = Pick<
+  UserDirectoryEntry,
+  'id' | 'groups' | 'deleted_at'
+>
+
+function groupMembersFromUsers(
+  users?: readonly GroupMembershipUser[] | null,
+): Map<string, UserId[]> | null {
+  if (users == null) return null
+  const byGroup = new Map<string, Set<UserId>>()
+  const add = (group: string, userId: UserId) => {
+    let set = byGroup.get(group)
+    if (!set) {
+      set = new Set<UserId>()
+      byGroup.set(group, set)
+    }
+    set.add(userId)
+  }
+  for (const user of users) {
+    if (isDeletedUser(user)) continue
+    add(MEMBER_GROUP, user.id)
+    for (const rawGroup of user.groups ?? []) {
+      const normalized = rawGroup.trim().toLowerCase()
+      if (normalized !== '') add(normalized, user.id)
+    }
+  }
+  const result = new Map<string, UserId[]>()
+  for (const [group, members] of byGroup) {
+    result.set(group, [...members].sort())
+  }
+  return result
+}
+
+function expandGroupMembers(
+  assigneeGroups: readonly string[] | undefined,
+  groupMembers: ReadonlyMap<string, readonly UserId[]> | null,
+): UserId[] {
+  if (!assigneeGroups || assigneeGroups.length === 0 || !groupMembers) {
+    return []
+  }
+  const seen = new Set<UserId>()
+  const out: UserId[] = []
+  for (const rawGroup of assigneeGroups) {
+    const needle = rawGroup.trim().toLowerCase()
+    if (needle === '') continue
+    const members = groupMembers.get(needle)
+    if (!members) continue
+    for (const id of members) {
+      if (seen.has(id)) continue
+      seen.add(id)
+      out.push(id)
+    }
+  }
+  return out
+}
+
 export function resolveEligibleAssignees(
   task: Pick<RecurringTaskState, 'rotationMode' | 'assignees'> & {
     poolMode?: RecurringPoolMode
+    assigneeGroups?: readonly string[]
   },
   writableUserIds?: readonly UserId[] | null,
+  users?: readonly GroupMembershipUser[] | null,
 ): { eligible: UserId[]; ineligible: UserId[] } {
+  const groups = task.assigneeGroups ?? []
+  const groupMembers = groupMembersFromUsers(users)
+  const groupTargets = expandGroupMembers(groups, groupMembers)
   if (task.rotationMode === 'unassigned') {
-    return { eligible: [], ineligible: [] }
+    if (groups.length === 0) {
+      return { eligible: [], ineligible: [] }
+    }
+    if (writableUserIds == null) {
+      return { eligible: groupTargets, ineligible: [] }
+    }
+    const writableSet = new Set(writableUserIds)
+    const eligible: UserId[] = []
+    const ineligible: UserId[] = []
+    for (const id of groupTargets) {
+      if (writableSet.has(id)) eligible.push(id)
+      else ineligible.push(id)
+    }
+    return { eligible, ineligible }
   }
   const poolMode = parsePoolMode(task.poolMode)
+  const hasExplicitTargets = task.assignees.length > 0 || groups.length > 0
+  const seenTargets = new Set<UserId>()
+  const combinedTargets: UserId[] = []
+  for (const id of task.assignees) {
+    if (seenTargets.has(id)) continue
+    seenTargets.add(id)
+    combinedTargets.push(id)
+  }
+  for (const id of groupTargets) {
+    if (seenTargets.has(id)) continue
+    seenTargets.add(id)
+    combinedTargets.push(id)
+  }
   if (poolMode === 'exclude') {
     if (writableUserIds == null) {
       return { eligible: [], ineligible: [] }
     }
-    const excludedSet = new Set(task.assignees)
     const eligible = [...new Set(writableUserIds)]
-      .filter((id) => !excludedSet.has(id))
+      .filter((id) => !seenTargets.has(id))
       .sort()
     return { eligible, ineligible: [] }
   }
   if (writableUserIds == null) {
-    return { eligible: [...task.assignees], ineligible: [] }
+    return { eligible: combinedTargets, ineligible: [] }
   }
   const writableSet = new Set(writableUserIds)
-  if (task.assignees.length === 0) {
+  if (!hasExplicitTargets) {
     return {
       eligible: [...writableSet].sort(),
       ineligible: [],
@@ -504,7 +614,7 @@ export function resolveEligibleAssignees(
   }
   const eligible: UserId[] = []
   const ineligible: UserId[] = []
-  for (const id of task.assignees) {
+  for (const id of combinedTargets) {
     if (writableSet.has(id)) eligible.push(id)
     else ineligible.push(id)
   }
@@ -517,14 +627,17 @@ export function resolveTaskAssignee(
     'id' | 'rotationMode' | 'assignees' | 'rotateAfter' | 'rotationSeed'
   > & {
     poolMode?: RecurringPoolMode
+    assigneeGroups?: readonly string[]
     completions?: readonly Pick<RecurringCompletionState, 'completedBy'>[]
   },
   completedCount: number,
   writableUserIds?: readonly UserId[] | null,
+  users?: readonly GroupMembershipUser[] | null,
 ): RecurringAssigneeResult {
   const { eligible: pool, ineligible } = resolveEligibleAssignees(
     task,
     writableUserIds,
+    users,
   )
   if (task.rotationMode === 'unassigned' || pool.length === 0) {
     return {
@@ -624,11 +737,17 @@ export function evaluateRecurringTask(
   nowMs: number = Date.now(),
   nextOccurrence: ScheduleNextOccurrenceFn = fallbackNextOccurrence,
   writableUserIds?: readonly UserId[] | null,
+  users?: readonly GroupMembershipUser[] | null,
 ): RecurringTaskEvaluation {
   const lastCompletion = task.completions.at(-1) ?? null
   const completedCount = lastCompletion ? lastCompletion.count : 0
   const nextCount = completedCount + 1
-  const assignee = resolveTaskAssignee(task, completedCount, writableUserIds)
+  const assignee = resolveTaskAssignee(
+    task,
+    completedCount,
+    writableUserIds,
+    users,
+  )
 
   const hasActiveOverride =
     task.nextDueAtMs != null && (task.nextDueCount ?? 1) === nextCount
@@ -889,6 +1008,25 @@ export function formatCompletionFull(completedAtMs: number): string {
   return fullDateTimeFormatter.format(new Date(completedAtMs))
 }
 
+export function recurringTaskTargetsUser(
+  task: Pick<RecurringTaskState, 'rotationMode' | 'assigneeGroups'>,
+  evaluation: Pick<
+    RecurringTaskEvaluation,
+    'currentAssignee' | 'eligibleAssignees'
+  >,
+  userId: UserId | null,
+): boolean {
+  if (evaluation.currentAssignee !== null) {
+    return userId !== null && evaluation.currentAssignee === userId
+  }
+  if (task.rotationMode !== 'unassigned' || userId === null) {
+    return false
+  }
+  const groups = task.assigneeGroups ?? []
+  if (groups.length === 0) return true
+  return evaluation.eligibleAssignees.includes(userId)
+}
+
 export function sortEvaluatedRecurringTasks<
   T extends {
     task: RecurringTaskState
@@ -901,9 +1039,18 @@ export function sortEvaluatedRecurringTasks<
 ): T[] {
   const bucketOf = (row: T): number => {
     const assignee = row.evaluation.currentAssignee
-    if (assignee === null) return 0
-    if (currentUserId !== null && assignee === currentUserId) return 0
-    return 1
+    if (assignee !== null) {
+      return currentUserId !== null && assignee === currentUserId ? 0 : 1
+    }
+    if (row.task.rotationMode === 'unassigned') {
+      const groups = row.task.assigneeGroups ?? []
+      if (groups.length === 0) return 0
+      return currentUserId !== null &&
+        row.evaluation.eligibleAssignees.includes(currentUserId)
+        ? 0
+        : 1
+    }
+    return 0
   }
   const timeOf = (row: T): number => {
     if (row.evaluation.dueAtMs !== null) return row.evaluation.dueAtMs
@@ -936,6 +1083,7 @@ export function newRecurringTaskBlock(
     input.rotationMode === 'unassigned'
       ? 'include'
       : parsePoolMode(input.poolMode)
+  const assigneeGroups = parseAssigneeGroups(input.assigneeGroups)
   return {
     id,
     block: {
@@ -947,6 +1095,7 @@ export function newRecurringTaskBlock(
       rotationMode: input.rotationMode,
       ...(poolMode === 'exclude' ? { poolMode } : {}),
       assignees: input.assignees,
+      ...(assigneeGroups.length > 0 ? { assigneeGroups } : {}),
       rotateAfter: input.rotateAfter,
       rotationSeed,
       createdAt: new Date(nowMs).toISOString(),
