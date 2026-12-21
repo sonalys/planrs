@@ -364,11 +364,39 @@ export function mapBoundsForPins(
   }
 }
 
-export function offsetDuplicateCoordinates(
+export interface MapViewportBounds {
+  west: number
+  south: number
+  east: number
+  north: number
+}
+
+export function coordinatesInViewportBounds(
   coords: MapCoordinates,
+  bounds: MapViewportBounds,
+): boolean {
+  if (coords.lat < bounds.south || coords.lat > bounds.north) return false
+  if (bounds.west <= bounds.east) {
+    return coords.lng >= bounds.west && coords.lng <= bounds.east
+  }
+  return coords.lng >= bounds.west || coords.lng <= bounds.east
+}
+
+export function offsetMapCoordinates(
+  coords: MapCoordinates,
+  dLat: number,
+  dLng: number,
 ): MapCoordinates {
   return {
-    lat: roundCoordinate(clampLat(coords.lat + 0.002)),
-    lng: roundCoordinate(wrapLng(coords.lng + 0.002)),
+    lat: roundCoordinate(clampLat(coords.lat + dLat)),
+    lng: roundCoordinate(wrapLng(coords.lng + dLng)),
   }
+}
+
+export function offsetDuplicateCoordinates(
+  coords: MapCoordinates,
+  step = 1,
+): MapCoordinates {
+  const delta = 0.002 * Math.max(1, step)
+  return offsetMapCoordinates(coords, delta, delta)
 }

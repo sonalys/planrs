@@ -228,6 +228,7 @@
 .canvas-root {
   position: relative;
   height: 100%;
+  container: canvas-root / inline-size;
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   background: var(--canvas-paper);
@@ -1180,6 +1181,143 @@
   inset-block-end: 2px;
 }
 
+.canvas-toolbar-compact-wrap {
+  display: none;
+  align-items: center;
+  gap: 2px;
+}
+
+.canvas-toolbar-compact-wrap > .canvas-tool {
+  border-radius: 0;
+}
+
+.canvas-toolbar-compact-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: auto;
+  min-inline-size: 54px;
+  padding-inline: 8px 10px;
+  border-start-end-radius: var(--radius-menu-end);
+  border-end-end-radius: var(--radius-menu-end);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.floating-menu.canvas-compact-add-popover {
+  min-inline-size: 176px;
+  padding: 5px;
+  z-index: var(--z-popover);
+  pointer-events: auto;
+}
+
+.floating-menu.canvas-compact-add-popover .floating-menu-group {
+  gap: 2px;
+}
+
+.canvas-compact-add-popover hr {
+  margin: 3px 4px;
+  border: 0;
+  border-top: 1px solid var(--canvas-line);
+}
+
+.canvas-compact-add-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  inline-size: 100%;
+  min-block-size: 30px;
+  padding: 5px 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--canvas-ink);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  text-align: start;
+  cursor: pointer;
+}
+
+.canvas-compact-add-item.active {
+  background: var(--canvas-accent-soft);
+  color: var(--canvas-accent-ink);
+}
+
+.canvas-compact-add-item:focus-visible {
+  outline: 2px solid var(--canvas-accent);
+  outline-offset: -2px;
+}
+
+@media (hover: hover) {
+  .canvas-compact-add-item:hover {
+    background: var(--canvas-island-hover);
+  }
+}
+
+.canvas-compact-add-key {
+  margin-inline-start: auto;
+  color: var(--canvas-muted);
+  font-family: var(--mono);
+  font-size: var(--text-2xs);
+}
+
+@media (max-width: 395px) {
+  .canvas-toolbar > .canvas-toolbar-collapsible {
+    display: none;
+  }
+
+  .canvas-toolbar > .canvas-toolbar-compact-wrap {
+    display: inline-flex;
+  }
+}
+
+@supports (container-type: inline-size) {
+  @media (max-width: 395px) {
+    .canvas-toolbar > .canvas-toolbar-collapsible {
+      display: grid;
+    }
+
+    .canvas-toolbar > .canvas-toolbar-divider.canvas-toolbar-collapsible {
+      display: block;
+    }
+
+    .canvas-toolbar > .canvas-toolbar-compact-wrap {
+      display: none;
+    }
+  }
+
+  @container canvas-root (inline-size <= 440px) {
+    .canvas-toolbar {
+      inset-inline: 8px auto;
+      margin-inline: 0;
+      inline-size: fit-content;
+      max-width: calc(100% - 56px);
+    }
+  }
+
+  @container canvas-root (inline-size <= 395px) {
+    .canvas-toolbar > .canvas-toolbar-collapsible {
+      display: none;
+    }
+
+    .canvas-toolbar > .canvas-toolbar-compact-wrap {
+      display: inline-flex;
+    }
+
+    .canvas-fit-label,
+    .canvas-fit-key {
+      display: none;
+    }
+
+    .canvas-fit-btn.has-key {
+      padding-inline-end: 7px;
+    }
+  }
+}
+
 .canvas-root .canvas-expand {
   position: absolute;
   top: 10px;
@@ -1333,6 +1471,7 @@
   padding: 4px;
   color: var(--canvas-ink);
   font: var(--text-md) / 1.3 var(--sans);
+  pointer-events: auto;
 }
 
 .canvas-insert-items {
@@ -2414,7 +2553,7 @@
     scroll-snap-align: start;
   }
 
-  .canvas-tool,
+  .canvas-tool:not(.canvas-toolbar-compact-trigger),
   .canvas-expand {
     flex: 0 0 auto;
     min-inline-size: 36px;
@@ -2423,18 +2562,30 @@
     height: 36px;
   }
 
+  .canvas-toolbar-compact-trigger {
+    min-block-size: 36px;
+    height: 36px;
+    width: auto;
+  }
+
   .canvas-layout-control {
     inset-block-start: 52px;
   }
 }
 
 @media (hover: none), (pointer: coarse) {
-  .canvas-tool,
+  .canvas-tool:not(.canvas-toolbar-compact-trigger),
   .canvas-expand {
     min-inline-size: 38px;
     min-block-size: 38px;
     width: 38px;
     height: 38px;
+  }
+
+  .canvas-toolbar-compact-trigger {
+    min-block-size: 38px;
+    height: 38px;
+    width: auto;
   }
 
   .canvas-layout-control {
@@ -2470,12 +2621,18 @@
     padding: 3px;
   }
 
-  .canvas-toolbar .canvas-tool,
+  .canvas-toolbar .canvas-tool:not(.canvas-toolbar-compact-trigger),
   .canvas-expand {
     min-inline-size: 36px;
     min-block-size: 36px;
     width: 36px;
     height: 36px;
+  }
+
+  .canvas-toolbar .canvas-toolbar-compact-trigger {
+    min-block-size: 36px;
+    height: 36px;
+    width: auto;
   }
 
   .canvas-layout-control {

@@ -13,6 +13,8 @@
   const MAP_VIEWPORT_KEY = "mapViewport";
   const MAX_REMEMBERED_MAP_SECTIONS = 50;
 
+  let lastMapClipboard: { payload: string; plain: string } | null = null;
+
   interface RememberedMapViewport {
     lng: number;
     lat: number;
@@ -156,6 +158,12 @@
   import { ICONS, type IconName } from "@/lib/components/common/icons";
   import PresenceAvatars from "@/lib/components/common/PresenceAvatars.svelte";
   import ZoomControl from "@/lib/components/common/ZoomControl.svelte";
+  import { registerClipboardOwner } from "@/lib/editor/clipboardCommands";
+  import {
+    MAP_CLIPBOARD_MIME,
+    type MapObjectsClipboardPayload,
+    parseMapObjectsClipboard,
+  } from "@/lib/editor/pageClipboard";
   import type { DocumentId, MapObjectId, UserId } from "@/lib/models/ids";
   import {
     BLOCK_HEIGHT_STEP,
@@ -193,6 +201,7 @@
     type MapCameraSnapshot,
     type MapChange,
     type MapColor,
+    type MapCoordinates,
     type MapDisplayConfig,
     type MapLinkInit,
     type MapLinkObject,
@@ -210,6 +219,7 @@
     type MapPropertyLink,
     type MapScaleUnit,
     type MapStyle,
+    type MapViewportBounds,
     type MapViewportSize,
     type ResolvedMapStyle,
     SATELLITE_LABELS_LAYER_ID,
@@ -260,6 +270,17 @@
     onchange?: (changes: MapChange[]) => void;
     onremove?: (ids: MapObjectId[]) => void;
     onduplicate?: (ids: MapObjectId[]) => Promise<MapObjectId[]>;
+    oncopyobjects?: (
+      ids: MapObjectId[],
+    ) => { payload: string; plain: string } | null;
+    onpasteobjects?: (
+      payload: MapObjectsClipboardPayload,
+      options: {
+        center: MapCoordinates | null;
+        viewportBounds: MapViewportBounds | null;
+        step: number;
+      },
+    ) => Promise<MapObjectId[]>;
     onheight?: (height: number) => void;
     onlink?: (
       objectId: MapObjectId | null,
@@ -305,6 +326,8 @@
     onchange,
     onremove,
     onduplicate,
+    oncopyobjects,
+    onpasteobjects,
     onheight,
     onlink,
     onunlink,
@@ -2675,6 +2698,167 @@
     });
   }
 
+  let lastPastedPayload: string | null = null;
+  let pasteCascade = 0;
+
+  async function pasteCopiedObjects(
+    payload: MapObjectsClipboardPayload,
+    options: {
+      center: MapCoordinates | null;
+      viewportBounds: MapViewportBounds | null;
+      step: number;
+    },
+  ): Promise<void> {
+    if (!onpasteobjects) return;
+    const created = await onpasteobjects(payload, options);
+    if (!destroyed && created.length > 0) {
+      selectedIds = created;
+      entered = true;
+      tool = "select";
+      contextMenu = null;
+      surfaceEl?.focus({ preventScroll: true });
+      announce(
+        created.length === 1
+          ? "Pasted 1 map item"
+          : `Pasted ${created.length} map items`,
+      );
+    }
+  }
+
+  function hasMapTextSelection(host: Element): boolean {
+    const selectedRange = window.getSelection();
+    return Boolean(
+      selectedRange &&
+        !selectedRange.isCollapsed &&
+        selectedRange.anchorNode &&
+        host.contains(selectedRange.anchorNode),
+    );
+  }
+
+  function currentMapViewportPlacement(): {
+    center: MapCoordinates | null;
+    viewportBounds: MapViewportBounds | null;
+  } {
+    const instance = mapInstance;
+    if (!mapReady || !instance) {
+      return { center: null, viewportBounds: null };
+    }
+    let center: MapCoordinates | null = null;
+    let viewportBounds: MapViewportBounds | null = null;
+    try {
+      const c = instance.getCenter();
+      if (
+        c &&
+        Number.isFinite(c.lat) &&
+        Number.isFinite(c.lng) &&
+        isValidLat(c.lat) &&
+        isValidLng(c.lng)
+      ) {
+        center = {
+          lat: roundCoordinate(clampLat(c.lat)),
+          lng: roundCoordinate(wrapLng(c.lng)),
+        };
+      }
+    } catch {}
+    try {
+      const b = instance.getBounds();
+      if (b) {
+        const west = b.getWest();
+        const south = b.getSouth();
+        const east = b.getEast();
+        const north = b.getNorth();
+        if (
+          Number.isFinite(west) &&
+          Number.isFinite(south) &&
+          Number.isFinite(east) &&
+          Number.isFinite(north)
+        ) {
+          viewportBounds = {
+            west: wrapLng(west),
+            south: clampLat(south),
+            east: wrapLng(east),
+            north: clampLat(north),
+          };
+        }
+      }
+    } catch {}
+    return { center, viewportBounds };
+  }
+
+  $effect(() => {
+    const host = cardEl;
+    if (!host) return;
+    return registerClipboardOwner(host, {
+      order: "target",
+      copy: ({ target, cut, data }) => {
+        if (
+          !host.contains(target) ||
+          isEditableTarget(target) ||
+          hasMapTextSelection(host) ||
+          !oncopyobjects ||
+          selectedIds.length === 0
+        ) {
+          return false;
+        }
+        if (cut && !isWritable) return false;
+        const copied = oncopyobjects([...selectedIds]);
+        if (!copied) return false;
+        data.setData(MAP_CLIPBOARD_MIME, copied.payload);
+        if (copied.plain !== "") data.setData("text/plain", copied.plain);
+        lastMapClipboard = copied;
+        lastPastedPayload = null;
+        pasteCascade = 0;
+        if (cut) {
+          handleRemoveSelected();
+          announce("Cut selection");
+        } else {
+          announce("Copied selection");
+        }
+        return true;
+      },
+      paste: ({ target, data }) => {
+        if (
+          !host.contains(target) ||
+          isEditableTarget(target) ||
+          !isWritable ||
+          !onpasteobjects
+        ) {
+          return false;
+        }
+        const rawPlain = data.getData("text/plain") ?? "";
+        const rawHtml = data.getData("text/html") ?? "";
+        const directMap = data.getData(MAP_CLIPBOARD_MIME);
+        const hasOtherPlanrs = data.types.some((type) =>
+          type.startsWith("application/x-planrs-"),
+        );
+        const htmlMatchesPlain =
+          rawHtml === "" ||
+          (
+            new DOMParser().parseFromString(rawHtml, "text/html").body
+              .textContent ?? ""
+          ).trim() === rawPlain.trim();
+        const fallbackMap =
+          !directMap &&
+          !hasOtherPlanrs &&
+          htmlMatchesPlain &&
+          lastMapClipboard !== null &&
+          rawPlain === lastMapClipboard.plain
+            ? lastMapClipboard.payload
+            : "";
+        const rawMap = directMap || fallbackMap;
+        if (!rawMap) return false;
+        const parsed = parseMapObjectsClipboard(rawMap);
+        if (!parsed) return false;
+        const step = rawMap === lastPastedPayload ? pasteCascade + 1 : 1;
+        lastPastedPayload = rawMap;
+        pasteCascade = step;
+        const { center, viewportBounds } = currentMapViewportPlacement();
+        void pasteCopiedObjects(parsed, { center, viewportBounds, step });
+        return true;
+      },
+    });
+  });
+
   function handleRemoveSelected(): void {
     if (!isWritable || selectedIds.length === 0 || !onremove) return;
     const toRemove = [...selectedIds];
@@ -2728,10 +2912,16 @@
   function isEditableTarget(target: EventTarget | null): boolean {
     if (!(target instanceof Element)) return false;
     const editable = target.closest(
-      'input, textarea, select, [contenteditable="true"], [role="dialog"]',
+      'input, textarea, select, [contenteditable], [role="dialog"]',
     );
     if (!editable) return false;
     if (cardEl && !cardEl.contains(editable)) return false;
+    if (
+      editable.hasAttribute("contenteditable") &&
+      editable.getAttribute("contenteditable") === "false"
+    ) {
+      return false;
+    }
     return true;
   }
 
@@ -5149,6 +5339,7 @@
     class:map-card-offline={!isOnline}
     data-map={sectionId}
     data-map-entered={entered || expanded || displayMenuOpen ? "" : undefined}
+    data-map-paste={isWritable && onpasteobjects ? "" : undefined}
     aria-label="Map"
     use:wheelAction
     onkeydown={handleCardKeydown}
@@ -5174,6 +5365,7 @@
           aria-label="Map"
           aria-roledescription="map"
           aria-describedby={`${uid}-key-hint`}
+          data-map-paste={isWritable && onpasteobjects ? "" : undefined}
           onkeydown={handleSurfaceKeydown}
         >
           <div bind:this={mapContainer} class="map-card-canvas"></div>

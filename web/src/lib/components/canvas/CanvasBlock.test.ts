@@ -421,6 +421,7 @@ describe('CanvasBlock', () => {
     const toolbar = screen.getByRole('toolbar', { name: 'Canvas tools' })
     const keys = within(toolbar)
       .getAllByRole('button')
+      .filter((button) => !button.hasAttribute('data-canvas-compact-add'))
       .map((button) => [
         button.getAttribute('aria-label'),
         button.querySelector('.canvas-tool-key')?.textContent?.trim(),
@@ -435,6 +436,16 @@ describe('CanvasBlock', () => {
       ['Text', '6'],
       ['Add an object from a page', '7'],
     ])
+    const compactAdd = within(toolbar).getByRole('button', {
+      name: 'Add to canvas',
+    })
+    await fireEvent.click(compactAdd)
+    expect(screen.getByRole('menu', { name: 'Add to canvas' })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: /Rectangle/i })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: /Add from page/i })).toBeTruthy()
+    await fireEvent.keyDown(screen.getByRole('menu', { name: 'Add to canvas' }), {
+      key: 'Escape',
+    })
     await fireEvent.keyDown(surface, { key: '7' })
     expect(onlink).toHaveBeenCalledWith(
       null,

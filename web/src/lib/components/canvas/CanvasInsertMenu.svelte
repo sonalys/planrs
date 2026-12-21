@@ -24,25 +24,60 @@
 
   interface Props {
     uid: string;
+    class?: string;
+    fallbackAnchor?: HTMLElement | null;
     onChoose: (kind: CanvasBlockKind) => void;
     onFocusSurface: () => void;
     onOpen?: () => void;
   }
 
-  let { uid, onChoose, onFocusSurface, onOpen }: Props = $props();
+  let {
+    uid,
+    class: className = "",
+    fallbackAnchor = null,
+    onChoose,
+    onFocusSurface,
+    onOpen,
+  }: Props = $props();
 
   const insertTriggerId = $derived(`${uid}-insert`);
   const insertMenuId = $derived(`${uid}-insert-menu`);
 
   let insertTrigger = $state<HTMLButtonElement | null>(null);
+  let activeAnchor = $state<HTMLElement | null>(null);
   let insertMenuEl = $state<HTMLDivElement | null>(null);
   let insertOpen = $state(false);
   let insertEnter = $state(false);
   let insertFromKey = $state(false);
 
+  function resolveVisibleAnchor(preferred?: HTMLElement | null): HTMLElement | null {
+    if (preferred && preferred.offsetParent !== null) return preferred;
+    if (insertTrigger && insertTrigger.offsetParent !== null) return insertTrigger;
+    if (fallbackAnchor && fallbackAnchor.offsetParent !== null) return fallbackAnchor;
+    return preferred ?? insertTrigger ?? fallbackAnchor;
+  }
+
   export function openFromKeyboard(fromKey: boolean): void {
+    activeAnchor = resolveVisibleAnchor();
     insertEnter = true;
     insertFromKey = fromKey;
+    if (!insertOpen) {
+      insertOpen = true;
+      onOpen?.();
+    } else {
+      insertMenuEl
+        ?.querySelector<HTMLButtonElement>("[data-canvas-insert-kind]")
+        ?.focus({ preventScroll: true });
+    }
+  }
+
+  export function openFromAnchor(
+    anchor: HTMLElement | null,
+    fromKeyboard: boolean,
+  ): void {
+    activeAnchor = resolveVisibleAnchor(anchor);
+    insertEnter = fromKeyboard;
+    insertFromKey = false;
     if (!insertOpen) {
       insertOpen = true;
       onOpen?.();
@@ -58,6 +93,7 @@
       insertOpen = false;
       return;
     }
+    activeAnchor = resolveVisibleAnchor(insertTrigger);
     insertEnter = fromKeyboard;
     insertFromKey = false;
     insertOpen = true;
@@ -93,7 +129,7 @@
   bind:this={insertTrigger}
   id={insertTriggerId}
   type="button"
-  class="canvas-tool"
+  class={`canvas-tool ${className}`.trim()}
   class:active={insertOpen}
   aria-label="Insert"
   aria-keyshortcuts={INSERT_KEY}
@@ -117,7 +153,7 @@
     bind:element={insertMenuEl}
     id={insertMenuId}
     class="canvas-insert-menu"
-    anchor={insertTrigger}
+    anchor={activeAnchor ?? insertTrigger}
     placement="bottom-start"
     gap={6}
     mode="menu"
