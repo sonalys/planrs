@@ -284,7 +284,7 @@ describe('ReferencePicker', () => {
       section: 'chk-1',
       property: null,
     }
-    const { container } = render(ReferencePicker, {
+    render(ReferencePicker, {
       props: {
         stage: 'document',
         documents: [doc],
@@ -333,7 +333,7 @@ describe('ReferencePicker', () => {
     expect(combobox).toHaveAttribute('aria-activedescendant')
     expect(combobox).toHaveAttribute('aria-keyshortcuts', '/')
     expect(combobox.getAttribute('placeholder')).toContain('/')
-    expect(container.querySelectorAll('mark').length).toBeGreaterThan(0)
+    expect(dialog.querySelectorAll('mark').length).toBeGreaterThan(0)
     expect(
       screen.getByText('Offline · Searching saved pages on this device'),
     ).toBeInTheDocument()

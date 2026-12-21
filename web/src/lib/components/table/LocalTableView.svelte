@@ -83,6 +83,7 @@
     >;
     addColumnSnippet?: Snippet<[{ sectionId: string }]>;
     sortLookups?: TableSortLookups;
+    showLayoutControls?: boolean;
   }
 
   let {
@@ -109,6 +110,7 @@
     rowHandleSnippet,
     addColumnSnippet,
     sortLookups,
+    showLayoutControls = true,
   }: Props = $props();
 
   const sort = new TableSort(untrack(() => sectionId));
@@ -240,4 +242,5 @@
   sortAnnouncement={sort.announcement}
   onToggleSort={(columnId) =>
     sort.toggle(columnId, model.columns, model.rows.length)}
+  {showLayoutControls}
 />

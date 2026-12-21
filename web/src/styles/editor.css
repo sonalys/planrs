@@ -506,7 +506,7 @@
   position: absolute;
   top: calc(-1.5em - (var(--remote-selection-index, 0) * 1.15em));
   left: -1px;
-  z-index: 4;
+  z-index: calc(var(--z-sticky) - 1);
   padding: 1px 4px;
   border-radius: 3px 3px 3px 0;
   background: var(--remote-selection-color, var(--accent));
@@ -630,7 +630,7 @@
   position: fixed;
   top: 0;
   left: 0;
-  z-index: calc(var(--z-toolbar) - 5);
+  z-index: var(--z-toolbar);
   display: flex;
   align-items: center;
   gap: 1px;
@@ -1419,7 +1419,9 @@
 
 .reference-picker {
   position: fixed;
-  z-index: var(--z-menu);
+  inset: auto;
+  z-index: var(--z-popover);
+  margin: 0;
   display: flex;
   flex-direction: column;
   width: min(400px, calc(100vw - 20px));
@@ -2874,9 +2876,14 @@
 
 .code-block-exit-pill {
   position: fixed;
-  z-index: calc(var(--z-toolbar) - 5);
+  z-index: var(--z-toolbar);
   display: inline-flex;
   align-items: center;
+}
+
+body:has(.canvas-root.expanded) .rich-text-toolbar,
+body:has(.canvas-root.expanded) .code-block-exit-pill {
+  z-index: calc(var(--z-fullscreen) + 5);
 }
 
 .code-block-exit-btn {

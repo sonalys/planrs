@@ -1079,7 +1079,8 @@ export function createEditorClipboardController(
   ): boolean {
     if (!view.editable) return false
     if (!ownsClipboardTarget(view, request.target)) return false
-    if (request.target.closest('[data-canvas-paste]')) return false
+    const canvasPaste = request.target.closest('[data-canvas-paste]')
+    if (canvasPaste && view.dom.contains(canvasPaste)) return false
     const html = request.data.getData('text/html')
     const text = request.data.getData('text/plain')
     const asText =
@@ -1219,13 +1220,15 @@ export function createEditorClipboardController(
     if (
       active instanceof Element &&
       active !== document.body &&
-      active !== document.documentElement &&
-      active.closest('[data-section-widget-frame], [data-canvas-paste]') !==
-        null &&
-      view.dom.contains(active)
+      active !== document.documentElement
     ) {
-      event.preventDefault()
-      return true
+      const childWidget = active.closest(
+        '[data-section-widget-frame], [data-canvas-paste]',
+      )
+      if (childWidget && view.dom.contains(childWidget)) {
+        event.preventDefault()
+        return true
+      }
     }
     const data: ClipboardData | null =
       pastedContent ??

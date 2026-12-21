@@ -24,6 +24,10 @@
     ReferenceSearchItem,
     ReferenceSearchItemKind,
   } from "@/lib/models/page/referenceSearch";
+  import {
+    popOverlayHistory,
+    pushOverlayHistory,
+  } from "@/lib/navigation/overlayHistory";
   import { highlightQuerySegments } from "@/lib/models/workspace/globalSearch";
 
   interface Anchor {
@@ -771,6 +775,34 @@
       }
     });
   });
+  const supportsPopover =
+    typeof HTMLElement !== "undefined" &&
+    typeof HTMLElement.prototype.showPopover === "function";
+
+  function portal(node: HTMLElement): { destroy: () => void } {
+    if (embedded) return { destroy() {} };
+    document.body.appendChild(node);
+    if (supportsPopover) {
+      try {
+        node.showPopover();
+      } catch {}
+    }
+    const overlayToken = pushOverlayHistory(() => {
+      if (onclose) onclose();
+      else onback();
+    });
+    return {
+      destroy() {
+        popOverlayHistory(overlayToken);
+        if (supportsPopover) {
+          try {
+            node.hidePopover();
+          } catch {}
+        }
+        node.remove();
+      },
+    };
+  }
 </script>
 
 <div
@@ -778,7 +810,9 @@
   class:embedded
   class:editing
   class:table-stage={stage === "table"}
+  popover={supportsPopover && !embedded ? "manual" : undefined}
   bind:this={element}
+  use:portal
   style={embedded
     ? undefined
     : `left: ${position?.x ?? 0}px; top: ${position?.y ?? 0}px; visibility: ${position ? "visible" : "hidden"}`}

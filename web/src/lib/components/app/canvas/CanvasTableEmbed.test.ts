@@ -115,6 +115,7 @@ describe('table object', () => {
       container.querySelector(`[data-table-column="${COLUMN}"]`),
     ).not.toBeNull()
     expect(container.querySelector('.table-cell')).not.toBeNull()
+    expect(container.querySelector('.block-layout-gear')).toBeNull()
   })
   it('shows a viewer who cannot change it the read-only table', () => {
     seedCanvasTable()

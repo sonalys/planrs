@@ -1276,14 +1276,14 @@ describe('first-focus heading caret placement', () => {
       }),
     )
     await waitFor(() => {
-      expect(container.querySelector('.reference-picker')).not.toBeNull()
+      expect(document.querySelector('.reference-picker')).not.toBeNull()
       expect(editor.classList.contains('ProseMirror-hideselection')).toBe(true)
     })
 
     await userEvent.keyboard('{Escape}')
     await userEvent.keyboard('{Escape}')
     await waitFor(() => {
-      expect(container.querySelector('.reference-picker')).toBeNull()
+      expect(document.querySelector('.reference-picker')).toBeNull()
       expect(editor.classList.contains('ProseMirror-hideselection')).toBe(false)
     })
     expect(getComputedStyle(editor).caretColor).not.toBe('rgba(0, 0, 0, 0)')
@@ -1403,7 +1403,7 @@ describe('first-focus heading caret placement', () => {
     await userEvent.click(para)
     await userEvent.keyboard('$Tra')
     const docOption = await waitFor(() => {
-      const button = container.querySelector<HTMLButtonElement>(
+      const button = document.querySelector<HTMLButtonElement>(
         '.reference-picker-list button',
       )
       if (!button) throw new Error('document option missing')
@@ -1412,7 +1412,7 @@ describe('first-focus heading caret placement', () => {
     await userEvent.click(docOption)
 
     const tableOption = await waitFor(() => {
-      const button = container.querySelector<HTMLButtonElement>(
+      const button = document.querySelector<HTMLButtonElement>(
         'button.reference-picker-row.table-entry',
       )
       if (!button) throw new Error('table entry missing')
@@ -1424,7 +1424,7 @@ describe('first-focus heading caret placement', () => {
     await userEvent.click(tableOption)
 
     const grid = await waitFor(() => {
-      const el = container.querySelector<HTMLTableElement>(
+      const el = document.querySelector<HTMLTableElement>(
         'table.reference-picker-grid[role="grid"]',
       )
       if (!el) throw new Error('table grid missing')
@@ -1451,7 +1451,7 @@ describe('first-focus heading caret placement', () => {
       }),
     )
     const currentCellButton = await waitFor(() => {
-      const button = container.querySelector<HTMLButtonElement>(
+      const button = document.querySelector<HTMLButtonElement>(
         `button.reference-picker-cell.current[data-cell-key="${cellSection}"]`,
       )
       if (!button) throw new Error('current cell missing')
@@ -1461,7 +1461,7 @@ describe('first-focus heading caret placement', () => {
 
     await userEvent.click(introPara)
     await waitFor(() => {
-      expect(container.querySelector('.reference-picker')).toBeNull()
+      expect(document.querySelector('.reference-picker')).toBeNull()
     })
 
     await userEvent.click(para)
@@ -1474,7 +1474,7 @@ describe('first-focus heading caret placement', () => {
       ).toBeNull()
       expect(para.textContent).toBe('$Tra')
     })
-    expect(container.querySelector('.reference-picker')).toBeNull()
+    expect(document.querySelector('.reference-picker')).toBeNull()
     const caretAfterUndo = editor.editor.state.doc.resolve(
       editor.editor.state.selection.from,
     )
@@ -1491,7 +1491,7 @@ describe('first-focus heading caret placement', () => {
 
     await userEvent.keyboard('$Tra')
     const docOption2 = await waitFor(() => {
-      const button = container.querySelector<HTMLButtonElement>(
+      const button = document.querySelector<HTMLButtonElement>(
         '.reference-picker-list button',
       )
       if (!button) throw new Error('second document option missing')
@@ -1500,7 +1500,7 @@ describe('first-focus heading caret placement', () => {
     await userEvent.click(docOption2)
 
     const sectionSearch = await waitFor(() => {
-      const input = container.querySelector<HTMLInputElement>(
+      const input = document.querySelector<HTMLInputElement>(
         'input[aria-label="Filter sections and properties"]',
       )
       if (!input) throw new Error('submenu search missing')
@@ -1508,14 +1508,14 @@ describe('first-focus heading caret placement', () => {
     })
     await userEvent.type(sectionSearch, 'checklist milk')
     const entryOption = await waitFor(() => {
-      const button = container.querySelector<HTMLButtonElement>(
+      const button = document.querySelector<HTMLButtonElement>(
         `button.reference-picker-row[title="${entryId}"]`,
       )
       if (!button) throw new Error('checklist option missing')
       return button
     })
     expect(
-      container.querySelector('button.reference-picker-row.table-entry'),
+      document.querySelector('button.reference-picker-row.table-entry'),
     ).toBeNull()
     await userEvent.click(entryOption)
 
@@ -2385,23 +2385,23 @@ describe('first-focus heading caret placement', () => {
       await userEvent.click(para)
       await userEvent.keyboard('$')
       await waitFor(() => {
-        expect(container.querySelector('.reference-picker')).not.toBeNull()
+        expect(document.querySelector('.reference-picker')).not.toBeNull()
       })
 
       await userEvent.keyboard('/')
-      const search = container.querySelector<HTMLInputElement>(
+      const search = document.querySelector<HTMLInputElement>(
         'input.reference-picker-search',
       )
       expect(search).not.toBeNull()
       expect(document.activeElement).toBe(search)
       expect(search?.value).toBe('')
       expect(para.textContent).toBe('$')
-      expect(container.querySelector('.slash-picker')).toBeNull()
+      expect(document.querySelector('.slash-picker')).toBeNull()
 
       await userEvent.keyboard('oat mlk')
       await waitFor(() => {
         expect(
-          container.querySelector('.reference-picker-option.active')
+          document.querySelector('.reference-picker-option.active')
             ?.textContent,
         ).toContain('Buy oat milk')
       })
@@ -2412,38 +2412,38 @@ describe('first-focus heading caret placement', () => {
           `span[data-doc-ref="${targetDocId}"][data-doc-section="${checklistId}"]`,
         )
         expect(chip?.textContent).toBe('Buy oat milk')
-        expect(container.querySelector('.reference-picker')).toBeNull()
+        expect(document.querySelector('.reference-picker')).toBeNull()
       })
 
       await userEvent.keyboard('$100')
       await waitFor(() => {
-        expect(container.querySelector('.reference-picker')).not.toBeNull()
+        expect(document.querySelector('.reference-picker')).not.toBeNull()
       })
       await userEvent.keyboard('{Tab}')
       await waitFor(() => {
-        expect(container.querySelector('.reference-picker')).toBeNull()
+        expect(document.querySelector('.reference-picker')).toBeNull()
       })
       expect(document.activeElement).toBe(headingButton)
 
       await userEvent.click(para)
       await userEvent.keyboard('{End} $')
       await waitFor(() => {
-        expect(container.querySelector('.reference-picker')).not.toBeNull()
+        expect(document.querySelector('.reference-picker')).not.toBeNull()
       })
       headingButton.focus()
       await waitFor(() => {
-        expect(container.querySelector('.reference-picker')).toBeNull()
+        expect(document.querySelector('.reference-picker')).toBeNull()
       })
       expect(document.activeElement).toBe(headingButton)
 
       await userEvent.click(para)
       await userEvent.keyboard('{End} $')
       await waitFor(() => {
-        expect(container.querySelector('.reference-picker')).not.toBeNull()
+        expect(document.querySelector('.reference-picker')).not.toBeNull()
       })
       await userEvent.keyboard('{Shift>}{Tab}{/Shift}')
       await waitFor(() => {
-        expect(container.querySelector('.reference-picker')).toBeNull()
+        expect(document.querySelector('.reference-picker')).toBeNull()
       })
       expect(document.activeElement).toBe(beforeBtn)
     } finally {

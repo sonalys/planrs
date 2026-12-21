@@ -968,6 +968,14 @@ div.table-column-button {
   inline-size: 10px;
 }
 
+.data-table-wrap.is-scrollable
+  .data-table
+  tbody
+  td:first-child
+  > .table-cell {
+  padding-inline-start: 14px;
+}
+
 @media (hover: hover) {
   .table-row-drag:hover,
   .data-table tbody tr:hover .table-row-drag {
@@ -1201,7 +1209,7 @@ div.table-column-button {
 
 .table-column-editor.floating {
   position: fixed;
-  z-index: var(--z-drawer);
+  z-index: calc(var(--z-fullscreen) + 10);
   box-shadow: var(--popover-shadow);
 }
 
