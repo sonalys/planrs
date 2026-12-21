@@ -1,4 +1,5 @@
 mod db;
+mod property_index;
 mod schema;
 mod search_index;
 #[cfg(test)]
