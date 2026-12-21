@@ -461,7 +461,7 @@ export function startApp() {
   const offlineListener = () => handleBrowserOffline()
   const hashListener = () => void handleHashChange()
   const popStateListener = (event: PopStateEvent) => {
-    handleOverlayPopState(event)
+    if (handleOverlayPopState(event)) return
     void handleHashChange()
   }
   const focusInListener = (event: FocusEvent) => handleSectionFocusIn(event)

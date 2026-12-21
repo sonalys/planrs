@@ -203,6 +203,28 @@ describe('overlayHistory', () => {
     expect(window.location.hash).toBe('#/p/external')
   })
 
+  it('preserves hash updates made while an overlay is open and marks internal teardown pops', async () => {
+    window.history.replaceState(null, '', '#/p/one/b/table-1')
+    const token = pushOverlayHistory(() => {})
+    replaceHistoryRoute('#/p/one')
+    expect(window.location.hash).toBe('#/p/one')
+
+    let consumedByOverlay: boolean | null = null
+    await new Promise<void>((resolve) => {
+      const listener = (event: PopStateEvent) => {
+        window.removeEventListener('popstate', listener)
+        consumedByOverlay = handleOverlayPopState(event)
+        resolve()
+      }
+      window.addEventListener('popstate', listener)
+      popOverlayHistory(token)
+    })
+
+    expect(consumedByOverlay).toBe(true)
+    expect(window.location.hash).toBe('#/p/one')
+    expect(window.history.state).toBeNull()
+  })
+
   it('is a no-op when detached', () => {
     detach?.()
     detach = null

@@ -285,6 +285,18 @@
   contain-intrinsic-size: 640px 420px;
 }
 
+.canvas-overlay-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: block;
+  pointer-events: none;
+}
+
+.canvas-surface[data-control-cursor] .canvas-world * {
+  cursor: inherit !important;
+}
+
 .canvas-root .visually-hidden {
   position: fixed;
   width: 1px;
@@ -357,6 +369,7 @@
   position: absolute;
   top: 0;
   left: 0;
+  z-index: 0;
   width: 0;
   height: 0;
   transform-origin: 0 0;

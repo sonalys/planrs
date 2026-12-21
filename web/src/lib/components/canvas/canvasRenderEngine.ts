@@ -165,6 +165,8 @@ function shapeContainsPoint(object: CanvasObject, point: Point): boolean {
 export class CanvasBlockRenderEngine {
   private canvas: HTMLCanvasElement
   private ctx: CanvasRenderingContext2D | null
+  private overlayCanvas: HTMLCanvasElement | null = null
+  private overlayCtx: CanvasRenderingContext2D | null = null
   private hostEl: HTMLElement | null
   private theme: CanvasBlockTheme
 
@@ -185,6 +187,8 @@ export class CanvasBlockRenderEngine {
   private interactiveDirty = true
   private interactiveHasContent = false
   private prevInteractiveBox: ScreenBox | null = null
+  private overlayHasContent = false
+  private prevOverlayBox: ScreenBox | null = null
 
   private scene: CanvasBlockSceneInput | null = null
   private lastShownRef: readonly CanvasObject[] | null = null
@@ -275,6 +279,38 @@ export class CanvasBlockRenderEngine {
     }
   }
 
+  setOverlayCanvas(canvas: HTMLCanvasElement | null): void {
+    if (this.overlayCanvas === canvas) return
+    this.overlayCanvas = canvas
+    let octx: CanvasRenderingContext2D | null = null
+    if (canvas) {
+      try {
+        octx = canvas.getContext('2d')
+      } catch {
+        octx = null
+      }
+    }
+    this.overlayCtx = octx
+    this.overlayHasContent = false
+    this.prevOverlayBox = null
+    if (canvas) {
+      const pixelW = Math.round(this.width * this.dpr)
+      const pixelH = Math.round(this.height * this.dpr)
+      if (canvas.width !== pixelW || canvas.height !== pixelH) {
+        canvas.width = pixelW
+        canvas.height = pixelH
+      }
+      canvas.style.width = `${this.width}px`
+      canvas.style.height = `${this.height}px`
+    }
+    this.staticBufferValid = false
+    this.backingSynced = false
+    this.prevInteractiveBox = null
+    this.staticDirty = true
+    this.interactiveDirty = true
+    this.scheduleRender()
+  }
+
   setSize(width: number, height: number, dpr: number): void {
     const safeW = Math.max(1, Math.round(width))
     const safeH = Math.max(1, Math.round(height))
@@ -303,6 +339,19 @@ export class CanvasBlockRenderEngine {
     }
     this.canvas.style.width = `${safeW}px`
     this.canvas.style.height = `${safeH}px`
+    if (this.overlayCanvas) {
+      if (
+        this.overlayCanvas.width !== pixelW ||
+        this.overlayCanvas.height !== pixelH
+      ) {
+        this.overlayCanvas.width = pixelW
+        this.overlayCanvas.height = pixelH
+        this.prevOverlayBox = null
+        this.overlayHasContent = false
+      }
+      this.overlayCanvas.style.width = `${safeW}px`
+      this.overlayCanvas.style.height = `${safeH}px`
+    }
     if (changed) {
       this.staticBufferValid = false
       this.staticDirty = true
@@ -333,6 +382,7 @@ export class CanvasBlockRenderEngine {
     this.staticDirty = true
     if (
       this.interactiveHasContent ||
+      this.overlayHasContent ||
       this.hasActiveInteractiveScene(this.scene)
     ) {
       this.interactiveDirty = true
@@ -1638,12 +1688,13 @@ export class CanvasBlockRenderEngine {
       scene.selectionSet.size > 0 &&
       (scene.editedArrow !== null ||
         scene.selectedShapes.length < scene.selectionSet.size)
-    const hasContent =
+    const hasBaseContent =
       hasMoving ||
       hasSelectedArrows ||
-      (scene.selectionBounds !== null && scene.editingId === null) ||
       scene.ghosts.length > 0 ||
-      (scene.drawPreview !== null && scene.drawPreview.shape !== 'text') ||
+      (scene.drawPreview !== null && scene.drawPreview.shape !== 'text')
+    const hasChromeContent =
+      (scene.selectionBounds !== null && scene.editingId === null) ||
       arrowPreview !== null ||
       anchorView !== null ||
       hoverConnector !== null ||
@@ -1652,41 +1703,76 @@ export class CanvasBlockRenderEngine {
       scene.marqueeRect !== null ||
       scene.remoteFrames.length > 0 ||
       scene.remotePointers.length > 0
+    const separateOverlay = this.overlayCtx !== null
+    const baseNeedsDraw = separateOverlay
+      ? hasBaseContent
+      : hasBaseContent || hasChromeContent
 
-    if (!hasContent && !this.interactiveHasContent) {
+    if (
+      !baseNeedsDraw &&
+      !this.interactiveHasContent &&
+      !hasChromeContent &&
+      !this.overlayHasContent
+    ) {
       return
     }
 
-    let nextBox: ScreenBox | null = null
-    if (hasContent) {
-      let bMinX = Number.POSITIVE_INFINITY
-      let bMinY = Number.POSITIVE_INFINITY
-      let bMaxX = Number.NEGATIVE_INFINITY
-      let bMaxY = Number.NEGATIVE_INFINITY
-      const includeWorldRect = (
-        x0: number,
-        y0: number,
-        x1: number,
-        y1: number,
-        padPx: number,
-      ) => {
-        const sx0 = viewport.x + x0 * viewport.zoom - padPx
-        const sy0 = viewport.y + y0 * viewport.zoom - padPx
-        const sx1 = viewport.x + x1 * viewport.zoom + padPx
-        const sy1 = viewport.y + y1 * viewport.zoom + padPx
-        if (sx0 < bMinX) bMinX = sx0
-        if (sy0 < bMinY) bMinY = sy0
-        if (sx1 > bMaxX) bMaxX = sx1
-        if (sy1 > bMaxY) bMaxY = sy1
+    const dx = scene.moveOffset?.dx ?? 0
+    const dy = scene.moveOffset?.dy ?? 0
+    let baseMinX = Number.POSITIVE_INFINITY
+    let baseMinY = Number.POSITIVE_INFINITY
+    let baseMaxX = Number.NEGATIVE_INFINITY
+    let baseMaxY = Number.NEGATIVE_INFINITY
+    let chromeMinX = Number.POSITIVE_INFINITY
+    let chromeMinY = Number.POSITIVE_INFINITY
+    let chromeMaxX = Number.NEGATIVE_INFINITY
+    let chromeMaxY = Number.NEGATIVE_INFINITY
+    const includeBaseWorldRect = (
+      x0: number,
+      y0: number,
+      x1: number,
+      y1: number,
+      padPx: number,
+    ) => {
+      const sx0 = viewport.x + x0 * viewport.zoom - padPx
+      const sy0 = viewport.y + y0 * viewport.zoom - padPx
+      const sx1 = viewport.x + x1 * viewport.zoom + padPx
+      const sy1 = viewport.y + y1 * viewport.zoom + padPx
+      if (sx0 < baseMinX) baseMinX = sx0
+      if (sy0 < baseMinY) baseMinY = sy0
+      if (sx1 > baseMaxX) baseMaxX = sx1
+      if (sy1 > baseMaxY) baseMaxY = sy1
+    }
+    const includeChromeWorldRect = (
+      x0: number,
+      y0: number,
+      x1: number,
+      y1: number,
+      padPx: number,
+    ) => {
+      const sx0 = viewport.x + x0 * viewport.zoom - padPx
+      const sy0 = viewport.y + y0 * viewport.zoom - padPx
+      const sx1 = viewport.x + x1 * viewport.zoom + padPx
+      const sy1 = viewport.y + y1 * viewport.zoom + padPx
+      if (separateOverlay) {
+        if (sx0 < chromeMinX) chromeMinX = sx0
+        if (sy0 < chromeMinY) chromeMinY = sy0
+        if (sx1 > chromeMaxX) chromeMaxX = sx1
+        if (sy1 > chromeMaxY) chromeMaxY = sy1
+      } else {
+        if (sx0 < baseMinX) baseMinX = sx0
+        if (sy0 < baseMinY) baseMinY = sy0
+        if (sx1 > baseMaxX) baseMaxX = sx1
+        if (sy1 > baseMaxY) baseMaxY = sy1
       }
+    }
 
-      const dx = scene.moveOffset?.dx ?? 0
-      const dy = scene.moveOffset?.dy ?? 0
+    if (hasBaseContent) {
       if (scene.movingShapeIds) {
         for (const id of scene.movingShapeIds) {
           const obj = scene.outlines.get(id)
           if (!obj) continue
-          includeWorldRect(
+          includeBaseWorldRect(
             obj.x + dx,
             obj.y + dy,
             obj.x + obj.width + dx,
@@ -1699,7 +1785,7 @@ export class CanvasBlockRenderEngine {
         for (const id of scene.rigidArrowIds) {
           const b = scene.routes.get(id)?.bounds
           if (!b) continue
-          includeWorldRect(
+          includeBaseWorldRect(
             b.x + dx,
             b.y + dy,
             b.x + b.width + dx,
@@ -1713,26 +1799,15 @@ export class CanvasBlockRenderEngine {
           const b = (scene.boundaryRoutes?.get(id) ?? scene.routes.get(id))
             ?.bounds
           if (!b) continue
-          includeWorldRect(b.x, b.y, b.x + b.width, b.y + b.height, 28)
+          includeBaseWorldRect(b.x, b.y, b.x + b.width, b.y + b.height, 28)
         }
       }
       if (hasSelectedArrows) {
         for (const id of scene.selectionSet) {
           const b = scene.routes.get(id)?.bounds
           if (!b) continue
-          includeWorldRect(b.x, b.y, b.x + b.width, b.y + b.height, 28)
+          includeBaseWorldRect(b.x, b.y, b.x + b.width, b.y + b.height, 28)
         }
-      }
-      if (scene.selectionBounds && scene.editingId === null) {
-        const sdx = scene.translateSelectionBox ? dx : 0
-        const sdy = scene.translateSelectionBox ? dy : 0
-        includeWorldRect(
-          scene.selectionBounds.x + sdx,
-          scene.selectionBounds.y + sdy,
-          scene.selectionBounds.x + scene.selectionBounds.width + sdx,
-          scene.selectionBounds.y + scene.selectionBounds.height + sdy,
-          36,
-        )
       }
       for (let i = 0; i < scene.ghosts.length; i += 1) {
         const g = scene.ghosts[i]
@@ -1741,11 +1816,11 @@ export class CanvasBlockRenderEngine {
         const gy = g.y ?? CANVAS_DEFAULTS.y
         const gw = g.width ?? CANVAS_DEFAULTS.width
         const gh = g.height ?? CANVAS_DEFAULTS.height
-        includeWorldRect(gx, gy, gx + gw, gy + gh, 16)
+        includeBaseWorldRect(gx, gy, gx + gw, gy + gh, 16)
       }
       if (scene.drawPreview && scene.drawPreview.shape !== 'text') {
         const dp = scene.drawPreview
-        includeWorldRect(
+        includeBaseWorldRect(
           dp.x,
           dp.y,
           dp.x + Math.max(1, dp.width),
@@ -1753,16 +1828,30 @@ export class CanvasBlockRenderEngine {
           16,
         )
       }
+    }
+
+    if (hasChromeContent) {
+      if (scene.selectionBounds && scene.editingId === null) {
+        const sdx = scene.translateSelectionBox ? dx : 0
+        const sdy = scene.translateSelectionBox ? dy : 0
+        includeChromeWorldRect(
+          scene.selectionBounds.x + sdx,
+          scene.selectionBounds.y + sdy,
+          scene.selectionBounds.x + scene.selectionBounds.width + sdx,
+          scene.selectionBounds.y + scene.selectionBounds.height + sdy,
+          36,
+        )
+      }
       if (arrowPreview?.bounds) {
         const ab = arrowPreview.bounds
-        includeWorldRect(ab.x, ab.y, ab.x + ab.width, ab.y + ab.height, 30)
+        includeChromeWorldRect(ab.x, ab.y, ab.x + ab.width, ab.y + ab.height, 30)
       }
       if (anchorView) {
         const ao = anchorView.object
-        includeWorldRect(ao.x, ao.y, ao.x + ao.width, ao.y + ao.height, 22)
+        includeChromeWorldRect(ao.x, ao.y, ao.x + ao.width, ao.y + ao.height, 22)
       }
       if (hoverConnector) {
-        includeWorldRect(
+        includeChromeWorldRect(
           hoverConnector.at.x,
           hoverConnector.at.y,
           hoverConnector.at.x,
@@ -1772,21 +1861,21 @@ export class CanvasBlockRenderEngine {
       }
       if (scene.editedArrow && editedRoute) {
         const b = editedRoute.bounds
-        if (b) includeWorldRect(b.x, b.y, b.x + b.width, b.y + b.height, 26)
+        if (b) includeChromeWorldRect(b.x, b.y, b.x + b.width, b.y + b.height, 26)
         for (let i = 0; i < scene.editedArrow.points.length; i += 1) {
           const pt = scene.editedArrow.points[i]
-          if (pt) includeWorldRect(pt.x, pt.y, pt.x, pt.y, 20)
+          if (pt) includeChromeWorldRect(pt.x, pt.y, pt.x, pt.y, 20)
         }
       }
       for (let i = 0; i < scene.snapGuides.length; i += 1) {
         const g = scene.snapGuides[i]
         if (!g) continue
-        if (g.axis === 'x') includeWorldRect(g.at, g.from, g.at, g.to, 6)
-        else includeWorldRect(g.from, g.at, g.to, g.at, 6)
+        if (g.axis === 'x') includeChromeWorldRect(g.at, g.from, g.at, g.to, 6)
+        else includeChromeWorldRect(g.from, g.at, g.to, g.at, 6)
       }
       if (scene.marqueeRect) {
         const m = scene.marqueeRect
-        includeWorldRect(m.x, m.y, m.x + m.width, m.y + m.height, 6)
+        includeChromeWorldRect(m.x, m.y, m.x + m.width, m.y + m.height, 6)
       }
       for (let i = 0; i < scene.remoteFrames.length; i += 1) {
         const rf = scene.remoteFrames[i]
@@ -1796,371 +1885,457 @@ export class CanvasBlockRenderEngine {
           scene.rigidArrowIds?.has(rf.objectId)
         const rx = rf.x + (rShift ? dx : 0)
         const ry = rf.y + (rShift ? dy : 0)
-        includeWorldRect(rx, ry, rx + rf.width, ry + rf.height, 44)
+        includeChromeWorldRect(rx, ry, rx + rf.width, ry + rf.height, 44)
       }
       for (let i = 0; i < scene.remotePointers.length; i += 1) {
         const ptr = scene.remotePointers[i]
         if (!ptr) continue
         const px = viewport.x + ptr.x * viewport.zoom
         const py = viewport.y + ptr.y * viewport.zoom
-        if (px - 8 < bMinX) bMinX = px - 8
-        if (py - 8 < bMinY) bMinY = py - 8
-        if (px + 180 > bMaxX) bMaxX = px + 180
-        if (py + 44 > bMaxY) bMaxY = py + 44
-      }
-      if (Number.isFinite(bMinX)) {
-        nextBox = {
-          minX: Math.max(0, Math.floor(bMinX)),
-          minY: Math.max(0, Math.floor(bMinY)),
-          maxX: Math.min(width, Math.ceil(bMaxX)),
-          maxY: Math.min(height, Math.ceil(bMaxY)),
+        if (separateOverlay) {
+          if (px - 8 < chromeMinX) chromeMinX = px - 8
+          if (py - 8 < chromeMinY) chromeMinY = py - 8
+          if (px + 180 > chromeMaxX) chromeMaxX = px + 180
+          if (py + 44 > chromeMaxY) chromeMaxY = py + 44
+        } else {
+          if (px - 8 < baseMinX) baseMinX = px - 8
+          if (py - 8 < baseMinY) baseMinY = py - 8
+          if (px + 180 > baseMaxX) baseMaxX = px + 180
+          if (py + 44 > baseMaxY) baseMaxY = py + 44
         }
       }
     }
 
-    if (hasContent && !this.backingSynced) {
-      const back = this.ensureStaticBacking()
-      if (back) {
-        back.ctx.setTransform(1, 0, 0, 1, 0, 0)
-        back.ctx.drawImage(this.canvas, 0, 0)
-        this.backingSynced = true
-      }
-    } else if (this.backingSynced && this.staticBacking) {
-      ctx.setTransform(1, 0, 0, 1, 0, 0)
-      if (this.prevInteractiveBox) {
-        const p = this.prevInteractiveBox
-        const sx = Math.max(0, Math.floor(p.minX * dpr))
-        const sy = Math.max(0, Math.floor(p.minY * dpr))
-        const sw = Math.min(
-          this.canvas.width - sx,
-          Math.ceil((p.maxX - p.minX) * dpr) + 1,
-        )
-        const sh = Math.min(
-          this.canvas.height - sy,
-          Math.ceil((p.maxY - p.minY) * dpr) + 1,
-        )
-        if (sw > 0 && sh > 0) {
-          ctx.drawImage(
-            this.staticBacking.canvas,
-            sx,
-            sy,
-            sw,
-            sh,
-            sx,
-            sy,
-            sw,
-            sh,
-          )
+    const nextBox: ScreenBox | null =
+      baseNeedsDraw && Number.isFinite(baseMinX)
+        ? {
+            minX: Math.max(0, Math.floor(baseMinX)),
+            minY: Math.max(0, Math.floor(baseMinY)),
+            maxX: Math.min(width, Math.ceil(baseMaxX)),
+            maxY: Math.min(height, Math.ceil(baseMaxY)),
+          }
+        : null
+
+    if (baseNeedsDraw || this.interactiveHasContent) {
+      if (baseNeedsDraw && !this.backingSynced) {
+        const back = this.ensureStaticBacking()
+        if (back) {
+          back.ctx.setTransform(1, 0, 0, 1, 0, 0)
+          back.ctx.drawImage(this.canvas, 0, 0)
+          this.backingSynced = true
         }
-      } else {
-        ctx.drawImage(this.staticBacking.canvas, 0, 0)
+      } else if (this.backingSynced && this.staticBacking) {
+        ctx.setTransform(1, 0, 0, 1, 0, 0)
+        if (this.prevInteractiveBox) {
+          const p = this.prevInteractiveBox
+          const sx = Math.max(0, Math.floor(p.minX * dpr))
+          const sy = Math.max(0, Math.floor(p.minY * dpr))
+          const sw = Math.min(
+            this.canvas.width - sx,
+            Math.ceil((p.maxX - p.minX) * dpr) + 1,
+          )
+          const sh = Math.min(
+            this.canvas.height - sy,
+            Math.ceil((p.maxY - p.minY) * dpr) + 1,
+          )
+          if (sw > 0 && sh > 0) {
+            ctx.drawImage(
+              this.staticBacking.canvas,
+              sx,
+              sy,
+              sw,
+              sh,
+              sx,
+              sy,
+              sw,
+              sh,
+            )
+          }
+        } else {
+          ctx.drawImage(this.staticBacking.canvas, 0, 0)
+        }
       }
     }
 
     this.prevInteractiveBox = nextBox
-    this.interactiveHasContent = hasContent
-    if (!hasContent) return
+    this.interactiveHasContent = baseNeedsDraw
 
-    ctx.save()
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-    if (nextBox) {
-      ctx.beginPath()
-      ctx.rect(
-        nextBox.minX,
-        nextBox.minY,
-        nextBox.maxX - nextBox.minX,
-        nextBox.maxY - nextBox.minY,
-      )
-      ctx.clip()
-    }
-    ctx.translate(viewport.x, viewport.y)
-    ctx.scale(viewport.zoom, viewport.zoom)
-
-    const dx = scene.moveOffset?.dx ?? 0
-    const dy = scene.moveOffset?.dy ?? 0
-    if (hasMoving) {
-      this.scratchExcludedIds.clear()
-      if (scene.movingShapeIds) {
-        for (const id of scene.movingShapeIds) this.scratchExcludedIds.add(id)
-      }
-      if (scene.rigidArrowIds) {
-        for (const id of scene.rigidArrowIds) this.scratchExcludedIds.add(id)
-      }
-      if (scene.boundaryArrowIds) {
-        for (const id of scene.boundaryArrowIds) this.scratchExcludedIds.add(id)
-      }
-      const movingIndices = this.scratchMovingIndices
-      movingIndices.length = 0
-      for (const id of this.scratchExcludedIds) {
-        const idx = this.shapeIdxByShownIdx.get(id)
-        if (idx !== undefined) movingIndices.push(idx)
-      }
-      if (movingIndices.length > 1) movingIndices.sort((a, b) => a - b)
-      const occluderSet = this.scratchDrawnOccluders
-      occluderSet.clear()
-      for (let i = 0; i < movingIndices.length; i += 1) {
-        const idx = movingIndices[i] as number
-        const obj = scene.shown[idx]
-        if (obj?.shape !== 'arrow' || scene.hiddenArrowId === obj.id) {
-          continue
-        }
-        const b = scene.boundaryArrowIds?.has(obj.id)
-          ? (scene.boundaryRoutes?.get(obj.id) ?? scene.routes.get(obj.id))?.bounds
-          : scene.routes.get(obj.id)?.bounds
-        if (!b) continue
-        const minX = scene.boundaryArrowIds?.has(obj.id) ? b.x : b.x + dx
-        const minY = scene.boundaryArrowIds?.has(obj.id) ? b.y : b.y + dy
-        const maxX = minX + b.width
-        const maxY = minY + b.height
-        const hits = this.scratchOccluderIndices
-        const hitCount = this.shapeGrid.queryRect(
-          minX - 16,
-          minY - 16,
-          maxX + 16,
-          maxY + 16,
-          hits,
-          false,
+    const drawChrome = (targetCtx: CanvasRenderingContext2D) => {
+      if (scene.remoteFrames.length > 0) {
+        drawRemoteSelectionFrames(
+          targetCtx,
+          scene.remoteFrames,
+          scene.movingShapeIds,
+          scene.rigidArrowIds,
+          scene.moveOffset,
+          viewport.zoom,
+          theme,
         )
-        for (let h = 0; h < hitCount; h += 1) {
-          const shapeIdx = hits[h] as number
-          if (shapeIdx <= idx) continue
-          const shapeObj = scene.shown[shapeIdx]
+      }
+
+      if (scene.selectionBounds && scene.editingId === null) {
+        drawSelectionOverlay(
+          targetCtx,
+          scene.selectionBounds,
+          scene.selectedGroup,
+          scene.selectedShapes,
+          scene.movingShapeIds,
+          scene.moveOffset,
+          scene.translateSelectionBox,
+          scene.canWrite,
+          viewport.zoom,
+          scene.coarse,
+          theme,
+        )
+      }
+
+      if (arrowPreview) {
+        drawArrowPreview(targetCtx, arrowPreview, viewport.zoom, theme)
+      }
+
+      if (anchorView) {
+        drawAnchorView(targetCtx, anchorView, viewport.zoom, theme)
+      }
+
+      if (hoverConnector) {
+        drawHoverConnector(
+          targetCtx,
+          hoverConnector,
+          viewport.zoom,
+          theme,
+          scene.hoveredControl?.kind === 'connector',
+        )
+      }
+
+      if (scene.editedArrow && editedRoute) {
+        drawEditedArrowHandles(
+          targetCtx,
+          scene.editedArrow,
+          editedRoute,
+          viewport.zoom,
+          scene.coarse,
+          theme,
+          scene.hoveredControl,
+        )
+      }
+
+      if (scene.snapGuides.length > 0) {
+        drawSnapGuides(targetCtx, scene.snapGuides, viewport.zoom, theme)
+      }
+
+      if (scene.marqueeRect) {
+        drawMarqueeRect(targetCtx, scene.marqueeRect, viewport.zoom, theme)
+      }
+
+      if (scene.remotePointers.length > 0) {
+        drawRemotePointers(
+          targetCtx,
+          scene.remotePointers,
+          viewport.zoom,
+          theme,
+          () => {
+            this.interactiveDirty = true
+            this.scheduleRender()
+          },
+        )
+      }
+    }
+
+    if (baseNeedsDraw) {
+      ctx.save()
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+      if (nextBox) {
+        ctx.beginPath()
+        ctx.rect(
+          nextBox.minX,
+          nextBox.minY,
+          nextBox.maxX - nextBox.minX,
+          nextBox.maxY - nextBox.minY,
+        )
+        ctx.clip()
+      }
+      ctx.translate(viewport.x, viewport.y)
+      ctx.scale(viewport.zoom, viewport.zoom)
+
+      if (hasMoving) {
+        this.scratchExcludedIds.clear()
+        if (scene.movingShapeIds) {
+          for (const id of scene.movingShapeIds) this.scratchExcludedIds.add(id)
+        }
+        if (scene.rigidArrowIds) {
+          for (const id of scene.rigidArrowIds) this.scratchExcludedIds.add(id)
+        }
+        if (scene.boundaryArrowIds) {
+          for (const id of scene.boundaryArrowIds) {
+            this.scratchExcludedIds.add(id)
+          }
+        }
+        const movingIndices = this.scratchMovingIndices
+        movingIndices.length = 0
+        for (const id of this.scratchExcludedIds) {
+          const idx = this.shapeIdxByShownIdx.get(id)
+          if (idx !== undefined) movingIndices.push(idx)
+        }
+        if (movingIndices.length > 1) movingIndices.sort((a, b) => a - b)
+        const occluderSet = this.scratchDrawnOccluders
+        occluderSet.clear()
+        for (let i = 0; i < movingIndices.length; i += 1) {
+          const idx = movingIndices[i] as number
+          const obj = scene.shown[idx]
+          if (obj?.shape !== 'arrow' || scene.hiddenArrowId === obj.id) {
+            continue
+          }
+          const b = scene.boundaryArrowIds?.has(obj.id)
+            ? (scene.boundaryRoutes?.get(obj.id) ?? scene.routes.get(obj.id))
+                ?.bounds
+            : scene.routes.get(obj.id)?.bounds
+          if (!b) continue
+          const minX = scene.boundaryArrowIds?.has(obj.id) ? b.x : b.x + dx
+          const minY = scene.boundaryArrowIds?.has(obj.id) ? b.y : b.y + dy
+          const maxX = minX + b.width
+          const maxY = minY + b.height
+          const hits = this.scratchOccluderIndices
+          const hitCount = this.shapeGrid.queryRect(
+            minX - 16,
+            minY - 16,
+            maxX + 16,
+            maxY + 16,
+            hits,
+            false,
+          )
+          for (let h = 0; h < hitCount; h += 1) {
+            const shapeIdx = hits[h] as number
+            if (shapeIdx <= idx) continue
+            const shapeObj = scene.shown[shapeIdx]
+            if (
+              !shapeObj ||
+              shapeObj.shape === 'arrow' ||
+              this.scratchExcludedIds.has(shapeObj.id) ||
+              (shapeObj.shape === 'block' &&
+                shapeObj.block &&
+                scene.liveBlockIds.has(shapeObj.id))
+            ) {
+              continue
+            }
+            occluderSet.add(shapeIdx)
+          }
+        }
+
+        for (let i = 0; i < movingIndices.length; i += 1) {
+          const obj = scene.shown[movingIndices[i] as number]
+          if (!obj || scene.hiddenArrowId === obj.id) continue
           if (
-            !shapeObj ||
-            shapeObj.shape === 'arrow' ||
-            this.scratchExcludedIds.has(shapeObj.id) ||
-            (shapeObj.shape === 'block' &&
-              shapeObj.block &&
-              scene.liveBlockIds.has(shapeObj.id))
+            obj.shape === 'block' &&
+            obj.block &&
+            scene.liveBlockIds.has(obj.id)
           ) {
             continue
           }
-          occluderSet.add(shapeIdx)
+          if (obj.shape === 'arrow') {
+            if (scene.boundaryArrowIds?.has(obj.id)) {
+              const bRoute =
+                scene.boundaryRoutes?.get(obj.id) ?? scene.routes.get(obj.id)
+              this.drawObjectOnCtx(
+                ctx,
+                scene,
+                obj,
+                obj.x,
+                obj.y,
+                true,
+                false,
+                true,
+                bRoute,
+                0,
+                0,
+              )
+            } else {
+              this.drawObjectOnCtx(
+                ctx,
+                scene,
+                obj,
+                obj.x,
+                obj.y,
+                true,
+                false,
+                true,
+                undefined,
+                dx,
+                dy,
+              )
+            }
+          }
         }
-      }
 
-      for (let i = 0; i < movingIndices.length; i += 1) {
-        const obj = scene.shown[movingIndices[i] as number]
-        if (!obj || scene.hiddenArrowId === obj.id) continue
-        if (
-          obj.shape === 'block' &&
-          obj.block &&
-          scene.liveBlockIds.has(obj.id)
-        ) {
-          continue
-        }
-        if (obj.shape === 'arrow') {
-          if (scene.boundaryArrowIds?.has(obj.id)) {
-            const bRoute =
-              scene.boundaryRoutes?.get(obj.id) ?? scene.routes.get(obj.id)
+        if (occluderSet.size > 0) {
+          const sortedOccluders = Array.from(occluderSet).sort((a, b) => a - b)
+          for (let i = 0; i < sortedOccluders.length; i += 1) {
+            const shapeObj = scene.shown[sortedOccluders[i] as number]
+            if (!shapeObj) continue
             this.drawObjectOnCtx(
               ctx,
               scene,
-              obj,
-              obj.x,
-              obj.y,
-              true,
+              shapeObj,
+              shapeObj.x,
+              shapeObj.y,
               false,
-              true,
-              bRoute,
-              0,
-              0,
-            )
-          } else {
-            this.drawObjectOnCtx(
-              ctx,
-              scene,
-              obj,
-              obj.x,
-              obj.y,
-              true,
+              scene.draggingRemoteIds.has(shapeObj.id),
               false,
-              true,
-              undefined,
-              dx,
-              dy,
             )
           }
         }
-      }
 
-      if (occluderSet.size > 0) {
-        const sortedOccluders = Array.from(occluderSet).sort((a, b) => a - b)
-        for (let i = 0; i < sortedOccluders.length; i += 1) {
-          const shapeObj = scene.shown[sortedOccluders[i] as number]
-          if (!shapeObj) continue
+        for (let i = 0; i < movingIndices.length; i += 1) {
+          const obj = scene.shown[movingIndices[i] as number]
+          if (!obj || obj.shape === 'arrow') continue
+          if (
+            obj.shape === 'block' &&
+            obj.block &&
+            scene.liveBlockIds.has(obj.id)
+          ) {
+            continue
+          }
           this.drawObjectOnCtx(
             ctx,
             scene,
-            shapeObj,
-            shapeObj.x,
-            shapeObj.y,
+            obj,
+            obj.x + dx,
+            obj.y + dy,
+            true,
             false,
-            scene.draggingRemoteIds.has(shapeObj.id),
-            false,
+            true,
           )
         }
       }
 
-      for (let i = 0; i < movingIndices.length; i += 1) {
-        const obj = scene.shown[movingIndices[i] as number]
-        if (!obj || obj.shape === 'arrow') continue
-        if (
-          obj.shape === 'block' &&
-          obj.block &&
-          scene.liveBlockIds.has(obj.id)
-        ) {
-          continue
+      if (hasSelectedArrows) {
+        this.scratchBoundaryOverlayIds.clear()
+        if (scene.rigidArrowIds) {
+          for (const id of scene.rigidArrowIds) {
+            this.scratchBoundaryOverlayIds.add(id)
+          }
         }
-        this.drawObjectOnCtx(
+        if (scene.boundaryArrowIds) {
+          for (const id of scene.boundaryArrowIds) {
+            this.scratchBoundaryOverlayIds.add(id)
+          }
+        }
+        for (const id of scene.selectionSet) {
+          if (this.scratchBoundaryOverlayIds.has(id)) continue
+          if (scene.hiddenArrowId === id) continue
+          const idx = this.shapeIdxByShownIdx.get(id)
+          if (idx === undefined) continue
+          const obj = scene.shown[idx]
+          if (obj?.shape !== 'arrow') continue
+          this.drawObjectOnCtx(
+            ctx,
+            scene,
+            obj,
+            obj.x,
+            obj.y,
+            false,
+            false,
+            true,
+          )
+        }
+      }
+
+      if (scene.ghosts.length > 0) {
+        ctx.save()
+        ctx.globalAlpha = 0.55
+        for (let i = 0; i < scene.ghosts.length; i += 1) {
+          const g = scene.ghosts[i]
+          if (!g) continue
+          const merged = { ...CANVAS_DEFAULTS, ...g }
+          if (merged.shape !== 'text' && merged.shape !== 'arrow') {
+            drawShapeGeometry(ctx, merged, merged.x, merged.y, theme)
+          }
+        }
+        ctx.restore()
+      }
+
+      if (scene.drawPreview && scene.drawPreview.shape !== 'text') {
+        ctx.save()
+        ctx.globalAlpha = 0.55
+        drawShapeGeometry(
           ctx,
-          scene,
-          obj,
-          obj.x + dx,
-          obj.y + dy,
-          true,
-          false,
-          true,
+          {
+            ...CANVAS_DEFAULTS,
+            ...scene.style,
+            shape: scene.drawPreview.shape,
+            width: Math.max(1, scene.drawPreview.width),
+            height: Math.max(1, scene.drawPreview.height),
+          },
+          scene.drawPreview.x,
+          scene.drawPreview.y,
+          theme,
         )
+        ctx.restore()
       }
-    }
 
-    if (hasSelectedArrows) {
-      this.scratchBoundaryOverlayIds.clear()
-      if (scene.rigidArrowIds) {
-        for (const id of scene.rigidArrowIds) {
-          this.scratchBoundaryOverlayIds.add(id)
-        }
+      if (!separateOverlay && hasChromeContent) {
+        drawChrome(ctx)
       }
-      if (scene.boundaryArrowIds) {
-        for (const id of scene.boundaryArrowIds) {
-          this.scratchBoundaryOverlayIds.add(id)
-        }
-      }
-      for (const id of scene.selectionSet) {
-        if (this.scratchBoundaryOverlayIds.has(id)) continue
-        if (scene.hiddenArrowId === id) continue
-        const idx = this.shapeIdxByShownIdx.get(id)
-        if (idx === undefined) continue
-        const obj = scene.shown[idx]
-        if (obj?.shape !== 'arrow') continue
-        this.drawObjectOnCtx(ctx, scene, obj, obj.x, obj.y, false, false, true)
-      }
-    }
 
-    if (scene.ghosts.length > 0) {
-      ctx.save()
-      ctx.globalAlpha = 0.55
-      for (let i = 0; i < scene.ghosts.length; i += 1) {
-        const g = scene.ghosts[i]
-        if (!g) continue
-        const merged = { ...CANVAS_DEFAULTS, ...g }
-        if (merged.shape !== 'text' && merged.shape !== 'arrow') {
-          drawShapeGeometry(ctx, merged, merged.x, merged.y, theme)
-        }
-      }
       ctx.restore()
     }
 
-    if (scene.drawPreview && scene.drawPreview.shape !== 'text') {
-      ctx.save()
-      ctx.globalAlpha = 0.55
-      drawShapeGeometry(
-        ctx,
-        {
-          ...CANVAS_DEFAULTS,
-          ...scene.style,
-          shape: scene.drawPreview.shape,
-          width: Math.max(1, scene.drawPreview.width),
-          height: Math.max(1, scene.drawPreview.height),
-        },
-        scene.drawPreview.x,
-        scene.drawPreview.y,
-        theme,
-      )
-      ctx.restore()
+    if (separateOverlay && this.overlayCtx && this.overlayCanvas) {
+      const octx = this.overlayCtx
+      const nextOverlayBox: ScreenBox | null =
+        hasChromeContent && Number.isFinite(chromeMinX)
+          ? {
+              minX: Math.max(0, Math.floor(chromeMinX)),
+              minY: Math.max(0, Math.floor(chromeMinY)),
+              maxX: Math.min(width, Math.ceil(chromeMaxX)),
+              maxY: Math.min(height, Math.ceil(chromeMaxY)),
+            }
+          : null
+      if (this.overlayHasContent) {
+        octx.setTransform(1, 0, 0, 1, 0, 0)
+        if (this.prevOverlayBox) {
+          const p = this.prevOverlayBox
+          const sx = Math.max(0, Math.floor(p.minX * dpr))
+          const sy = Math.max(0, Math.floor(p.minY * dpr))
+          const sw = Math.min(
+            this.overlayCanvas.width - sx,
+            Math.ceil((p.maxX - p.minX) * dpr) + 1,
+          )
+          const sh = Math.min(
+            this.overlayCanvas.height - sy,
+            Math.ceil((p.maxY - p.minY) * dpr) + 1,
+          )
+          if (sw > 0 && sh > 0) octx.clearRect(sx, sy, sw, sh)
+        } else {
+          octx.clearRect(
+            0,
+            0,
+            this.overlayCanvas.width,
+            this.overlayCanvas.height,
+          )
+        }
+      }
+      this.prevOverlayBox = nextOverlayBox
+      this.overlayHasContent = hasChromeContent
+      if (hasChromeContent) {
+        octx.save()
+        octx.setTransform(dpr, 0, 0, dpr, 0, 0)
+        if (nextOverlayBox) {
+          octx.beginPath()
+          octx.rect(
+            nextOverlayBox.minX,
+            nextOverlayBox.minY,
+            nextOverlayBox.maxX - nextOverlayBox.minX,
+            nextOverlayBox.maxY - nextOverlayBox.minY,
+          )
+          octx.clip()
+        }
+        octx.translate(viewport.x, viewport.y)
+        octx.scale(viewport.zoom, viewport.zoom)
+        drawChrome(octx)
+        octx.restore()
+      }
     }
 
-    if (scene.remoteFrames.length > 0) {
-      drawRemoteSelectionFrames(
-        ctx,
-        scene.remoteFrames,
-        scene.movingShapeIds,
-        scene.rigidArrowIds,
-        scene.moveOffset,
-        viewport.zoom,
-        theme,
-      )
-    }
-
-    if (scene.selectionBounds && scene.editingId === null) {
-      drawSelectionOverlay(
-        ctx,
-        scene.selectionBounds,
-        scene.selectedGroup,
-        scene.selectedShapes,
-        scene.movingShapeIds,
-        scene.moveOffset,
-        scene.translateSelectionBox,
-        scene.canWrite,
-        viewport.zoom,
-        scene.coarse,
-        theme,
-      )
-    }
-
-    if (arrowPreview) {
-      drawArrowPreview(ctx, arrowPreview, viewport.zoom, theme)
-    }
-
-    if (anchorView) {
-      drawAnchorView(ctx, anchorView, viewport.zoom, theme)
-    }
-
-    if (hoverConnector) {
-      drawHoverConnector(
-        ctx,
-        hoverConnector,
-        viewport.zoom,
-        theme,
-        scene.hoveredControl?.kind === 'connector',
-      )
-    }
-
-    if (scene.editedArrow && editedRoute) {
-      drawEditedArrowHandles(
-        ctx,
-        scene.editedArrow,
-        editedRoute,
-        viewport.zoom,
-        scene.coarse,
-        theme,
-        scene.hoveredControl,
-      )
-    }
-
-    if (scene.snapGuides.length > 0) {
-      drawSnapGuides(ctx, scene.snapGuides, viewport.zoom, theme)
-    }
-
-    if (scene.marqueeRect) {
-      drawMarqueeRect(ctx, scene.marqueeRect, viewport.zoom, theme)
-    }
-
-    if (scene.remotePointers.length > 0) {
-      drawRemotePointers(
-        ctx,
-        scene.remotePointers,
-        viewport.zoom,
-        theme,
-        () => {
-          this.interactiveDirty = true
-          this.scheduleRender()
-        },
-      )
-    }
-
-    ctx.restore()
     this.telemetry.interactiveFramesRendered += 1
   }
 
@@ -2231,6 +2406,10 @@ export class CanvasBlockRenderEngine {
     this.lastStaticViewport = null
     this.panAnchorViewport = null
     this.prevInteractiveBox = null
+    this.overlayCanvas = null
+    this.overlayCtx = null
+    this.overlayHasContent = false
+    this.prevOverlayBox = null
     this.objectGrid.clear()
     this.shapeGrid.clear()
     this.shapeIdxByShownIdx.clear()

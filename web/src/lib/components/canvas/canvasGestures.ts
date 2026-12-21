@@ -1067,12 +1067,20 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
     const target = event.target as HTMLElement | null
     if (target?.closest('.canvas-text-editor')) return
     if (event.button !== 1 && blockContentAt(event)) {
-      if (event.pointerType !== 'touch') return
-      if (event.isPrimary) touches.clear()
-      touches.set(event.pointerId, screenPoint(event))
-      if (touches.size < 2) touchSelection = ctx.getSelection()
-      else if (ctx.getGesture()?.kind !== 'pinch') startPinch()
-      return
+      const overControl =
+        (event.button === 0 ||
+          (event.pointerType === 'touch' && event.isPrimary)) &&
+        ctx.getCanWrite() &&
+        !ctx.hasEditing() &&
+        (ctx.hitTestControl?.(screenPoint(event)) ?? null) !== null
+      if (!overControl) {
+        if (event.pointerType !== 'touch') return
+        if (event.isPrimary) touches.clear()
+        touches.set(event.pointerId, screenPoint(event))
+        if (touches.size < 2) touchSelection = ctx.getSelection()
+        else if (ctx.getGesture()?.kind !== 'pinch') startPinch()
+        return
+      }
     }
     ctx.bumpCreateGeneration()
     ctx.flushNudge()

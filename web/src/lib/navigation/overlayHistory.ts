@@ -11,6 +11,8 @@ let committedIds: number[] = []
 
 let pendingNav: { hash: string; replace: boolean } | null = null
 
+let pendingReplaceHash: string | null = null
+
 let waitingForPopState = false
 
 let flushScheduled = false
@@ -58,6 +60,7 @@ function syncCommittedWithHistory(): void {
   if (typeof window === 'undefined' || committedIds.length === 0) return
   if (!sameIds(readOverlayIds(window.history.state), committedIds)) {
     committedIds = []
+    pendingReplaceHash = null
   }
 }
 
@@ -166,6 +169,7 @@ export function attachOverlayHistory(): () => void {
       activeOverlays = []
       committedIds = []
       pendingNav = null
+      pendingReplaceHash = null
       waitingForPopState = false
       flushScheduled = false
     }
@@ -194,6 +198,7 @@ export function popOverlayHistory(token: number | null): void {
 
 export function pushHistoryRoute(hash: string): void {
   if (typeof window === 'undefined' || hash === location.hash) return
+  pendingReplaceHash = null
   if (waitingForPopState) {
     closeActiveOverlays()
     pendingNav = { hash, replace: false }
@@ -221,6 +226,7 @@ export function replaceHistoryRoute(
 ): void {
   if (typeof window === 'undefined') return
   if (options?.consumeOverlays) {
+    pendingReplaceHash = null
     if (hash === location.hash) {
       closeActiveOverlays()
       if (committedIds.length > 0 || waitingForPopState) scheduleFlush()
@@ -255,25 +261,35 @@ export function replaceHistoryRoute(
   }
   syncCommittedWithHistory()
   if (committedIds.length > 0) {
+    pendingReplaceHash = hash
     window.history.replaceState(window.history.state, '', hash)
     return
   }
+  pendingReplaceHash = null
   window.history.replaceState(null, '', hash)
 }
 
-export function handleOverlayPopState(event?: PopStateEvent): void {
-  if (typeof window === 'undefined') return
+export function handleOverlayPopState(event?: PopStateEvent): boolean {
+  if (typeof window === 'undefined') return false
   const stateIds = readOverlayIds(event ? event.state : window.history.state)
   if (waitingForPopState) {
     waitingForPopState = false
     committedIds = stateIds
+    if (pendingNav === null && pendingReplaceHash !== null) {
+      const preserved = pendingReplaceHash
+      if (committedIds.length === 0) pendingReplaceHash = null
+      if (location.hash !== preserved) {
+        window.history.replaceState(window.history.state, '', preserved)
+      }
+    }
     flush()
-    return
+    return true
   }
   const keepSet = new Set(stateIds)
   committedIds = activeOverlays
     .filter((entry) => keepSet.has(entry.id))
     .map((entry) => entry.id)
+  if (committedIds.length === 0) pendingReplaceHash = null
   const closing: OverlayEntry[] = []
   const remaining: OverlayEntry[] = []
   for (const entry of activeOverlays) {
@@ -284,4 +300,5 @@ export function handleOverlayPopState(event?: PopStateEvent): void {
   for (let i = closing.length - 1; i >= 0; i -= 1) {
     closing[i]?.close()
   }
+  return false
 }
