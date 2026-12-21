@@ -761,12 +761,40 @@
       ? { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
       : null;
   });
+  const EMPTY_PORT_STATES: Record<string, FlowPortVisualState> = {};
+  const EMPTY_PORT_STATES_BY_NODE: Record<
+    string,
+    Record<string, FlowPortVisualState>
+  > = {};
+  const EMPTY_ERROR_PORTS: Record<string, string> = {};
+  const EMPTY_PROBLEMS: readonly FlowProblem[] = [];
+  const EMPTY_REMOTE_SELECTORS: readonly FlowRemoteSelector[] = [];
+
+  const isConnecting = $derived(Boolean(wireDrag || pendingConnect));
+  const isDraggingWire = $derived(Boolean(wireDrag?.moved));
+  const isDraggingNode = $derived(Boolean(draggingNode?.moved));
+  const activeGesturePointerId = $derived(
+    draggingNode?.pointerId ?? wireDrag?.pointerId ?? null,
+  );
+  const portCompatKey = $derived(
+    wireDrag
+      ? `${wireDrag.direction}\u0000${wireDrag.anchorNodeId}\u0000${wireDrag.anchorPortId}`
+      : pendingConnect
+        ? `out\u0000${pendingConnect.fromNodeId}\u0000${pendingConnect.fromPortId}`
+        : "",
+  );
   const portStatesByNode = $derived.by(() => {
+    if (!portCompatKey) return EMPTY_PORT_STATES_BY_NODE;
+    const sep1 = portCompatKey.indexOf("\u0000");
+    const sep2 = portCompatKey.indexOf("\u0000", sep1 + 1);
+    const direction = portCompatKey.slice(0, sep1) as "in" | "out";
+    const anchorNodeId = portCompatKey.slice(sep1 + 1, sep2);
+    const anchorPortId = portCompatKey.slice(sep2 + 1);
     const byNode: Record<string, Record<string, FlowPortVisualState>> = {};
 
-    if (wireDrag?.direction === "in") {
-      byNode[wireDrag.anchorNodeId] = {
-        [`in:${wireDrag.anchorPortId}`]: "active",
+    if (direction === "in") {
+      byNode[anchorNodeId] = {
+        [`in:${anchorPortId}`]: "active",
       };
       for (const [nodeId, rect] of Object.entries(layout.nodes)) {
         for (const port of rect.ports) {
@@ -775,8 +803,8 @@
             graph,
             nodeId,
             port.id,
-            wireDrag.anchorNodeId,
-            wireDrag.anchorPortId,
+            anchorNodeId,
+            anchorPortId,
             values,
             catalog,
           );
@@ -791,28 +819,14 @@
       return byNode;
     }
 
-    const src =
-      wireDrag?.direction === "out"
-        ? {
-            fromNodeId: wireDrag.anchorNodeId,
-            fromPortId: wireDrag.anchorPortId,
-          }
-        : pendingConnect
-          ? {
-              fromNodeId: pendingConnect.fromNodeId,
-              fromPortId: pendingConnect.fromPortId,
-            }
-          : null;
-    if (!src) return byNode;
-
-    byNode[src.fromNodeId] = { [`out:${src.fromPortId}`]: "active" };
+    byNode[anchorNodeId] = { [`out:${anchorPortId}`]: "active" };
     for (const [nodeId, rect] of Object.entries(layout.nodes)) {
       for (const port of rect.ports) {
         if (port.side !== "in") continue;
         const check = canConnectPorts(
           graph,
-          src.fromNodeId,
-          src.fromPortId,
+          anchorNodeId,
+          anchorPortId,
           nodeId,
           port.id,
           values,
@@ -825,8 +839,8 @@
             values,
             catalog,
             Boolean(oninsertbridge),
-            src.fromNodeId,
-            src.fromPortId,
+            anchorNodeId,
+            anchorPortId,
             nodeId,
             port.id,
           ) !== null;
@@ -1090,12 +1104,21 @@
     document.addEventListener("keydown", gestures.handleWindowKeyDown);
     document.addEventListener("keyup", gestures.handleWindowKeyUp);
     window.addEventListener("blur", gestures.handleWindowBlur);
+    window.addEventListener("resize", gestures.invalidatePanRect);
+    window.addEventListener("scroll", gestures.invalidatePanRect, {
+      capture: true,
+      passive: true,
+    });
 
     return () => {
       observer?.disconnect();
       document.removeEventListener("keydown", gestures.handleWindowKeyDown);
       document.removeEventListener("keyup", gestures.handleWindowKeyUp);
       window.removeEventListener("blur", gestures.handleWindowBlur);
+      window.removeEventListener("resize", gestures.invalidatePanRect);
+      window.removeEventListener("scroll", gestures.invalidatePanRect, {
+        capture: true,
+      });
     };
   });
   $effect(() => {
@@ -1180,8 +1203,8 @@
     });
   });
   $effect(() => {
-    const activePointerId = draggingNode?.pointerId ?? wireDrag?.pointerId;
-    if (activePointerId === undefined) return;
+    const activePointerId = activeGesturePointerId;
+    if (activePointerId === null) return;
     const cleanup = (ev: PointerEvent) => {
       if (ev.pointerId !== activePointerId) return;
       gestures.cancelUnmovedPointer(activePointerId);
@@ -1899,7 +1922,7 @@
   class:in-map-scope={inMapScope}
   class:scope-transitioning={scopeTransitioning}
   class:following={followed !== null}
-  class:connecting={Boolean(wireDrag || pendingConnect)}
+  class:connecting={isConnecting}
   class:trace-active={traceOverlay !== null}
   style:--flow-follow={followed?.color}
 >
@@ -2021,8 +2044,8 @@
     class="flow-canvas-surface"
     class:space-pan={spaceHeld}
     class:panning
-    class:dragging-node={Boolean(draggingNode?.moved)}
-    class:dragging-wire={Boolean(wireDrag?.moved)}
+    class:dragging-node={isDraggingNode}
+    class:dragging-wire={isDraggingWire}
     role="grid"
     tabindex="-1"
     aria-label={inMapScope
@@ -2117,7 +2140,7 @@
           {@const isMapNode = isLoopContainerNode(node)}
           {@const problems = isMapNode
             ? aggregatedProblemsForScope(graph, node.id, problemsByNode)
-            : (problemsByNode[node.id] ?? [])}
+            : (problemsByNode[node.id] ?? EMPTY_PROBLEMS)}
           {@const nodeAnchor =
             node.kind === "loop_start"
               ? "start"
@@ -2130,7 +2153,7 @@
             ? canOpenMapList(node, graph, values, catalog)
             : false}
           {@const nodeRemoteSelectors =
-            remoteSelectorsByNode.get(node.id) ?? []}
+            remoteSelectorsByNode.get(node.id) ?? EMPTY_REMOTE_SELECTORS}
           <FlowNodeCard
             id={node.id}
             category={cardCategory(graph, node, values)}
@@ -2158,8 +2181,8 @@
             height={rect.height}
             portY={rect.portY}
             ports={rect.ports}
-            portStates={portStatesByNode[node.id] ?? {}}
-            errorPorts={errorPortsByNode[node.id] ?? {}}
+            portStates={portStatesByNode[node.id] ?? EMPTY_PORT_STATES}
+            errorPorts={errorPortsByNode[node.id] ?? EMPTY_ERROR_PORTS}
             selected={!traceOverlay && selectedNodeId === node.id}
             focused={activeFocusId === node.id}
             {canEdit}
@@ -2176,8 +2199,8 @@
               ? inverseZoom
               : 1}
             remoteEditingInside={isMapNode
-              ? (remoteEditingInsideByMap.get(node.id) ?? [])
-              : []}
+              ? (remoteEditingInsideByMap.get(node.id) ?? EMPTY_REMOTE_SELECTORS)
+              : EMPTY_REMOTE_SELECTORS}
             traceActive={traceOverlay !== null}
             traceVisited={traceOverlay
               ? traceOverlay.visitedNodeIds.has(node.id)

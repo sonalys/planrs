@@ -3120,4 +3120,108 @@ describe('FlowCanvas', () => {
     const notice = container.querySelector<HTMLElement>('.flow-wire-notice')
     expect(notice?.textContent ?? '').toContain('an integer value')
   })
+
+  it('caches surface bounds and skips elementFromPoint during wire preview pointermoves', async () => {
+    let graph = createEmptyFlowGraph('wire-drag-perf', 'rules')
+    const trigId = Object.keys(graph.nodes)[0]
+    const setRes = must(addNode(graph, 'set', { values: VALUES }))
+    graph = setRes.graph
+    const layout = computeFlowLayout(graph, VALUES, CATALOG)
+    const handlers = {
+      ...defaultHandlers(),
+      onpointer: vi.fn(),
+    }
+
+    const { container } = render(FlowCanvas, {
+      props: {
+        graph,
+        layout,
+        values: VALUES,
+        catalog: CATALOG,
+        problemsByNode: {},
+        collisionNodeIds: new Set<string>(),
+        selectedNodeId: null,
+        canEdit: true,
+        ...handlers,
+      },
+    })
+
+    const surface = container.querySelector<HTMLElement>('.flow-canvas-surface')
+    const outPort = container.querySelector<HTMLButtonElement>(
+      `[data-port-node-id="${CSS.escape(trigId)}"][data-port-side="out"][data-port-id="out"]`,
+    )
+    const gatePort = container.querySelector<HTMLButtonElement>(
+      `[data-port-node-id="${CSS.escape(setRes.nodeId)}"][data-port-side="in"][data-port-id="gate"]`,
+    )
+    if (!surface || !outPort || !gatePort) {
+      throw new Error('expected surface, trigger out port, and set gate port')
+    }
+
+    const rectSpy = vi.spyOn(surface, 'getBoundingClientRect').mockReturnValue({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      right: 960,
+      bottom: 560,
+      width: 960,
+      height: 560,
+      toJSON: () => ({}),
+    } as DOMRect)
+    const origElementFromPoint = document.elementFromPoint
+    const efpSpy = vi.fn().mockReturnValue(null)
+    Object.defineProperty(document, 'elementFromPoint', {
+      configurable: true,
+      value: efpSpy,
+    })
+
+    try {
+      await fireEvent.pointerDown(outPort, {
+        button: 0,
+        buttons: 1,
+        pointerId: 77,
+        pointerType: 'mouse',
+        clientX: 100,
+        clientY: 100,
+      })
+      expect(gatePort).toHaveClass('port-compatible')
+
+      rectSpy.mockClear()
+      efpSpy.mockClear()
+
+      for (let i = 1; i <= 15; i += 1) {
+        await fireEvent.pointerMove(surface, {
+          buttons: 1,
+          pointerId: 77,
+          pointerType: 'mouse',
+          clientX: 100 + i * 10,
+          clientY: 100 + i * 4,
+        })
+      }
+
+      expect(rectSpy).toHaveBeenCalledTimes(0)
+      expect(efpSpy).toHaveBeenCalledTimes(0)
+      expect(container.querySelector('.flow-edge-draft')).not.toBeNull()
+
+      await fireEvent.pointerUp(gatePort, {
+        button: 0,
+        buttons: 0,
+        pointerId: 77,
+        pointerType: 'mouse',
+        clientX: 250,
+        clientY: 160,
+      })
+      expect(handlers.onconnectports).toHaveBeenCalledWith(
+        trigId,
+        'out',
+        setRes.nodeId,
+        'gate',
+      )
+    } finally {
+      Object.defineProperty(document, 'elementFromPoint', {
+        configurable: true,
+        value: origElementFromPoint,
+      })
+    }
+  })
 })

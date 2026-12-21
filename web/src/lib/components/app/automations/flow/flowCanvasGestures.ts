@@ -219,11 +219,8 @@ export function bridgeStepsBetween(
     toNode.kind === 'loop_end' &&
     graph.nodes[toNode.parentLoopId]?.kind === 'filter_list' &&
     (toPortId === 'keep' || toPortId === 'discard') &&
-    !graph.edges.some(
-      (e) =>
-        e.kind === 'bool' &&
-        e.toNodeId === toNode.id &&
-        e.toPortId === (toPortId === 'keep' ? 'discard' : 'keep'),
+    !incomingBoolEdges(graph, toNode.id).some(
+      (e) => e.toPortId === (toPortId === 'keep' ? 'discard' : 'keep'),
     )
   const isValidBoolTarget =
     (toNode.kind === 'logic_gate' &&
@@ -311,6 +308,7 @@ function findPortAt(
   clientY: number,
   canvasPoint: Point,
   eventTarget?: EventTarget | null,
+  allowDomHit = true,
 ): FlowPortHit | null {
   const selector = side === 'in' ? '.flow-port-in' : '.flow-port-out'
   const directEl =
@@ -319,7 +317,8 @@ function findPortAt(
       : null
   const domHit =
     directEl ??
-    (typeof document !== 'undefined' &&
+    (allowDomHit &&
+    typeof document !== 'undefined' &&
     typeof document.elementFromPoint === 'function'
       ? document
           .elementFromPoint(clientX, clientY)
@@ -342,16 +341,26 @@ function findPortAt(
     }
   }
 
-  let best: (FlowPortHit & { dist: number }) | null = null
+  let best: (FlowPortHit & { distSq: number }) | null = null
   const radius = 26 / Math.max(0.5, viewport.zoom)
+  const radiusSq = radius * radius
+  const minX = canvasPoint.x - radius
+  const maxX = canvasPoint.x + radius
+  const minY = canvasPoint.y - radius
+  const maxY = canvasPoint.y + radius
   for (const [nodeId, rect] of Object.entries(layout.nodes)) {
+    const px = side === 'in' ? rect.x : rect.x + rect.width
+    if (px < minX || px > maxX) continue
+    if (rect.y + rect.height < minY || rect.y > maxY) continue
     for (const port of rect.ports) {
       if (port.side !== side) continue
-      const px = side === 'in' ? rect.x : rect.x + rect.width
       const py = rect.y + port.offsetY
-      const dist = Math.hypot(canvasPoint.x - px, canvasPoint.y - py)
-      if (dist <= radius && (!best || dist < best.dist)) {
-        best = { nodeId, portId: port.id, snapCanvas: { x: px, y: py }, dist }
+      if (py < minY || py > maxY) continue
+      const dx = canvasPoint.x - px
+      const dy = canvasPoint.y - py
+      const distSq = dx * dx + dy * dy
+      if (distSq <= radiusSq && (!best || distSq < best.distSq)) {
+        best = { nodeId, portId: port.id, snapCanvas: { x: px, y: py }, distSq }
       }
     }
   }
@@ -555,6 +564,27 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
     distance: number
   } | null = null
   let suppressCanvasClick = false
+  let cachedSurfaceRect: DOMRect | null = null
+  let cachedSurfaceEl: HTMLDivElement | null = null
+  let wireHoverCache: {
+    graph: FlowGraph
+    values: ExpressionValues
+    catalog: PluginCatalog | null
+    direction: 'in' | 'out'
+    anchorNodeId: string
+    anchorPortId: string
+    hit: FlowPortHit & { check: PortConnectionCheck }
+  } | null = null
+
+  function getSurfaceRect(surface: HTMLDivElement, refresh = false): DOMRect {
+    if (!refresh && cachedSurfaceRect && cachedSurfaceEl === surface) {
+      return cachedSurfaceRect
+    }
+    const rect = surface.getBoundingClientRect()
+    cachedSurfaceEl = surface
+    cachedSurfaceRect = rect
+    return rect
+  }
 
   function capturePointer(pointerId: number): void {
     try {
@@ -597,6 +627,7 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
   }
 
   function invalidatePanRect(): void {
+    cachedSurfaceRect = null
     if (panStart) panStart.rect = null
   }
 
@@ -644,7 +675,8 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
   }
 
   function screenPoint(event: PointerEvent): Point {
-    const rect = host.getSurface()?.getBoundingClientRect()
+    const surface = host.getSurface()
+    const rect = surface ? getSurfaceRect(surface) : null
     return {
       x: event.clientX - (rect?.left ?? 0),
       y: event.clientY - (rect?.top ?? 0),
@@ -658,6 +690,7 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
     const drag = host.getDraggingNode()
     if (drag?.moved) host.onMoveNodeEnd?.(drag.nodeId)
     host.setDraggingNode(null)
+    wireHoverCache = null
     host.setWireDrag(null)
     pinch = {
       ids: [a[0], b[0]],
@@ -677,7 +710,7 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
       const dx = event.deltaX * scale
       const dy = event.deltaY * scale
       if (event.ctrlKey || event.metaKey) {
-        const rect = surface.getBoundingClientRect()
+        const rect = getSurfaceRect(surface)
         const screen = {
           x: event.clientX - rect.left,
           y: event.clientY - rect.top,
@@ -746,6 +779,7 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
       event.preventDefault()
       clearTextSelection()
       host.setPanning(true)
+      const surface = host.getSurface()
       panStart = {
         pointerId: event.pointerId,
         button: 1,
@@ -754,7 +788,7 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
         x: viewport.x,
         y: viewport.y,
         moved: false,
-        rect: host.getSurface()?.getBoundingClientRect() ?? null,
+        rect: surface ? getSurfaceRect(surface, true) : null,
       }
       capturePointer(event.pointerId)
       return
@@ -770,6 +804,7 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
     if (spaceHeld && target.closest('.flow-canvas-bottom-bar')) return
     clearTextSelection()
     host.setPanning(true)
+    const surface = host.getSurface()
     panStart = {
       pointerId: event.pointerId,
       button: 0,
@@ -778,7 +813,7 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
       x: viewport.x,
       y: viewport.y,
       moved: false,
-      rect: host.getSurface()?.getBoundingClientRect() ?? null,
+      rect: surface ? getSurfaceRect(surface, true) : null,
     }
     capturePointer(event.pointerId)
   }
@@ -809,6 +844,9 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
     if (host.getSpaceHeld() || !host.canEdit() || event.button !== 0) return
     const rect = host.getLayout().nodes[nodeId]
     if (!rect) return
+    const surface = host.getSurface()
+    if (surface) getSurfaceRect(surface, true)
+    wireHoverCache = null
     if (port.side === 'out') {
       const anchorCanvas: Point = {
         x: rect.x + rect.width,
@@ -1105,9 +1143,9 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
     const surface = host.getSurface()
     if (!host.onPointer || !surface) return
     if (panStart && !panStart.rect) {
-      panStart.rect = surface.getBoundingClientRect()
+      panStart.rect = getSurfaceRect(surface, true)
     }
-    const rect = panStart?.rect ?? surface.getBoundingClientRect()
+    const rect = panStart?.rect ?? getSurfaceRect(surface)
     const point = toCanvasPoint(pendingPanView ?? host.getViewport(), {
       x: event.clientX - rect.left,
       y: event.clientY - rect.top,
@@ -1163,6 +1201,7 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
       }
       if (primaryUp && wireDrag?.pointerId === event.pointerId) {
         releasePointer(event.pointerId)
+        wireHoverCache = null
         host.setWireDrag(null)
         return
       }
@@ -1198,7 +1237,7 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
         clearTextSelection()
         capturePointer(event.pointerId)
       }
-      const box = surface.getBoundingClientRect()
+      const box = getSurfaceRect(surface)
       const currentCanvas = toCanvasPoint(viewport, {
         x: event.clientX - box.left,
         y: event.clientY - box.top,
@@ -1212,50 +1251,71 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
           event.clientY,
           currentCanvas,
           event.target,
+          false,
         )
         const hoverTarget = hit
-          ? (() => {
-              const directCheck = canConnectPorts(
-                graph,
-                wireDrag.anchorNodeId,
-                wireDrag.anchorPortId,
-                hit.nodeId,
-                hit.portId,
-                values,
-                catalog,
-              )
-              const canBridge =
-                !directCheck.ok &&
-                bridgeStepsBetween(
+          ? wireHoverCache &&
+            wireHoverCache.graph === graph &&
+            wireHoverCache.values === values &&
+            wireHoverCache.catalog === catalog &&
+            wireHoverCache.direction === 'out' &&
+            wireHoverCache.anchorNodeId === wireDrag.anchorNodeId &&
+            wireHoverCache.anchorPortId === wireDrag.anchorPortId &&
+            wireHoverCache.hit.nodeId === hit.nodeId &&
+            wireHoverCache.hit.portId === hit.portId
+            ? wireHoverCache.hit
+            : (() => {
+                const directCheck = canConnectPorts(
                   graph,
-                  values,
-                  catalog,
-                  host.hasInsertBridge(),
                   wireDrag.anchorNodeId,
                   wireDrag.anchorPortId,
                   hit.nodeId,
                   hit.portId,
-                ) !== null
-              return {
-                ...hit,
-                check: canBridge
-                  ? ({ ok: true } as const)
-                  : directCheck.ok
-                    ? directCheck
-                    : {
-                        ok: false as const,
-                        reason: describePortMismatch(
-                          graph,
-                          layout,
-                          wireDrag.anchorNodeId,
-                          wireDrag.anchorPortId,
-                          hit.nodeId,
-                          hit.portId,
-                          directCheck.reason,
-                        ),
-                      },
-              }
-            })()
+                  values,
+                  catalog,
+                )
+                const canBridge =
+                  !directCheck.ok &&
+                  bridgeStepsBetween(
+                    graph,
+                    values,
+                    catalog,
+                    host.hasInsertBridge(),
+                    wireDrag.anchorNodeId,
+                    wireDrag.anchorPortId,
+                    hit.nodeId,
+                    hit.portId,
+                  ) !== null
+                const computed = {
+                  ...hit,
+                  check: canBridge
+                    ? ({ ok: true } as const)
+                    : directCheck.ok
+                      ? directCheck
+                      : {
+                          ok: false as const,
+                          reason: describePortMismatch(
+                            graph,
+                            layout,
+                            wireDrag.anchorNodeId,
+                            wireDrag.anchorPortId,
+                            hit.nodeId,
+                            hit.portId,
+                            directCheck.reason,
+                          ),
+                        },
+                }
+                wireHoverCache = {
+                  graph,
+                  values,
+                  catalog,
+                  direction: 'out',
+                  anchorNodeId: wireDrag.anchorNodeId,
+                  anchorPortId: wireDrag.anchorPortId,
+                  hit: computed,
+                }
+                return computed
+              })()
           : null
         host.setWireDrag({ ...wireDrag, moved, currentCanvas, hoverTarget })
       } else {
@@ -1267,36 +1327,57 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
           event.clientY,
           currentCanvas,
           event.target,
+          false,
         )
         const hoverTarget = hit
-          ? (() => {
-              const directCheck = canConnectPorts(
-                graph,
-                hit.nodeId,
-                hit.portId,
-                wireDrag.anchorNodeId,
-                wireDrag.anchorPortId,
-                values,
-                catalog,
-              )
-              return {
-                ...hit,
-                check: directCheck.ok
-                  ? directCheck
-                  : {
-                      ok: false as const,
-                      reason: describePortMismatch(
-                        graph,
-                        layout,
-                        hit.nodeId,
-                        hit.portId,
-                        wireDrag.anchorNodeId,
-                        wireDrag.anchorPortId,
-                        directCheck.reason,
-                      ),
-                    },
-              }
-            })()
+          ? wireHoverCache &&
+            wireHoverCache.graph === graph &&
+            wireHoverCache.values === values &&
+            wireHoverCache.catalog === catalog &&
+            wireHoverCache.direction === 'in' &&
+            wireHoverCache.anchorNodeId === wireDrag.anchorNodeId &&
+            wireHoverCache.anchorPortId === wireDrag.anchorPortId &&
+            wireHoverCache.hit.nodeId === hit.nodeId &&
+            wireHoverCache.hit.portId === hit.portId
+            ? wireHoverCache.hit
+            : (() => {
+                const directCheck = canConnectPorts(
+                  graph,
+                  hit.nodeId,
+                  hit.portId,
+                  wireDrag.anchorNodeId,
+                  wireDrag.anchorPortId,
+                  values,
+                  catalog,
+                )
+                const computed = {
+                  ...hit,
+                  check: directCheck.ok
+                    ? directCheck
+                    : {
+                        ok: false as const,
+                        reason: describePortMismatch(
+                          graph,
+                          layout,
+                          hit.nodeId,
+                          hit.portId,
+                          wireDrag.anchorNodeId,
+                          wireDrag.anchorPortId,
+                          directCheck.reason,
+                        ),
+                      },
+                }
+                wireHoverCache = {
+                  graph,
+                  values,
+                  catalog,
+                  direction: 'in',
+                  anchorNodeId: wireDrag.anchorNodeId,
+                  anchorPortId: wireDrag.anchorPortId,
+                  hit: computed,
+                }
+                return computed
+              })()
           : null
         host.setWireDrag({ ...wireDrag, moved, currentCanvas, hoverTarget })
       }
@@ -1359,11 +1440,12 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
 
     if (wireDrag && wireDrag.pointerId === event.pointerId) {
       const drag = wireDrag
+      wireHoverCache = null
       host.setWireDrag(null)
       releasePointer(event.pointerId)
       if (drag.moved && surface) {
         suppressCanvasClick = true
-        const box = surface.getBoundingClientRect()
+        const box = getSurfaceRect(surface, true)
         const dropCanvas = toCanvasPoint(viewport, {
           x: event.clientX - box.left,
           y: event.clientY - box.top,
@@ -1643,6 +1725,7 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
     }
     const wire = host.getWireDrag()
     if (wire?.pointerId === pointerId && !wire.moved) {
+      wireHoverCache = null
       host.setWireDrag(null)
     }
   }
@@ -1669,6 +1752,7 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
       }
       if (host.getPendingConnect() || host.getWireDrag()) {
         event.preventDefault()
+        wireHoverCache = null
         host.setPendingConnect(null)
         host.setWireDrag(null)
         host.announce('Connection cancelled')
@@ -1828,6 +1912,8 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
   }
 
   function handleWindowBlur(): void {
+    cachedSurfaceRect = null
+    wireHoverCache = null
     endPan(true)
     host.setSpaceHeld(false)
   }
@@ -1838,7 +1924,11 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
     flushPendingMoveView,
     endPan,
     invalidatePanRect,
-    destroy: () => endPan(false),
+    destroy: () => {
+      cachedSurfaceRect = null
+      wireHoverCache = null
+      endPan(false)
+    },
     zoomStep,
     resetZoom,
     wheel,
