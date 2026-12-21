@@ -1,12 +1,15 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   applyMapThemeToStyle,
+  contrastInkForColor,
   MAP_STYLE_URLS,
   type MapLibreStyleLayerLike,
   type OriginalLayerPaints,
   readMapThemeFromElement,
   resolveMapStyleName,
+  resolvePinContrastInk,
 } from './mapTheme'
+
 describe('mapTheme', () => {
   it('resolves allowlisted OpenFreeMap styles and falls back to positron/dark', () => {
     expect(resolveMapStyleName('bright', false)).toBe('bright')
@@ -253,5 +256,59 @@ describe('mapTheme', () => {
     expect(currentPaints.get('place_city')?.['text-color']).toBe('#111')
     expect(currentPaints.get('place_city')?.['text-halo-color']).toBe('#fff')
     expect(originals.size).toBe(0)
+  })
+
+  it('computes WCAG D65 contrast ink for hex, rgb, light/dark built-in inks, and theme overrides', () => {
+    expect(contrastInkForColor('#000000')).toBe('#ffffff')
+    expect(contrastInkForColor('#ffffff')).toBe('#000000')
+    expect(contrastInkForColor('#1971c2')).toBe('#ffffff')
+    expect(contrastInkForColor('#ffd43b')).toBe('#000000')
+    expect(contrastInkForColor('rgb(255, 255, 255)')).toBe('#000000')
+    expect(contrastInkForColor('rgb(15, 23, 42)')).toBe('#ffffff')
+    expect(contrastInkForColor('rgb(100%, 100%, 0%)')).toBe('#000000')
+    expect(contrastInkForColor('rgb(10% 10% 10%)')).toBe('#ffffff')
+    expect(contrastInkForColor('color(srgb 1 1 0)')).toBe('#000000')
+    expect(contrastInkForColor('color(srgb 0.05 0.08 0.15)')).toBe('#ffffff')
+    expect(contrastInkForColor('hsl(60, 100%, 50%)')).toBe('#000000')
+    expect(contrastInkForColor('hsl(240 100% 25%)')).toBe('#ffffff')
+    expect(contrastInkForColor('oklch(0.92 0.14 100)')).toBe('#000000')
+    expect(contrastInkForColor('oklch(0.3 0.1 260)')).toBe('#ffffff')
+    expect(contrastInkForColor('oklab(0.92 -0.02 0.12)')).toBe('#000000')
+    expect(contrastInkForColor('#1g2z3q')).toBe('#ffffff')
+
+    const el = document.createElement('div')
+    document.body.append(el)
+    try {
+      expect(resolvePinContrastInk('ink', el, false)).toBe('#ffffff')
+      expect(resolvePinContrastInk('ink', el, true)).toBe('#000000')
+      expect(resolvePinContrastInk('blue', el, false)).toBe('#ffffff')
+      expect(resolvePinContrastInk('blue', el, true)).toBe('#000000')
+      expect(resolvePinContrastInk('#f8fafc', el, false)).toBe('#000000')
+      expect(resolvePinContrastInk('#1e293b', el, true)).toBe('#ffffff')
+      expect(resolvePinContrastInk('gold', el, false)).toBe('#000000')
+      expect(resolvePinContrastInk('white', el, false)).toBe('#000000')
+      expect(resolvePinContrastInk('hsl(60, 100%, 50%)', el, false)).toBe(
+        '#000000',
+      )
+
+      el.style.setProperty('--ink-blue-stroke', 'light-dark(#f8fafc, #111827)')
+      expect(resolvePinContrastInk('blue', el, false)).toBe('#000000')
+      expect(resolvePinContrastInk('blue', el, true)).toBe('#ffffff')
+
+      el.style.setProperty('--ink-blue-stroke', 'gold')
+      expect(resolvePinContrastInk('blue', el, false)).toBe('#000000')
+      el.style.setProperty('--ink-blue-stroke', 'white')
+      expect(resolvePinContrastInk('blue', el, false)).toBe('#000000')
+      el.style.setProperty('--ink-blue-stroke', 'hsl(60, 100%, 50%)')
+      expect(resolvePinContrastInk('blue', el, false)).toBe('#000000')
+      el.style.setProperty('--ink-blue-stroke', 'rgb(100%, 100%, 0%)')
+      expect(resolvePinContrastInk('blue', el, false)).toBe('#000000')
+      el.style.setProperty('--ink-yellow-stroke', '#1g2z3q')
+      expect(resolvePinContrastInk('yellow', el, false)).toBe('#000000')
+      el.style.setProperty('--ink-blue-stroke', '#1g2z3q')
+      expect(resolvePinContrastInk('blue', el, false)).toBe('#ffffff')
+    } finally {
+      el.remove()
+    }
   })
 })

@@ -247,13 +247,21 @@
   z-index: 3;
   inline-size: 100%;
   block-size: 100%;
-  overflow: visible;
-  contain: layout style;
+  overflow: hidden;
+  contain: layout style paint;
   pointer-events: none;
 }
 
 .map-link-group {
   outline: none;
+}
+
+.map-link-group.is-aggregated {
+  pointer-events: none;
+}
+
+.map-link-group.is-aggregated .map-link-stroke {
+  stroke-opacity: 0.72;
 }
 
 .map-link-stroke {
@@ -303,14 +311,24 @@
   pointer-events: none;
 }
 
+.map-link-layer.is-pin-dragging .map-link-group,
+.map-link-layer.is-pin-dragging .map-link-hit,
+.map-link-labels.is-pin-dragging .map-link-label {
+  pointer-events: none;
+}
+
 .map-link-label {
   position: absolute;
+  top: 0;
+  left: 0;
+  display: block;
   min-inline-size: 0;
   min-block-size: 0;
   max-inline-size: 156px;
   margin: 0;
   padding: 2px 7px;
   overflow: hidden;
+  contain: layout style;
   border: 1px solid var(--canvas-line);
   border-radius: var(--radius-pill);
   background: color-mix(in srgb, var(--canvas-island) 94%, transparent);
@@ -341,6 +359,7 @@
   display: inline-flex;
   flex-direction: column;
   align-items: center;
+  contain: layout style;
   min-inline-size: 0;
   min-block-size: 0;
   margin: 0;
@@ -353,6 +372,10 @@
   outline: none;
 }
 
+.map-pin-marker.maplibregl-marker {
+  transition: none;
+}
+
 .map-pin-marker.draggable {
   cursor: grab;
 }
@@ -362,8 +385,85 @@
 }
 
 .map-pin-marker.selected,
-.map-pin-marker.link-source {
+.map-pin-marker.link-source,
+.map-pin-marker.is-hovered {
   z-index: 6;
+}
+
+.map-pin-marker.is-hovered::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 -10px;
+}
+
+.map-pin-marker.is-dot {
+  display: grid;
+  place-items: center;
+  inline-size: 20px;
+  block-size: 20px;
+  margin-block-start: 10px;
+  contain: layout style;
+}
+
+.map-pin-marker.is-dot::after {
+  content: "";
+  display: block;
+  box-sizing: border-box;
+  inline-size: 12px;
+  block-size: 12px;
+  border: 2px solid var(--page);
+  border-radius: 50%;
+  background: var(--map-pin-bg, var(--accent));
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.25);
+}
+
+.map-pin-marker.is-dot:focus-visible::after {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.map-cluster-marker {
+  z-index: 5;
+  display: inline-grid;
+  place-items: center;
+  inline-size: 32px;
+  block-size: 32px;
+  min-inline-size: 0;
+  min-block-size: 0;
+  margin: 0;
+  padding: 0 6px;
+  border: 2px solid var(--page);
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--on-accent);
+  box-shadow: 0 2px 6px rgb(0 0 0 / 0.24);
+  font: 600 var(--text-xs) / 1 var(--sans);
+  font-variant-numeric: tabular-nums;
+  contain: layout style;
+  cursor: pointer;
+  outline: none;
+  user-select: none;
+}
+
+.map-cluster-marker.maplibregl-marker {
+  transition: none;
+}
+
+.map-cluster-marker[data-cluster-size="md"] {
+  inline-size: 36px;
+  block-size: 36px;
+}
+
+.map-cluster-marker[data-cluster-size="lg"] {
+  inline-size: auto;
+  min-inline-size: 40px;
+  block-size: 40px;
+  padding-inline: 8px;
+}
+
+.map-cluster-marker:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .map-pin-body {
@@ -381,7 +481,13 @@
   inline-size: 38px;
   block-size: 47px;
   overflow: visible;
-  filter: drop-shadow(0 2px 4px rgb(0 0 0 / 0.3));
+}
+
+.map-pin-shadow {
+  fill: rgb(0 0 0 / 0.16);
+  stroke: rgb(0 0 0 / 0.14);
+  stroke-width: 6;
+  stroke-linejoin: round;
 }
 
 .map-pin-selection-ring {
@@ -417,17 +523,21 @@
   background-color: transparent;
 }
 
-.map-pin-glyph,
+.map-pin-glyph {
+  display: grid;
+  place-items: center;
+  color: var(--map-pin-fg, #ffffff);
+  line-height: 1;
+}
+
 .map-reader-badge {
   display: grid;
   place-items: center;
-
   color: #ffffff;
   line-height: 1;
 }
 
 @supports (color: color(from red xyz x y z)) and (opacity: sign(1)) {
-  .map-pin-glyph,
   .map-reader-badge {
     --wcag-y-threshold: 0.17913;
     --y: max(0, sign(var(--wcag-y-threshold) - y));
@@ -439,7 +549,6 @@
 }
 
 @supports (color: contrast-color(red)) {
-  .map-pin-glyph,
   .map-reader-badge {
     color: contrast-color(var(--map-pin-bg, var(--accent)));
   }
@@ -470,10 +579,26 @@
   .map-pin-marker:hover .map-pin-body {
     scale: 1.08;
   }
+
+  .map-pin-marker.is-dot:hover::after {
+    scale: 1.25;
+  }
+
+  .map-cluster-marker:hover {
+    z-index: 6;
+    box-shadow:
+      0 0 0 3px var(--accent-soft),
+      0 3px 8px rgb(0 0 0 / 0.28);
+    filter: brightness(1.08);
+  }
 }
 
 @media (prefers-reduced-motion: no-preference) {
   .map-pin-body {
+    transition: scale 120ms ease-out;
+  }
+
+  .map-pin-marker.is-dot::after {
     transition: scale 120ms ease-out;
   }
 
@@ -506,7 +631,6 @@
   border: 1px solid var(--canvas-line);
   border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--canvas-island) 94%, transparent);
-  backdrop-filter: var(--popover-backdrop);
   box-shadow: 0 1px 3px rgb(0 0 0 / 0.16);
   color: var(--canvas-ink);
   font: 500 var(--text-2xs) / 1.3 var(--sans);
@@ -2251,6 +2375,10 @@
     forced-color-adjust: none;
   }
 
+  .map-pin-shadow {
+    display: none;
+  }
+
   .map-pin-border {
     fill: Canvas;
     stroke: Canvas;
@@ -2258,6 +2386,25 @@
 
   .map-pin-selection-ring {
     stroke: Highlight;
+  }
+
+  .map-pin-marker.is-dot::after {
+    forced-color-adjust: none;
+    border-color: Canvas;
+    box-shadow: none;
+  }
+
+  .map-cluster-marker {
+    border-color: Canvas;
+    background: ButtonFace;
+    color: ButtonText;
+    outline: 1px solid ButtonBorder;
+    box-shadow: none;
+  }
+
+  .map-cluster-marker:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 
   .map-tool:focus-visible,

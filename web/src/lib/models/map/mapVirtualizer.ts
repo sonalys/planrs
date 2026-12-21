@@ -30,6 +30,15 @@ export interface MapCameraSnapshot {
   readonly height: number
 }
 
+export interface ClippedMapSegment {
+  readonly x1: number
+  readonly y1: number
+  readonly x2: number
+  readonly y2: number
+  readonly t0: number
+  readonly t1: number
+}
+
 export function isPointInMapViewport(
   point: MapScreenPoint,
   size: MapViewportSize,
@@ -44,13 +53,23 @@ export function isPointInMapViewport(
   )
 }
 
-export function segmentIntersectsMapViewport(
+export function clipSegmentToMapViewport(
   a: MapScreenPoint,
   b: MapScreenPoint,
   size: MapViewportSize,
   marginPx = MAP_LINK_OVERSCAN_PX,
-): boolean {
-  if (size.width <= 0 || size.height <= 0) return true
+): ClippedMapSegment | null {
+  if (
+    !Number.isFinite(a.x) ||
+    !Number.isFinite(a.y) ||
+    !Number.isFinite(b.x) ||
+    !Number.isFinite(b.y)
+  ) {
+    return null
+  }
+  if (size.width <= 0 || size.height <= 0) {
+    return { x1: a.x, y1: a.y, x2: b.x, y2: b.y, t0: 0, t1: 1 }
+  }
   const minX = -marginPx
   const maxX = size.width + marginPx
   const minY = -marginPx
@@ -61,29 +80,26 @@ export function segmentIntersectsMapViewport(
     (a.y < minY && b.y < minY) ||
     (a.y > maxY && b.y > maxY)
   ) {
-    return false
+    return null
   }
   if (
-    (a.x >= minX && a.x <= maxX && a.y >= minY && a.y <= maxY) ||
-    (b.x >= minX && b.x <= maxX && b.y >= minY && b.y <= maxY)
+    a.x >= minX &&
+    a.x <= maxX &&
+    a.y >= minY &&
+    a.y <= maxY &&
+    b.x >= minX &&
+    b.x <= maxX &&
+    b.y >= minY &&
+    b.y <= maxY
   ) {
-    return true
+    return { x1: a.x, y1: a.y, x2: b.x, y2: b.y, t0: 0, t1: 1 }
   }
   const dx = b.x - a.x
   const dy = b.y - a.y
   let t0 = 0
   let t1 = 1
-  const edges: ReadonlyArray<readonly [number, number]> = [
-    [-dx, a.x - minX],
-    [dx, maxX - a.x],
-    [-dy, a.y - minY],
-    [dy, maxY - a.y],
-  ]
-  for (const [p, q] of edges) {
-    if (p === 0) {
-      if (q < 0) return false
-      continue
-    }
+  const clipEdge = (p: number, q: number): boolean => {
+    if (p === 0) return q >= 0
     const r = q / p
     if (p < 0) {
       if (r > t1) return false
@@ -92,8 +108,34 @@ export function segmentIntersectsMapViewport(
       if (r < t0) return false
       if (r < t1) t1 = r
     }
+    return true
   }
-  return t0 <= t1
+  if (
+    !clipEdge(-dx, a.x - minX) ||
+    !clipEdge(dx, maxX - a.x) ||
+    !clipEdge(-dy, a.y - minY) ||
+    !clipEdge(dy, maxY - a.y) ||
+    t0 > t1
+  ) {
+    return null
+  }
+  return {
+    x1: t0 === 0 ? a.x : a.x + t0 * dx,
+    y1: t0 === 0 ? a.y : a.y + t0 * dy,
+    x2: t1 === 1 ? b.x : a.x + t1 * dx,
+    y2: t1 === 1 ? b.y : a.y + t1 * dy,
+    t0,
+    t1,
+  }
+}
+
+export function segmentIntersectsMapViewport(
+  a: MapScreenPoint,
+  b: MapScreenPoint,
+  size: MapViewportSize,
+  marginPx = MAP_LINK_OVERSCAN_PX,
+): boolean {
+  return clipSegmentToMapViewport(a, b, size, marginPx) !== null
 }
 
 function isGlobeMarkerOccluded(
@@ -111,6 +153,44 @@ function isGlobeMarkerOccluded(
   return cosAngle < cosThreshold
 }
 
+export function projectVisibleMapPin(
+  coords: MapCoordinates,
+  project: (lngLat: [number, number]) => MapScreenPoint | null | undefined,
+  size: MapViewportSize,
+  wasMounted: boolean,
+  globeCenter: MapCoordinates | null,
+): MapScreenPoint | null {
+  if (size.width <= 0 || size.height <= 0) {
+    const projected = project([coords.lng, coords.lat])
+    if (
+      projected &&
+      Number.isFinite(projected.x) &&
+      Number.isFinite(projected.y)
+    ) {
+      return projected
+    }
+    return { x: 0, y: 0 }
+  }
+  if (globeCenter) {
+    const threshold = wasMounted
+      ? GLOBE_MARKER_UNMOUNT_COS
+      : GLOBE_MARKER_MOUNT_COS
+    if (isGlobeMarkerOccluded(globeCenter, coords, threshold)) return null
+  }
+  const projected = project([coords.lng, coords.lat])
+  if (
+    !projected ||
+    !Number.isFinite(projected.x) ||
+    !Number.isFinite(projected.y)
+  ) {
+    return null
+  }
+  const margin = wasMounted
+    ? MAP_MARKER_UNMOUNT_OVERSCAN_PX
+    : MAP_MARKER_MOUNT_OVERSCAN_PX
+  return isPointInMapViewport(projected, size, margin) ? projected : null
+}
+
 export function isPinVisibleInMapViewport(
   coords: MapCoordinates,
   project: (lngLat: [number, number]) => MapScreenPoint | null | undefined,
@@ -119,24 +199,10 @@ export function isPinVisibleInMapViewport(
   globeCenter: MapCoordinates | null,
 ): boolean {
   if (size.width <= 0 || size.height <= 0) return true
-  if (globeCenter) {
-    const threshold = wasMounted
-      ? GLOBE_MARKER_UNMOUNT_COS
-      : GLOBE_MARKER_MOUNT_COS
-    if (isGlobeMarkerOccluded(globeCenter, coords, threshold)) return false
-  }
-  const projected = project([coords.lng, coords.lat])
-  if (
-    !projected ||
-    !Number.isFinite(projected.x) ||
-    !Number.isFinite(projected.y)
-  ) {
-    return false
-  }
-  const margin = wasMounted
-    ? MAP_MARKER_UNMOUNT_OVERSCAN_PX
-    : MAP_MARKER_MOUNT_OVERSCAN_PX
-  return isPointInMapViewport(projected, size, margin)
+  return (
+    projectVisibleMapPin(coords, project, size, wasMounted, globeCenter) !==
+    null
+  )
 }
 
 export function shouldRefreshMapMarkerCull(
@@ -176,9 +242,9 @@ export function shouldRefreshMapMarkerCull(
   )
 }
 
-export function sameMapPinPoints(
-  prev: ReadonlyMap<MapObjectId, MapScreenPoint>,
-  next: ReadonlyMap<MapObjectId, MapScreenPoint>,
+export function sameMapPinPoints<K extends string = MapObjectId>(
+  prev: ReadonlyMap<K, MapScreenPoint>,
+  next: ReadonlyMap<K, MapScreenPoint>,
 ): boolean {
   if (prev === next) return true
   if (prev.size !== next.size) return false

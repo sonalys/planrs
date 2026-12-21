@@ -1,14 +1,14 @@
 import { cleanup, render, waitFor } from '@testing-library/svelte'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cdp, page, userEvent } from 'vitest/browser'
-import { mapObjectId, type SectionId } from '@/lib/models/ids'
-import { DEFAULT_MAP_DISPLAY } from '@/lib/models/map/mapDisplay'
 import { clearThemePreview, setThemePreview } from '@/lib/app/core/theme.svelte'
+import { mapObjectId, type SectionId } from '@/lib/models/ids'
 import type {
   MapLinkObject,
   MapObject,
   MapPinObject,
 } from '@/lib/models/map/map'
+import { DEFAULT_MAP_DISPLAY } from '@/lib/models/map/mapDisplay'
 import type { PageSectionEntry } from '@/lib/models/types'
 import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'
 import MapBlock from './MapBlock.svelte'
@@ -178,10 +178,14 @@ vi.mock('maplibre-gl', () => {
           y: h / 2 - (pLat - this.center.lat) * 80,
         }
       })
-      this.unproject = vi.fn(([x, y]: [number, number]) => ({
-        lat: this.center.lat - (y - 160) * 0.0001,
-        lng: this.center.lng + (x - 200) * 0.0001,
-      }))
+      this.unproject = vi.fn(([x, y]: [number, number]) => {
+        const w = this.container.clientWidth || 400
+        const h = this.container.clientHeight || 320
+        return {
+          lat: this.center.lat - (y - h / 2) / 80,
+          lng: this.center.lng + (x - w / 2) / 80,
+        }
+      })
       this.getCenter = vi.fn(() => this.center)
       this.getZoom = vi.fn(() => this.zoom)
 
@@ -198,33 +202,126 @@ vi.mock('maplibre-gl', () => {
     lat = 0
     lng = 0
     el: HTMLElement
-    constructor(options: { element?: HTMLElement } = {}) {
+    draggable: boolean
+    handlers = new Map<string, EventHandler[]>()
+    map: {
+      container?: HTMLElement
+      project?: (coords: [number, number]) => { x: number; y: number }
+      unproject?: (pt: [number, number]) => { lat: number; lng: number }
+    } | null = null
+    dragState: 'inactive' | 'pending' | 'active' = 'inactive'
+    onDown: ((e: MouseEvent) => void) | null = null
+    onMove: ((e: MouseEvent) => void) | null = null
+    onUp: (() => void) | null = null
+    anchor: string
+    constructor(
+      options: {
+        element?: HTMLElement
+        draggable?: boolean
+        anchor?: string
+      } = {},
+    ) {
       this.el = options.element ?? document.createElement('div')
+      this.draggable = Boolean(options.draggable)
+      this.anchor = options.anchor ?? 'bottom'
       this.el.classList.add('maplibregl-marker')
+    }
+    anchorTransform(): string {
+      return this.anchor === 'center'
+        ? 'translate(-50%, -50%)'
+        : 'translate(-50%, -100%)'
+    }
+    emit(event: string): void {
+      for (const handler of this.handlers.get(event) ?? []) {
+        handler()
+      }
     }
     setLngLat = vi.fn(([lng, lat]: [number, number]) => {
       this.lat = lat
       this.lng = lng
+      if (this.map?.project) {
+        const pos = this.map.project([this.lng, this.lat])
+        this.el.style.transform = `${this.anchorTransform()} translate(${Math.round(pos.x)}px, ${Math.round(pos.y)}px)`
+      }
       return this
     })
     getLngLat = vi.fn(() => ({ lat: this.lat, lng: this.lng }))
     getElement = vi.fn(() => this.el)
-    setDraggable = vi.fn(() => this)
+    setDraggable = vi.fn((next: boolean) => {
+      this.draggable = Boolean(next)
+      return this
+    })
     addTo = vi.fn(
       (map: {
         container?: HTMLElement
         project?: (coords: [number, number]) => { x: number; y: number }
+        unproject?: (pt: [number, number]) => { lat: number; lng: number }
       }) => {
+        this.map = map
+        this.el.style.position = 'absolute'
+        this.el.style.top = '0'
+        this.el.style.left = '0'
         const pos = map.project?.([this.lng, this.lat]) ?? { x: 220, y: 110 }
-        this.el.style.transform = `translate(${Math.round(pos.x)}px, ${Math.round(pos.y)}px)`
+        this.el.style.transform = `${this.anchorTransform()} translate(${Math.round(pos.x)}px, ${Math.round(pos.y)}px)`
         map.container?.append(this.el)
+        const container = map.container
+        if (container) {
+          this.onMove = (event: MouseEvent) => {
+            const rect = container.getBoundingClientRect()
+            const x = event.clientX - rect.left
+            const y = event.clientY - rect.top
+            if (map.unproject) {
+              const next = map.unproject([x, y])
+              this.lat = next.lat
+              this.lng = next.lng
+            }
+            this.el.style.transform = `translate(-50%, -100%) translate(${Math.round(x)}px, ${Math.round(y)}px)`
+            this.el.style.pointerEvents = 'none'
+            if (this.dragState === 'pending') {
+              this.dragState = 'active'
+              this.emit('dragstart')
+            }
+            this.emit('drag')
+          }
+          this.onUp = () => {
+            this.el.style.pointerEvents = 'auto'
+            if (this.onMove)
+              container.removeEventListener('mousemove', this.onMove)
+            if (this.onUp) container.removeEventListener('mouseup', this.onUp)
+            const wasActive = this.dragState === 'active'
+            this.dragState = 'inactive'
+            if (wasActive) this.emit('dragend')
+          }
+          this.onDown = (event: MouseEvent) => {
+            if (!this.draggable || event.button !== 0) return
+            if (!this.el.contains(event.target as Node | null)) return
+            event.preventDefault()
+            this.dragState = 'pending'
+            if (this.onMove)
+              container.addEventListener('mousemove', this.onMove)
+            if (this.onUp) container.addEventListener('mouseup', this.onUp)
+          }
+          container.addEventListener('mousedown', this.onDown)
+        }
         return this
       },
     )
     remove = vi.fn(() => {
+      const container = this.map?.container
+      if (container) {
+        if (this.onDown) container.removeEventListener('mousedown', this.onDown)
+        if (this.onMove) container.removeEventListener('mousemove', this.onMove)
+        if (this.onUp) container.removeEventListener('mouseup', this.onUp)
+      }
+      this.map = null
       this.el.remove()
     })
-    on = vi.fn(() => this)
+    on = vi.fn((event: string, handler: EventHandler) => {
+      const list = this.handlers.get(event) ?? []
+      list.push(handler)
+      this.handlers.set(event, list)
+      return this
+    })
   }
   const maplibregl = {
     Map: MockMap,
@@ -1311,6 +1408,276 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
           touchPoints: [],
         })
         .catch(() => undefined)
+      host.remove()
+    }
+  })
+
+  it('recovers from outside-container pin drag release and commits subsequent connected pin drag without snap-back', async () => {
+    if (!/Chrome|Chromium/i.test(navigator.userAgent)) return
+    const session = cdp() as unknown as {
+      send: (method: string, params: object) => Promise<unknown>
+    }
+    const toFrame = (cx: number, cy: number) => {
+      const frame = window.frameElement?.getBoundingClientRect()
+      const scale =
+        frame && window.innerWidth > 0 ? frame.width / window.innerWidth : 1
+      return {
+        x: Math.round((frame?.left ?? 0) + cx * scale),
+        y: Math.round((frame?.top ?? 0) + cy * scale),
+      }
+    }
+    const pinWest: MapPinObject = {
+      id: mapObjectId('0190a000-0000-7000-8000-000000001701'),
+      kind: 'pin',
+      coordinates: { lat: 52.37, lng: 3.5 },
+      coordinatesStatus: 'resolved',
+      name: 'West',
+      icon: 'pin',
+      color: 'blue',
+      links: {},
+      locked: [],
+    }
+    const pinEast: MapPinObject = {
+      id: mapObjectId('0190a000-0000-7000-8000-000000001702'),
+      kind: 'pin',
+      coordinates: { lat: 52.37, lng: 6.5 },
+      coordinatesStatus: 'resolved',
+      name: 'East',
+      icon: 'pin',
+      color: 'red',
+      links: {},
+      locked: [],
+    }
+    const pinSouth: MapPinObject = {
+      id: mapObjectId('0190a000-0000-7000-8000-000000001703'),
+      kind: 'pin',
+      coordinates: { lat: 51.4, lng: 5.0 },
+      coordinatesStatus: 'resolved',
+      name: 'South',
+      icon: 'pin',
+      color: 'green',
+      links: {},
+      locked: [],
+    }
+    const linkWestEast: MapLinkObject = {
+      id: mapObjectId('0190a000-0000-7000-8000-000000002701'),
+      kind: 'link',
+      start: pinWest.id,
+      end: pinEast.id,
+      name: 'Cross',
+      color: 'blue',
+      stroke_style: 'dashed',
+      arrow: 'end',
+      links: {},
+      locked: [],
+    }
+    const host = document.createElement('div')
+    host.style.cssText = 'width: 720px; padding: 64px 16px 16px 64px;'
+    document.body.append(host)
+    let currentObjects: MapObject[] = [pinWest, pinEast, pinSouth, linkWestEast]
+    const committedIds: string[] = []
+    let rerenderMap:
+      | ((props: Record<string, unknown>) => Promise<void>)
+      | null = null
+    const handleChange = (
+      changes: ReadonlyArray<{
+        id: string
+        values: { coordinates?: { lat: number; lng: number } }
+      }>,
+    ) => {
+      for (const change of changes) {
+        committedIds.push(change.id)
+        if (change.values.coordinates) {
+          currentObjects = currentObjects.map((obj) =>
+            obj.id === change.id && obj.kind === 'pin'
+              ? { ...obj, coordinates: change.values.coordinates ?? null }
+              : obj,
+          )
+        }
+      }
+      void rerenderMap?.({
+        sectionId: 'map-browser-outside-drag',
+        objects: currentObjects,
+        height: 360,
+        canWrite: true,
+        networkOnline: true,
+        onchange: handleChange,
+      })
+    }
+    try {
+      const { container, rerender } = render(MapBlock, {
+        target: host,
+        props: {
+          sectionId: 'map-browser-outside-drag',
+          objects: currentObjects,
+          height: 360,
+          canWrite: true,
+          networkOnline: true,
+          onchange: handleChange,
+        },
+      })
+      rerenderMap = rerender
+
+      const waitPin = (id: string) =>
+        waitFor(() =>
+          must(
+            container.querySelector<HTMLElement>(`[data-map-pin-id="${id}"]`),
+            `pin ${id}`,
+          ),
+        )
+
+      const westPin0 = await waitPin(pinWest.id)
+      const eastPin0 = await waitPin(pinEast.id)
+      await waitFor(() =>
+        expect(
+          container.querySelector(`[data-map-link-id="${linkWestEast.id}"]`),
+        ).not.toBeNull(),
+      )
+      const westTransformBefore = westPin0.style.transform
+      const eastTransformBefore = eastPin0.style.transform
+
+      const wBox = westPin0.getBoundingClientRect()
+      const wStart = toFrame(wBox.left + wBox.width / 2, wBox.top + 18)
+      const outside = toFrame(4, 4)
+
+      await session.send('Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        ...wStart,
+      })
+      await session.send('Input.dispatchMouseEvent', {
+        type: 'mousePressed',
+        button: 'left',
+        buttons: 1,
+        clickCount: 1,
+        ...wStart,
+      })
+      for (let step = 1; step <= 5; step += 1) {
+        await session.send('Input.dispatchMouseEvent', {
+          type: 'mouseMoved',
+          button: 'left',
+          buttons: 1,
+          x: Math.round(wStart.x + ((outside.x - wStart.x) * step) / 5),
+          y: Math.round(wStart.y + ((outside.y - wStart.y) * step) / 5),
+        })
+      }
+      await session.send('Input.dispatchMouseEvent', {
+        type: 'mouseReleased',
+        button: 'left',
+        buttons: 0,
+        clickCount: 1,
+        ...outside,
+      })
+      await new Promise((resolve) => setTimeout(resolve, 120))
+
+      const eastPin1 = await waitPin(pinEast.id)
+      const eBox = eastPin1.getBoundingClientRect()
+      const eStart = toFrame(eBox.left + eBox.width / 2, eBox.top + 18)
+      const eEnd = toFrame(eBox.left + eBox.width / 2 - 40, eBox.top + 18 + 35)
+
+      await session.send('Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        ...eStart,
+      })
+      await session.send('Input.dispatchMouseEvent', {
+        type: 'mousePressed',
+        button: 'left',
+        buttons: 1,
+        clickCount: 1,
+        ...eStart,
+      })
+      for (let step = 1; step <= 6; step += 1) {
+        await session.send('Input.dispatchMouseEvent', {
+          type: 'mouseMoved',
+          button: 'left',
+          buttons: 1,
+          x: Math.round(eStart.x + ((eEnd.x - eStart.x) * step) / 6),
+          y: Math.round(eStart.y + ((eEnd.y - eStart.y) * step) / 6),
+        })
+      }
+      const eastTransformMid = (await waitPin(pinEast.id)).style.transform
+      expect(eastTransformMid).not.toBe(eastTransformBefore)
+
+      await session.send('Input.dispatchMouseEvent', {
+        type: 'mouseReleased',
+        button: 'left',
+        buttons: 0,
+        clickCount: 1,
+        ...eEnd,
+      })
+      await new Promise((resolve) => setTimeout(resolve, 160))
+
+      const eastTransformAfter = (await waitPin(pinEast.id)).style.transform
+      const westTransformAfter = (await waitPin(pinWest.id)).style.transform
+      expect(committedIds).toEqual([pinEast.id])
+      expect(eastTransformAfter).not.toBe(eastTransformBefore)
+      expect(westTransformAfter).toBe(westTransformBefore)
+    } finally {
+      host.remove()
+    }
+  })
+
+  it('keeps cluster badge center stationary on hover without multiplying MapLibre translate', async () => {
+    await page.viewport(1280, 900)
+    const host = document.createElement('div')
+    host.style.width = '760px'
+    host.style.margin = '24px auto'
+    document.body.append(host)
+
+    const clusterPins: MapPinObject[] = [0, 1, 2, 3].map((i) => ({
+      id: mapObjectId(`0190a000-0000-7000-8000-00000000510${i}`),
+      kind: 'pin',
+      coordinates: { lat: 52.37 + i * 0.02, lng: 4.89 + i * 0.02 },
+      coordinatesStatus: 'resolved',
+      name: `Cluster Member ${i}`,
+      icon: 'pin',
+      color: 'blue',
+      links: {},
+      locked: [],
+    }))
+    const farPin: MapPinObject = {
+      id: mapObjectId('0190a000-0000-7000-8000-000000005199'),
+      kind: 'pin',
+      coordinates: { lat: 52.37, lng: 6.5 },
+      coordinatesStatus: 'resolved',
+      name: 'East Station',
+      icon: 'star',
+      color: 'red',
+      links: {},
+      locked: [],
+    }
+    const objects: MapObject[] = [...clusterPins, farPin]
+
+    try {
+      const { container } = render(MapBlock, {
+        target: host,
+        props: {
+          sectionId: 'map-browser-cluster-hover',
+          objects,
+          height: 440,
+          canWrite: true,
+          networkOnline: true,
+        },
+      })
+      const clusterBtn = await waitFor(() =>
+        must(
+          container.querySelector<HTMLButtonElement>('.map-cluster-marker'),
+          'cluster marker button',
+        ),
+      )
+      expect(clusterBtn.textContent).toBe('4')
+      const before = clusterBtn.getBoundingClientRect()
+      const beforeCx = before.left + before.width / 2
+      const beforeCy = before.top + before.height / 2
+
+      await userEvent.hover(clusterBtn)
+      await new Promise((resolve) => setTimeout(resolve, 60))
+
+      const after = clusterBtn.getBoundingClientRect()
+      const afterCx = after.left + after.width / 2
+      const afterCy = after.top + after.height / 2
+      expect(Math.abs(afterCx - beforeCx)).toBeLessThan(0.5)
+      expect(Math.abs(afterCy - beforeCy)).toBeLessThan(0.5)
+    } finally {
       host.remove()
     }
   })
