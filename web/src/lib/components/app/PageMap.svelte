@@ -12,6 +12,7 @@
     chooseMapLinkProperty,
     chooseMapStyle,
     closeMapLinkEditor,
+    copyMapObjects,
     createMapLink,
     createMapPin,
     duplicateMapObjects,
@@ -19,6 +20,7 @@
     mapObjects,
     mapState,
     openMapLinkEditor,
+    pasteMapObjects,
     removeMapObjects,
     saveMapLink,
     setMapDisplayFields,
@@ -103,6 +105,9 @@
     onchange={(changes) => void applyMapChanges(changes)}
     onremove={(ids) => void removeMapObjects(section.id, ids)}
     onduplicate={(ids) => duplicateMapObjects(section.id, ids)}
+    oncopyobjects={(ids) => copyMapObjects(section.id, ids)}
+    onpasteobjects={(payload, options) =>
+      pasteMapObjects(section.id, payload, options)}
     onheight={(nextHeight) => void setMapHeight(section.id, nextHeight)}
     ondisplaychange={(patch) => void setMapDisplayFields(section.id, patch)}
     onlink={(objectId, property, anchor) =>

@@ -3382,7 +3382,20 @@
       x: (rect?.width ?? 0) / 2,
       y: (rect?.height ?? 0) / 2,
     });
-    const anchor = `[data-canvas="${CSS.escape(sectionId)}"] [data-canvas-add-page]`;
+    const addPageEl = root?.querySelector<HTMLElement>("[data-canvas-add-page]");
+    const compactAddEl = root?.querySelector<HTMLElement>(
+      "[data-canvas-compact-add]",
+    );
+    const useCompactAnchor =
+      addPageEl !== null &&
+      addPageEl !== undefined &&
+      addPageEl.offsetParent === null &&
+      compactAddEl !== null &&
+      compactAddEl !== undefined &&
+      compactAddEl.offsetParent !== null;
+    const anchor = useCompactAnchor
+      ? `[data-canvas="${CSS.escape(sectionId)}"] [data-canvas-compact-add]`
+      : `[data-canvas="${CSS.escape(sectionId)}"] [data-canvas-add-page]`;
     onlink(
       null,
       "text",
@@ -3565,7 +3578,13 @@
       onInsert={(kind) =>
         oninsert?.(kind, toCanvasPoint(liveViewport, gestures.viewCenter()))}
       onOpenInsertMenu={() => {
+        entered = true;
         nextPanelCollapsed = true;
+      }}
+      onOpenCompactMenu={() => {
+        entered = true;
+        nextPanelCollapsed = true;
+        menu = null;
       }}
       onFocusSurface={() => surface?.focus({ preventScroll: true })}
     />

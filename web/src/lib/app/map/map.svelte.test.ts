@@ -16,6 +16,7 @@ import {
   WasmCrdtDocument,
 } from '@/lib/api/wasm'
 import type { PageHistoryEntry } from '@/lib/app/page/pageHistory'
+import { parseMapObjectsClipboard } from '@/lib/editor/pageClipboard'
 import {
   type DocumentId,
   newDocumentId,
@@ -99,6 +100,7 @@ const {
   chooseMapLinkDocument,
   chooseMapLinkProperty,
   chooseMapStyle,
+  copyMapObjects,
   createMapLink,
   createMapPin,
   duplicateMapObjects,
@@ -109,6 +111,7 @@ const {
   mapObjects,
   mapState,
   openMapLinkEditor,
+  pasteMapObjects,
   removeMapObjects,
   saveMapLink,
   setMapHeight,
@@ -549,5 +552,105 @@ describe('map app store (FR-MAP-026–FR-MAP-035, DR-0104)', () => {
     const afterForget = mapObjects(page.section)
     expect(afterForget).not.toBe(afterLinkedUpdate)
     expect(afterForget[0]?.name).toBe('Central Station')
+  })
+
+  it('copies and pastes selected map pins and internal links with cascading offsets, cross-viewport centering, and undo', async () => {
+    const page = openMapPage()
+    const pinA = (await createMapPin(page.sectionId, {
+      coordinates: { lat: 52.37, lng: 4.89 },
+      name: 'Origin',
+    })) as MapObjectId
+    const pinB = (await createMapPin(page.sectionId, {
+      coordinates: { lat: 52.39, lng: 4.91 },
+      name: 'Destination',
+    })) as MapObjectId
+    const pinC = (await createMapPin(page.sectionId, {
+      coordinates: { lat: 52.41, lng: 4.95 },
+      name: 'Outside',
+    })) as MapObjectId
+    const linkAB = (await createMapLink(page.sectionId, {
+      start: pinA,
+      end: pinB,
+      name: 'Route AB',
+    })) as MapObjectId
+    const linkBC = (await createMapLink(page.sectionId, {
+      start: pinB,
+      end: pinC,
+      name: 'Dangling BC',
+    })) as MapObjectId
+
+    const copied = copyMapObjects(page.sectionId, [pinA, pinB, linkAB, linkBC])
+    expect(copied).not.toBeNull()
+    expect(copied?.plain).toContain('Origin')
+    expect(copied?.plain).toContain('Destination')
+    const parsed = parseMapObjectsClipboard(copied?.payload ?? '')
+    expect(parsed?.objects).toHaveLength(3)
+
+    const sameViewPasted = await pasteMapObjects(
+      page.sectionId,
+      parsed as NonNullable<typeof parsed>,
+      {
+        center: { lat: 52.38, lng: 4.9 },
+        viewportBounds: { west: 4.5, south: 52.0, east: 5.5, north: 52.8 },
+        step: 2,
+      },
+    )
+    expect(sameViewPasted).toHaveLength(3)
+    const allAfterFirst = mapObjects(page.section)
+    const pastedObjs = sameViewPasted
+      .map((id) => allAfterFirst.find((obj) => obj.id === id))
+      .filter((obj) => obj !== undefined)
+    const pastedOrigin = pastedObjs.find(
+      (obj) => obj.kind === 'pin' && obj.name === 'Origin',
+    )
+    const pastedDest = pastedObjs.find(
+      (obj) => obj.kind === 'pin' && obj.name === 'Destination',
+    )
+    const pastedLink = pastedObjs.find((obj) => obj.kind === 'link')
+    expect(pastedOrigin?.kind === 'pin' && pastedOrigin.coordinates).toEqual({
+      lat: 52.374,
+      lng: 4.894,
+    })
+    expect(pastedDest?.kind === 'pin' && pastedDest.coordinates).toEqual({
+      lat: 52.394,
+      lng: 4.914,
+    })
+    expect(pastedLink?.kind === 'link' && pastedLink.start).toBe(
+      pastedOrigin?.id,
+    )
+    expect(pastedLink?.kind === 'link' && pastedLink.end).toBe(pastedDest?.id)
+
+    const offscreenPasted = await pasteMapObjects(
+      page.sectionId,
+      parsed as NonNullable<typeof parsed>,
+      {
+        center: { lat: 40.71, lng: -74.0 },
+        viewportBounds: { west: -74.5, south: 40.3, east: -73.5, north: 41.1 },
+        step: 1,
+      },
+    )
+    expect(offscreenPasted).toHaveLength(3)
+    const allAfterSecond = mapObjects(page.section)
+    const centeredOrigin = allAfterSecond.find(
+      (obj) => obj.id === offscreenPasted[0],
+    )
+    const centeredDest = allAfterSecond.find(
+      (obj) => obj.id === offscreenPasted[1],
+    )
+    expect(
+      centeredOrigin?.kind === 'pin' && centeredOrigin.coordinates,
+    ).toEqual({ lat: 40.7, lng: -74.01 })
+    expect(centeredDest?.kind === 'pin' && centeredDest.coordinates).toEqual({
+      lat: 40.72,
+      lng: -73.99,
+    })
+
+    const lastStep = history.steps.at(-1)
+    expect(lastStep).toBeDefined()
+    await lastStep?.undo()
+    const afterUndoIds = new Set(mapObjects(page.section).map((obj) => obj.id))
+    for (const id of offscreenPasted) {
+      expect(afterUndoIds.has(id)).toBe(false)
+    }
   })
 })

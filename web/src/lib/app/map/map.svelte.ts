@@ -29,9 +29,11 @@ import {
 } from '@/lib/app/page/pageSections.svelte'
 import { tableDataState } from '@/lib/app/page/tableData.svelte'
 import type { NewPageBlock } from '@/lib/collab/pageBlocks'
-import type {
-  MapClipboardConfig,
-  MapClipboardObject,
+import {
+  type MapClipboardConfig,
+  type MapClipboardObject,
+  type MapObjectsClipboardPayload,
+  serializeMapObjectsClipboard,
 } from '@/lib/editor/pageClipboard'
 import {
   type DocumentId,
@@ -40,6 +42,8 @@ import {
   tryMapObjectId,
 } from '@/lib/models/ids'
 import {
+  coordinatesInViewportBounds,
+  formatDecimalCoordinates,
   isMapObjectBlock,
   linkedMapStoredValue,
   MAP_LINK_DEFAULTS,
@@ -48,6 +52,7 @@ import {
   MAP_OBJECT_BLOCK_TYPE,
   MAP_PIN_DEFAULTS,
   type MapChange,
+  type MapCoordinates,
   type MapLinkInit,
   type MapLinkObject,
   type MapLinkTarget,
@@ -55,10 +60,12 @@ import {
   type MapPinInit,
   type MapPinObject,
   type MapStyle,
+  type MapViewportBounds,
   mapObjectRefStoredValue,
   mapPropertyLink,
   mapStoredValue,
   offsetDuplicateCoordinates,
+  offsetMapCoordinates,
   readMapCoordinates,
   readMapName,
   readMapObjectRef,
@@ -893,6 +900,175 @@ export async function duplicateMapObjects(
       remappedMapLinkEnds(rest, (oldId) => copyIdByOriginal.get(oldId)),
     )
     fieldsList.push(rest)
+    chosenIds.push(newMapObjectId())
+  }
+
+  if (fieldsList.length === 0) return []
+  const created = await createMapObjectBlocks(sectionId, fieldsList, chosenIds)
+  if (created.length > 0) {
+    requestMapSelection(sectionId, created)
+  }
+  return created
+}
+
+export function copyMapObjects(
+  sectionId: string,
+  ids: readonly MapObjectId[],
+): { payload: string; plain: string } | null {
+  if (ids.length === 0) return null
+  const picked = new Set<string>(ids)
+  const blocks = mapBlocks(sectionId)
+  const selectedBlocks = blocks.filter((block) => picked.has(block.id))
+  if (selectedBlocks.length === 0) return null
+
+  const pinIds = new Set<string>()
+  const pins: CoreBlock[] = []
+  const links: CoreBlock[] = []
+  for (const block of selectedBlocks) {
+    const kind = readMapBlockKind(block)
+    if (kind === 'link') {
+      links.push(block)
+    } else {
+      pins.push(block)
+      pinIds.add(block.id)
+    }
+  }
+  if (pins.length === 0) return null
+
+  const included: MapClipboardObject[] = []
+  const plainLines: string[] = []
+  for (const pin of pins) {
+    const {
+      id: _id,
+      type: _type,
+      parent: _parent,
+      ...rest
+    } = structuredClone($state.snapshot(pin)) as Record<string, unknown>
+    included.push({ id: pin.id as MapObjectId, fields: rest })
+    const name = (readMapName(rest.name) ?? '').trim()
+    const coords = readMapCoordinates(rest.coordinates)
+    const coordText = coords
+      ? formatDecimalCoordinates(coords.lat, coords.lng)
+      : ''
+    if (name && coordText) plainLines.push(`${name} (${coordText})`)
+    else if (name || coordText) plainLines.push(name || coordText)
+  }
+
+  for (const link of links) {
+    const start = readMapObjectRef(link.start)
+    const end = readMapObjectRef(link.end)
+    if (!start || !end || !pinIds.has(start) || !pinIds.has(end)) continue
+    const {
+      id: _id,
+      type: _type,
+      parent: _parent,
+      ...rest
+    } = structuredClone($state.snapshot(link)) as Record<string, unknown>
+    included.push({ id: link.id as MapObjectId, fields: rest })
+  }
+
+  return {
+    payload: serializeMapObjectsClipboard(included, sectionId),
+    plain: plainLines.join('\n'),
+  }
+}
+
+export async function pasteMapObjects(
+  sectionId: string,
+  payload: MapObjectsClipboardPayload,
+  options?: {
+    center?: MapCoordinates | null
+    viewportBounds?: MapViewportBounds | null
+    step?: number
+  },
+): Promise<MapObjectId[]> {
+  if (!requirePageWrite() || !hasMapSection(sectionId)) return []
+  if (payload.objects.length === 0) return []
+  const step = Math.max(1, options?.step ?? 1)
+
+  const copyIdByOriginal = new Map<MapObjectId, MapObjectId>()
+  const pinsToPaste: MapClipboardObject[] = []
+  const linksToPaste: MapClipboardObject[] = []
+  const unlinkedCoords: MapCoordinates[] = []
+
+  for (const object of payload.objects) {
+    const rawKind = object.fields.kind
+    const kind =
+      rawKind && typeof rawKind === 'object'
+        ? (rawKind as { value?: unknown }).value
+        : rawKind
+    if (kind === 'link') {
+      linksToPaste.push(object)
+    } else {
+      pinsToPaste.push(object)
+      copyIdByOriginal.set(object.id, newMapObjectId())
+      if (!mapPropertyLink(object.fields.coordinates)) {
+        const coords = readMapCoordinates(object.fields.coordinates)
+        if (coords) unlinkedCoords.push(coords)
+      }
+    }
+  }
+  if (pinsToPaste.length === 0) return []
+
+  const viewportBounds = options?.viewportBounds ?? null
+  const center = options?.center ?? null
+  const sameMapInView =
+    payload.sourceSectionId === sectionId &&
+    unlinkedCoords.length > 0 &&
+    (viewportBounds === null ||
+      unlinkedCoords.some((coords) =>
+        coordinatesInViewportBounds(coords, viewportBounds),
+      ))
+  let translateDelta: { dLat: number; dLng: number } | null = null
+  if (!sameMapInView && center && unlinkedCoords.length > 0) {
+    let sumLat = 0
+    let sumLng = 0
+    for (const coords of unlinkedCoords) {
+      sumLat += coords.lat
+      sumLng += coords.lng
+    }
+    const avgLat = sumLat / unlinkedCoords.length
+    const avgLng = sumLng / unlinkedCoords.length
+    const cascade = (step - 1) * 0.002
+    translateDelta = {
+      dLat: center.lat - avgLat + cascade,
+      dLng: center.lng - avgLng + cascade,
+    }
+  }
+
+  const fieldsList: Array<Record<string, unknown>> = []
+  const chosenIds: MapObjectId[] = []
+
+  for (const pin of pinsToPaste) {
+    const copy = structuredClone(pin.fields)
+    if (!mapPropertyLink(copy.coordinates)) {
+      const coords = readMapCoordinates(copy.coordinates)
+      if (coords) {
+        const placed = translateDelta
+          ? offsetMapCoordinates(
+              coords,
+              translateDelta.dLat,
+              translateDelta.dLng,
+            )
+          : offsetDuplicateCoordinates(coords, step)
+        copy.coordinates = mapStoredValue('coordinates', placed)
+      }
+    }
+    fieldsList.push(copy)
+    chosenIds.push(copyIdByOriginal.get(pin.id) as MapObjectId)
+  }
+
+  for (const link of linksToPaste) {
+    const start = readMapObjectRef(link.fields.start)
+    const end = readMapObjectRef(link.fields.end)
+    if (!start || !end) continue
+    if (!copyIdByOriginal.has(start) || !copyIdByOriginal.has(end)) continue
+    const copy = structuredClone(link.fields)
+    Object.assign(
+      copy,
+      remappedMapLinkEnds(copy, (oldId) => copyIdByOriginal.get(oldId)),
+    )
+    fieldsList.push(copy)
     chosenIds.push(newMapObjectId())
   }
 

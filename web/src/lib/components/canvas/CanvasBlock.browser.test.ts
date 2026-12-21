@@ -994,16 +994,19 @@ describe('CanvasBlock usability in Chromium', () => {
       surfaceEl?.focus()
       const toolbar = container.querySelector<HTMLElement>('.canvas-toolbar')
       const expand = container.querySelector<HTMLElement>('.canvas-expand')
-      const tools = [...container.querySelectorAll<HTMLElement>('.canvas-tool')]
-      expect(tools.length).toBeGreaterThanOrEqual(8)
       if (!toolbar || !expand) throw new Error('missing toolbar or expand')
       await expect
         .poll(() => getComputedStyle(toolbar).pointerEvents)
         .toBe('auto')
+      const visibleTools = [
+        ...container.querySelectorAll<HTMLElement>('.canvas-toolbar .canvas-tool'),
+      ].filter((el) => el.getBoundingClientRect().width > 0)
+      expect(visibleTools.length).toBeGreaterThanOrEqual(3)
       const toolbarRect = toolbar.getBoundingClientRect()
       const expandRect = expand.getBoundingClientRect()
       expect(toolbarRect.right).toBeLessThanOrEqual(expandRect.left + 1)
-      for (const tool of tools) {
+      expect(toolbar.scrollWidth).toBeLessThanOrEqual(toolbar.clientWidth + 1)
+      for (const tool of visibleTools) {
         const rect = tool.getBoundingClientRect()
         expect(
           rect.width,
@@ -1014,9 +1017,17 @@ describe('CanvasBlock usability in Chromium', () => {
           tool.getAttribute('aria-label') ?? '',
         ).toBeGreaterThanOrEqual(36)
       }
-      const rectBtn = screen.getByRole('button', { name: 'Rectangle' })
-      await userEvent.click(rectBtn)
-      await userEvent.click(rectBtn)
+      const compactBtn = screen.getByRole('button', { name: 'Add to canvas' })
+      await userEvent.click(compactBtn)
+      const rectItem = screen.getByRole('menuitem', { name: /Rectangle/i })
+      await userEvent.click(rectItem)
+      const activeStyleBtn = screen.getByRole('button', {
+        name: 'Rectangle style',
+      })
+      expect(activeStyleBtn.getBoundingClientRect().width).toBeGreaterThanOrEqual(
+        36,
+      )
+      await userEvent.click(activeStyleBtn)
       await userEvent.click(
         screen.getByRole('button', { name: 'Hide style panel' }),
       )
@@ -4047,6 +4058,126 @@ describe('CanvasBlock low-zoom thin arrows, magnetic snapping, and Ctrl+C/Ctrl+V
       expect(resized?.values.height).toBeGreaterThan(180)
     } finally {
       view.unmount()
+    }
+  })
+
+  it('collapses canvas toolbar creation tools into a compact + Add menu on narrow containers without horizontal overflow', async () => {
+    await page.viewport(1280, 800)
+    block += 1
+    const host = document.createElement('div')
+    host.style.cssText = 'width: 640px; padding: 8px;'
+    document.body.prepend(host)
+    const oninsert = vi.fn()
+    const view = render(CanvasBlock, {
+      target: host,
+      props: {
+        sectionId: `canvas-browser-compact-toolbar-${block}`,
+        objects: [shape(first, { x: 40, y: 40, width: 120, height: 80 })],
+        height: 360,
+        canWrite: true,
+        oncreate: vi.fn(async () => null),
+        onchange: vi.fn(),
+        onremove: vi.fn(),
+        onduplicate: vi.fn(async () => []),
+        onlayer: vi.fn(),
+        onheight: vi.fn(),
+        onlink: vi.fn(),
+        onunlink: vi.fn(),
+        onpointer: vi.fn(),
+        onselection: vi.fn(),
+        onview: vi.fn(),
+        onexit: vi.fn(),
+        onvalue: vi.fn(),
+        oninsert,
+      },
+    })
+    try {
+      const surface = view.container.querySelector<HTMLElement>('.canvas-surface')
+      const toolbar = view.container.querySelector<HTMLElement>('.canvas-toolbar')
+      const expand = view.container.querySelector<HTMLElement>('.canvas-expand')
+      if (!surface || !toolbar || !expand) {
+        throw new Error('canvas toolbar controls missing')
+      }
+      surface.focus()
+      await expect
+        .poll(() => getComputedStyle(toolbar).pointerEvents)
+        .toBe('auto')
+
+      const wideCompact = view.container.querySelector<HTMLElement>(
+        '[data-canvas-compact-add]',
+      )
+      expect(wideCompact?.getBoundingClientRect().width ?? 0).toBe(0)
+      expect(
+        screen.getByRole('button', { name: 'Rectangle' }).getBoundingClientRect()
+          .width,
+      ).toBeGreaterThan(0)
+
+      host.style.width = '280px'
+      await expect
+        .poll(
+          () =>
+            view.container
+              .querySelector<HTMLElement>('[data-canvas-compact-add]')
+              ?.getBoundingClientRect().width ?? 0,
+        )
+        .toBeGreaterThan(0)
+
+      const narrowToolbarRect = toolbar.getBoundingClientRect()
+      const narrowExpandRect = expand.getBoundingClientRect()
+      expect(toolbar.scrollWidth).toBeLessThanOrEqual(toolbar.clientWidth + 1)
+      expect(narrowToolbarRect.right).toBeLessThanOrEqual(
+        narrowExpandRect.left + 1,
+      )
+      expect(
+        view.container
+          .querySelector<HTMLElement>('[data-canvas-tool="rectangle"]')
+          ?.getBoundingClientRect().width ?? 0,
+      ).toBe(0)
+
+      const compactBtn = screen.getByRole('button', { name: 'Add to canvas' })
+      await userEvent.click(compactBtn)
+      const menu = await expect
+        .poll(() =>
+          document.querySelector<HTMLElement>('.canvas-compact-add-popover'),
+        )
+        .not.toBeNull()
+        .then(() =>
+          document.querySelector<HTMLElement>('.canvas-compact-add-popover'),
+        )
+      if (!menu) throw new Error('compact add menu missing')
+
+      await userEvent.click(screen.getByRole('menuitem', { name: /Insert block/i }))
+      const insertMenu = await expect
+        .poll(() => document.querySelector<HTMLElement>('.canvas-insert-menu'))
+        .not.toBeNull()
+        .then(() => document.querySelector<HTMLElement>('.canvas-insert-menu'))
+      if (!insertMenu) throw new Error('insert menu missing')
+      const insertRect = insertMenu.getBoundingClientRect()
+      const compactRect = compactBtn.getBoundingClientRect()
+      expect(insertRect.height).toBeGreaterThan(0)
+      expect(insertRect.top).toBeGreaterThanOrEqual(compactRect.bottom - 2)
+      await userEvent.click(
+        screen.getByRole('menuitem', { name: 'Table' }),
+      )
+      expect(oninsert).toHaveBeenCalledWith('table', expect.any(Object))
+
+      await userEvent.click(compactBtn)
+      await userEvent.click(screen.getByRole('menuitem', { name: /Rectangle/i }))
+      const styleToggle = screen.getByRole('button', {
+        name: 'Rectangle style',
+      })
+      expect(styleToggle.getBoundingClientRect().width).toBeGreaterThan(0)
+      expect(toolbar.scrollWidth).toBeLessThanOrEqual(toolbar.clientWidth + 1)
+      expect(toolbar.getBoundingClientRect().right).toBeLessThanOrEqual(
+        expand.getBoundingClientRect().left + 1,
+      )
+      await userEvent.click(styleToggle)
+      await expect
+        .poll(() => view.container.querySelector('.canvas-panel'))
+        .not.toBeNull()
+    } finally {
+      view.unmount()
+      host.remove()
     }
   })
 })

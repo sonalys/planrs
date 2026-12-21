@@ -197,9 +197,15 @@
     const node = panelEl;
     const activeTool = tool;
     const place = () => {
-      const anchor = getRoot()?.querySelector<HTMLElement>(
-        `[data-canvas-tool="${activeTool}"]`,
-      );
+      const candidates = [
+        ...(getRoot()?.querySelectorAll<HTMLElement>(
+          `[data-canvas-tool="${activeTool}"]`,
+        ) ?? []),
+      ];
+      const anchor =
+        candidates.find((el) => el.offsetParent !== null) ??
+        candidates[0] ??
+        null;
       if (!anchor) return;
       const rect = anchor.getBoundingClientRect();
       const minTop = viewportMinTop(isExpanded);

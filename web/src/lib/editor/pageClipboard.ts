@@ -159,9 +159,51 @@ export function parseCanvasObjectsClipboard(
   }
 }
 
+export const MAP_CLIPBOARD_MIME = 'application/x-planrs-map+json'
+
 export interface MapClipboardObject {
   id: MapObjectId
   fields: Record<string, unknown>
+}
+
+export interface MapObjectsClipboardPayload {
+  version: 1
+  sourceSectionId?: string
+  objects: MapClipboardObject[]
+}
+
+export function serializeMapObjectsClipboard(
+  objects: readonly MapClipboardObject[],
+  sourceSectionId?: string,
+): string {
+  return JSON.stringify({
+    version: PAGE_CLIPBOARD_VERSION,
+    ...(sourceSectionId ? { sourceSectionId } : {}),
+    objects,
+  })
+}
+
+export function parseMapObjectsClipboard(
+  raw: string,
+): MapObjectsClipboardPayload | null {
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (!isRecord(parsed) || parsed.version !== PAGE_CLIPBOARD_VERSION) {
+      return null
+    }
+    const map = parseMapClipboard({ objects: parsed.objects })
+    if (!map || map.objects.length === 0) return null
+    return {
+      version: 1,
+      ...(typeof parsed.sourceSectionId === 'string' &&
+      parsed.sourceSectionId !== ''
+        ? { sourceSectionId: parsed.sourceSectionId }
+        : {}),
+      objects: map.objects,
+    }
+  } catch {
+    return null
+  }
 }
 
 export interface MapClipboardConfig extends MapDisplayFields {

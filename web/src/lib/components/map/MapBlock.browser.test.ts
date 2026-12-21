@@ -9,6 +9,9 @@ import type {
   MapPinObject,
 } from '@/lib/models/map/map'
 import { DEFAULT_MAP_DISPLAY } from '@/lib/models/map/mapDisplay'
+import {
+  serializeMapObjectsClipboard,
+} from '@/lib/editor/pageClipboard'
 import type { PageSectionEntry } from '@/lib/models/types'
 import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'
 import MapBlock from './MapBlock.svelte'
@@ -2251,6 +2254,125 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
     } finally {
       outside.remove()
       host.remove()
+    }
+  })
+
+  it('copies, cuts, and pastes selected map pins with Ctrl+C, Ctrl+X, and Ctrl+V inside an outer contenteditable page flow', async () => {
+    await page.viewport(960, 680)
+    const flow = document.createElement('div')
+    flow.contentEditable = 'true'
+    const before = document.createElement('p')
+    before.textContent = 'Page text before map'
+    const host = document.createElement('div')
+    host.contentEditable = 'false'
+    host.style.cssText = 'width: 680px;'
+    flow.append(before, host)
+    document.body.prepend(flow)
+
+    const pinA: MapPinObject = {
+      id: mapObjectId('0190a000-0000-7000-8000-000000007501'),
+      kind: 'pin',
+      coordinates: { lat: 52.37, lng: 4.89 },
+      coordinatesStatus: 'resolved',
+      name: 'Amsterdam',
+      icon: 'pin',
+      color: 'blue',
+      links: {},
+      locked: [],
+    }
+    const pasted1 = mapObjectId('0190a000-0000-7000-8000-000000007502')
+    const pasted2 = mapObjectId('0190a000-0000-7000-8000-000000007503')
+    const payload = serializeMapObjectsClipboard(
+      [
+        {
+          id: pinA.id,
+          fields: {
+            kind: { type: 'string', value: 'pin' },
+            name: { type: 'string', value: 'Amsterdam' },
+            coordinates: {
+              type: 'map',
+              value: { lat: 52.37, lng: 4.89 },
+            },
+          },
+        },
+      ],
+      'map-browser-clipboard',
+    )
+    const oncopyobjects = vi.fn(() => ({
+      payload,
+      plain: 'Amsterdam (52.37000, 4.89000)',
+    }))
+    let pasteCount = 0
+    const onpasteobjects = vi.fn(
+      async (
+        _payload: unknown,
+        _options: {
+          center: unknown
+          viewportBounds: unknown
+          step: number
+        },
+      ) => {
+        pasteCount += 1
+        return [pasteCount === 1 ? pasted1 : pasted2]
+      },
+    )
+    const onremove = vi.fn()
+
+    try {
+      const { container } = render(MapBlock, {
+        target: host,
+        props: {
+          sectionId: 'map-browser-clipboard',
+          objects: [pinA],
+          height: 400,
+          canWrite: true,
+          networkOnline: true,
+          oncopyobjects,
+          onpasteobjects,
+          onremove,
+        },
+      })
+
+      const marker = await waitFor(() =>
+        must(
+          container.querySelector<HTMLElement>(
+            `[data-map-pin-id="${pinA.id}"]`,
+          ),
+          'pin marker',
+        ),
+      )
+      await userEvent.click(marker)
+      await expect
+        .poll(() =>
+          container.querySelector(`[data-map-pin-id="${pinA.id}"]`)?.getAttribute('aria-pressed'),
+        )
+        .toBe('true')
+
+      const surface = must(
+        container.querySelector<HTMLElement>('.map-surface'),
+        'map surface',
+      )
+      surface.focus()
+      await userEvent.keyboard('{Control>}c{/Control}')
+      await expect.poll(() => oncopyobjects.mock.calls.length).toBe(1)
+      expect(oncopyobjects).toHaveBeenCalledWith([pinA.id])
+
+      await userEvent.keyboard('{Control>}v{/Control}')
+      await expect.poll(() => onpasteobjects.mock.calls.length).toBe(1)
+      expect(onpasteobjects.mock.calls[0]?.[1].step).toBe(1)
+      expect(before.textContent).toBe('Page text before map')
+
+      await userEvent.keyboard('{Control>}v{/Control}')
+      await expect.poll(() => onpasteobjects.mock.calls.length).toBe(2)
+      expect(onpasteobjects.mock.calls[1]?.[1].step).toBe(2)
+
+      await userEvent.click(marker)
+      surface.focus()
+      await userEvent.keyboard('{Control>}x{/Control}')
+      await expect.poll(() => onremove.mock.calls.length).toBe(1)
+      expect(onremove).toHaveBeenCalledWith([pinA.id])
+    } finally {
+      flow.remove()
     }
   })
 })

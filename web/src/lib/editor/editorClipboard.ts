@@ -1079,8 +1079,10 @@ export function createEditorClipboardController(
   ): boolean {
     if (!view.editable) return false
     if (!ownsClipboardTarget(view, request.target)) return false
-    const canvasPaste = request.target.closest('[data-canvas-paste]')
-    if (canvasPaste && view.dom.contains(canvasPaste)) return false
+    const embeddedPaste = request.target.closest(
+      '[data-canvas-paste], [data-map-paste]',
+    )
+    if (embeddedPaste && view.dom.contains(embeddedPaste)) return false
     const html = request.data.getData('text/html')
     const text = request.data.getData('text/plain')
     const asText =
@@ -1223,7 +1225,7 @@ export function createEditorClipboardController(
       active !== document.documentElement
     ) {
       const childWidget = active.closest(
-        '[data-section-widget-frame], [data-canvas-paste]',
+        '[data-section-widget-frame], [data-canvas-paste], [data-map-paste]',
       )
       if (childWidget && view.dom.contains(childWidget)) {
         event.preventDefault()

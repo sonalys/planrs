@@ -380,7 +380,7 @@ function clipboardEventTarget(raw: EventTarget | null): Element | null {
       direct === document.body ||
       direct === document.documentElement ||
       (!active.contains(direct) &&
-        active.closest('[data-canvas-paste]') !== null))
+        active.closest('[data-canvas-paste], [data-map-paste]') !== null))
   ) {
     return active
   }
@@ -472,7 +472,7 @@ function install(): () => void {
     const target = selectionTarget()
     if (!target) return
     if (!access.canWrite()) {
-      if (target.closest('[data-canvas]') === null) return
+      if (target.closest('[data-canvas], [data-map]') === null) return
       const content = copy(target, key === 'x')
       if (!content) return
       event.preventDefault()
@@ -523,8 +523,8 @@ function install(): () => void {
       event.stopPropagation()
       return
     }
-    const canvas = target.closest('[data-canvas-paste]')
-    if (canvas && (!direct || !canvas.contains(direct))) {
+    const embedded = target.closest('[data-canvas-paste], [data-map-paste]')
+    if (embedded && (!direct || !embedded.contains(direct))) {
       event.preventDefault()
       event.stopPropagation()
     }
