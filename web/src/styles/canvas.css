@@ -189,6 +189,23 @@
   z-index: 4;
 }
 
+.canvas-root:not(:focus-within)
+  .canvas-layout-control
+  > .block-layout-gear:not([aria-expanded="true"]):not(.is-resizing) {
+  opacity: 0;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .canvas-root .canvas-layout-control > .block-layout-gear {
+    transition:
+      opacity 140ms ease-out,
+      background-color 120ms ease,
+      color 120ms ease,
+      border-color 120ms ease;
+  }
+}
+
 @layer tokens {
   .canvas-root {
     --canvas-paper: #ffffff;
@@ -2368,21 +2385,21 @@
     inset-inline: 8px auto;
     margin-inline: 0;
     inline-size: fit-content;
-    max-width: calc(100% - 56px);
+    max-width: calc(100% - 60px);
     gap: 1px;
     padding: 3px;
   }
 
   .canvas-toolbar .canvas-tool,
   .canvas-expand {
-    min-inline-size: 32px;
-    min-block-size: 32px;
-    width: 32px;
-    height: 32px;
+    min-inline-size: 36px;
+    min-block-size: 36px;
+    width: 36px;
+    height: 36px;
   }
 
   .canvas-layout-control {
-    inset-block-start: 48px;
+    inset-block-start: 52px;
   }
 
   .canvas-panel {

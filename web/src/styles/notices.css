@@ -148,6 +148,47 @@
   }
 }
 
+@media (max-width: 640px) {
+  :root:not(:has(.flow-editor-root)) .notice-stack {
+    inset: calc(
+        52px + env(safe-area-inset-top, 0px) + var(--notice-top-offset, 0px)
+      )
+      env(safe-area-inset-right, 0px) auto env(safe-area-inset-left, 0px);
+    margin-inline: auto;
+  }
+
+  :root:not(:has(.flow-editor-root)) .notice-item {
+    transform-origin: 50% 0%;
+  }
+
+  :root:has(.canvas-root.expanded, .map-card.expanded) .notice-stack {
+    --notice-top-offset: 14px;
+  }
+}
+
+@media (max-width: 640px) and (prefers-reduced-motion: no-preference) {
+  @starting-style {
+    :root:not(:has(.flow-editor-root)) .notice-item {
+      translate: 0 -12px;
+    }
+  }
+
+  :root:not(:has(.flow-editor-root)) .notice-item[data-leaving] {
+    translate: 0 -6px;
+  }
+}
+
+@media (max-width: 640px) and (max-height: 480px) {
+  :root:not(:has(.flow-editor-root)) .notice-list {
+    max-block-size: calc(
+      100dvh - 64px - env(safe-area-inset-top, 0px) -
+        env(safe-area-inset-bottom, 0px) - var(--notice-top-offset, 0px)
+    );
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+}
+
 .notice-icon {
   display: grid;
   flex: none;

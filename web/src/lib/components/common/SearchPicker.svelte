@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, tick } from "svelte";
   import { fuzzyScore } from "@/lib/navigation/search";
+  import { isImeEnter } from "@/lib/utils/keyboard";
   import Icon from "./Icon.svelte";
 
   export interface SearchOption {
@@ -191,6 +192,26 @@
     if (focusTimer !== null) clearTimeout(focusTimer);
   });
 
+  function handleOpenEscape(node: HTMLElement) {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!open || event.defaultPrevented || event.key !== "Escape") return;
+      if (isImeEnter(event)) {
+        event.stopPropagation();
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      closePicker();
+      void tick().then(() => trigger?.focus());
+    };
+    node.addEventListener("keydown", onKeyDown);
+    return {
+      destroy() {
+        node.removeEventListener("keydown", onKeyDown);
+      },
+    };
+  }
+
   async function choose(id: string): Promise<void> {
     onchange(id);
     closePicker();
@@ -229,6 +250,7 @@
   class="search-picker"
   class:disabled
   class:open
+  use:handleOpenEscape
   onfocusout={handleFocusOut}
 >
   {#if open}
@@ -244,17 +266,7 @@
         aria-expanded={open}
         autocomplete="off"
         onkeydown={(event) => {
-          if (event.key === "Escape") {
-            if (autoOpen && query === "") {
-              closePicker();
-              return;
-            }
-            event.preventDefault();
-            event.stopPropagation();
-            closePicker();
-            trigger?.focus();
-            void tick().then(() => trigger?.focus());
-          } else if (event.key === "Enter") {
+          if (event.key === "Enter") {
             const option = filtered[0];
             if (!option) return;
             event.preventDefault();
