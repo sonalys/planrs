@@ -3695,4 +3695,223 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       ).toBeNull()
     })
   })
+
+  it('keeps active and inactive FlowInspector segmented tabs readable without backplate occlusion in forced-colors mode', async () => {
+    const parseRgba = (css: string): [number, number, number, number] => {
+      const m = css.match(
+        /rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[\s,/]+([\d.]+))?\s*\)/i,
+      )
+      if (!m) throw new Error(`unexpected color: ${css}`)
+      return [
+        Number(m[1]),
+        Number(m[2]),
+        Number(m[3]),
+        m[4] !== undefined ? Number(m[4]) : 1,
+      ]
+    }
+    const luminance = ([r, g, b]: [number, number, number]): number => {
+      const lin = [r, g, b].map((c) => {
+        const s = c / 255
+        return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4
+      })
+      return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+    }
+    const contrast = (fg: string, bg: string): number => {
+      const [fr, fgC, fb] = parseRgba(fg)
+      const [br, bgC, bb] = parseRgba(bg)
+      const l1 = luminance([fr, fgC, fb])
+      const l2 = luminance([br, bgC, bb])
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)
+    }
+
+    const devtools = cdp() as unknown as {
+      send: (method: string, params?: object) => Promise<unknown>
+    }
+    const draft: RulesDraft = {
+      id: 'forced-colors-gate',
+      name: 'Forced Colors Gate',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${DOC}" property="${STATUS_PROP}"/>.changed</expression>`,
+          if: [
+            `<expression v="1"><value doc="${DOC}" property="${STATUS_PROP}"/> == &quot;Ready&quot;</expression>`,
+            `<expression v="1"><value doc="${DOC}" property="${CONF_PROP}"/> &gt;= 80</expression>`,
+          ],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: SUMMARY_PROP },
+              value: '<expression v="1">&quot;Approved&quot;</expression>',
+            },
+          ],
+        },
+      ],
+    }
+
+    try {
+      await page.viewport(1440, 900)
+      for (const scheme of ['light', 'dark'] as const) {
+        await devtools.send('Emulation.setEmulatedMedia', {
+          features: [
+            { name: 'forced-colors', value: 'active' },
+            { name: 'prefers-color-scheme', value: scheme },
+          ],
+        })
+        const host = createHost(1440, 860)
+        const view = render(AutomationFlowEditor, {
+          target: host,
+          props: {
+            draft,
+            page: DOC,
+            pageTitle: `Forced Colors ${scheme}`,
+            canEdit: true,
+            analyze: analyzeDraft,
+            context: contextFor,
+            onsave: vi.fn(() => true),
+            oncancel: vi.fn(),
+          },
+        })
+        await nextFrame()
+        const gateCard = view.container.querySelector<HTMLElement>(
+          '[data-category="logic_gate"]',
+        )
+        if (!gateCard) throw new Error('expected logic gate card')
+        gateCard.focus()
+        await userEvent.keyboard('{Enter}')
+        const group = await waitFor(() => {
+          const el = view.container.querySelector<HTMLElement>(
+            '.flow-inspector .segmented-control',
+          )
+          if (!el) throw new Error('expected segmented control in inspector')
+          return el
+        })
+        await nextFrame()
+
+        const beforeStyle = getComputedStyle(group, '::before')
+        expect(beforeStyle.content).toBe('none')
+
+        const activeBtn = group.querySelector<HTMLButtonElement>(
+          '.segmented-btn[aria-pressed="true"]',
+        )
+        const inactiveBtn = group.querySelector<HTMLButtonElement>(
+          '.segmented-btn[aria-pressed="false"]',
+        )
+        if (!activeBtn || !inactiveBtn) {
+          throw new Error('expected active and inactive segmented tabs')
+        }
+
+        const activeStyle = getComputedStyle(activeBtn)
+        const activeSpan = activeBtn.querySelector('span')
+        if (!activeSpan) throw new Error('expected active tab label span')
+        const activeSpanStyle = getComputedStyle(activeSpan)
+        const inactiveStyle = getComputedStyle(inactiveBtn)
+
+        expect(parseRgba(activeStyle.backgroundColor)[3]).toBeGreaterThan(0.9)
+        expect(
+          contrast(activeStyle.color, activeStyle.backgroundColor),
+        ).toBeGreaterThanOrEqual(4.5)
+        expect(activeSpanStyle.color).toBe(activeStyle.color)
+        expect(parseRgba(activeSpanStyle.backgroundColor)[3]).toBe(0)
+
+        expect(parseRgba(inactiveStyle.backgroundColor)[3]).toBeGreaterThan(0.9)
+        expect(
+          contrast(inactiveStyle.color, inactiveStyle.backgroundColor),
+        ).toBeGreaterThanOrEqual(4.5)
+        expect(activeStyle.backgroundColor).not.toBe(
+          inactiveStyle.backgroundColor,
+        )
+
+        expect(document.activeElement).toBe(activeBtn)
+        expect(activeBtn.matches(':focus-visible')).toBe(true)
+        expect(activeStyle.outlineStyle).toBe('solid')
+        expect(activeStyle.outlineWidth).toBe('2px')
+        expect(activeStyle.outlineOffset).toBe('2px')
+
+        await userEvent.tab()
+        await nextFrame()
+        expect(document.activeElement).toBe(inactiveBtn)
+        expect(inactiveBtn.matches(':focus-visible')).toBe(true)
+        const focusedInactiveStyle = getComputedStyle(inactiveBtn)
+        expect(focusedInactiveStyle.outlineStyle).toBe('solid')
+        expect(focusedInactiveStyle.outlineWidth).toBe('2px')
+        expect(focusedInactiveStyle.outlineOffset).toBe('2px')
+
+        view.unmount()
+        host.remove()
+
+        const readonlyHost = createHost(1440, 860)
+        const readonlyView = render(AutomationFlowEditor, {
+          target: readonlyHost,
+          props: {
+            draft,
+            page: DOC,
+            pageTitle: `Forced Colors Readonly ${scheme}`,
+            canEdit: false,
+            analyze: analyzeDraft,
+            context: contextFor,
+            onsave: vi.fn(() => true),
+            oncancel: vi.fn(),
+          },
+        })
+        await nextFrame()
+        const readonlyGateCard =
+          readonlyView.container.querySelector<HTMLElement>(
+            '[data-category="logic_gate"]',
+          )
+        if (!readonlyGateCard) throw new Error('expected readonly logic gate')
+        await userEvent.click(readonlyGateCard)
+        const readonlyGroup = await waitFor(() => {
+          const el = readonlyView.container.querySelector<HTMLElement>(
+            '.flow-inspector .segmented-control',
+          )
+          if (!el) throw new Error('expected readonly segmented control')
+          return el
+        })
+        await nextFrame()
+
+        const disabledActive = readonlyGroup.querySelector<HTMLButtonElement>(
+          '.segmented-btn[aria-pressed="true"]',
+        )
+        const disabledInactive = readonlyGroup.querySelector<HTMLButtonElement>(
+          '.segmented-btn[aria-pressed="false"]',
+        )
+        if (!disabledActive || !disabledInactive) {
+          throw new Error('expected disabled active and inactive tabs')
+        }
+        expect(disabledActive.disabled).toBe(true)
+        expect(disabledInactive.disabled).toBe(true)
+
+        const disabledActiveStyle = getComputedStyle(disabledActive)
+        const disabledInactiveStyle = getComputedStyle(disabledInactive)
+        expect(disabledActiveStyle.opacity).toBe('1')
+        expect(disabledInactiveStyle.opacity).toBe('1')
+        expect(
+          contrast(
+            disabledActiveStyle.color,
+            disabledActiveStyle.backgroundColor,
+          ),
+        ).toBeGreaterThanOrEqual(3)
+        expect(
+          contrast(
+            disabledInactiveStyle.color,
+            disabledInactiveStyle.backgroundColor,
+          ),
+        ).toBeGreaterThanOrEqual(3)
+        expect(disabledActiveStyle.borderTopStyle).toBe('solid')
+        expect(disabledActiveStyle.borderTopWidth).toBe('2px')
+        expect(disabledInactiveStyle.borderTopStyle).toBe('none')
+
+        readonlyView.unmount()
+        readonlyHost.remove()
+      }
+    } finally {
+      await devtools.send('Emulation.setEmulatedMedia', {
+        features: [
+          { name: 'forced-colors', value: 'none' },
+          { name: 'prefers-color-scheme', value: 'light' },
+        ],
+      })
+    }
+  })
 })

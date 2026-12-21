@@ -677,4 +677,54 @@
     border-color: Highlight;
     outline: 2px solid Highlight;
   }
+
+  .flow-inspector .segmented-control[role="group"] {
+    border-color: CanvasText;
+    background-color: Canvas;
+    color: CanvasText;
+    box-shadow: none;
+  }
+
+  .flow-inspector .segmented-control.has-active[role="group"]::before {
+    content: none;
+  }
+
+  .flow-inspector .segmented-control .segmented-btn {
+    border: 0;
+    background-color: Canvas;
+    color: CanvasText;
+  }
+
+  .flow-inspector .segmented-control .segmented-btn[aria-pressed="true"] {
+    forced-color-adjust: none;
+    border: 1px solid CanvasText;
+    background-color: SelectedItem;
+    color: SelectedItemText;
+    outline: none;
+  }
+
+  .flow-inspector .segmented-control .segmented-btn:disabled {
+    color: GrayText;
+    opacity: 1;
+  }
+
+  .flow-inspector
+    .segmented-control
+    .segmented-btn[aria-pressed="true"]:disabled {
+    border: 2px solid GrayText;
+    background-color: Canvas;
+    color: GrayText;
+  }
+
+  .flow-inspector .segmented-control .segmented-btn:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+
+  .flow-inspector
+    .segmented-control
+    .segmented-btn[aria-pressed="true"]:focus-visible {
+    outline: 2px solid CanvasText;
+    outline-offset: 2px;
+  }
 }

@@ -3308,7 +3308,7 @@ describe('FlowCanvas', () => {
     expect(container.querySelectorAll('linearGradient').length).toBeGreaterThan(0)
 
     await fireEvent.wheel(surface, {
-      deltaY: 560,
+      deltaY: 660,
       ctrlKey: true,
       clientX: 400,
       clientY: 300,
@@ -3325,7 +3325,7 @@ describe('FlowCanvas', () => {
     expect(container.querySelectorAll('linearGradient')).toHaveLength(0)
 
     await fireEvent.wheel(surface, {
-      deltaY: 420,
+      deltaY: 660,
       ctrlKey: true,
       clientX: 400,
       clientY: 300,
@@ -3448,5 +3448,257 @@ describe('FlowCanvas', () => {
     expect(trigCard.dataset.lod).toBe('skeleton')
     expect(trigPath.classList.contains('highlighted')).toBe(false)
     expect(trigPath.getAttribute('d')).toMatch(/^M [\d.-]+ [\d.-]+ L [\d.-]+ [\d.-]+$/)
+  })
+
+  it('defers -> full LOD mounts for 150ms during wheel/pinch zoom bursts while keeping downgrades and interaction overrides immediate', async () => {
+    vi.useFakeTimers()
+    try {
+      let graph = createEmptyFlowGraph('lod-zoom-burst', 'rules')
+      const trigId = Object.keys(graph.nodes)[0]
+      const cond = must(
+        addNode(graph, 'condition', {
+          afterNodeId: trigId,
+          pos: { x: 420, y: 40 },
+          values: VALUES,
+        }),
+      )
+      const setAct = must(
+        addNode(cond.graph, 'set', {
+          afterNodeId: cond.nodeId,
+          pos: { x: 840, y: 180 },
+          values: VALUES,
+        }),
+      )
+      const errAct = must(
+        addNode(setAct.graph, 'set', {
+          afterNodeId: cond.nodeId,
+          pos: { x: 840, y: 420 },
+          values: VALUES,
+        }),
+      )
+      graph = errAct.graph
+      const layout = computeFlowLayout(graph, VALUES, CATALOG)
+      const handlers = defaultHandlers()
+
+      const { container, rerender, unmount } = render(FlowCanvas, {
+        props: {
+          graph,
+          layout,
+          values: VALUES,
+          catalog: CATALOG,
+          problemsByNode: {},
+          focusedErrorNodeIds: new Set([errAct.nodeId]),
+          collisionNodeIds: new Set<string>(),
+          selectedNodeId: null,
+          canEdit: true,
+          ...handlers,
+        },
+      })
+
+      const surface = container.querySelector<HTMLElement>(
+        '.flow-canvas-surface',
+      )
+      const trigCard = container.querySelector<HTMLElement>(
+        `[data-node-id="${CSS.escape(trigId)}"]`,
+      )
+      const condCard = container.querySelector<HTMLElement>(
+        `[data-node-id="${CSS.escape(cond.nodeId)}"]`,
+      )
+      const setCard = container.querySelector<HTMLElement>(
+        `[data-node-id="${CSS.escape(setAct.nodeId)}"]`,
+      )
+      const errCard = container.querySelector<HTMLElement>(
+        `[data-node-id="${CSS.escape(errAct.nodeId)}"]`,
+      )
+      if (!surface || !trigCard || !condCard || !setCard || !errCard) {
+        throw new Error('expected surface and flow node cards')
+      }
+
+      await fireEvent.wheel(surface, {
+        deltaY: 1320,
+        ctrlKey: true,
+        clientX: 400,
+        clientY: 300,
+      })
+      expect(surface.dataset.nodeLod).toBe('skeleton')
+      expect(surface.dataset.edgeLod).toBe('minimal')
+      expect(setCard.dataset.lod).toBe('skeleton')
+      expect(errCard.dataset.lod).toBe('full')
+
+      await vi.advanceTimersByTimeAsync(150)
+
+      await fireEvent.wheel(surface, {
+        deltaY: -1320,
+        ctrlKey: true,
+        clientX: 400,
+        clientY: 300,
+      })
+      expect(surface.dataset.nodeLod).toBe('compact')
+      expect(surface.dataset.edgeLod).toBe('simplified')
+      expect(setCard.dataset.lod).toBe('compact')
+      expect(setCard.querySelectorAll('.flow-port')).toHaveLength(0)
+      expect(errCard.dataset.lod).toBe('full')
+
+      await rerender({
+        graph,
+        layout,
+        values: VALUES,
+        catalog: CATALOG,
+        problemsByNode: {},
+        focusedErrorNodeIds: new Set([errAct.nodeId]),
+        collisionNodeIds: new Set<string>(),
+        selectedNodeId: cond.nodeId,
+        canEdit: true,
+        ...handlers,
+      })
+      expect(condCard.dataset.lod).toBe('full')
+      expect(condCard.querySelectorAll('.flow-port').length).toBeGreaterThan(0)
+
+      await fireEvent.focusIn(trigCard)
+      expect(trigCard.dataset.lod).toBe('full')
+      expect(setCard.dataset.lod).toBe('compact')
+
+      await vi.advanceTimersByTimeAsync(100)
+      await fireEvent.wheel(surface, {
+        deltaY: -60,
+        ctrlKey: true,
+        clientX: 400,
+        clientY: 300,
+      })
+      await vi.advanceTimersByTimeAsync(100)
+      expect(surface.dataset.nodeLod).toBe('compact')
+      expect(surface.dataset.edgeLod).toBe('simplified')
+      expect(setCard.dataset.lod).toBe('compact')
+
+      await vi.advanceTimersByTimeAsync(50)
+      expect(surface.dataset.nodeLod).toBe('full')
+      expect(surface.dataset.edgeLod).toBe('full')
+      expect(setCard.dataset.lod).toBe('full')
+      expect(setCard.querySelectorAll('.flow-port').length).toBeGreaterThan(0)
+
+      await fireEvent.wheel(surface, {
+        deltaY: 700,
+        ctrlKey: true,
+        clientX: 400,
+        clientY: 300,
+      })
+      expect(surface.dataset.nodeLod).toBe('compact')
+      expect(surface.dataset.edgeLod).toBe('simplified')
+
+      await vi.advanceTimersByTimeAsync(150)
+
+      await fireEvent.pointerDown(surface, {
+        pointerType: 'touch',
+        pointerId: 1,
+        isPrimary: true,
+        clientX: 200,
+        clientY: 200,
+      })
+      await fireEvent.pointerDown(surface, {
+        pointerType: 'touch',
+        pointerId: 2,
+        isPrimary: false,
+        clientX: 240,
+        clientY: 200,
+      })
+      await fireEvent.pointerMove(surface, {
+        pointerType: 'touch',
+        pointerId: 2,
+        clientX: 380,
+        clientY: 200,
+      })
+      expect(surface.dataset.nodeLod).toBe('compact')
+      expect(surface.dataset.edgeLod).toBe('simplified')
+
+      await fireEvent.pointerUp(surface, {
+        pointerType: 'touch',
+        pointerId: 2,
+        clientX: 380,
+        clientY: 200,
+      })
+      await fireEvent.pointerUp(surface, {
+        pointerType: 'touch',
+        pointerId: 1,
+        clientX: 200,
+        clientY: 200,
+      })
+
+      await vi.advanceTimersByTimeAsync(150)
+      expect(surface.dataset.nodeLod).toBe('full')
+      expect(surface.dataset.edgeLod).toBe('full')
+
+      await fireEvent.keyDown(surface, { key: '0' })
+      await fireEvent.wheel(surface, {
+        deltaY: 700,
+        ctrlKey: true,
+        clientX: 400,
+        clientY: 300,
+      })
+      expect(surface.dataset.nodeLod).toBe('compact')
+      await vi.advanceTimersByTimeAsync(150)
+
+      await fireEvent.wheel(surface, {
+        deltaY: -700,
+        ctrlKey: true,
+        clientX: 400,
+        clientY: 300,
+      })
+      expect(surface.dataset.nodeLod).toBe('compact')
+      expect(surface.dataset.edgeLod).toBe('simplified')
+
+      await fireEvent.keyDown(surface, { key: '0' })
+      expect(surface.dataset.nodeLod).toBe('full')
+      expect(surface.dataset.edgeLod).toBe('full')
+
+      await fireEvent.wheel(surface, {
+        deltaY: 700,
+        ctrlKey: true,
+        clientX: 400,
+        clientY: 300,
+      })
+      expect(surface.dataset.nodeLod).toBe('compact')
+      await vi.advanceTimersByTimeAsync(150)
+
+      await fireEvent.wheel(surface, {
+        deltaY: -700,
+        ctrlKey: true,
+        clientX: 400,
+        clientY: 300,
+      })
+      expect(surface.dataset.nodeLod).toBe('compact')
+      expect(surface.dataset.edgeLod).toBe('simplified')
+
+      const origHidden = Object.getOwnPropertyDescriptor(
+        Document.prototype,
+        'hidden',
+      )
+      Object.defineProperty(document, 'hidden', {
+        configurable: true,
+        get: () => true,
+      })
+      try {
+        document.dispatchEvent(new Event('visibilitychange'))
+        await Promise.resolve()
+        expect(surface.dataset.nodeLod).toBe('full')
+        expect(surface.dataset.edgeLod).toBe('full')
+      } finally {
+        if (origHidden) {
+          Object.defineProperty(document, 'hidden', origHidden)
+        } else {
+          delete (document as { hidden?: boolean }).hidden
+        }
+      }
+
+      await fireEvent.wheel(surface, {
+        deltaY: 700,
+        ctrlKey: true,
+        clientX: 400,
+        clientY: 300,
+      })
+      unmount()
+      await vi.advanceTimersByTimeAsync(200)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

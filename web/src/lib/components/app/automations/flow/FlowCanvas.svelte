@@ -311,7 +311,35 @@
   let viewport = $state<Viewport>({ x: 32, y: 40, zoom: 1 });
   const currentZoom = $derived(viewport.zoom);
   const inverseZoom = $derived(1 / currentZoom);
-  let lastLod: { nodeLod: FlowNodeLod; edgeLod: FlowEdgeLod } | undefined ;
+  const ZOOM_SETTLE_MS = 150;
+  let zoomActive = $state(false);
+  let zoomSettleTimer: ReturnType<typeof setTimeout> | null = null;
+  let destroyed = false;
+
+  function clearZoomActivity(): void {
+    if (zoomSettleTimer !== null) {
+      clearTimeout(zoomSettleTimer);
+      zoomSettleTimer = null;
+    }
+    if (zoomActive) zoomActive = false;
+  }
+
+  function markZoomActivity(): void {
+    if (destroyed) return;
+    if (typeof document !== "undefined" && document.hidden) {
+      clearZoomActivity();
+      return;
+    }
+    if (!zoomActive) zoomActive = true;
+    if (zoomSettleTimer !== null) clearTimeout(zoomSettleTimer);
+    zoomSettleTimer = setTimeout(() => {
+      zoomSettleTimer = null;
+      if (destroyed) return;
+      zoomActive = false;
+    }, ZOOM_SETTLE_MS);
+  }
+
+  let lastLod: { nodeLod: FlowNodeLod; edgeLod: FlowEdgeLod } | undefined;
   const lodState = $derived.by(() => {
     const next = resolveFlowLod(
       {
@@ -320,6 +348,7 @@
         devicePixelRatio,
       },
       lastLod,
+      zoomActive,
     );
     lastLod = { nodeLod: next.nodeLod, edgeLod: next.edgeLod };
     return next;
@@ -510,6 +539,7 @@
   }
 
   function animateViewportTo(target: Viewport, durationMs = 260): void {
+    clearZoomActivity();
     cancelCameraAnimation();
     gestures.cancelPendingMoveView();
     if (
@@ -559,6 +589,8 @@
       if (!programmatic) viewportAutoFitted = false;
       viewport = next;
     },
+    onZoomActivity: markZoomActivity,
+    onZoomClear: clearZoomActivity,
     getGraph: () => graph,
     getLayout: () => layout,
     getValues: () => values,
@@ -1234,6 +1266,13 @@
         ) {
           fitToView();
         }
+      } else if (hasMeasuredSurfaceSize) {
+        clearZoomActivity();
+      }
+    };
+    const handleVisibilityChange = () => {
+      if (typeof document !== "undefined" && document.hidden) {
+        clearZoomActivity();
       }
     };
     updateSize();
@@ -1245,12 +1284,14 @@
 
     document.addEventListener("keydown", gestures.handleWindowKeyDown);
     document.addEventListener("keyup", gestures.handleWindowKeyUp);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
     window.addEventListener("blur", gestures.handleWindowBlur);
 
     return () => {
       observer?.disconnect();
       document.removeEventListener("keydown", gestures.handleWindowKeyDown);
       document.removeEventListener("keyup", gestures.handleWindowKeyUp);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
       window.removeEventListener("blur", gestures.handleWindowBlur);
     };
   });
@@ -1268,6 +1309,7 @@
     if (!target) return;
     const size = surfaceSize;
     untrack(() => {
+      clearZoomActivity();
       gestures.cancelPendingMoveView();
       preInspectorViewport = null;
       viewport = followViewport(target, size);
@@ -1354,6 +1396,8 @@
   });
 
   onDestroy(() => {
+    destroyed = true;
+    clearZoomActivity();
     cancelCameraAnimation();
     gestures.destroy();
     if (wireNoticeTimer) clearTimeout(wireNoticeTimer);
@@ -1397,6 +1441,7 @@
       width: size.width,
       height: Math.max(80, size.height - clearance),
     };
+    clearZoomActivity();
     gestures.cancelPendingMoveView();
     preInspectorViewport = null;
     viewportAutoFitted = true;
@@ -1822,6 +1867,7 @@
   }
 
   function restoreOrFitScopeViewport(scopeKey: string): void {
+    clearZoomActivity();
     gestures.cancelPendingMoveView();
     const saved = scopeViewports.get(scopeKey);
     if (saved) {
@@ -1978,6 +2024,7 @@
         x: surfaceSize.width / 2 - (rect.x + rect.width / 2) * targetZoom,
         y: usableHeight / 2 - (rect.y + rect.height / 2) * targetZoom,
       };
+      clearZoomActivity();
       if (opts.smooth) animateViewportTo(target);
       else gestures.moveView(target, true);
       return;
@@ -2307,7 +2354,7 @@
                   errorFocused: isNodeErrorFocused,
                   widthPx: rect.width,
                   heightPx: rect.height,
-                  zoom: currentZoom,
+                  zoom: baseNodeLod === "skeleton" ? currentZoom : 0,
                   rootFontSizePx,
                   devicePixelRatio,
                 })}

@@ -59,45 +59,25 @@ const FLOW_LOD_DEFAULTS = Object.freeze({
 })
 
 const FLOW_LOD_THRESHOLDS = Object.freeze({
-  nodeCompactEnter: Object.freeze({
-    portPx: 6.0,
-    subtitlePx: 5.5,
-    cardHeightPx: 44,
+  nodeCompact: Object.freeze({
+    portPx: 5.0,
+    subtitlePx: 4.2,
+    cardHeightPx: 38,
   }),
-  nodeCompactExit: Object.freeze({
-    portPx: 7.0,
-    subtitlePx: 6.4,
-    cardHeightPx: 52,
+  nodeSkeleton: Object.freeze({
+    titlePx: 2.2,
+    cardWidthPx: 40,
+    cardHeightPx: 16,
   }),
-  nodeSkeletonEnter: Object.freeze({
-    titlePx: 4.2,
-    cardWidthPx: 64,
-    cardHeightPx: 24,
+  edgeSimplified: Object.freeze({
+    dashPeriodPx: 3.6,
+    portPx: 5.0,
   }),
-  nodeSkeletonExit: Object.freeze({
-    titlePx: 5.0,
-    cardWidthPx: 74,
-    cardHeightPx: 29,
-  }),
-  edgeSimplifiedEnter: Object.freeze({
-    dashPeriodPx: 4.5,
-    portPx: 6.0,
-  }),
-  edgeSimplifiedExit: Object.freeze({
-    dashPeriodPx: 5.2,
-    portPx: 7.0,
-  }),
-  edgeMinimalEnter: Object.freeze({
-    detourClearancePx: 6.8,
-    titlePx: 4.2,
-    cardWidthPx: 64,
-    cardHeightPx: 24,
-  }),
-  edgeMinimalExit: Object.freeze({
-    detourClearancePx: 8.0,
-    titlePx: 5.0,
-    cardWidthPx: 74,
-    cardHeightPx: 29,
+  edgeMinimal: Object.freeze({
+    detourClearancePx: 3.7,
+    titlePx: 2.2,
+    cardWidthPx: 40,
+    cardHeightPx: 16,
   }),
 })
 
@@ -150,8 +130,8 @@ export function computeFlowLodMetrics(
   }
 }
 
-function meetsNodeSkeletonEnter(m: FlowLodMetrics): boolean {
-  const t = FLOW_LOD_THRESHOLDS.nodeSkeletonEnter
+function meetsNodeSkeleton(m: FlowLodMetrics): boolean {
+  const t = FLOW_LOD_THRESHOLDS.nodeSkeleton
   return (
     m.titlePx < t.titlePx ||
     m.cardWidthPx < t.cardWidthPx ||
@@ -159,17 +139,8 @@ function meetsNodeSkeletonEnter(m: FlowLodMetrics): boolean {
   )
 }
 
-function meetsNodeSkeletonExit(m: FlowLodMetrics): boolean {
-  const t = FLOW_LOD_THRESHOLDS.nodeSkeletonExit
-  return (
-    m.titlePx >= t.titlePx &&
-    m.cardWidthPx >= t.cardWidthPx &&
-    m.cardHeightPx >= t.cardHeightPx
-  )
-}
-
-function meetsNodeCompactEnter(m: FlowLodMetrics): boolean {
-  const t = FLOW_LOD_THRESHOLDS.nodeCompactEnter
+function meetsNodeCompact(m: FlowLodMetrics): boolean {
+  const t = FLOW_LOD_THRESHOLDS.nodeCompact
   return (
     m.portPx < t.portPx ||
     m.subtitlePx < t.subtitlePx ||
@@ -177,38 +148,28 @@ function meetsNodeCompactEnter(m: FlowLodMetrics): boolean {
   )
 }
 
-function meetsNodeCompactExit(m: FlowLodMetrics): boolean {
-  const t = FLOW_LOD_THRESHOLDS.nodeCompactExit
-  return (
-    m.portPx >= t.portPx &&
-    m.subtitlePx >= t.subtitlePx &&
-    m.cardHeightPx >= t.cardHeightPx
-  )
-}
-
 export function resolveNodeLod(
   metrics: FlowLodMetrics,
   prev?: FlowNodeLod,
+  deferFullUpgrade = false,
 ): FlowNodeLod {
-  if (prev === 'skeleton') {
-    if (meetsNodeSkeletonExit(metrics) && meetsNodeCompactExit(metrics)) {
-      return 'full'
-    }
-    if (meetsNodeSkeletonExit(metrics)) return 'compact'
-    return 'skeleton'
-  }
-  if (prev === 'compact') {
-    if (meetsNodeSkeletonEnter(metrics)) return 'skeleton'
-    if (meetsNodeCompactExit(metrics)) return 'full'
+  let next: FlowNodeLod
+  if (meetsNodeSkeleton(metrics)) next = 'skeleton'
+  else if (meetsNodeCompact(metrics)) next = 'compact'
+  else next = 'full'
+  if (
+    deferFullUpgrade &&
+    next === 'full' &&
+    prev !== undefined &&
+    prev !== 'full'
+  ) {
     return 'compact'
   }
-  if (meetsNodeSkeletonEnter(metrics)) return 'skeleton'
-  if (meetsNodeCompactEnter(metrics)) return 'compact'
-  return 'full'
+  return next
 }
 
-function meetsEdgeMinimalEnter(m: FlowLodMetrics): boolean {
-  const t = FLOW_LOD_THRESHOLDS.edgeMinimalEnter
+function meetsEdgeMinimal(m: FlowLodMetrics): boolean {
+  const t = FLOW_LOD_THRESHOLDS.edgeMinimal
   return (
     m.detourClearancePx < t.detourClearancePx ||
     m.titlePx < t.titlePx ||
@@ -217,55 +178,40 @@ function meetsEdgeMinimalEnter(m: FlowLodMetrics): boolean {
   )
 }
 
-function meetsEdgeMinimalExit(m: FlowLodMetrics): boolean {
-  const t = FLOW_LOD_THRESHOLDS.edgeMinimalExit
-  return (
-    m.detourClearancePx >= t.detourClearancePx &&
-    m.titlePx >= t.titlePx &&
-    m.cardWidthPx >= t.cardWidthPx &&
-    m.cardHeightPx >= t.cardHeightPx
-  )
-}
-
-function meetsEdgeSimplifiedEnter(m: FlowLodMetrics): boolean {
-  const t = FLOW_LOD_THRESHOLDS.edgeSimplifiedEnter
+function meetsEdgeSimplified(m: FlowLodMetrics): boolean {
+  const t = FLOW_LOD_THRESHOLDS.edgeSimplified
   return m.dashPeriodPx < t.dashPeriodPx || m.portPx < t.portPx
-}
-
-function meetsEdgeSimplifiedExit(m: FlowLodMetrics): boolean {
-  const t = FLOW_LOD_THRESHOLDS.edgeSimplifiedExit
-  return m.dashPeriodPx >= t.dashPeriodPx && m.portPx >= t.portPx
 }
 
 export function resolveEdgeLod(
   metrics: FlowLodMetrics,
   prev?: FlowEdgeLod,
+  deferFullUpgrade = false,
 ): FlowEdgeLod {
-  if (prev === 'minimal') {
-    if (meetsEdgeMinimalExit(metrics) && meetsEdgeSimplifiedExit(metrics)) {
-      return 'full'
-    }
-    if (meetsEdgeMinimalExit(metrics)) return 'simplified'
-    return 'minimal'
-  }
-  if (prev === 'simplified') {
-    if (meetsEdgeMinimalEnter(metrics)) return 'minimal'
-    if (meetsEdgeSimplifiedExit(metrics)) return 'full'
+  let next: FlowEdgeLod
+  if (meetsEdgeMinimal(metrics)) next = 'minimal'
+  else if (meetsEdgeSimplified(metrics)) next = 'simplified'
+  else next = 'full'
+  if (
+    deferFullUpgrade &&
+    next === 'full' &&
+    prev !== undefined &&
+    prev !== 'full'
+  ) {
     return 'simplified'
   }
-  if (meetsEdgeMinimalEnter(metrics)) return 'minimal'
-  if (meetsEdgeSimplifiedEnter(metrics)) return 'simplified'
-  return 'full'
+  return next
 }
 
 export function resolveFlowLod(
   input: FlowLodMetricsInput,
   prev?: { nodeLod: FlowNodeLod; edgeLod: FlowEdgeLod },
+  deferFullUpgrade = false,
 ): FlowLodState {
   const metrics = computeFlowLodMetrics(input)
   return {
-    nodeLod: resolveNodeLod(metrics, prev?.nodeLod),
-    edgeLod: resolveEdgeLod(metrics, prev?.edgeLod),
+    nodeLod: resolveNodeLod(metrics, prev?.nodeLod, deferFullUpgrade),
+    edgeLod: resolveEdgeLod(metrics, prev?.edgeLod, deferFullUpgrade),
     metrics,
   }
 }
@@ -303,7 +249,7 @@ export function resolveEffectiveNodeLod(
         opts.heightPx ?? FLOW_LOD_DEFAULTS.nodeHeightPx,
       ),
     })
-    if (meetsNodeSkeletonExit(cardMetrics)) {
+    if (!meetsNodeSkeleton(cardMetrics)) {
       return 'compact'
     }
   }

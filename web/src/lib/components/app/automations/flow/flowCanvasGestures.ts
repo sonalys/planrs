@@ -470,6 +470,8 @@ export interface FlowCanvasGestureHost {
   getSurfaceSize: () => { width: number; height: number }
   getViewport: () => Viewport
   setViewport: (next: Viewport, programmatic?: boolean) => void
+  onZoomActivity?: () => void
+  onZoomClear?: () => void
   getGraph: () => FlowGraph
   getLayout: () => FlowLayout
   getValues: () => ExpressionValues
@@ -696,6 +698,7 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
     const viewport = host.getViewport()
     const center = { x: size.width / 2, y: size.height / 2 }
     const nextZoom = stepZoom(viewport.zoom, direction)
+    host.onZoomClear?.()
     moveView(zoomAt(viewport, center, nextZoom))
     host.announce(`Zoom ${Math.round(host.getViewport().zoom * 100)}%`)
   }
@@ -703,6 +706,7 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
   function resetZoom(): void {
     const size = host.getSurfaceSize()
     const center = { x: size.width / 2, y: size.height / 2 }
+    host.onZoomClear?.()
     moveView(zoomAt(host.getViewport(), center, 1))
     host.announce('Zoom 100%')
   }
@@ -749,7 +753,9 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
           y: event.clientY - rect.top,
         }
         const factor = Math.exp(-dy * 0.0015)
-        moveView(zoomAt(viewport, screen, viewport.zoom * factor))
+        const next = zoomAt(viewport, screen, viewport.zoom * factor)
+        if (next.zoom !== viewport.zoom) host.onZoomActivity?.()
+        moveView(next)
       } else {
         const panX = event.shiftKey && dx === 0 ? dy : dx
         const panY = event.shiftKey && dx === 0 ? 0 : dy
@@ -1206,9 +1212,13 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
             x: pinch.origin.x + (mid.x - pinch.mid.x),
             y: pinch.origin.y + (mid.y - pinch.mid.y),
           }
-          moveView(
-            zoomAt(shifted, mid, pinch.origin.zoom * (dist / pinch.distance)),
+          const next = zoomAt(
+            shifted,
+            mid,
+            pinch.origin.zoom * (dist / pinch.distance),
           )
+          if (next.zoom !== host.getViewport().zoom) host.onZoomActivity?.()
+          moveView(next)
         }
         return
       }
