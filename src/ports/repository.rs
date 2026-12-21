@@ -16,8 +16,8 @@ pub use self::batch::{
 };
 pub use self::documents::{
     AutomationSchedule, BlobKindFilter, ClaimedTrigger, ClaimedTriggerDependency, ClientOwners,
-    DocumentActivity, DocumentCommand, DocumentComment, DocumentMention, DocumentRepository,
-    DocumentSectionChange, DocumentSnapshot, DocumentSnapshotHistory,
+    DeletedDocuments, DocumentActivity, DocumentCommand, DocumentComment, DocumentMention,
+    DocumentRepository, DocumentSectionChange, DocumentSnapshot, DocumentSnapshotHistory,
     DocumentSnapshotHistorySummary, DocumentSnapshotSummary, DocumentSummary, DocumentUpdate,
     DueAutomation, IndexedRecurringTaskTrigger, KnownDocumentState, LoadedDocument,
     MAX_DOCUMENT_STATE_BYTES, NextRun, ReconcileSchemaArgs, RepoDocumentQuery,

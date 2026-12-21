@@ -310,7 +310,17 @@ pub trait DocumentRepository: Sync + Send {
         &self,
         id: DocumentId,
         actor_id: UserId,
-    ) -> RepositoryResult<Vec<DocumentId>>;
+    ) -> RepositoryResult<Vec<DocumentId>> {
+        Ok(self
+            .delete_document_subtree(id, actor_id)
+            .await?
+            .document_ids)
+    }
+    async fn delete_document_subtree(
+        &self,
+        id: DocumentId,
+        actor_id: UserId,
+    ) -> RepositoryResult<DeletedDocuments>;
     async fn restore_document(&self, id: DocumentId) -> RepositoryResult<Option<DocumentSummary>> {
         Ok(self
             .restore_document_returning_ids(id)
@@ -472,6 +482,12 @@ pub trait DocumentRepository: Sync + Send {
         &self,
         folder_key: &str,
     ) -> RepositoryResult<Vec<(DocumentId, String)>>;
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DeletedDocuments {
+    pub document_ids: Vec<DocumentId>,
+    pub notified_user_ids: Vec<UserId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

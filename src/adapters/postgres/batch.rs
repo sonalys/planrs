@@ -93,14 +93,27 @@ pub(super) struct BatchRows {
     )>,
     pub(super) summaries: Vec<DocumentSummary>,
 }
-const INSERT_BATCH_AUTOMATIONS: &str = "INSERT INTO document_automations \
-     (document_id, automation_id, author_id, definition, every_minutes, next_run_at, \
-      schedule_error, anchor_at) \
-     SELECT entry.document_id, entry.id, $2, entry.definition, entry.every_minutes, \
-            entry.next_run_at, entry.schedule_error, entry.anchor_at \
+const INSERT_BATCH_AUTOMATIONS: &str = "WITH inserted AS ( \
+         INSERT INTO document_automations \
+             (document_id, automation_id, author_id, definition, every_minutes, anchor_at) \
+         SELECT entry.document_id, entry.id, $2, entry.definition, entry.every_minutes, \
+                entry.anchor_at \
+         FROM jsonb_to_recordset($1) AS entry(document_id uuid, id text, definition jsonb, \
+                                              every_minutes integer, next_run_at timestamptz, \
+                                              schedule_error text, anchor_at timestamptz) \
+         RETURNING document_id, automation_id \
+     ) \
+     INSERT INTO active_automation_schedules \
+         (document_id, automation_id, next_run_at, schedule_error) \
+     SELECT entry.document_id, entry.id, entry.next_run_at, entry.schedule_error \
      FROM jsonb_to_recordset($1) AS entry(document_id uuid, id text, definition jsonb, \
                                           every_minutes integer, next_run_at timestamptz, \
-                                          schedule_error text, anchor_at timestamptz)";
+                                          schedule_error text, anchor_at timestamptz) \
+     JOIN inserted i \
+       ON i.document_id = entry.document_id \
+      AND i.automation_id = entry.id \
+     WHERE entry.next_run_at IS NOT NULL \
+        OR entry.schedule_error IS NOT NULL";
 
 const COPY_DOCUMENTS: &str = "COPY documents \
      (id, snapshot, snapshot_event_id, state_current, properties, created_at, updated_at, \
@@ -628,6 +641,7 @@ impl DocumentBatchWriter for PostgresRepository {
                 &trigger_source_props,
                 *doc_updated_at,
                 true,
+                false,
             )
             .await?;
         }

@@ -117,6 +117,15 @@ async fn postgres_contract_notifications_monotonic_read_cursor() {
 }
 
 #[tokio::test]
+async fn postgres_contract_notifications_trashed_document() {
+    with_database(|database| async move {
+        let backend = PostgresBackend(&database.repository);
+        notifications_contract::trashed_document_notifications_contract(&backend).await;
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn postgres_contract_access_generation_bumps_and_owner_protection() {
     with_database(|database| async move {
         let backend = PostgresBackend(&database.repository);

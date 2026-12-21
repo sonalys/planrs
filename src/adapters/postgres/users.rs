@@ -1042,6 +1042,8 @@ impl UserRepository for PostgresRepository {
         let mut bodies = Vec::with_capacity(len);
         let mut actor_ids: Vec<Option<uuid::Uuid>> = Vec::with_capacity(len);
         let mut document_ids: Vec<Option<uuid::Uuid>> = Vec::with_capacity(len);
+        let mut target_document_ids: Vec<Option<uuid::Uuid>> = Vec::with_capacity(len);
+        let mut live_check_ids = std::collections::BTreeSet::new();
         let mut action_jsons: Vec<serde_json::Value> = Vec::with_capacity(len);
         let mut dedup_keys: Vec<Option<&str>> = Vec::with_capacity(len);
         let mut created_ats = Vec::with_capacity(len);
@@ -1053,22 +1055,56 @@ impl UserRepository for PostgresRepository {
             titles.push(item.title.as_str());
             bodies.push(item.body.as_str());
             actor_ids.push(item.actor_id.map(|id| id.as_uuid()));
-            document_ids.push(item.document_id.map(|id| id.as_uuid()));
+            let doc_uuid = item.document_id.map(|id| id.as_uuid());
+            if let Some(doc_uuid) = doc_uuid {
+                live_check_ids.insert(doc_uuid);
+            }
+            document_ids.push(doc_uuid);
+            let target_uuid = match &item.action {
+                NotificationAction::Redirect { document_id, .. } => DocumentId::parse(document_id)
+                    .ok()
+                    .map(|id| id.as_uuid())
+                    .filter(|target| Some(*target) != doc_uuid),
+            };
+            if let Some(target_uuid) = target_uuid {
+                live_check_ids.insert(target_uuid);
+            }
+            target_document_ids.push(target_uuid);
             action_jsons.push(
                 serde_json::to_value(&item.action).map_err(RepositoryError::corrupt(CONTEXT))?,
             );
             dedup_keys.push(item.dedup_key.as_deref());
             created_ats.push(item.created_at.unwrap_or(now));
         }
+        let live_check_vec: Vec<uuid::Uuid> = live_check_ids.into_iter().collect();
         let rows = sqlx::query(
-            "INSERT INTO user_notifications \
+            "WITH locked_live AS MATERIALIZED ( \
+                 SELECT document_id \
+                 FROM live_documents \
+                 WHERE document_id = ANY($12::uuid[]) \
+                 ORDER BY document_id ASC \
+                 FOR KEY SHARE \
+             ) \
+             INSERT INTO user_notifications \
                  (id, user_id, kind, title, body, actor_id, document_id, action_json, dedup_key, created_at) \
              SELECT entry.id, entry.user_id, entry.kind, entry.title, entry.body, \
-                    entry.actor_id, entry.document_id, entry.action_json, entry.dedup_key, entry.created_at \
+                    entry.actor_id, entry.document_id, \
+                    CASE \
+                        WHEN entry.target_document_id IS NOT NULL \
+                         AND entry.document_id IS NOT NULL \
+                         AND NOT EXISTS ( \
+                             SELECT 1 FROM locked_live td WHERE td.document_id = entry.target_document_id \
+                         ) \
+                            THEN jsonb_build_object('kind', 'redirect', 'document_id', entry.document_id::text) \
+                        ELSE entry.action_json \
+                    END, \
+                    entry.dedup_key, entry.created_at \
              FROM unnest( \
                  $1::uuid[], $2::uuid[], $3::text[], $4::text[], $5::text[], \
-                 $6::uuid[], $7::uuid[], $8::jsonb[], $9::text[], $10::timestamptz[] \
-             ) AS entry(id, user_id, kind, title, body, actor_id, document_id, action_json, dedup_key, created_at) \
+                 $6::uuid[], $7::uuid[], $8::jsonb[], $9::text[], $10::timestamptz[], $11::uuid[] \
+             ) AS entry(id, user_id, kind, title, body, actor_id, document_id, action_json, dedup_key, created_at, target_document_id) \
+             WHERE entry.document_id IS NULL \
+                OR EXISTS (SELECT 1 FROM locked_live ld WHERE ld.document_id = entry.document_id) \
              ON CONFLICT (user_id, dedup_key) WHERE dedup_key IS NOT NULL DO NOTHING \
              RETURNING id, user_id, kind, title, body, actor_id, document_id, action_json, dedup_key, created_at, read_at",
         )
@@ -1082,6 +1118,8 @@ impl UserRepository for PostgresRepository {
         .bind(&action_jsons)
         .bind(&dedup_keys)
         .bind(&created_ats)
+        .bind(&target_document_ids)
+        .bind(&live_check_vec)
         .fetch_all(&self.pool)
         .await
         .map_err(RepositoryError::storage(CONTEXT))?;

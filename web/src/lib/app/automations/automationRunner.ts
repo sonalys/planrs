@@ -35,7 +35,7 @@ import {
   isRecurringTaskBlock,
   normalizeRecurringTask,
 } from '@/lib/models/page/recurring'
-import type { DocumentId } from '@/lib/models/ids'
+import { type DocumentId, tryDocumentId } from '@/lib/models/ids'
 import type { CoreBlock } from '@/lib/models/types'
 import {
   accessState,
@@ -47,7 +47,10 @@ import {
   automationGroupMembers,
   automationUserNames,
 } from '@/lib/app/core/automationUsers'
-import { documentsState } from '@/lib/app/core/documents.svelte'
+import {
+  documentsState,
+  isDocumentTrashed,
+} from '@/lib/app/core/documents.svelte'
 import { nextRecurringOccurrence } from '@/lib/app/page/blockRecurring.svelte'
 import {
   automationValuesFor,
@@ -858,7 +861,9 @@ async function run(
   changed: { document: string; changes: LocalChanges },
   isAborted: () => boolean = () => false,
 ): Promise<void> {
-  if (isAborted()) return
+  const owningDocId = tryDocumentId(pageId)
+  if (isAborted() || (owningDocId !== null && isDocumentTrashed(owningDocId)))
+    return
   const startedAtMs = Date.now()
   const startedPerfMs =
     typeof performance !== 'undefined' ? performance.now() : startedAtMs
@@ -869,6 +874,8 @@ async function run(
   }
   const name = definition.name || 'An automation'
   for (const other of Object.keys(otherPagesOf(definition, pageId))) {
+    const otherDocId = tryDocumentId(other)
+    if (otherDocId && isDocumentTrashed(otherDocId)) return
     if (!canReadReference(other as DocumentId)) return
   }
   if (hasRules(definition)) {
@@ -1731,7 +1738,8 @@ async function run(
         JSON.stringify(automationGroupMembers()),
       ),
     ) as RunAutomationReport
-    if (isAborted()) return
+    if (isAborted() || (owningDocId !== null && isDocumentTrashed(owningDocId)))
+      return
     if (report.outcome === 'idle') return
     if (report.outcome === 'skipped') {
       if (report.trace) {
@@ -1814,11 +1822,16 @@ async function run(
         return
       }
     }
-    if (isAborted()) return
+    if (isAborted() || (owningDocId !== null && isDocumentTrashed(owningDocId)))
+      return
     if (!traceRecorded && !owningWriteSkipped && report.trace) {
       await persistClientTrace(pageId, automationId, report.trace, isAborted)
     }
-    if (report.outcome === 'rules' && report.notifications?.length) {
+    if (
+      report.outcome === 'rules' &&
+      report.notifications?.length &&
+      (owningDocId === null || !isDocumentTrashed(owningDocId))
+    ) {
       recordOfflineAutomationNotifications(pageId, name, report.notifications)
     }
     if (written.length > 0)
@@ -1848,7 +1861,9 @@ export function runAutomationsWatching(
   changes: LocalChanges,
 ): void {
   const pageId = routingState.selectedId
-  if (!pageId) return
+  if (!pageId || isDocumentTrashed(pageId)) return
+  const changedDocId = tryDocumentId(document)
+  if (changedDocId && isDocumentTrashed(changedDocId)) return
   const fired =
     document.trim().toLowerCase() === pageId.trim().toLowerCase()
       ? leftToDevice(changes.automations)

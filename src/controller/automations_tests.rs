@@ -3374,16 +3374,20 @@ async fn reschedule_unreadable_skips_trashed_and_record_run_guards_deleted_or_ed
     assert!(workspace.schedule("a1").await.last_result.is_none());
 
     workspace
+        .documents
+        .mark_automation_unreadable(workspace.document, "a1", "stale zone")
+        .await;
+    assert_eq!(
+        workspace.schedule("a1").await.schedule_error.as_deref(),
+        Some("stale zone")
+    );
+    workspace
         .state
         .dependencies
         .document_repository
         .delete_document(workspace.document, author)
         .await
         .unwrap();
-    workspace
-        .documents
-        .mark_automation_unreadable(workspace.document, "a1", "stale zone")
-        .await;
     assert_eq!(
         workspace
             .state
@@ -3394,10 +3398,9 @@ async fn reschedule_unreadable_skips_trashed_and_record_run_guards_deleted_or_ed
             .unwrap(),
         0
     );
-    assert_eq!(
-        workspace.schedule("a1").await.schedule_error.as_deref(),
-        Some("stale zone")
-    );
+    let while_trashed = workspace.schedule("a1").await;
+    assert_eq!(while_trashed.next_run_at, None);
+    assert_eq!(while_trashed.schedule_error, None);
     workspace
         .state
         .dependencies
@@ -3420,6 +3423,14 @@ async fn reschedule_unreadable_skips_trashed_and_record_run_guards_deleted_or_ed
         .restore_document(workspace.document)
         .await
         .unwrap();
+    let restored = workspace.schedule("a1").await;
+    assert_eq!(restored.schedule_error, None);
+    assert!(restored.next_run_at.is_some());
+
+    workspace
+        .documents
+        .mark_automation_unreadable(workspace.document, "a1", "stale zone")
+        .await;
     assert_eq!(
         workspace
             .state
@@ -3430,9 +3441,9 @@ async fn reschedule_unreadable_skips_trashed_and_record_run_guards_deleted_or_ed
             .unwrap(),
         1
     );
-    let restored = workspace.schedule("a1").await;
-    assert_eq!(restored.schedule_error, None);
-    assert!(restored.next_run_at.is_some());
+    let recovered = workspace.schedule("a1").await;
+    assert_eq!(recovered.schedule_error, None);
+    assert!(recovered.next_run_at.is_some());
 }
 
 #[tokio::test]
@@ -4499,4 +4510,40 @@ async fn unauthorized_cross_doc_poll_deadline_ref_does_not_leak_via_last_run_at_
         workspace.property("Leak").await.unwrap()["value"],
         json!("")
     );
+}
+
+#[tokio::test]
+async fn restore_recomputes_future_schedule_without_firing_overdue_trashed_runs() {
+    let workspace = Workspace::new().await;
+    let author = workspace.member("ann", Some("editor")).await;
+    workspace.home(author).await;
+    workspace
+        .save_automation(author, "hourly", &stamp(60))
+        .await;
+    workspace
+        .documents
+        .set_automation_next_run_at(
+            workspace.document,
+            "hourly",
+            Utc::now() - Duration::hours(12),
+        )
+        .await;
+    workspace
+        .state
+        .dependencies
+        .document_repository
+        .delete_document(workspace.document, author)
+        .await
+        .unwrap();
+    let now = Utc::now();
+    workspace
+        .state
+        .dependencies
+        .document_repository
+        .restore_document(workspace.document)
+        .await
+        .unwrap();
+    let restored = workspace.schedule("hourly").await;
+    assert!(restored.next_run_at.is_some_and(|at| at > now));
+    assert_eq!(workspace.tick(now).await.claimed, 0);
 }

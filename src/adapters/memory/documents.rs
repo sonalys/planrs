@@ -12,23 +12,25 @@ use planrs_automation::{
     AutomationTriggerSubscription, DocumentTriggerProjection, ExecutionLocality,
     ExistingTriggerState, MissedFirePolicy, RECURRING_TASK_DUE_KIND, TriggerDependency, TriggerKey,
     TriggerMatchScope, TriggerNotificationSpec, TriggerOwner, TriggerOwnerKind, TriggerRecurrence,
-    TriggerRegistry, advance_after_fire, apply_missed_policy_on_restore, compute_spec_hash,
-    reconcile_dependency_refresh, reconcile_triggers,
+    TriggerRegistry, advance_after_fire, compute_spec_hash, reconcile_dependency_refresh,
+    reconcile_triggers,
 };
 use serde_json::Value;
 use tokio::sync::Mutex;
 
-use super::{InMemoryAccessRepository, rejected};
+use super::{
+    InMemoryAccessRepository, InMemoryUserRepository, LiveDocumentSet, NotificationStore, rejected,
+};
 use crate::{
     crdt::{CrdtDocument, PAGES_BY_ID, SearchTextUpdate, TriggerInvocation},
     ports::repository::{
         AutomationSchedule, BlobKindFilter, ClaimedTrigger, ClaimedTriggerDependency, ClientOwners,
-        DocumentActivity, DocumentBatchEntry, DocumentBatchError, DocumentBatchWriter,
-        DocumentCommand, DocumentComment, DocumentId, DocumentMention, DocumentRepository,
-        DocumentSectionChange, DocumentSnapshot, DocumentSnapshotHistory,
+        DeletedDocuments, DocumentActivity, DocumentBatchEntry, DocumentBatchError,
+        DocumentBatchWriter, DocumentCommand, DocumentComment, DocumentId, DocumentMention,
+        DocumentRepository, DocumentSectionChange, DocumentSnapshot, DocumentSnapshotHistory,
         DocumentSnapshotHistorySummary, DocumentSnapshotSummary, DocumentSummary, DocumentUpdate,
         DueAutomation, IndexedRecurringTaskTrigger, KnownDocumentState, LoadedDocument,
-        PlannedDocument, RepoDocumentSearchCandidate, RepoDocumentSearchQuery,
+        NotificationAction, PlannedDocument, RepoDocumentSearchCandidate, RepoDocumentSearchQuery,
         RepoTriggerInvocation, RepositoryError, RepositoryResult, RestoredDocumentSnapshot,
         ScheduledRun, ScheduledTriggerCandidate, UpdateOutcome, UploadedBlobIndex,
         UploadedBlobSummary, UploadedBlobsQuery, UserDocumentActivity, UserId,
@@ -81,6 +83,7 @@ pub(super) struct MemoryDocument {
     automations: BTreeMap<String, MemoryAutomation>,
     trigger_owners: BTreeMap<(TriggerOwnerKind, String), TriggerOwner>,
     triggers: BTreeMap<TriggerKey, MemoryTrigger>,
+    trigger_firings: BTreeMap<TriggerKey, (Option<String>, Option<DateTime<Utc>>)>,
     uploaded_blob: Option<UploadedBlobIndex>,
     search_chunks: BTreeMap<String, String>,
     histories: Vec<DocumentSnapshotHistory>,
@@ -150,12 +153,14 @@ fn resolve_external_trigger_dependencies(
 fn sync_memory_triggers(
     owners: &mut BTreeMap<(TriggerOwnerKind, String), TriggerOwner>,
     triggers: &mut BTreeMap<TriggerKey, MemoryTrigger>,
+    firings: &mut BTreeMap<TriggerKey, (Option<String>, Option<DateTime<Utc>>)>,
     projection: &DocumentTriggerProjection,
     now: DateTime<Utc>,
     suppress_past_on_insert: bool,
+    restore_from_firings: bool,
 ) {
     let existing_owners: Vec<(TriggerOwnerKind, String)> = owners.keys().cloned().collect();
-    let existing_triggers: Vec<ExistingTriggerState> = triggers
+    let mut existing_triggers: Vec<ExistingTriggerState> = triggers
         .iter()
         .map(|(key, trig)| ExistingTriggerState {
             key: key.clone(),
@@ -166,6 +171,21 @@ fn sync_memory_triggers(
             spec_hash: trig.spec_hash.clone(),
         })
         .collect();
+    if restore_from_firings {
+        for (key, (last_occ, last_at)) in firings.iter() {
+            if triggers.contains_key(key) {
+                continue;
+            }
+            existing_triggers.push(ExistingTriggerState {
+                key: key.clone(),
+                fire_at_ms: None,
+                occurrence_key: last_occ.clone(),
+                last_fired_occurrence_key: last_occ.clone(),
+                last_fired_at_ms: last_at.map(|at| at.timestamp_millis()),
+                spec_hash: "\0restore".to_owned(),
+            });
+        }
+    }
     let plan = reconcile_triggers(
         &existing_owners,
         &existing_triggers,
@@ -176,15 +196,28 @@ fn sync_memory_triggers(
     for removed in &plan.remove_owners {
         owners.remove(removed);
         triggers.retain(|key, _| !(key.owner_kind == removed.0 && key.owner_id == removed.1));
+        firings.retain(|key, _| !(key.owner_kind == removed.0 && key.owner_id == removed.1));
     }
     for removed_key in &plan.remove_triggers {
         triggers.remove(removed_key);
+        firings.remove(removed_key);
     }
     for owner in plan.upsert_owners {
         owners.insert((owner.kind, owner.id.clone()), owner);
     }
     for write in plan.upsert_triggers {
         let key = write.trigger.key();
+        let last_fired_at = write
+            .last_fired_at_ms
+            .and_then(DateTime::from_timestamp_millis);
+        if write.last_fired_occurrence_key.is_some() || last_fired_at.is_some() {
+            firings.insert(
+                key.clone(),
+                (write.last_fired_occurrence_key.clone(), last_fired_at),
+            );
+        } else {
+            firings.remove(&key);
+        }
         let entry = MemoryTrigger {
             parent_block_id: write.trigger.owner.parent_block_id,
             recurrence: write.trigger.recurrence,
@@ -196,9 +229,7 @@ fn sync_memory_triggers(
                 .and_then(DateTime::from_timestamp_millis),
             occurrence_key: write.trigger.occurrence_key,
             last_fired_occurrence_key: write.last_fired_occurrence_key,
-            last_fired_at: write
-                .last_fired_at_ms
-                .and_then(DateTime::from_timestamp_millis),
+            last_fired_at,
             dependencies: write.trigger.dependencies,
             notification: write.trigger.notification,
             metadata: write.trigger.metadata,
@@ -507,6 +538,8 @@ pub struct InMemoryDocumentRepository {
     fail_next_apply_command: std::sync::Mutex<Option<RepositoryError>>,
     pages_by_id: bool,
     permission_generation: std::sync::OnceLock<std::sync::Arc<std::sync::atomic::AtomicI64>>,
+    notifications: std::sync::OnceLock<NotificationStore>,
+    live_documents: std::sync::OnceLock<LiveDocumentSet>,
 }
 
 impl Default for InMemoryDocumentRepository {
@@ -527,6 +560,8 @@ impl Default for InMemoryDocumentRepository {
             fail_next_apply_command: std::sync::Mutex::default(),
             pages_by_id: PAGES_BY_ID,
             permission_generation: std::sync::OnceLock::new(),
+            notifications: std::sync::OnceLock::new(),
+            live_documents: std::sync::OnceLock::new(),
         }
     }
 }
@@ -552,6 +587,88 @@ impl InMemoryDocumentRepository {
         permission_generation: std::sync::Arc<std::sync::atomic::AtomicI64>,
     ) {
         let _ = self.permission_generation.set(permission_generation);
+    }
+
+    #[must_use]
+    pub fn with_users(self, users: &InMemoryUserRepository) -> Self {
+        self.attach_users(users);
+        self
+    }
+
+    pub fn attach_users(&self, users: &InMemoryUserRepository) {
+        let _ = self.notifications.set(users.notifications.clone());
+        let _ = self.live_documents.set(users.live_documents.clone());
+        let mut live_guard = users.live_documents.lock().unwrap();
+        let live_set = live_guard.get_or_insert_with(HashSet::new);
+        if let Ok(documents) = self.documents.try_lock() {
+            for (doc_id, doc) in documents.iter() {
+                if doc.deleted_at.is_none() {
+                    live_set.insert(*doc_id);
+                }
+            }
+        }
+    }
+
+    fn mark_live(&self, ids: impl IntoIterator<Item = DocumentId>) {
+        if let Some(live_documents) = self.live_documents.get() {
+            let mut guard = live_documents.lock().unwrap();
+            let set = guard.get_or_insert_with(HashSet::new);
+            for id in ids {
+                set.insert(id);
+            }
+        }
+    }
+
+    fn mark_dead(&self, ids: &[DocumentId]) {
+        if let Some(live_documents) = self.live_documents.get() {
+            let mut guard = live_documents.lock().unwrap();
+            if let Some(set) = guard.as_mut() {
+                for id in ids {
+                    set.remove(id);
+                }
+            }
+        }
+    }
+
+    fn cascade_delete_notifications(&self, trashed: &[DocumentId]) -> Vec<UserId> {
+        self.mark_dead(trashed);
+        let Some(notifications) = self.notifications.get() else {
+            return Vec::new();
+        };
+        let trashed_set: HashSet<DocumentId> = trashed.iter().copied().collect();
+        let mut guard = notifications.lock().unwrap();
+        let mut affected_users = BTreeSet::new();
+        for (&user_id, bucket) in guard.iter_mut() {
+            let before = bucket.len();
+            bucket.retain(|(_, _, record)| {
+                !record
+                    .document_id
+                    .is_some_and(|doc_id| trashed_set.contains(&doc_id))
+            });
+            if bucket.len() != before {
+                affected_users.insert(user_id);
+            }
+            for (_, _, record) in bucket.iter_mut() {
+                let NotificationAction::Redirect {
+                    document_id: ref target_str,
+                    ..
+                } = record.action;
+                if let Ok(target_doc) = DocumentId::parse(target_str)
+                    && Some(target_doc) != record.document_id
+                    && trashed_set.contains(&target_doc)
+                    && let Some(owner_doc) = record.document_id
+                {
+                    record.action = NotificationAction::Redirect {
+                        document_id: owner_doc.to_string(),
+                        block_id: None,
+                        property: None,
+                        label: None,
+                    };
+                    affected_users.insert(user_id);
+                }
+            }
+        }
+        affected_users.into_iter().collect()
     }
 
     fn bump_permission_generation(&self) {
@@ -587,6 +704,9 @@ impl InMemoryDocumentRepository {
     ) {
         let mut documents = self.documents.lock().await;
         let document = documents.get_mut(&id).expect("the document exists");
+        if document.deleted_at.is_some() {
+            return;
+        }
         let automation = document
             .automations
             .get_mut(automation_id)
@@ -781,9 +901,11 @@ impl InMemoryDocumentRepository {
         sync_memory_triggers(
             &mut document.trigger_owners,
             &mut document.triggers,
+            &mut document.trigger_firings,
             &projection,
             event.created_at,
             true,
+            false,
         );
         let mut removed_recurring_task_ids = Vec::new();
         if !before_recurring_tasks.is_empty() {
@@ -850,6 +972,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 automations: BTreeMap::new(),
                 trigger_owners: BTreeMap::new(),
                 triggers: BTreeMap::new(),
+                trigger_firings: BTreeMap::new(),
                 uploaded_blob: None,
                 search_chunks: BTreeMap::new(),
                 histories: Vec::new(),
@@ -857,6 +980,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 seen_notification_keys: HashSet::new(),
             },
         );
+        self.mark_live([id]);
         refresh_memory_dependent_triggers_for_source(&mut documents, id, Some(properties), now);
         Ok(DocumentSummary {
             id,
@@ -1755,9 +1879,11 @@ impl DocumentRepository for InMemoryDocumentRepository {
         sync_memory_triggers(
             &mut document.trigger_owners,
             &mut document.triggers,
+            &mut document.trigger_firings,
             &projection,
             now,
             true,
+            false,
         );
         document
             .author_id
@@ -2124,17 +2250,17 @@ impl DocumentRepository for InMemoryDocumentRepository {
         Ok(true)
     }
 
-    async fn delete_document_returning_ids(
+    async fn delete_document_subtree(
         &self,
         id: DocumentId,
         actor_id: UserId,
-    ) -> RepositoryResult<Vec<DocumentId>> {
+    ) -> RepositoryResult<DeletedDocuments> {
         let mut documents = self.documents.lock().await;
         let Some(document) = documents.get(&id) else {
-            return Ok(Vec::new());
+            return Ok(DeletedDocuments::default());
         };
         if document.deleted_at.is_some() {
-            return Ok(Vec::new());
+            return Ok(DeletedDocuments::default());
         }
         let now = Utc::now();
         let descendants = descendant_ids(&documents, id);
@@ -2154,11 +2280,34 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 affected.push(child_id);
             }
         }
+        for &trashed_id in &affected {
+            if let Some(doc) = documents.get_mut(&trashed_id) {
+                for automation in doc.automations.values_mut() {
+                    automation.next_run_at = None;
+                    automation.schedule_error = None;
+                    automation.trigger_subscriptions.clear();
+                }
+                for (key, trig) in &doc.triggers {
+                    if trig.last_fired_occurrence_key.is_some() || trig.last_fired_at.is_some() {
+                        doc.trigger_firings.insert(
+                            key.clone(),
+                            (trig.last_fired_occurrence_key.clone(), trig.last_fired_at),
+                        );
+                    }
+                }
+                doc.trigger_owners.clear();
+                doc.triggers.clear();
+            }
+        }
         for trashed_id in &affected {
             refresh_memory_dependent_triggers_for_source(&mut documents, *trashed_id, None, now);
         }
+        let notified_user_ids = self.cascade_delete_notifications(&affected);
         self.bump_permission_generation();
-        Ok(affected)
+        Ok(DeletedDocuments {
+            document_ids: affected,
+            notified_user_ids,
+        })
     }
 
     async fn restore_document_returning_ids(
@@ -2196,6 +2345,54 @@ impl DocumentRepository for InMemoryDocumentRepository {
             deleted_by: None,
             properties: document.properties.clone(),
         };
+        self.mark_live(affected.iter().copied());
+        let source_props = collect_live_source_props(&documents, None);
+        for &doc_id in &affected {
+            if let Some(doc) = documents.get_mut(&doc_id) {
+                for automation in doc.automations.values_mut() {
+                    let next =
+                        next_scheduled_run(&automation.definition, automation.anchor_at, None, now);
+                    automation.next_run_at = next.at;
+                    automation.schedule_error = next.error;
+                }
+                let is_page =
+                    doc.properties.get("content_type").and_then(Value::as_str) == Some("page");
+                if is_page {
+                    let was_live = doc.live.is_some();
+                    let crdt = match doc.live.take() {
+                        Some(crdt) => Ok(crdt),
+                        None => doc.restored(doc_id, self.pages_by_id),
+                    };
+                    if let Ok(crdt) = crdt {
+                        let projected_autos = scheduled_automations(&crdt);
+                        let subs_by_id: HashMap<String, Vec<AutomationTriggerSubscription>> =
+                            projected_autos
+                                .into_iter()
+                                .map(|auto| (auto.id, auto.trigger_subscriptions))
+                                .collect();
+                        for (auto_id, automation) in &mut doc.automations {
+                            automation.trigger_subscriptions =
+                                subs_by_id.get(auto_id).cloned().unwrap_or_default();
+                        }
+                        let doc_id_str = doc_id.to_string();
+                        let mut projection = projected_triggers(&crdt, Some(&doc_id_str));
+                        resolve_external_trigger_dependencies(&mut projection, &source_props);
+                        sync_memory_triggers(
+                            &mut doc.trigger_owners,
+                            &mut doc.triggers,
+                            &mut doc.trigger_firings,
+                            &projection,
+                            now,
+                            true,
+                            true,
+                        );
+                        if was_live {
+                            doc.live = Some(crdt);
+                        }
+                    }
+                }
+            }
+        }
         let restored_props: Vec<(DocumentId, Value)> = affected
             .iter()
             .filter_map(|doc_id| {
@@ -2206,24 +2403,6 @@ impl DocumentRepository for InMemoryDocumentRepository {
             .collect();
         for (doc_id, props) in &restored_props {
             refresh_memory_dependent_triggers_for_source(&mut documents, *doc_id, Some(props), now);
-        }
-        let now_ms = now.timestamp_millis();
-        for doc_id in &affected {
-            if let Some(doc) = documents.get_mut(doc_id) {
-                for trig in doc.triggers.values_mut() {
-                    let mut fire_at_ms = trig.fire_at.map(|at| at.timestamp_millis());
-                    if apply_missed_policy_on_restore(
-                        &trig.recurrence,
-                        trig.missed_policy,
-                        &mut fire_at_ms,
-                        &mut trig.occurrence_key,
-                        &mut trig.last_fired_occurrence_key,
-                        now_ms,
-                    ) {
-                        trig.fire_at = fire_at_ms.and_then(DateTime::from_timestamp_millis);
-                    }
-                }
-            }
         }
         self.bump_permission_generation();
         Ok(Some((summary, affected)))
@@ -2478,6 +2657,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
         for id in &stale {
             documents.remove(id);
         }
+        self.mark_dead(&stale);
         Ok(stale.len() as u64)
     }
 
@@ -2505,6 +2685,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
         for id in &unreferenced {
             documents.remove(id);
         }
+        self.mark_dead(&unreferenced);
         let existing = documents.keys().copied().collect::<HashSet<_>>();
         for document in documents.values_mut() {
             if !is_blob_document(document) {
@@ -2637,6 +2818,9 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 }
                 trig.last_fired_occurrence_key.clone_from(&claimed_occ);
                 trig.last_fired_at = Some(now);
+                document
+                    .trigger_firings
+                    .insert(key.clone(), (claimed_occ.clone(), Some(now)));
                 let automations: Vec<DueAutomation> = document
                     .automations
                     .iter()
@@ -3379,12 +3563,15 @@ impl DocumentBatchWriter for InMemoryDocumentBatchWriter {
             resolve_external_trigger_dependencies(&mut batch_projection, &source_props);
             let mut trigger_owners = BTreeMap::new();
             let mut triggers = BTreeMap::new();
+            let mut trigger_firings = BTreeMap::new();
             sync_memory_triggers(
                 &mut trigger_owners,
                 &mut triggers,
+                &mut trigger_firings,
                 &batch_projection,
                 updated_at,
                 true,
+                false,
             );
             documents.insert(
                 entry.id,
@@ -3415,6 +3602,7 @@ impl DocumentBatchWriter for InMemoryDocumentBatchWriter {
                     automations: batch_automations,
                     trigger_owners,
                     triggers,
+                    trigger_firings,
                     uploaded_blob: entry.uploaded_blob.clone(),
                     search_chunks: plan.search_chunks,
                     histories: Vec::new(),
@@ -3422,6 +3610,7 @@ impl DocumentBatchWriter for InMemoryDocumentBatchWriter {
                     seen_notification_keys: HashSet::new(),
                 },
             );
+            self.documents.mark_live([entry.id]);
             refresh_memory_dependent_triggers_for_source(
                 &mut documents,
                 entry.id,

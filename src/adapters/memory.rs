@@ -26,6 +26,17 @@ pub use self::accounts::{
 };
 pub use self::documents::{InMemoryDocumentBatchWriter, InMemoryDocumentRepository};
 type RelationStore = std::sync::Arc<Mutex<HashMap<(String, String, String), String>>>;
+pub(super) type StoredNotificationEntry = (
+    chrono::DateTime<chrono::Utc>,
+    uuid::Uuid,
+    crate::ports::repository::UserNotificationRecord,
+);
+pub(super) type NotificationStore = std::sync::Arc<
+    std::sync::Mutex<HashMap<crate::ports::repository::UserId, Vec<StoredNotificationEntry>>>,
+>;
+pub(super) type LiveDocumentSet = std::sync::Arc<
+    std::sync::Mutex<Option<std::collections::HashSet<crate::ports::repository::DocumentId>>>,
+>;
 fn rejected(context: &'static str) -> RepositoryError {
     RepositoryError::storage::<&str>(context)("in-memory repository")
 }

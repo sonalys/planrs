@@ -14,7 +14,7 @@ mod themes;
 mod users;
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashSet},
     future::Future,
     str::FromStr,
     sync::Arc,
@@ -471,7 +471,7 @@ impl PostgresRepository {
              FROM documents d \
              WHERE d.id = i.document_id \
                AND NOT i.indexed \
-               AND (d.deleted_at IS NOT NULL OR d.properties->>'content_type' IS DISTINCT FROM 'page')",
+               AND d.properties->>'content_type' IS DISTINCT FROM 'page'",
         )
         .execute(&self.pool)
         .await
@@ -486,7 +486,6 @@ impl PostgresRepository {
                  FROM document_trigger_index i \
                  JOIN documents d ON d.id = i.document_id \
                  WHERE NOT i.indexed \
-                   AND d.deleted_at IS NULL \
                    AND d.properties->>'content_type' = 'page' \
                  ORDER BY d.id ASC \
                  LIMIT 100",
@@ -531,6 +530,21 @@ impl PostgresRepository {
             let mut transaction = self.pool.begin().await.map_err(RepositoryError::storage(
                 "Failed to begin document trigger backfill",
             ))?;
+            let live_ids: HashSet<Uuid> = sqlx::query_scalar(
+                "SELECT document_id \
+                 FROM live_documents \
+                 WHERE document_id = ANY($1) \
+                 ORDER BY document_id ASC \
+                 FOR KEY SHARE",
+            )
+            .bind(&ids)
+            .fetch_all(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to lock live documents for trigger backfill",
+            ))?
+            .into_iter()
+            .collect();
             let source_props = documents::load_trigger_source_properties_for_share(
                 &mut transaction,
                 &source_id_vec,
@@ -550,6 +564,9 @@ impl PostgresRepository {
                 "Failed to lock document triggers for backfill",
             ))?;
             for (id, projection) in &projections {
+                if !live_ids.contains(&id.as_uuid()) {
+                    continue;
+                }
                 if let Some(projection) = projection {
                     documents::sync_document_triggers(
                         &mut transaction,
@@ -558,6 +575,7 @@ impl PostgresRepository {
                         &source_props,
                         now,
                         true,
+                        false,
                     )
                     .await?;
                 } else {

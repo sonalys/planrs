@@ -22,7 +22,8 @@ use crate::{
         },
         error::{ServiceError, service_backend},
         events::{
-            broadcast_document_update, publish_document_access_change, publish_subject_relations,
+            NotificationEvent, broadcast_document_update, publish_document_access_change,
+            publish_notification_event, publish_subject_relations,
         },
         router::AppState,
     },
@@ -529,10 +530,10 @@ pub(crate) async fn delete_document_service(
     {
         return Err(ServiceError::Forbidden);
     }
-    let affected = state
+    let deleted = state
         .dependencies
         .document_repository
-        .delete_document_returning_ids(
+        .delete_document_subtree(
             document_id,
             principal
                 .subject_id
@@ -541,10 +542,13 @@ pub(crate) async fn delete_document_service(
         )
         .await
         .map_err(service_backend)?;
-    if affected.is_empty() {
+    if deleted.document_ids.is_empty() {
         return Err(ServiceError::NotFound);
     }
-    publish_affected_access_changes(state, affected).await;
+    publish_affected_access_changes(state, deleted.document_ids).await;
+    for user_id in deleted.notified_user_ids {
+        publish_notification_event(state, user_id, NotificationEvent::Refresh);
+    }
     tracing::info!(
         target: "audit",
         event = "document.deleted",
