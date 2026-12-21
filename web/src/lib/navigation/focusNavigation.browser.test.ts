@@ -347,6 +347,21 @@ describe('section focus retention', () => {
     expect(shouldClearSectionFocus(label)).toBe(false)
   })
 
+  it('keeps the anchor when focus moves into a floating menu or portaled reference picker', () => {
+    const menu = document.createElement('div')
+    menu.className = 'floating-menu'
+    const item = document.createElement('button')
+    menu.append(item)
+    const picker = document.createElement('div')
+    picker.className = 'reference-picker'
+    const input = document.createElement('input')
+    picker.append(input)
+    document.body.append(menu, picker)
+
+    expect(shouldClearSectionFocus(item)).toBe(false)
+    expect(shouldClearSectionFocus(input)).toBe(false)
+  })
+
   it('clears the anchor when focus leaves the section', () => {
     const sidebar = document.createElement('button')
     document.body.append(sidebar)

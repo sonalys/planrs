@@ -3826,4 +3826,227 @@ describe('CanvasBlock low-zoom thin arrows, magnetic snapping, and Ctrl+C/Ctrl+V
       widgetHost.remove()
     }
   })
+
+  it('paints and drags resize handles above overlapping DOM blocks without clicking underlying block content', async () => {
+    await page.viewport(960, 680)
+    block += 1
+    const underId = canvasObjectId('0190a000-0000-7000-8000-00000000e0c1')
+    const overId = canvasObjectId('0190a000-0000-7000-8000-00000000e0c2')
+    const onchange = vi.fn()
+    const underPointerDown = vi.fn()
+    const underClick = vi.fn()
+    const blockContent = createRawSnippet<[CanvasEmbedContext]>((ctx) => ({
+      render: () => `<div data-test-block-body="${ctx().objectId}"></div>`,
+      setup(target) {
+        const objId = ctx().objectId
+        if (target instanceof HTMLElement) {
+          target.style.cssText =
+            'width: 100%; height: 100%; background: rgb(32, 32, 32); position: relative;'
+        }
+        const btn = document.createElement('button')
+        btn.type = 'button'
+        btn.dataset.testUnderButton = objId
+        btn.style.cssText =
+          'width: 100%; height: 100%; border: 0; background: rgb(32, 32, 32); cursor: text; display: block;'
+        if (objId === underId) {
+          btn.addEventListener('pointerdown', underPointerDown)
+          btn.addEventListener('click', underClick)
+        }
+        target.append(btn)
+        return () => {
+          btn.remove()
+        }
+      },
+    }))
+    const view = render(CanvasBlock, {
+      props: {
+        sectionId: `canvas-browser-overlay-${block}`,
+        objects: [
+          shape(underId, {
+            shape: 'block',
+            x: 40,
+            y: 40,
+            width: 240,
+            height: 220,
+            block: { type: 'checklist' },
+          }),
+          shape(overId, {
+            shape: 'block',
+            x: 180,
+            y: 110,
+            width: 220,
+            height: 180,
+            block: { type: 'checklist' },
+          }),
+        ],
+        blockContent,
+        height: 440,
+        canWrite: true,
+        oncreate: vi.fn(async () => null),
+        onchange,
+        onremove: vi.fn(),
+        onduplicate: vi.fn(async () => []),
+        onlayer: vi.fn(),
+        onheight: vi.fn(),
+        onlink: vi.fn(),
+        onunlink: vi.fn(),
+        onpointer: vi.fn(),
+        onselection: vi.fn(),
+        onview: vi.fn(),
+        onexit: vi.fn(),
+        onvalue: vi.fn(),
+      },
+    })
+    try {
+      const surface = view.container.querySelector<HTMLElement>('.canvas-surface')
+      const world = view.container.querySelector<HTMLElement>('.canvas-world')
+      const overlay = view.container.querySelector<HTMLCanvasElement>(
+        '.canvas-overlay-layer',
+      )
+      if (!surface || !world || !overlay) {
+        throw new Error('canvas layers missing')
+      }
+      expect(
+        world.compareDocumentPosition(overlay) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy()
+      expect(Number(getComputedStyle(overlay).zIndex)).toBeGreaterThan(
+        Number(getComputedStyle(world).zIndex),
+      )
+
+      const overBar = await expect
+        .poll(() =>
+          view.container.querySelector<HTMLElement>(
+            `[data-canvas-object="${overId}"] .canvas-block-bar`,
+          ),
+        )
+        .not.toBeNull()
+        .then(() =>
+          view.container.querySelector<HTMLElement>(
+            `[data-canvas-object="${overId}"] .canvas-block-bar`,
+          ),
+        )
+      if (!overBar) throw new Error('overlapping block bar missing')
+      await userEvent.click(overBar)
+      await expect
+        .poll(() => view.component.getCanvasDebugState().selectionBounds)
+        .not.toBeNull()
+      view.component.flushCanvas()
+
+      const vp = view.component.getViewport()
+      const box = surface.getBoundingClientRect()
+      const nwWorld = { x: 180 - 6 / vp.zoom, y: 110 - 6 / vp.zoom }
+      const nwSurface = surfacePointFor(vp, nwWorld)
+      const nwClient = { x: box.left + nwSurface.x, y: box.top + nwSurface.y }
+
+      const underBtn = view.container.querySelector<HTMLButtonElement>(
+        `[data-test-under-button="${underId}"]`,
+      )
+      if (!underBtn) throw new Error('underlying button missing')
+      const underRect = underBtn.getBoundingClientRect()
+      expect(nwClient.x).toBeGreaterThan(underRect.left)
+      expect(nwClient.x).toBeLessThan(underRect.right)
+      expect(nwClient.y).toBeGreaterThan(underRect.top)
+      expect(nwClient.y).toBeLessThan(underRect.bottom)
+
+      const overlayCtx = overlay.getContext('2d')
+      if (!overlayCtx) throw new Error('overlay 2d context missing')
+      const dprX = overlay.width / Math.max(1, box.width)
+      const dprY = overlay.height / Math.max(1, box.height)
+      const ox = Math.max(0, Math.round((nwSurface.x - 8) * dprX))
+      const oy = Math.max(0, Math.round((nwSurface.y - 8) * dprY))
+      const ow = Math.min(overlay.width - ox, Math.round(16 * dprX))
+      const oh = Math.min(overlay.height - oy, Math.round(16 * dprY))
+      const overlayPixels = overlayCtx.getImageData(ox, oy, ow, oh).data
+      let opaqueOverlayPixels = 0
+      for (let i = 3; i < overlayPixels.length; i += 4) {
+        if ((overlayPixels[i] ?? 0) > 200) opaqueOverlayPixels += 1
+      }
+      expect(opaqueOverlayPixels).toBeGreaterThan(10)
+
+      const shot = await shown(surface)
+      const shotScaleX = shot.width / Math.max(1, box.width)
+      const shotScaleY = shot.height / Math.max(1, box.height)
+      const scx = Math.round(nwSurface.x * shotScaleX)
+      const scy = Math.round(nwSurface.y * shotScaleY)
+      let brightPixelsOnScreen = 0
+      for (let y = scy - 12; y <= scy + 12; y += 1) {
+        for (let x = scx - 12; x <= scx + 12; x += 1) {
+          if (x < 0 || y < 0 || x >= shot.width || y >= shot.height) continue
+          const idx = (y * shot.width + x) * 4
+          const r = shot.data[idx] ?? 0
+          const g = shot.data[idx + 1] ?? 0
+          const b = shot.data[idx + 2] ?? 0
+          if (Math.abs(r - 32) + Math.abs(g - 32) + Math.abs(b - 32) > 90) {
+            brightPixelsOnScreen += 1
+          }
+        }
+      }
+      expect(brightPixelsOnScreen).toBeGreaterThan(15)
+
+      underBtn.dispatchEvent(
+        new PointerEvent('pointermove', {
+          bubbles: true,
+          clientX: nwClient.x,
+          clientY: nwClient.y,
+          pointerId: 1,
+          pointerType: 'mouse',
+        }),
+      )
+      await expect
+        .poll(() => view.component.getCanvasDebugState().hoveredControl)
+        .toEqual({ kind: 'handle', handle: 'nw' })
+      expect(surface.dataset.controlCursor).toBe('')
+      expect(getComputedStyle(underBtn).cursor).toBe('nwse-resize')
+
+      underBtn.dispatchEvent(
+        new PointerEvent('pointerdown', {
+          bubbles: true,
+          cancelable: true,
+          button: 0,
+          buttons: 1,
+          clientX: nwClient.x,
+          clientY: nwClient.y,
+          pointerId: 1,
+          pointerType: 'mouse',
+          isPrimary: true,
+        }),
+      )
+      surface.dispatchEvent(
+        new PointerEvent('pointermove', {
+          bubbles: true,
+          buttons: 1,
+          clientX: nwClient.x - 30,
+          clientY: nwClient.y - 20,
+          pointerId: 1,
+          pointerType: 'mouse',
+          isPrimary: true,
+        }),
+      )
+      surface.dispatchEvent(
+        new PointerEvent('pointerup', {
+          bubbles: true,
+          button: 0,
+          buttons: 0,
+          clientX: nwClient.x - 30,
+          clientY: nwClient.y - 20,
+          pointerId: 1,
+          pointerType: 'mouse',
+          isPrimary: true,
+        }),
+      )
+
+      await expect.poll(() => onchange.mock.calls.length).toBeGreaterThan(0)
+      expect(underPointerDown).not.toHaveBeenCalled()
+      expect(underClick).not.toHaveBeenCalled()
+      const lastCall = onchange.mock.calls.at(-1)?.[0] as
+        | Array<{ id: string; values: Partial<CanvasObject> }>
+        | undefined
+      const resized = lastCall?.find((entry) => entry.id === overId)
+      expect(resized?.values.width).toBeGreaterThan(220)
+      expect(resized?.values.height).toBeGreaterThan(180)
+    } finally {
+      view.unmount()
+    }
+  })
 })

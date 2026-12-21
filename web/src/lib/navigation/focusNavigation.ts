@@ -256,7 +256,7 @@ function keepsSectionFocus(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false
   return Boolean(
     target.closest(
-      '[data-focus-key], [data-flow-editor], .floating, .tiptap-bubble-menu, .rich-text-toolbar, .rich-text-link-panel, .rich-text-colors',
+      '[data-focus-key], [data-flow-editor], .floating, .floating-menu, .reference-picker, .tiptap-bubble-menu, .rich-text-toolbar, .rich-text-link-panel, .rich-text-colors',
     ),
   )
 }

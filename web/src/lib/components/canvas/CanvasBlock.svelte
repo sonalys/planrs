@@ -306,6 +306,7 @@
 
   let surface = $state<HTMLDivElement | null>(null);
   let canvasEl = $state<HTMLCanvasElement | null>(null);
+  let overlayCanvasEl = $state<HTMLCanvasElement | null>(null);
   let worldEl = $state<HTMLDivElement | null>(null);
   let slot = $state<HTMLDivElement | null>(null);
   let root = $state<HTMLDivElement | null>(null);
@@ -653,6 +654,8 @@
     if (next !== appliedCursor) {
       appliedCursor = next;
       surface.style.cursor = next;
+      if (next) surface.dataset.controlCursor = "";
+      else delete surface.dataset.controlCursor;
     }
     if (nextTitle !== appliedTitle) {
       appliedTitle = nextTitle;
@@ -673,6 +676,7 @@
         if (hostSurface && appliedCursor !== "") {
           appliedCursor = "";
           hostSurface.style.cursor = "";
+          delete hostSurface.dataset.controlCursor;
         }
       });
       return;
@@ -766,6 +770,16 @@
       untrack(() => {
         if (engine === inst) engine = null;
       });
+    };
+  });
+
+  $effect(() => {
+    const inst = engine;
+    const overlay = hasDomPortals ? overlayCanvasEl : null;
+    if (!inst) return;
+    inst.setOverlayCanvas(overlay);
+    return () => {
+      inst.setOverlayCanvas(null);
     };
   });
 
@@ -1237,6 +1251,35 @@
 
   function handleSurfacePointerDownCapture(event: PointerEvent): void {
     if (event.pointerType !== "touch") entered = true;
+    if (
+      destroyed ||
+      event.button !== 0 ||
+      (event.pointerType === "touch" && !event.isPrimary) ||
+      !canWrite ||
+      editing !== null ||
+      editingValue !== null
+    ) {
+      return;
+    }
+    const target = event.target;
+    if (
+      !(target instanceof Element) ||
+      !worldEl?.contains(target) ||
+      target.closest(".canvas-text-editor")
+    ) {
+      return;
+    }
+    const hostSurface = surface;
+    if (!hostSurface || !engine) return;
+    const rect = hostSurface.getBoundingClientRect();
+    const screen = {
+      x: event.clientX - rect.left,
+      y: event.clientY - rect.top,
+    };
+    if (engine.hitTestControl(screen) === null) return;
+    event.preventDefault();
+    event.stopPropagation();
+    gestures.handlePointerDown(event);
   }
 
   function handleSurfacePointerUp(event: PointerEvent): void {
@@ -3483,6 +3526,11 @@
             }}
           />
         </div>
+        <canvas
+          bind:this={overlayCanvasEl}
+          class="canvas-overlay-layer"
+          aria-hidden="true"
+        ></canvas>
       {/if}
       <span class="visually-hidden" aria-live="polite">
         {announcedSelection}
