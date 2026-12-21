@@ -36,6 +36,7 @@
   interface UserOption {
     id: string
     username: string
+    deleted_at?: string | null
   }
 
   interface Props {

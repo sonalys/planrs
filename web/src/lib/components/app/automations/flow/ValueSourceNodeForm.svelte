@@ -29,7 +29,11 @@
     valueSourceDisplayLabel,
     valueSourceFieldKeys,
   } from '@/lib/models/automations/flowGraph'
-  import { MEMBER_GROUP, memberDisplayName } from '@/lib/models/workspace/users'
+  import {
+    isDeletedUser,
+    MEMBER_GROUP,
+    memberDisplayName,
+  } from '@/lib/models/workspace/users'
   import FlowObjectFieldsEditor from './FlowObjectFieldsEditor.svelte'
   import FlowRefText from './FlowRefText.svelte'
   import TemplatePillInput, { type TemplateInputItem } from './TemplatePillInput.svelte'
@@ -191,24 +195,43 @@
     { value: 'group', label: 'group ([user])' },
   ]
 
-  const personOptions = $derived([
-    { value: '', label: 'Choose a user' },
-    ...pagePropertiesState.propertyUserOptions.map((user) => ({
-      value: user.id,
-      label: memberDisplayName(user),
-    })),
-  ])
+  const personOptions = $derived.by(() => {
+    const active = pagePropertiesState.propertyUserOptions.filter(
+      (user) => !isDeletedUser(user),
+    )
+    const currentId =
+      node.value?.kind === 'literal' && node.value.valueType === 'user'
+        ? String(node.value.value)
+        : ''
+    const currentDeleted =
+      currentId !== '' && !active.some((user) => user.id === currentId)
+        ? pagePropertiesState.propertyUserOptions.find(
+            (user) => user.id === currentId,
+          )
+        : undefined
+    const list = currentDeleted ? [currentDeleted, ...active] : active
+    return [
+      { value: '', label: 'Choose a user' },
+      ...list.map((user) => ({
+        value: user.id,
+        label: memberDisplayName(user),
+      })),
+    ]
+  })
 
   const groupOptions = $derived.by(() => {
     const counts = new Map<string, number>()
+    let activeCount = 0
     for (const user of membersState.userDirectory) {
+      if (isDeletedUser(user)) continue
+      activeCount += 1
       for (const raw of user.groups ?? []) {
         const name = raw.trim().toLowerCase()
         if (name) counts.set(name, (counts.get(name) ?? 0) + 1)
       }
     }
-    if (membersState.userDirectory.length > 0) {
-      counts.set(MEMBER_GROUP, membersState.userDirectory.length)
+    if (activeCount > 0) {
+      counts.set(MEMBER_GROUP, activeCount)
     }
     const names = new Set<string>(counts.keys())
     for (const group of membersState.groups) {

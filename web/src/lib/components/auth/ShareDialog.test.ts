@@ -473,4 +473,48 @@ describe('ShareDialog', () => {
     await fireEvent.click(copyButtons[0] as HTMLElement)
     expect(onCopyLink).toHaveBeenCalledTimes(1)
   })
+  it('resolves soft-deleted owner and grant usernames while excluding them from pickers', async () => {
+    const former = userId('0190a000-0000-7000-8000-000000000603')
+    const formerGrant = userId('0190a000-0000-7000-8000-000000000604')
+    setup({
+      users: [
+        ...users,
+        {
+          id: former,
+          username: 'former_owner',
+          groups: [],
+          deleted_at: '2026-12-20T10:00:00Z',
+        },
+        {
+          id: formerGrant,
+          username: 'former_editor',
+          groups: [],
+          deleted_at: '2026-12-20T10:00:00Z',
+        },
+      ],
+      ownerId: former,
+      relations: { [formerGrant]: 'editor' },
+    })
+
+    expect(screen.getByText('former_owner')).toBeInTheDocument()
+    expect(
+      screen.getByRole('combobox', { name: 'Access for former_editor' }),
+    ).toBeInTheDocument()
+
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Transfer owner' }),
+    )
+    await userEvent.type(
+      screen.getByRole('combobox', { name: 'Transfer owner' }),
+      'former',
+    )
+    expect(await screen.findByText('No matching people.')).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Search people' }))
+    await userEvent.type(
+      screen.getByRole('combobox', { name: 'Search people' }),
+      'former',
+    )
+    expect(await screen.findAllByText('No matching people.')).toBeTruthy()
+  })
 })

@@ -25,7 +25,7 @@ pub use planrs_api::graphql::{
 };
 pub use schema::{Context, Mutation, Query, schema_sdl};
 
-pub(crate) const SNAPSHOT_VERSION: u32 = 8;
+pub(crate) const SNAPSHOT_VERSION: u32 = 9;
 
 pub type DirtySearchChanges = (Vec<(String, Vec<u8>)>, Vec<String>);
 
@@ -80,6 +80,8 @@ pub struct DirectoryUserInput {
     pub first_name: Option<String>,
     pub last_name: Option<String>,
     pub avatar_url: Option<String>,
+    #[serde(default)]
+    pub deleted_at: Option<String>,
 }
 
 #[derive(Clone, Debug, GraphQLInputObject, Serialize, Deserialize)]

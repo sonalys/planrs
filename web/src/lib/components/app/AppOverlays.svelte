@@ -287,7 +287,7 @@
   {#if ShareDialog}
     <ShareDialog
       shareTarget={shareState.shareTarget}
-      users={membersState.managedUsers}
+      users={membersState.userDirectory}
       relations={shareState.shareDraft.value}
       groups={shareState.shareGroups}
       ownerId={shareState.shareOwnerId}

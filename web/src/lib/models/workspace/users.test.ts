@@ -10,6 +10,7 @@ import {
   hasFullName,
   invitationStatus,
   isAdminGroup,
+  isDeletedUser,
   isOwnProfile,
   isSelfOrMemberGroupMention,
   memberDisplayName,
@@ -443,5 +444,33 @@ describe('admin groups, profile preservation, usernames, and invitations', () =>
     expect(invitationStatus({ ...base, used_at: past })).toBe('Used')
     expect(invitationStatus({ ...base, revoked_at: past })).toBe('Cancelled')
     expect(invitationStatus({ ...base, expires_at: past })).toBe('Expired')
+  })
+
+  it('excludes soft-deleted users from mention suggestions and group member lists while resolving display names', () => {
+    const active = {
+      ...directoryEntry(ALICE, 'alice'),
+      groups: ['admin', 'member'],
+    }
+    const deleted = {
+      ...directoryEntry(BOB, 'bob'),
+      first_name: 'Bob',
+      last_name: 'Builder',
+      groups: ['member'],
+      deleted_at: '2026-12-20T10:00:00Z',
+    }
+    const groups = [{ name: 'member', builtin: true }]
+    expect(isDeletedUser(active)).toBe(false)
+    expect(isDeletedUser(deleted)).toBe(true)
+    expect(userMentionOptions([active, deleted], 'bob', active)).toEqual([])
+    expect(groupMentionMembers('member', [active, deleted])).toEqual([active])
+    const options = mentionOptions([active, deleted], groups, 'all', active)
+    expect(options[0]).toEqual({
+      kind: 'group',
+      name: 'member',
+      memberCount: 1,
+    })
+    expect(
+      activityName({ id: userId(BOB), username: null }, [active, deleted]),
+    ).toBe('Bob Builder')
   })
 })

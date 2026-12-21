@@ -296,7 +296,7 @@ async fn resolve_mention_placeholders(
         let fetched = state
             .dependencies
             .user_repository
-            .get_user_summaries_by_ids(&missing)
+            .get_user_summaries_by_ids_including_deleted(&missing)
             .await
             .unwrap_or_default();
         for uid in missing {

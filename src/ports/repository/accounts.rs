@@ -96,7 +96,24 @@ pub trait UserRepository: Sync + Send {
         }
         Ok(users)
     }
+    async fn get_user_summaries_by_ids_including_deleted(
+        &self,
+        ids: &[UserId],
+    ) -> RepositoryResult<std::collections::HashMap<UserId, UserSummary>> {
+        self.get_user_summaries_by_ids(ids).await
+    }
     async fn list_users(&self) -> RepositoryResult<Vec<UserSummary>>;
+    async fn list_users_including_deleted(&self) -> RepositoryResult<Vec<DirectoryUserRecord>> {
+        Ok(self
+            .list_users()
+            .await?
+            .into_iter()
+            .map(|summary| DirectoryUserRecord {
+                summary,
+                deleted_at: None,
+            })
+            .collect())
+    }
     async fn update_user(&self, user: &UserSummary) -> RepositoryResult<()>;
     async fn soft_delete_user(&self, id: UserId, actor_id: UserId) -> RepositoryResult<bool>;
     async fn set_user_profile(&self, id: UserId, profile: &UserProfile) -> RepositoryResult<()>;
@@ -292,6 +309,12 @@ pub struct UserSummary {
     pub groups: Vec<String>,
     #[serde(flatten)]
     pub profile: UserProfile,
+}
+
+#[derive(Debug, Clone)]
+pub struct DirectoryUserRecord {
+    pub summary: UserSummary,
+    pub deleted_at: Option<DateTime<Utc>>,
 }
 
 impl User {

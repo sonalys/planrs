@@ -180,9 +180,9 @@ impl Query {
         Ok(database.uploaded_blob_meta(&id))
     }
 
-    fn users(context: &Context) -> FieldResult<Vec<DirectoryUser>> {
+    fn users(context: &Context, include_deleted: Option<bool>) -> FieldResult<Vec<DirectoryUser>> {
         let database = lock_database(context)?;
-        Ok(database.users())
+        Ok(database.users(include_deleted.unwrap_or(false)))
     }
 
     fn groups(context: &Context) -> FieldResult<Vec<GroupSummary>> {

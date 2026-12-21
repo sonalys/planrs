@@ -36,7 +36,11 @@ import {
   fetchAllPages,
   metadataSockets,
 } from '@/lib/app/core/documents.svelte'
-import { membersState, resetGuestUserDirectory } from './members.svelte'
+import {
+  applyDirectoryUsers,
+  membersState,
+  resetGuestUserDirectory,
+} from './members.svelte'
 import {
   cleanupExcludedOfflinePages,
   offlinePolicyFor,
@@ -150,8 +154,7 @@ export async function refreshUserDirectory(): Promise<void> {
       workspace.listUsers(),
       workspace.listGroups(),
     ])
-    membersState.managedUsers = users
-    membersState.userDirectory = users
+    applyDirectoryUsers(users)
     membersState.groups = groups
   } catch {
   }

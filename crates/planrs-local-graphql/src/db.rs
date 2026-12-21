@@ -470,6 +470,8 @@ struct StoredUser {
     first_name: Option<String>,
     last_name: Option<String>,
     avatar_url: Option<String>,
+    #[serde(default)]
+    deleted_at: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1370,7 +1372,11 @@ impl LocalDatabase {
                 username: &user.username,
                 first_name: user.first_name.as_deref(),
                 last_name: user.last_name.as_deref(),
-                groups: &user.groups,
+                groups: if user.deleted_at.is_some() {
+                    &[]
+                } else {
+                    &user.groups
+                },
             })
             .collect();
         let group_names: Vec<&str> = self.store.groups.keys().map(String::as_str).collect();
@@ -2625,18 +2631,24 @@ impl LocalDatabase {
         created_copy
     }
 
-    pub(crate) fn users(&self) -> Vec<DirectoryUser> {
+    pub(crate) fn users(&self, include_deleted: bool) -> Vec<DirectoryUser> {
         let mut users: Vec<DirectoryUser> = self
             .store
             .users
             .values()
+            .filter(|user| include_deleted || user.deleted_at.is_none())
             .map(|user| DirectoryUser {
                 id: user.id.clone(),
                 username: user.username.clone(),
-                groups: user.groups.clone(),
+                groups: if user.deleted_at.is_some() {
+                    Vec::new()
+                } else {
+                    user.groups.clone()
+                },
                 first_name: user.first_name.clone(),
                 last_name: user.last_name.clone(),
                 avatar_url: user.avatar_url.clone(),
+                deleted_at: user.deleted_at.clone(),
             })
             .collect();
         users.sort_by(|left, right| {
@@ -2650,15 +2662,17 @@ impl LocalDatabase {
     pub(crate) fn replace_users(&mut self, users: Vec<DirectoryUserInput>) {
         self.store.users.clear();
         for user in users {
+            let deleted = user.deleted_at.is_some();
             self.store.users.insert(
                 user.id.clone(),
                 StoredUser {
                     id: user.id,
                     username: user.username,
-                    groups: user.groups,
+                    groups: if deleted { Vec::new() } else { user.groups },
                     first_name: user.first_name,
                     last_name: user.last_name,
                     avatar_url: user.avatar_url,
+                    deleted_at: user.deleted_at,
                 },
             );
         }
@@ -3139,9 +3153,15 @@ impl LocalDatabase {
                     .as_deref()
                     .is_none_or(|owner| !deleted_user_ids.contains(owner))
             });
-            self.store
-                .users
-                .retain(|user_id, _| !deleted_user_ids.contains(user_id));
+            let deleted_at = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+            for (user_id, user) in &mut self.store.users {
+                if deleted_user_ids.contains(user_id) {
+                    if user.deleted_at.is_none() {
+                        user.deleted_at = Some(deleted_at.clone());
+                    }
+                    user.groups.clear();
+                }
+            }
             self.store
                 .relations
                 .retain(|(subject_id, _, _), _| !deleted_user_ids.contains(subject_id));
@@ -3153,20 +3173,6 @@ impl LocalDatabase {
                 .retain(|(user_id, _), _| !deleted_user_ids.contains(user_id));
             self.access_dirty = true;
             self.relations_dirty = true;
-            for activity in self.store.document_activities.values_mut() {
-                for person in [
-                    &mut activity.author,
-                    &mut activity.last_editor,
-                    &mut activity.deleted_by,
-                ]
-                .into_iter()
-                .flatten()
-                {
-                    if deleted_user_ids.contains(&person.id) && person.username.is_some() {
-                        person.username = None;
-                    }
-                }
-            }
         }
         if let Some(keep) = canonical_keep.as_ref() {
             for page in self.store.user_activity_pages.values_mut() {

@@ -13,18 +13,19 @@ use super::{LiveDocumentSet, NotificationStore, RelationStore, rejected};
 use crate::{
     auth::{ADMIN_GROUP, MEMBER_GROUP},
     ports::repository::{
-        DocumentId, GroupDeletion, GroupSummary, Invitation, InvitationId, InvitationRepository,
-        NewUserNotification, NotificationReadCursor, OnboardingRepository, PushSubscriptionInput,
-        PushSubscriptionRecord, RepositoryError, RepositoryResult, SessionRepository, SubjectId,
-        User, UserFavoriteRecord, UserId, UserNotificationRecord, UserProfile, UserRepository,
-        UserSummary, UserViewPreferenceRecord, VapidKeyRecord, normalize_groups,
+        DirectoryUserRecord, DocumentId, GroupDeletion, GroupSummary, Invitation, InvitationId,
+        InvitationRepository, NewUserNotification, NotificationReadCursor, OnboardingRepository,
+        PushSubscriptionInput, PushSubscriptionRecord, RepositoryError, RepositoryResult,
+        SessionRepository, SubjectId, User, UserFavoriteRecord, UserId, UserNotificationRecord,
+        UserProfile, UserRepository, UserSummary, UserViewPreferenceRecord, VapidKeyRecord,
+        normalize_groups,
     },
 };
 
 pub struct InMemoryUserRepository {
     users: std::sync::Mutex<Vec<User>>,
     groups: std::sync::Mutex<BTreeSet<String>>,
-    deleted: std::sync::Mutex<HashSet<UserId>>,
+    deleted: std::sync::Mutex<HashMap<UserId, DateTime<Utc>>>,
     identities: std::sync::Mutex<HashMap<(String, String), UserId>>,
     favorites: std::sync::Mutex<HashMap<UserId, Vec<UserFavoriteRecord>>>,
     view_preferences: std::sync::Mutex<HashMap<UserId, BTreeMap<String, UserViewPreferenceRecord>>>,
@@ -42,7 +43,7 @@ impl InMemoryUserRepository {
         Self {
             users: std::sync::Mutex::new(Vec::new()),
             groups: std::sync::Mutex::new(BTreeSet::new()),
-            deleted: std::sync::Mutex::new(HashSet::new()),
+            deleted: std::sync::Mutex::new(HashMap::new()),
             identities: std::sync::Mutex::new(HashMap::new()),
             favorites: std::sync::Mutex::new(HashMap::new()),
             view_preferences: std::sync::Mutex::new(HashMap::new()),
@@ -93,10 +94,14 @@ fn has_admin(groups: &[String]) -> bool {
     groups.iter().any(|group| group == ADMIN_GROUP)
 }
 
-fn another_administrator_remains(users: &[User], deleted: &HashSet<UserId>, id: UserId) -> bool {
+fn another_administrator_remains(
+    users: &[User],
+    deleted: &HashMap<UserId, DateTime<Utc>>,
+    id: UserId,
+) -> bool {
     users
         .iter()
-        .any(|user| user.id != id && !deleted.contains(&user.id) && has_admin(&user.groups))
+        .any(|user| user.id != id && !deleted.contains_key(&user.id) && has_admin(&user.groups))
 }
 
 fn group_sort_key(name: &str) -> (u8, &str) {
@@ -141,7 +146,7 @@ impl UserRepository for InMemoryUserRepository {
         }
         if users
             .iter()
-            .any(|user| !deleted.contains(&user.id) && user.groups.iter().any(|g| g == name))
+            .any(|user| !deleted.contains_key(&user.id) && user.groups.iter().any(|g| g == name))
         {
             return Ok(GroupDeletion::InUse);
         }
@@ -163,10 +168,9 @@ impl UserRepository for InMemoryUserRepository {
     async fn create_user(&self, user: &User) -> RepositoryResult<()> {
         let deleted = self.deleted.lock().unwrap();
         let mut users = self.users.lock().unwrap();
-        if users
-            .iter()
-            .any(|existing| !deleted.contains(&existing.id) && existing.username == user.username)
-        {
+        if users.iter().any(|existing| {
+            !deleted.contains_key(&existing.id) && existing.username == user.username
+        }) {
             return Err(RepositoryError::UsernameTaken);
         }
         let mut stored = user.clone();
@@ -181,17 +185,34 @@ impl UserRepository for InMemoryUserRepository {
         let users = self.users.lock().unwrap();
         Ok(users
             .iter()
-            .find(|user| !deleted.contains(&user.id) && user.username == username)
+            .find(|user| !deleted.contains_key(&user.id) && user.username == username)
             .cloned())
     }
 
     async fn get_user_by_id(&self, id: UserId) -> RepositoryResult<Option<User>> {
         let deleted = self.deleted.lock().unwrap();
-        if deleted.contains(&id) {
+        if deleted.contains_key(&id) {
             return Ok(None);
         }
         let users = self.users.lock().unwrap();
         Ok(users.iter().find(|user| user.id == id).cloned())
+    }
+
+    async fn get_user_summaries_by_ids_including_deleted(
+        &self,
+        ids: &[UserId],
+    ) -> RepositoryResult<HashMap<UserId, UserSummary>> {
+        let users = self.users.lock().unwrap();
+        let mut matched = HashMap::with_capacity(ids.len());
+        for &id in ids {
+            if matched.contains_key(&id) {
+                continue;
+            }
+            if let Some(user) = users.iter().find(|user| user.id == id) {
+                matched.insert(id, user.summary());
+            }
+        }
+        Ok(matched)
     }
 
     async fn list_users(&self) -> RepositoryResult<Vec<UserSummary>> {
@@ -199,18 +220,37 @@ impl UserRepository for InMemoryUserRepository {
         let users = self.users.lock().unwrap();
         let mut summaries: Vec<UserSummary> = users
             .iter()
-            .filter(|user| !deleted.contains(&user.id))
+            .filter(|user| !deleted.contains_key(&user.id))
             .map(User::summary)
             .collect();
         summaries.sort_by(|left, right| left.username.cmp(&right.username));
         Ok(summaries)
     }
 
+    async fn list_users_including_deleted(&self) -> RepositoryResult<Vec<DirectoryUserRecord>> {
+        let deleted = self.deleted.lock().unwrap();
+        let users = self.users.lock().unwrap();
+        let mut records: Vec<DirectoryUserRecord> = users
+            .iter()
+            .map(|user| DirectoryUserRecord {
+                summary: user.summary(),
+                deleted_at: deleted.get(&user.id).copied(),
+            })
+            .collect();
+        records.sort_by(|left, right| {
+            left.summary
+                .username
+                .cmp(&right.summary.username)
+                .then_with(|| left.summary.id.cmp(&right.summary.id))
+        });
+        Ok(records)
+    }
+
     async fn update_user(&self, user: &UserSummary) -> RepositoryResult<()> {
         let _relations = self.relations.lock().await;
         let deleted = self.deleted.lock().unwrap();
         let mut users = self.users.lock().unwrap();
-        if deleted.contains(&user.id) {
+        if deleted.contains_key(&user.id) {
             return Err(rejected("User not found"));
         }
         let next_groups = normalize_groups(&user.groups);
@@ -222,7 +262,7 @@ impl UserRepository for InMemoryUserRepository {
         }
         if users.iter().any(|existing| {
             existing.id != user.id
-                && !deleted.contains(&existing.id)
+                && !deleted.contains_key(&existing.id)
                 && existing.username == user.username
         }) {
             return Err(RepositoryError::UsernameTaken);
@@ -245,13 +285,13 @@ impl UserRepository for InMemoryUserRepository {
         let Some(user) = users.iter().find(|user| user.id == id) else {
             return Ok(false);
         };
-        if deleted.contains(&id) {
+        if deleted.contains_key(&id) {
             return Ok(false);
         }
         if has_admin(&user.groups) && !another_administrator_remains(&users, &deleted, id) {
             return Err(RepositoryError::LastAdministrator);
         }
-        let inserted = deleted.insert(id);
+        let inserted = deleted.insert(id, Utc::now()).is_none();
         if inserted {
             self.bump_permission_generation();
         }
@@ -263,7 +303,7 @@ impl UserRepository for InMemoryUserRepository {
         let mut users = self.users.lock().unwrap();
         if let Some(user) = users
             .iter_mut()
-            .find(|user| user.id == id && !deleted.contains(&user.id))
+            .find(|user| user.id == id && !deleted.contains_key(&user.id))
         {
             user.profile = profile.clone();
         }
@@ -294,7 +334,7 @@ impl UserRepository for InMemoryUserRepository {
             .lock()
             .unwrap()
             .iter()
-            .any(|user| user.id == id && !deleted.contains(&user.id));
+            .any(|user| user.id == id && !deleted.contains_key(&user.id));
         if !live {
             return Err(rejected("User not found"));
         }
@@ -305,7 +345,7 @@ impl UserRepository for InMemoryUserRepository {
         let key = (issuer.to_string(), subject.to_string());
         let held_by_live = identities
             .get(&key)
-            .is_some_and(|user| *user != id && !deleted.contains(user));
+            .is_some_and(|user| *user != id && !deleted.contains_key(user));
         if has_issuer || held_by_live {
             return Err(RepositoryError::IdentityTaken);
         }
@@ -322,16 +362,15 @@ impl UserRepository for InMemoryUserRepository {
         let deleted = self.deleted.lock().unwrap();
         let mut users = self.users.lock().unwrap();
         let mut identities = self.identities.lock().unwrap();
-        if users
-            .iter()
-            .any(|existing| !deleted.contains(&existing.id) && existing.username == user.username)
-        {
+        if users.iter().any(|existing| {
+            !deleted.contains_key(&existing.id) && existing.username == user.username
+        }) {
             return Err(RepositoryError::UsernameTaken);
         }
         let key = (issuer.to_string(), subject.to_string());
         if identities
             .get(&key)
-            .is_some_and(|linked| !deleted.contains(linked))
+            .is_some_and(|linked| !deleted.contains_key(linked))
         {
             return Err(RepositoryError::IdentityTaken);
         }

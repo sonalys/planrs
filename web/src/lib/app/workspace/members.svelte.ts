@@ -16,6 +16,7 @@ import {
   formatGroupList,
   type GroupAction,
   hasAdminGroup,
+  isDeletedUser,
   MEMBER_GROUP,
   replaceDirectoryUser,
   replaceManagedUser,
@@ -145,21 +146,46 @@ export async function saveProfilePassword(
   return null
 }
 
-function setManagedUsers(next: UserSummary[], persist = false): void {
-  membersState.managedUsers = next
-  membersState.userDirectory = next
+function cachedUserSummaries(
+  entries: readonly UserDirectoryEntry[],
+): UserSummary[] {
+  const summaries: UserSummary[] = []
+  for (const entry of entries) {
+    if (entry.groups === undefined) continue
+    summaries.push({
+      id: entry.id,
+      username: entry.username,
+      groups: [...entry.groups],
+      first_name: entry.first_name ?? null,
+      last_name: entry.last_name ?? null,
+      avatar_url: entry.avatar_url ?? null,
+      ...(entry.deleted_at ? { deleted_at: entry.deleted_at } : {}),
+    })
+  }
+  return summaries
+}
+
+export function applyDirectoryUsers(
+  next: UserSummary[],
+  persist = false,
+): void {
+  const nextIds = new Set(next.map((entry) => entry.id))
+  const preservedActivity = membersState.userDirectory.filter(
+    (entry) => !nextIds.has(entry.id) && entry.username.trim() !== '',
+  )
+  membersState.managedUsers = next.filter((entry) => !isDeletedUser(entry))
+  membersState.userDirectory = [...next, ...preservedActivity]
   if (persist) void workspace.syncCachedUsers(next)
 }
+
 function applyUserSummary(updated: UserSummary): void {
   const hadManaged = membersState.managedUsers.length > 0
   const nextManaged = replaceManagedUser(membersState.managedUsers, updated)
+  const nextDirectory = replaceDirectoryUser(membersState.userDirectory, updated)
   membersState.managedUsers = nextManaged
-  membersState.userDirectory = replaceDirectoryUser(
-    membersState.userDirectory,
-    updated,
-  )
+  membersState.userDirectory = nextDirectory
   if (hadManaged && nextManaged.length > 0) {
-    void workspace.syncCachedUsers(nextManaged)
+    void workspace.syncCachedUsers(cachedUserSummaries(nextDirectory))
   }
   if (authState.session?.user_id === updated.id) {
     const groupsChanged = !sameGroupSet(
@@ -185,7 +211,7 @@ async function loadUsers(): Promise<void> {
   membersState.usersLoading = true
   membersState.usersError = ''
   try {
-    setManagedUsers(await workspace.listUsers())
+    applyDirectoryUsers(await workspace.listUsers())
     if (
       workspace.kind === 'remote' &&
       !membersState.managedUsers.some(
@@ -219,7 +245,7 @@ export async function loadShareUsers(): Promise<void> {
       workspace.listUsers(),
       workspace.listGroups(),
     ])
-    setManagedUsers(users)
+    applyDirectoryUsers(users)
     setGroups(groups)
     if (
       workspace.kind === 'remote' &&
@@ -625,11 +651,27 @@ export function removeUser(user: UserSummary): void {
     action: async () => {
       try {
         await api.deleteUser(user.id)
+        const deletedAt = new Date().toISOString()
         forgetUserLocalData(user.id)
-        setManagedUsers(
-          membersState.managedUsers.filter((entry) => entry.id !== user.id),
-          true,
+        const nextDirectory = cachedUserSummaries(
+          membersState.userDirectory,
+        ).map((entry) =>
+          entry.id === user.id
+            ? { ...entry, groups: [], deleted_at: deletedAt }
+            : entry,
         )
+        if (!nextDirectory.some((entry) => entry.id === user.id)) {
+          nextDirectory.push({
+            id: user.id,
+            username: user.username,
+            groups: [],
+            first_name: user.first_name ?? null,
+            last_name: user.last_name ?? null,
+            avatar_url: user.avatar_url ?? null,
+            deleted_at: deletedAt,
+          })
+        }
+        applyDirectoryUsers(nextDirectory, true)
         if (membersState.editingUser?.id === user.id)
           membersState.editingUser = null
         showNotice(`Removed ${user.username}.`)

@@ -24,6 +24,7 @@ import {
 } from '@/lib/app/core/documents.svelte'
 import { registerCoreLifecycle } from '@/lib/app/core/lifecycle'
 import {
+  applyDirectoryUsers,
   createGroup,
   deleteGroup,
   groupMemberCounts,
@@ -223,5 +224,30 @@ describe('guest activity user resolution (FR-AUTH-019)', () => {
     expect(membersState.userDirectory[0]?.first_name).toBe('Ada')
     resetGuestUserDirectory()
     expect(membersState.userDirectory).toEqual([])
+  })
+
+  it('keeps soft-deleted users out of managedUsers while resolving their usernames in userDirectory', () => {
+    const deletedId = userId('0190a000-0000-7000-8000-000000000603')
+    applyDirectoryUsers([
+      {
+        id: adminId,
+        username: 'admin',
+        groups: ['admin', 'member'],
+        first_name: 'Ada',
+        last_name: 'Lovelace',
+      },
+      {
+        id: deletedId,
+        username: 'former_bob',
+        groups: [],
+        first_name: 'Bob',
+        last_name: 'Former',
+        deleted_at: '2026-12-20T10:00:00Z',
+      },
+    ])
+
+    expect(membersState.managedUsers.map((user) => user.id)).toEqual([adminId])
+    expect(userUsername(deletedId)).toBe('former_bob')
+    expect(userLabel(deletedId)).toBe('Bob Former')
   })
 })

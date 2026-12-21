@@ -26,6 +26,7 @@
   interface UserOption {
     id: string;
     username: string;
+    deleted_at?: string | null;
   }
 
   interface Props {
@@ -527,10 +528,11 @@
   function userOptions(current: unknown) {
     const user = current as { $user?: unknown } | null;
     const id = typeof user?.$user === "string" ? user.$user : "";
+    const active = users.filter((option) => !option.deleted_at);
     const known =
-      id !== "" && !users.some((option) => option.id === id)
-        ? [{ id, username: id }, ...users]
-        : users;
+      id !== "" && !active.some((option) => option.id === id)
+        ? [users.find((option) => option.id === id) ?? { id, username: id }, ...active]
+        : active;
     return [
       { value: "", label: "Choose a user…" },
       ...known.map((option) => ({

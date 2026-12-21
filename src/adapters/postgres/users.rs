@@ -14,8 +14,8 @@ const SESSION_CACHE_TTL: Duration = Duration::from_secs(30);
 const DIRECTORY_CACHE_TTL: Duration = Duration::from_secs(60);
 
 struct CachedUsersDirectory {
-    users: Vec<UserSummary>,
-    by_id: HashMap<UserId, UserSummary>,
+    users: Vec<DirectoryUserRecord>,
+    by_id: HashMap<UserId, DirectoryUserRecord>,
     cached_at: Instant,
 }
 
@@ -51,6 +51,25 @@ impl DirectoryCache {
             now.saturating_duration_since(entry.cached_at) < DIRECTORY_CACHE_TTL
         });
         if valid {
+            return inner.users.as_ref().map(|entry| {
+                entry
+                    .users
+                    .iter()
+                    .filter(|record| record.deleted_at.is_none())
+                    .map(|record| record.summary.clone())
+                    .collect()
+            });
+        }
+        inner.users = None;
+        None
+    }
+
+    pub(super) fn get_all_users(&self, now: Instant) -> Option<Vec<DirectoryUserRecord>> {
+        let mut inner = self.lock_inner();
+        let valid = inner.users.as_ref().is_some_and(|entry| {
+            now.saturating_duration_since(entry.cached_at) < DIRECTORY_CACHE_TTL
+        });
+        if valid {
             return inner.users.as_ref().map(|entry| entry.users.clone());
         }
         inner.users = None;
@@ -60,6 +79,7 @@ impl DirectoryCache {
     pub(super) fn get_users_by_ids(
         &self,
         ids: &[UserId],
+        include_deleted: bool,
         now: Instant,
     ) -> Option<HashMap<UserId, UserSummary>> {
         let mut inner = self.lock_inner();
@@ -73,19 +93,29 @@ impl DirectoryCache {
         let by_id = &inner.users.as_ref()?.by_id;
         let mut matched = HashMap::with_capacity(ids.len());
         for &id in ids {
-            if let Some(user) = by_id.get(&id) {
-                matched.insert(id, user.clone());
+            if let Some(record) = by_id.get(&id)
+                && (include_deleted || record.deleted_at.is_none())
+            {
+                matched.insert(id, record.summary.clone());
             }
         }
         Some(matched)
     }
 
-    pub(super) fn insert_users(&self, observed_seq: u64, users: Vec<UserSummary>, now: Instant) {
+    pub(super) fn insert_users(
+        &self,
+        observed_seq: u64,
+        users: Vec<DirectoryUserRecord>,
+        now: Instant,
+    ) {
         let mut inner = self.lock_inner();
         if self.write_seq.load(Ordering::Acquire) != observed_seq {
             return;
         }
-        let by_id = users.iter().map(|user| (user.id, user.clone())).collect();
+        let by_id = users
+            .iter()
+            .map(|record| (record.summary.id, record.clone()))
+            .collect();
         inner.users = Some(CachedUsersDirectory {
             users,
             by_id,
@@ -228,17 +258,20 @@ impl SessionCache {
 use super::{
     PostgresRepository, another_administrator_remains, column, commit_transaction,
     ensure_admin_group_grant, lock_administrators, refuse_last_administrator, rollback_transaction,
-    rows::{invitation_from_row, user_from_row, user_summary_from_row},
+    rows::{
+        directory_user_record_from_row, invitation_from_row, user_from_row, user_summary_from_row,
+    },
     user_write_error,
 };
 use crate::{
     auth::ADMIN_GROUP,
     ports::repository::{
-        DocumentId, GroupDeletion, GroupSummary, Invitation, InvitationId, InvitationRepository,
-        NewUserNotification, NotificationAction, NotificationKind, NotificationReadCursor,
-        OnboardingRepository, PushSubscriptionInput, PushSubscriptionRecord, RepositoryError,
-        RepositoryResult, SessionRepository, User, UserId, UserNotificationRecord, UserProfile,
-        UserRepository, UserSummary, VapidKeyRecord, normalize_groups,
+        DirectoryUserRecord, DocumentId, GroupDeletion, GroupSummary, Invitation, InvitationId,
+        InvitationRepository, NewUserNotification, NotificationAction, NotificationKind,
+        NotificationReadCursor, OnboardingRepository, PushSubscriptionInput,
+        PushSubscriptionRecord, RepositoryError, RepositoryResult, SessionRepository, User, UserId,
+        UserNotificationRecord, UserProfile, UserRepository, UserSummary, VapidKeyRecord,
+        normalize_groups,
     },
 };
 macro_rules! user_columns {
@@ -476,7 +509,7 @@ impl UserRepository for PostgresRepository {
         }
         let now = Instant::now();
         if self.access_cache.try_cached_generation().is_some()
-            && let Some(cached) = self.directory_cache.get_users_by_ids(ids, now)
+            && let Some(cached) = self.directory_cache.get_users_by_ids(ids, false, now)
         {
             return Ok(cached);
         }
@@ -507,14 +540,21 @@ impl UserRepository for PostgresRepository {
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
-    async fn list_users(&self) -> RepositoryResult<Vec<UserSummary>> {
+    async fn get_user_summaries_by_ids_including_deleted(
+        &self,
+        ids: &[UserId],
+    ) -> RepositoryResult<HashMap<UserId, UserSummary>> {
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
         let now = Instant::now();
-        let cacheable = self.access_cache.try_cached_generation().is_some();
-        let observed_seq = self.directory_cache.write_seq();
-        if cacheable && let Some(cached) = self.directory_cache.get_users(now) {
+        if self.access_cache.try_cached_generation().is_some()
+            && let Some(cached) = self.directory_cache.get_users_by_ids(ids, true, now)
+        {
             return Ok(cached);
         }
-        let users = sqlx::query(
+        let uuids: Vec<uuid::Uuid> = ids.iter().map(UserId::as_uuid).collect();
+        let rows = sqlx::query(
             "SELECT account.id, account.username, \
                     COALESCE( \
                         ARRAY_AGG(ug.group_name ORDER BY ug.group_name COLLATE \"C\" ASC) \
@@ -524,15 +564,64 @@ impl UserRepository for PostgresRepository {
                     account.first_name, account.last_name, account.avatar_url \
              FROM users account \
              LEFT JOIN user_groups ug ON ug.user_id = account.id \
-             WHERE account.deleted_at IS NULL \
+             WHERE account.id = ANY($1) \
+             GROUP BY account.id",
+        )
+        .bind(&uuids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(RepositoryError::storage("Failed to retrieve users"))?;
+        let mut users = HashMap::with_capacity(rows.len());
+        for row in &rows {
+            let summary = user_summary_from_row(row)?;
+            users.insert(summary.id, summary);
+        }
+        Ok(users)
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn list_users(&self) -> RepositoryResult<Vec<UserSummary>> {
+        let now = Instant::now();
+        let cacheable = self.access_cache.try_cached_generation().is_some();
+        if cacheable && let Some(cached) = self.directory_cache.get_users(now) {
+            return Ok(cached);
+        }
+        Ok(self
+            .list_users_including_deleted()
+            .await?
+            .into_iter()
+            .filter(|record| record.deleted_at.is_none())
+            .map(|record| record.summary)
+            .collect())
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn list_users_including_deleted(&self) -> RepositoryResult<Vec<DirectoryUserRecord>> {
+        let now = Instant::now();
+        let cacheable = self.access_cache.try_cached_generation().is_some();
+        let observed_seq = self.directory_cache.write_seq();
+        if cacheable && let Some(cached) = self.directory_cache.get_all_users(now) {
+            return Ok(cached);
+        }
+        let users = sqlx::query(
+            "SELECT account.id, account.username, \
+                    COALESCE( \
+                        ARRAY_AGG(ug.group_name ORDER BY ug.group_name COLLATE \"C\" ASC) \
+                            FILTER (WHERE ug.group_name IS NOT NULL), \
+                        ARRAY[]::TEXT[] \
+                    ) AS groups, \
+                    account.first_name, account.last_name, account.avatar_url, \
+                    account.deleted_at \
+             FROM users account \
+             LEFT JOIN user_groups ug ON ug.user_id = account.id \
              GROUP BY account.id \
-             ORDER BY account.username ASC",
+             ORDER BY account.username ASC, account.id ASC",
         )
         .fetch_all(&self.pool)
         .await
         .map_err(RepositoryError::storage("Failed to list users"))?
         .into_iter()
-        .map(|row| user_summary_from_row(&row))
+        .map(|row| directory_user_record_from_row(&row))
         .collect::<RepositoryResult<Vec<_>>>()?;
         if cacheable && self.access_cache.try_cached_generation().is_some() {
             self.directory_cache
@@ -1897,7 +1986,7 @@ mod session_cache_tests {
         DIRECTORY_CACHE_TTL, DirectoryCache, MAX_SESSION_CACHE_ENTRIES, SESSION_CACHE_TTL,
         SessionCache,
     };
-    use crate::ports::repository::{GroupSummary, User};
+    use crate::ports::repository::{DirectoryUserRecord, GroupSummary, User};
 
     #[test]
     fn session_cache_evicts_on_invalidation_generation_and_expiry() {
@@ -1982,7 +2071,15 @@ mod session_cache_tests {
         let now = Instant::now();
 
         let seq = cache.write_seq();
-        cache.insert_users(seq, vec![alice.clone(), bob], now);
+        let alice_record = DirectoryUserRecord {
+            summary: alice.clone(),
+            deleted_at: None,
+        };
+        let bob_record = DirectoryUserRecord {
+            summary: bob.clone(),
+            deleted_at: Some(Utc::now()),
+        };
+        cache.insert_users(seq, vec![alice_record.clone(), bob_record], now);
         cache.insert_groups(
             seq,
             vec![GroupSummary {
@@ -1992,22 +2089,31 @@ mod session_cache_tests {
             now,
         );
 
-        assert_eq!(cache.get_users(now).map(|v| v.len()), Some(2));
+        assert_eq!(cache.get_users(now).map(|v| v.len()), Some(1));
+        assert_eq!(cache.get_all_users(now).map(|v| v.len()), Some(2));
         assert_eq!(cache.get_groups(now).map(|v| v.len()), Some(1));
-        let by_id = cache.get_users_by_ids(&[alice.id], now).unwrap();
-        assert_eq!(by_id.len(), 1);
-        assert_eq!(by_id[&alice.id].username, "alice");
+        let active_by_id = cache
+            .get_users_by_ids(&[alice.id, bob.id], false, now)
+            .unwrap();
+        assert_eq!(active_by_id.len(), 1);
+        assert_eq!(active_by_id[&alice.id].username, "alice");
+        let all_by_id = cache
+            .get_users_by_ids(&[alice.id, bob.id], true, now)
+            .unwrap();
+        assert_eq!(all_by_id.len(), 2);
+        assert_eq!(all_by_id[&bob.id].username, "bob");
 
         cache.invalidate_all();
         assert!(cache.get_users(now).is_none());
+        assert!(cache.get_all_users(now).is_none());
         assert!(cache.get_groups(now).is_none());
-        assert!(cache.get_users_by_ids(&[alice.id], now).is_none());
+        assert!(cache.get_users_by_ids(&[alice.id], false, now).is_none());
 
-        cache.insert_users(seq, vec![alice.clone()], now);
+        cache.insert_users(seq, vec![alice_record.clone()], now);
         assert!(cache.get_users(now).is_none());
 
         let seq2 = cache.write_seq();
-        cache.insert_users(seq2, vec![alice], now);
+        cache.insert_users(seq2, vec![alice_record], now);
         assert!(
             cache
                 .get_users(now + DIRECTORY_CACHE_TTL + Duration::from_secs(1))

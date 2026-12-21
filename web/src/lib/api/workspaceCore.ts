@@ -911,6 +911,7 @@ interface LocalDirectoryUser {
   firstName: string | null
   lastName: string | null
   avatarUrl: string | null
+  deletedAt?: string | null
 }
 
 interface LocalGroupSummary {
@@ -1000,7 +1001,7 @@ function toCoreDocumentJson(
 export async function workspaceCoreUsers(): Promise<UserSummary[]> {
   const result = await executeWorkspaceCore<{ users: LocalDirectoryUser[] }>(
     `query Users {
-      users { id username groups firstName lastName avatarUrl }
+      users(includeDeleted: true) { id username groups firstName lastName avatarUrl deletedAt }
     }`,
   )
   throwIfErrors(result)
@@ -1011,6 +1012,7 @@ export async function workspaceCoreUsers(): Promise<UserSummary[]> {
     first_name: entry.firstName,
     last_name: entry.lastName,
     avatar_url: entry.avatarUrl,
+    ...(entry.deletedAt ? { deleted_at: entry.deletedAt } : {}),
   }))
 }
 
@@ -1029,6 +1031,7 @@ export async function workspaceCoreReplaceUsers(
         firstName: entry.first_name ?? null,
         lastName: entry.last_name ?? null,
         avatarUrl: entry.avatar_url ?? null,
+        deletedAt: entry.deleted_at ?? null,
       })),
     },
     true,
