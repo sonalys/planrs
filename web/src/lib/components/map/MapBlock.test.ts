@@ -2288,9 +2288,41 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
         links: {},
         locked: [],
       }
+      const pinEast: MapPinObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000001902'),
+        kind: 'pin',
+        coordinates: { lat: 52.3702, lng: 14.8952 },
+        coordinatesStatus: 'resolved',
+        name: 'East Hub',
+        icon: 'star',
+        color: 'green',
+        links: {},
+        locked: [],
+      }
+      const linkWide: MapLinkObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000002903'),
+        kind: 'link',
+        start: PIN_AMS.id,
+        end: pinEast.id,
+        name: 'North Corridor',
+        color: 'teal',
+        stroke_style: 'solid',
+        arrow: 'end',
+        links: {},
+        locked: [],
+      }
       const { container } = render(MapBlock, {
         sectionId: 'map-clip-links',
-        objects: [PIN_AMS, PIN_RTM, pinFar, LINK_TRAIN, linkOut, linkIn],
+        objects: [
+          PIN_AMS,
+          PIN_RTM,
+          pinEast,
+          pinFar,
+          LINK_TRAIN,
+          linkWide,
+          linkOut,
+          linkIn,
+        ],
         canWrite: true,
         networkOnline: true,
       })
@@ -2348,10 +2380,15 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
         expect(inGroup?.querySelectorAll('.map-link-arrow')).toHaveLength(1)
 
         const linkLabel = must(
-          container.querySelector<HTMLButtonElement>('.map-link-label'),
+          container.querySelector<HTMLButtonElement>(
+            `[data-map-link-label-id="${linkWide.id}"]`,
+          ),
           'link label button',
         )
         expect(linkLabel.style.transform).toContain('translate3d(')
+        expect(
+          container.querySelector(`[data-map-link-label-id="${LINK_TRAIN.id}"]`),
+        ).toBeNull()
       })
     } finally {
       widthSpy.mockRestore()
@@ -3492,6 +3529,814 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
         expect.objectContaining({ zoom: 10 }),
       )
     } finally {
+      widthSpy.mockRestore()
+      heightSpy.mockRestore()
+    }
+  })
+
+  it('culls colliding and short link labels, reveals on hover/focus/select without recreating siblings, and responds to pinLabels toggle', async () => {
+    const widthSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientWidth', 'get')
+      .mockReturnValue(800)
+    const heightSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientHeight', 'get')
+      .mockReturnValue(500)
+    try {
+      const pinWest: MapPinObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000003701'),
+        kind: 'pin',
+        coordinates: { lat: 52, lng: -5 },
+        coordinatesStatus: 'resolved',
+        name: 'West',
+        icon: 'pin',
+        color: 'blue',
+        links: {},
+        locked: [],
+      }
+      const pinEast: MapPinObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000003702'),
+        kind: 'pin',
+        coordinates: { lat: 52, lng: 15 },
+        coordinatesStatus: 'resolved',
+        name: 'East',
+        icon: 'pin',
+        color: 'green',
+        links: {},
+        locked: [],
+      }
+      const pinShortA: MapPinObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000003703'),
+        kind: 'pin',
+        coordinates: { lat: 47, lng: 0 },
+        coordinatesStatus: 'resolved',
+        name: 'Short A',
+        icon: 'pin',
+        color: 'red',
+        links: {},
+        locked: [],
+      }
+      const pinShortB: MapPinObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000003704'),
+        kind: 'pin',
+        coordinates: { lat: 47, lng: 2 },
+        coordinatesStatus: 'resolved',
+        name: 'Short B',
+        icon: 'pin',
+        color: 'orange',
+        links: {},
+        locked: [],
+      }
+      const pinMidBlocker: MapPinObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000003705'),
+        kind: 'pin',
+        coordinates: { lat: 52.8, lng: 5 },
+        coordinatesStatus: 'resolved',
+        name: 'Center Label Blocker',
+        icon: 'star',
+        color: 'purple',
+        links: {},
+        locked: [],
+      }
+      const pinSouthWest: MapPinObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000003706'),
+        kind: 'pin',
+        coordinates: { lat: 43, lng: -4 },
+        coordinatesStatus: 'resolved',
+        name: 'SW',
+        icon: 'pin',
+        color: 'teal',
+        links: {},
+        locked: [],
+      }
+      const pinSouthEast: MapPinObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000003707'),
+        kind: 'pin',
+        coordinates: { lat: 43, lng: 14 },
+        coordinatesStatus: 'resolved',
+        name: 'SE',
+        icon: 'pin',
+        color: 'indigo',
+        links: {},
+        locked: [],
+      }
+      const linkBlockedByPinLabel: MapLinkObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000003711'),
+        kind: 'link',
+        start: pinWest.id,
+        end: pinEast.id,
+        name: 'AMS-BER',
+        color: 'blue',
+        stroke_style: 'solid',
+        arrow: 'end',
+        links: {},
+        locked: [],
+      }
+      const linkShort: MapLinkObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000003712'),
+        kind: 'link',
+        start: pinShortA.id,
+        end: pinShortB.id,
+        name: 'SAO-RIO',
+        color: 'red',
+        stroke_style: 'solid',
+        arrow: 'end',
+        links: {},
+        locked: [],
+      }
+      const linkClear: MapLinkObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000003713'),
+        kind: 'link',
+        start: pinSouthWest.id,
+        end: pinSouthEast.id,
+        name: 'NYC-LON',
+        color: 'teal',
+        stroke_style: 'solid',
+        arrow: 'end',
+        links: {},
+        locked: [],
+      }
+      const objects: MapObject[] = [
+        pinWest,
+        pinEast,
+        pinShortA,
+        pinShortB,
+        pinMidBlocker,
+        pinSouthWest,
+        pinSouthEast,
+        linkBlockedByPinLabel,
+        linkShort,
+        linkClear,
+      ]
+      const { container, rerender } = render(MapBlock, {
+        props: {
+          sectionId: 'map-link-label-cull',
+          objects,
+          display: { ...DEFAULT_MAP_DISPLAY, pinLabels: true },
+          canWrite: true,
+          networkOnline: true,
+        },
+      })
+      await waitFor(() => expect(mapMocks.maps).toHaveLength(1))
+      const map = must(mapMocks.maps[0], 'map')
+      map.center = { lat: 48, lng: 5 }
+      map.emit('moveend')
+
+      await waitFor(() => {
+        expect(
+          container.querySelector(
+            `[data-map-link-label-id="${linkClear.id}"]`,
+          ),
+        ).not.toBeNull()
+        expect(
+          container.querySelector(
+            `[data-map-link-label-id="${linkShort.id}"]`,
+          ),
+        ).toBeNull()
+        expect(
+          container.querySelector(
+            `[data-map-link-label-id="${linkBlockedByPinLabel.id}"]`,
+          ),
+        ).toBeNull()
+      })
+
+      const clearLabelBefore = must(
+        container.querySelector<HTMLButtonElement>(
+          `[data-map-link-label-id="${linkClear.id}"]`,
+        ),
+        'clear link label',
+      )
+      const shortLinkGroup = must(
+        container.querySelector<SVGGElement>(
+          `[data-map-link-id="${linkShort.id}"]`,
+        ),
+        'short link group',
+      )
+
+      await fireEvent.pointerEnter(shortLinkGroup)
+      await waitFor(() => {
+        expect(
+          container.querySelector(
+            `[data-map-link-label-id="${linkShort.id}"]`,
+          ),
+        ).not.toBeNull()
+      })
+      expect(
+        container.querySelector(`[data-map-link-label-id="${linkClear.id}"]`),
+      ).toBe(clearLabelBefore)
+
+      await fireEvent.pointerLeave(shortLinkGroup)
+      await waitFor(() => {
+        expect(
+          container.querySelector(
+            `[data-map-link-label-id="${linkShort.id}"]`,
+          ),
+        ).toBeNull()
+      })
+
+      await fireEvent.focus(shortLinkGroup)
+      await waitFor(() => {
+        expect(
+          container.querySelector(
+            `[data-map-link-label-id="${linkShort.id}"]`,
+          ),
+        ).not.toBeNull()
+      })
+      await fireEvent.blur(shortLinkGroup)
+      await waitFor(() => {
+        expect(
+          container.querySelector(
+            `[data-map-link-label-id="${linkShort.id}"]`,
+          ),
+        ).toBeNull()
+      })
+
+      await rerender({
+        sectionId: 'map-link-label-cull',
+        objects,
+        display: { ...DEFAULT_MAP_DISPLAY, pinLabels: false },
+        canWrite: true,
+        networkOnline: true,
+      })
+      await waitFor(() => {
+        expect(
+          container.querySelector(
+            `[data-map-link-label-id="${linkBlockedByPinLabel.id}"]`,
+          ),
+        ).not.toBeNull()
+      })
+    } finally {
+      widthSpy.mockRestore()
+      heightSpy.mockRestore()
+    }
+  })
+
+  it('coalesces pan LOD updates with GPU-composited link translation and settles cleanly on moveend', async () => {
+    const widthSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientWidth', 'get')
+      .mockReturnValue(640)
+    const heightSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientHeight', 'get')
+      .mockReturnValue(420)
+    let fakeNow = 1000
+    const nowSpy = vi
+      .spyOn(performance, 'now')
+      .mockImplementation(() => fakeNow)
+    try {
+      const pinA: MapPinObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000003801'),
+        kind: 'pin',
+        coordinates: { lat: 52, lng: 0 },
+        coordinatesStatus: 'resolved',
+        name: 'Alpha',
+        icon: 'pin',
+        color: 'blue',
+        links: {},
+        locked: [],
+      }
+      const pinB: MapPinObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000003802'),
+        kind: 'pin',
+        coordinates: { lat: 52, lng: 10 },
+        coordinatesStatus: 'resolved',
+        name: 'Beta',
+        icon: 'star',
+        color: 'green',
+        links: {},
+        locked: [],
+      }
+      const linkAB: MapLinkObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000003811'),
+        kind: 'link',
+        start: pinA.id,
+        end: pinB.id,
+        name: 'Alpha-Beta',
+        color: 'indigo',
+        stroke_style: 'solid',
+        arrow: 'end',
+        links: {},
+        locked: [],
+      }
+      const { container } = render(MapBlock, {
+        props: {
+          sectionId: 'map-pan-coalesce',
+          objects: [pinA, pinB, linkAB],
+          canWrite: true,
+          networkOnline: true,
+        },
+      })
+      await waitFor(() => expect(mapMocks.maps).toHaveLength(1))
+      const map = must(mapMocks.maps[0], 'map')
+      map.center = { lat: 52, lng: 5 }
+      map.emit('moveend')
+
+      const linkLine = await waitFor(() =>
+        must(
+          container.querySelector<SVGLineElement>(
+            `[data-map-link-id="${linkAB.id}"] .map-link-stroke`,
+          ),
+          'link stroke',
+        ),
+      )
+      const linkPan = must(
+        container.querySelector<HTMLDivElement>('.map-link-pan'),
+        'link pan wrapper',
+      )
+      const labelPan = must(
+        container.querySelector<HTMLDivElement>('.map-link-labels-pan'),
+        'label pan wrapper',
+      )
+      const initialX1 = linkLine.getAttribute('x1')
+
+      map.emit('movestart')
+      map.project.mockClear()
+      for (let step = 1; step <= 5; step += 1) {
+        fakeNow += 16
+        map.center = { lat: 52, lng: 5 + step * 0.4 }
+        map.emit('move')
+        await tick()
+      }
+
+      expect(linkPan.classList.contains('is-interacting')).toBe(true)
+      expect(linkPan.style.transform).toMatch(/translate3d\(-40px, 0px, 0(px)?\)/)
+      expect(labelPan.style.transform).toMatch(
+        /translate3d\(-40px, 0px, 0(px)?\)/,
+      )
+      expect(linkLine.getAttribute('x1')).toBe(initialX1)
+      expect(map.project.mock.calls.length).toBeLessThanOrEqual(8)
+
+      fakeNow += 16
+      map.center = { lat: 52, lng: 9 }
+      map.emit('move')
+      await tick()
+      expect(linkPan.style.transform).toBe('')
+      expect(linkLine.getAttribute('x1')).not.toBe(initialX1)
+
+      map.emit('moveend')
+      await tick()
+      expect(linkPan.classList.contains('is-interacting')).toBe(false)
+      expect(linkPan.style.transform).toBe('')
+      expect(labelPan.style.transform).toBe('')
+    } finally {
+      nowSpy.mockRestore()
+      widthSpy.mockRestore()
+      heightSpy.mockRestore()
+    }
+  })
+
+  it('uses lowered single-threshold dot LOD without hysteresis so 26px spacing stays full and restores symmetrically', async () => {
+    const widthSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientWidth', 'get')
+      .mockReturnValue(640)
+    const heightSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientHeight', 'get')
+      .mockReturnValue(420)
+    try {
+      const pinA: MapPinObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000003901'),
+        kind: 'pin',
+        coordinates: { lat: 52, lng: 0 },
+        coordinatesStatus: 'resolved',
+        name: 'Pin A',
+        icon: 'pin',
+        color: 'blue',
+        links: {},
+        locked: [],
+      }
+      const pinB26: MapPinObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000003902'),
+        kind: 'pin',
+        coordinates: { lat: 52, lng: 1.3 },
+        coordinatesStatus: 'resolved',
+        name: 'Pin B',
+        icon: 'star',
+        color: 'red',
+        links: {},
+        locked: [],
+      }
+      const pinB18: MapPinObject = {
+        ...pinB26,
+        coordinates: { lat: 52, lng: 0.9 },
+      }
+      const { container, rerender } = render(MapBlock, {
+        props: {
+          sectionId: 'map-lod-no-hysteresis',
+          objects: [pinA, pinB26],
+          canWrite: true,
+          networkOnline: true,
+        },
+      })
+      await waitFor(() => expect(mapMocks.maps).toHaveLength(1))
+
+      await waitFor(() => {
+        expect(
+          container.querySelector<HTMLButtonElement>(
+            `[data-map-pin-id="${pinA.id}"]`,
+          )?.dataset.lod,
+        ).toBe('full')
+        expect(
+          container.querySelector<HTMLButtonElement>(
+            `[data-map-pin-id="${pinB26.id}"]`,
+          )?.dataset.lod,
+        ).toBe('full')
+      })
+
+      await rerender({
+        sectionId: 'map-lod-no-hysteresis',
+        objects: [pinA, pinB18],
+        canWrite: true,
+        networkOnline: true,
+      })
+      await waitFor(() => {
+        expect(
+          container.querySelector<HTMLButtonElement>(
+            `[data-map-pin-id="${pinA.id}"]`,
+          )?.dataset.lod,
+        ).toBe('dot')
+      })
+
+      await rerender({
+        sectionId: 'map-lod-no-hysteresis',
+        objects: [pinA, pinB26],
+        canWrite: true,
+        networkOnline: true,
+      })
+      await waitFor(() => {
+        expect(
+          container.querySelector<HTMLButtonElement>(
+            `[data-map-pin-id="${pinA.id}"]`,
+          )?.dataset.lod,
+        ).toBe('full')
+        expect(
+          container.querySelector<HTMLButtonElement>(
+            `[data-map-pin-id="${pinB26.id}"]`,
+          )?.dataset.lod,
+        ).toBe('full')
+      })
+    } finally {
+      widthSpy.mockRestore()
+      heightSpy.mockRestore()
+    }
+  })
+
+  it('bypasses linkPanOffset on tilted pitch, 3D terrain, and active link-start while allowing flat rotated bearing', async () => {
+    const widthSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientWidth', 'get')
+      .mockReturnValue(640)
+    const heightSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientHeight', 'get')
+      .mockReturnValue(420)
+    let fakeNow = 1000
+    const nowSpy = vi
+      .spyOn(performance, 'now')
+      .mockImplementation(() => fakeNow)
+    try {
+      const pinA: MapPinObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000004001'),
+        kind: 'pin',
+        coordinates: { lat: 52, lng: 0 },
+        coordinatesStatus: 'resolved',
+        name: 'Pin A',
+        icon: 'pin',
+        color: 'blue',
+        links: {},
+        locked: [],
+      }
+      const pinB: MapPinObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000004002'),
+        kind: 'pin',
+        coordinates: { lat: 52, lng: 10 },
+        coordinatesStatus: 'resolved',
+        name: 'Pin B',
+        icon: 'star',
+        color: 'green',
+        links: {},
+        locked: [],
+      }
+      const linkAB: MapLinkObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000004011'),
+        kind: 'link',
+        start: pinA.id,
+        end: pinB.id,
+        name: 'Corridor',
+        color: 'indigo',
+        stroke_style: 'solid',
+        arrow: 'end',
+        links: {},
+        locked: [],
+      }
+      const { container, rerender } = render(MapBlock, {
+        props: {
+          sectionId: 'map-pan-3d-guards',
+          objects: [pinA, pinB, linkAB],
+          canWrite: true,
+          networkOnline: true,
+        },
+      })
+      await waitFor(() => expect(mapMocks.maps).toHaveLength(1))
+      const map = must(mapMocks.maps[0], 'map')
+      map.center = { lat: 52, lng: 5 }
+      map.bearing = 30
+      map.pitch = 0
+      map.emit('moveend')
+
+      const linkLine = await waitFor(() =>
+        must(
+          container.querySelector<SVGLineElement>(
+            `[data-map-link-id="${linkAB.id}"] .map-link-stroke`,
+          ),
+          'link stroke',
+        ),
+      )
+      const linkPan = must(
+        container.querySelector<HTMLDivElement>('.map-link-pan'),
+        'link pan wrapper',
+      )
+
+      const x1Rotated = linkLine.getAttribute('x1')
+      map.emit('dragstart')
+      fakeNow += 16
+      map.center = { lat: 52, lng: 6 }
+      map.emit('move')
+      await tick()
+      expect(linkPan.style.transform).toMatch(/translate3d\(-20px, 0px, 0(px)?\)/)
+      expect(linkLine.getAttribute('x1')).toBe(x1Rotated)
+      map.emit('moveend')
+      await tick()
+
+      map.pitch = 45
+      map.emit('moveend')
+      await tick()
+      const x1Pitched = linkLine.getAttribute('x1')
+      map.emit('dragstart')
+      fakeNow += 16
+      map.center = { lat: 52, lng: 7 }
+      map.emit('move')
+      await tick()
+      expect(linkPan.style.transform).toBe('')
+      expect(linkLine.getAttribute('x1')).not.toBe(x1Pitched)
+      map.emit('moveend')
+      await tick()
+
+      map.pitch = 0
+      await rerender({
+        sectionId: 'map-pan-3d-guards',
+        objects: [pinA, pinB, linkAB],
+        display: { ...DEFAULT_MAP_DISPLAY, terrain: true },
+        canWrite: true,
+        networkOnline: true,
+      })
+      map.emit('moveend')
+      await tick()
+      const x1Terrain = linkLine.getAttribute('x1')
+      map.emit('dragstart')
+      fakeNow += 16
+      map.center = { lat: 52, lng: 8 }
+      map.emit('move')
+      await tick()
+      expect(linkPan.style.transform).toBe('')
+      expect(linkLine.getAttribute('x1')).not.toBe(x1Terrain)
+      map.emit('moveend')
+      await tick()
+
+      await rerender({
+        sectionId: 'map-pan-3d-guards',
+        objects: [pinA, pinB, linkAB],
+        display: { ...DEFAULT_MAP_DISPLAY, terrain: false },
+        canWrite: true,
+        networkOnline: true,
+      })
+      map.emit('moveend')
+      await tick()
+
+      const linkToolBtn = must(
+        container.querySelector<HTMLButtonElement>('[data-map-tool="link"]'),
+        'link tool button',
+      )
+      await fireEvent.click(linkToolBtn)
+      const pinABtn = must(
+        container.querySelector<HTMLButtonElement>(
+          `[data-map-pin-id="${pinA.id}"]`,
+        ),
+        'pin A button',
+      )
+      await fireEvent.click(pinABtn)
+      await tick()
+      const x1LinkStart = linkLine.getAttribute('x1')
+      map.emit('movestart')
+      fakeNow += 16
+      map.center = { lat: 52, lng: 9 }
+      map.emit('move')
+      await tick()
+      expect(linkPan.style.transform).toBe('')
+      expect(linkLine.getAttribute('x1')).not.toBe(x1LinkStart)
+      map.emit('moveend')
+    } finally {
+      nowSpy.mockRestore()
+      widthSpy.mockRestore()
+      heightSpy.mockRestore()
+    }
+  })
+
+  it('rebases all projected links when dragging a pin during non-zero linkPanOffset and mounts entering links on single-frame >= 64px pan jump', async () => {
+    const widthSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientWidth', 'get')
+      .mockReturnValue(640)
+    const heightSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientHeight', 'get')
+      .mockReturnValue(420)
+    let fakeNow = 1000
+    const nowSpy = vi
+      .spyOn(performance, 'now')
+      .mockImplementation(() => fakeNow)
+    try {
+      const pinA: MapPinObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000004101'),
+        kind: 'pin',
+        coordinates: { lat: 52, lng: 0 },
+        coordinatesStatus: 'resolved',
+        name: 'A',
+        icon: 'pin',
+        color: 'blue',
+        links: {},
+        locked: [],
+      }
+      const pinB: MapPinObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000004102'),
+        kind: 'pin',
+        coordinates: { lat: 52, lng: 8 },
+        coordinatesStatus: 'resolved',
+        name: 'B',
+        icon: 'star',
+        color: 'green',
+        links: {},
+        locked: [],
+      }
+      const pinC: MapPinObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000004103'),
+        kind: 'pin',
+        coordinates: { lat: 48, lng: 0 },
+        coordinatesStatus: 'resolved',
+        name: 'C',
+        icon: 'pin',
+        color: 'red',
+        links: {},
+        locked: [],
+      }
+      const pinD: MapPinObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000004104'),
+        kind: 'pin',
+        coordinates: { lat: 48, lng: 8 },
+        coordinatesStatus: 'resolved',
+        name: 'D',
+        icon: 'flag',
+        color: 'orange',
+        links: {},
+        locked: [],
+      }
+      const pinFarWest: MapPinObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000004105'),
+        kind: 'pin',
+        coordinates: { lat: 50, lng: 35 },
+        coordinatesStatus: 'resolved',
+        name: 'Far A',
+        icon: 'pin',
+        color: 'teal',
+        links: {},
+        locked: [],
+      }
+      const pinFarEast: MapPinObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000004106'),
+        kind: 'pin',
+        coordinates: { lat: 50, lng: 42 },
+        coordinatesStatus: 'resolved',
+        name: 'Far B',
+        icon: 'pin',
+        color: 'purple',
+        links: {},
+        locked: [],
+      }
+      const linkAB: MapLinkObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000004111'),
+        kind: 'link',
+        start: pinA.id,
+        end: pinB.id,
+        name: 'AB',
+        color: 'blue',
+        stroke_style: 'solid',
+        arrow: 'end',
+        links: {},
+        locked: [],
+      }
+      const linkCD: MapLinkObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000004112'),
+        kind: 'link',
+        start: pinC.id,
+        end: pinD.id,
+        name: 'CD',
+        color: 'red',
+        stroke_style: 'solid',
+        arrow: 'end',
+        links: {},
+        locked: [],
+      }
+      const linkFar: MapLinkObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000004113'),
+        kind: 'link',
+        start: pinFarWest.id,
+        end: pinFarEast.id,
+        name: 'Far Corridor',
+        color: 'teal',
+        stroke_style: 'solid',
+        arrow: 'end',
+        links: {},
+        locked: [],
+      }
+      const { container } = render(MapBlock, {
+        props: {
+          sectionId: 'map-pan-drag-and-jump',
+          objects: [
+            pinA,
+            pinB,
+            pinC,
+            pinD,
+            pinFarWest,
+            pinFarEast,
+            linkAB,
+            linkCD,
+            linkFar,
+          ],
+          canWrite: true,
+          networkOnline: true,
+        },
+      })
+      await waitFor(() => expect(mapMocks.maps).toHaveLength(1))
+      const map = must(mapMocks.maps[0], 'map')
+      map.center = { lat: 50, lng: 4 }
+      map.emit('moveend')
+
+      const linkPan = must(
+        container.querySelector<HTMLDivElement>('.map-link-pan'),
+        'link pan wrapper',
+      )
+      const cdLine = await waitFor(() =>
+        must(
+          container.querySelector<SVGLineElement>(
+            `[data-map-link-id="${linkCD.id}"] .map-link-stroke`,
+          ),
+          'CD stroke',
+        ),
+      )
+      expect(
+        container.querySelector(`[data-map-link-id="${linkFar.id}"]`),
+      ).toBeNull()
+
+      const cdX1Before = Number(cdLine.getAttribute('x1'))
+      map.emit('movestart')
+      fakeNow += 16
+      map.center = { lat: 50, lng: 5.5 }
+      map.emit('move')
+      await tick()
+      expect(linkPan.style.transform).toMatch(/translate3d\(-30px, 0px, 0(px)?\)/)
+      expect(Number(cdLine.getAttribute('x1'))).toBeCloseTo(cdX1Before, 1)
+
+      const pinAMarker = must(
+        mapMocks.markers.findLast((m) => m.el.dataset.mapPinId === pinA.id),
+        'pin A marker',
+      )
+      pinAMarker.emit('dragstart')
+      pinAMarker.lat = 52.5
+      pinAMarker.lng = 0.5
+      pinAMarker.emit('drag')
+      await tick()
+
+      expect(linkPan.style.transform).toBe('')
+      expect(Number(cdLine.getAttribute('x1'))).toBeCloseTo(cdX1Before - 30, 1)
+
+      pinAMarker.emit('dragend')
+      map.emit('moveend')
+      await tick()
+
+      map.center = { lat: 50, lng: 8 }
+      map.emit('moveend')
+      await tick()
+      expect(linkPan.style.transform).toBe('')
+      expect(
+        container.querySelector(`[data-map-link-id="${linkFar.id}"]`),
+      ).toBeNull()
+
+      map.emit('dragstart')
+      fakeNow += 16
+      map.center = { lat: 50, lng: 14 }
+      map.emit('move')
+      await tick()
+
+      expect(linkPan.style.transform).toBe('')
+      expect(
+        container.querySelector(`[data-map-link-id="${linkFar.id}"]`),
+      ).not.toBeNull()
+      map.emit('moveend')
+    } finally {
+      nowSpy.mockRestore()
       widthSpy.mockRestore()
       heightSpy.mockRestore()
     }

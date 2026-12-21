@@ -26,6 +26,13 @@
   z-index: 10;
 }
 
+.map-card:not(:focus-within)
+  .map-layout-control
+  > .block-layout-gear:not([aria-expanded="true"]):not(.is-resizing) {
+  opacity: 0;
+  pointer-events: none;
+}
+
 @layer tokens {
   .map-card {
     --canvas-ink: #1e1e1e;
@@ -241,14 +248,33 @@
   z-index: 15;
 }
 
-.map-link-layer {
+.map-link-layer-clip {
   position: absolute;
   inset: 0;
   z-index: 3;
-  inline-size: 100%;
-  block-size: 100%;
   overflow: hidden;
   contain: layout style paint;
+  pointer-events: none;
+}
+
+.map-link-pan,
+.map-link-labels-pan {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.map-link-pan.is-interacting,
+.map-link-labels-pan.is-interacting {
+  will-change: transform;
+}
+
+.map-link-layer {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  overflow: visible;
   pointer-events: none;
 }
 
@@ -369,6 +395,10 @@
   color: inherit;
   font: inherit;
   cursor: pointer;
+  outline: none;
+}
+
+.map-pin-marker:focus-visible {
   outline: none;
 }
 
@@ -898,6 +928,14 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  .map-card .map-layout-control > .block-layout-gear {
+    transition:
+      opacity 140ms ease-out,
+      background-color 120ms ease,
+      color 120ms ease,
+      border-color 120ms ease;
+  }
+
   .map-card-history {
     transition:
       opacity 140ms ease-out,
@@ -2370,6 +2408,18 @@
     outline-offset: 2px;
   }
 
+  .map-link-label {
+    border-color: ButtonBorder;
+    background: Canvas;
+    color: ButtonText;
+    box-shadow: none;
+  }
+
+  .map-link-label.selected {
+    border-color: Highlight;
+    outline: 1px solid Highlight;
+  }
+
   .map-pin-shape,
   .map-pin-glyph {
     forced-color-adjust: none;
@@ -2394,6 +2444,10 @@
     box-shadow: none;
   }
 
+  .map-pin-marker.is-dot:focus-visible::after {
+    outline-color: Highlight;
+  }
+
   .map-cluster-marker {
     border-color: Canvas;
     background: ButtonFace;
@@ -2407,6 +2461,7 @@
     outline-offset: 2px;
   }
 
+  .map-link-label:focus-visible,
   .map-tool:focus-visible,
   .map-card-layers-btn:focus-visible,
   .map-card-expand:focus-visible,

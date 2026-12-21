@@ -2,12 +2,15 @@
   import type { MapObjectId } from "@/lib/models/ids";
   import {
     clipSegmentToMapViewport,
+    computeMapLinkLabels,
     isPointInMapViewport,
     MAP_LINK_OVERSCAN_PX,
     type MapColor,
     type MapLinkArrow,
     type MapLinkObject,
     type MapLinkStrokeStyle,
+    type MapLodLinkLabelInput,
+    type MapLodObstacle,
     type MapViewportSize,
     mapColorCss,
     resolveMapLinksForLod,
@@ -20,12 +23,16 @@
 
   const EMPTY_CLUSTER_POINTS: ReadonlyMap<string, ScreenPoint> = new Map();
   const EMPTY_PIN_CLUSTER_IDS: ReadonlyMap<MapObjectId, string> = new Map();
+  const EMPTY_LABEL_OBSTACLES: readonly MapLodObstacle[] = [];
+  const ZERO_PAN_OFFSET: ScreenPoint = { x: 0, y: 0 };
 
   interface Props {
     links: readonly MapLinkObject[];
     pinPoints: ReadonlyMap<MapObjectId, ScreenPoint>;
     clusterPoints?: ReadonlyMap<string, ScreenPoint>;
     pinClusterIds?: ReadonlyMap<MapObjectId, string>;
+    labelObstacles?: readonly MapLodObstacle[];
+    panOffset?: ScreenPoint;
     viewportSize?: MapViewportSize;
     selectedIds: readonly MapObjectId[];
     canWrite: boolean;
@@ -48,6 +55,8 @@
     pinPoints,
     clusterPoints = EMPTY_CLUSTER_POINTS,
     pinClusterIds = EMPTY_PIN_CLUSTER_IDS,
+    labelObstacles = EMPTY_LABEL_OBSTACLES,
+    panOffset = ZERO_PAN_OFFSET,
     viewportSize = { width: 0, height: 0 },
     selectedIds,
     canWrite,
@@ -127,6 +136,28 @@
   let retainedLinks = new Map<string, ProjectedLink>();
   let retainedLabels = new Map<string, ProjectedLink>();
   let lastMountEpoch = 0;
+  let destroyed = false;
+  let hoveredLinkId = $state<MapObjectId | null>(null);
+  let focusedLinkId = $state<MapObjectId | null>(null);
+
+  $effect(() => {
+    destroyed = false;
+    return () => {
+      destroyed = true;
+    };
+  });
+
+  $effect(() => {
+    if (interacting || draggingPin) {
+      hoveredLinkId = null;
+    }
+  });
+
+  const panTransform = $derived(
+    panOffset.x === 0 && panOffset.y === 0
+      ? undefined
+      : `translate3d(${panOffset.x}px, ${panOffset.y}px, 0)`,
+  );
 
   const resolvedLinks = $derived.by(() => {
     if (links.length === 0) return [];
@@ -139,6 +170,8 @@
     const isInteracting = interacting;
     const allowNewMounts = !isInteracting || mountEpoch !== lastMountEpoch;
     lastMountEpoch = mountEpoch;
+    const hoveredId = hoveredLinkId;
+    const focusedId = focusedLinkId;
     if (
       resolvedLinks.length === 0 ||
       (!isInteracting && pinPoints.size === 0 && clusterPoints.size === 0)
@@ -151,6 +184,12 @@
     const nextLabels = new Map<string, ProjectedLink>();
     const items: ProjectedLink[] = [];
     const labels: ProjectedLink[] = [];
+    const labelInputs: MapLodLinkLabelInput[] = [];
+    const pendingLabelItems: Array<{
+      item: ProjectedLink;
+      prevLabel: ProjectedLink | undefined;
+    }> = [];
+
     for (const entry of resolvedLinks) {
       const { key, link, aggregated, count, selected } = entry;
       const prev = retainedLinks.get(key);
@@ -194,10 +233,14 @@
       const y1 = roundCoord(clipped.y1);
       const x2 = roundCoord(clipped.x2);
       const y2 = roundCoord(clipped.y2);
+      const fullLength = Math.hypot(end.x - start.x, end.y - start.y);
+      const clippedLength = Math.hypot(
+        clipped.x2 - clipped.x1,
+        clipped.y2 - clipped.y1,
+      );
       const period = aggregated ? 0 : dashPeriod(link.stroke_style);
       let dashOffset: number | undefined;
       if (period > 0 && clipped.t0 > 0) {
-        const fullLength = Math.hypot(end.x - start.x, end.y - start.y);
         dashOffset =
           Math.round(((clipped.t0 * fullLength) % period) * 100) / 100;
       }
@@ -224,7 +267,7 @@
         ? startArrowPoints !== null
         : Boolean(prev?.renderStartArrow) ||
           (allowNewMounts && startArrowPoints !== null);
-      const labelVisible =
+      const labelEligible =
         !aggregated &&
         Boolean(link.name) &&
         isPointInMapViewport(
@@ -232,9 +275,6 @@
           viewportSize,
           MAP_LINK_OVERSCAN_PX,
         );
-      const showLabel =
-        labelVisible &&
-        (!isInteracting || prevLabel !== undefined || allowNewMounts);
       const item: ProjectedLink = {
         key,
         link,
@@ -255,15 +295,44 @@
         aggregated,
         count,
         visible: true,
-        showLabel,
+        showLabel: false,
       };
       nextLinks.set(key, item);
       items.push(item);
-      if (showLabel || (isInteracting && prevLabel && !aggregated)) {
+      if (labelEligible) {
+        labelInputs.push({
+          key,
+          midX,
+          midY,
+          name: link.name,
+          fullLength,
+          clippedLength,
+          protected:
+            selected || hoveredId === link.id || focusedId === link.id,
+        });
+        pendingLabelItems.push({ item, prevLabel });
+      } else if (isInteracting && prevLabel && !aggregated) {
         nextLabels.set(key, item);
         labels.push(item);
       }
     }
+
+    const visibleLabelKeys = computeMapLinkLabels(
+      labelInputs,
+      labelObstacles,
+      viewportSize,
+    );
+    for (const { item, prevLabel } of pendingLabelItems) {
+      const allowed = visibleLabelKeys.has(item.key);
+      const showLabel =
+        allowed && (!isInteracting || prevLabel !== undefined || allowNewMounts);
+      item.showLabel = showLabel;
+      if (showLabel || (isInteracting && prevLabel)) {
+        nextLabels.set(item.key, item);
+        labels.push(item);
+      }
+    }
+
     retainedLinks = nextLinks;
     retainedLabels = nextLabels;
     return { items, labels };
@@ -327,136 +396,213 @@
     event.stopPropagation();
     onContextMenuLink(id, event);
   }
+
+  function handleLinkPointerEnter(id: MapObjectId): void {
+    if (interacting || draggingPin) return;
+    hoveredLinkId = id;
+  }
+
+  function handleLinkPointerLeave(id: MapObjectId, event: PointerEvent): void {
+    if (hoveredLinkId !== id) return;
+    if (
+      event.currentTarget instanceof Element &&
+      !event.currentTarget.isConnected
+    ) {
+      return;
+    }
+    const related = event.relatedTarget;
+    if (
+      related instanceof Element &&
+      related.closest(
+        `[data-map-link-id="${id}"], [data-map-link-label-id="${id}"]`,
+      )
+    ) {
+      return;
+    }
+    hoveredLinkId = null;
+  }
+
+  let focusToken = 0;
+
+  function handleLinkFocus(id: MapObjectId, event: FocusEvent): void {
+    if (
+      destroyed ||
+      (event.currentTarget instanceof Element &&
+        !event.currentTarget.isConnected)
+    ) {
+      return;
+    }
+    focusToken += 1;
+    focusedLinkId = id;
+  }
+
+  function handleLinkBlur(id: MapObjectId): void {
+    if (focusedLinkId !== id) return;
+    const token = ++focusToken;
+    queueMicrotask(() => {
+      if (!destroyed && focusToken === token && focusedLinkId === id) {
+        focusedLinkId = null;
+      }
+    });
+  }
 </script>
 
-<svg
-  class="map-link-layer"
-  class:is-pin-dragging={draggingPin}
-  aria-label="Pin connections"
-  role="group"
->
-  {#each projectedLinks as item (item.key)}
-    {#if item.aggregated}
-      <g
-        class="map-link-group is-aggregated"
-        class:selected={item.selected}
-        data-aggregate-count={item.count}
-        aria-hidden="true"
-        style:display={item.visible ? undefined : "none"}
-      >
-        {#if item.selected}
-          <line
-            class="map-link-halo"
-            x1={item.x1}
-            y1={item.y1}
-            x2={item.x2}
-            y2={item.y2}
-          />
+<div class="map-link-layer-clip">
+  <div
+    class="map-link-pan"
+    class:is-interacting={interacting}
+    style:transform={panTransform}
+  >
+    <svg
+      class="map-link-layer"
+      class:is-pin-dragging={draggingPin}
+      aria-label="Pin connections"
+      role="group"
+    >
+      {#each projectedLinks as item (item.key)}
+        {#if item.aggregated}
+          <g
+            class="map-link-group is-aggregated"
+            class:selected={item.selected}
+            data-aggregate-count={item.count}
+            aria-hidden="true"
+            style:display={item.visible ? undefined : "none"}
+          >
+            {#if item.selected}
+              <line
+                class="map-link-halo"
+                x1={item.x1}
+                y1={item.y1}
+                x2={item.x2}
+                y2={item.y2}
+              />
+            {/if}
+            <line
+              class="map-link-stroke"
+              x1={item.x1}
+              y1={item.y1}
+              x2={item.x2}
+              y2={item.y2}
+              stroke={item.strokeColor}
+            />
+          </g>
+        {:else}
+          <g
+            class="map-link-group"
+            class:selected={item.selected}
+            data-map-link-id={item.link.id}
+            role="button"
+            tabindex="-1"
+            aria-label={item.link.name
+              ? `Link: ${item.link.name}`
+              : "Link between pins"}
+            aria-pressed={item.selected}
+            style:display={item.visible ? undefined : "none"}
+            onclick={(event) => handleLinkClick(item.link.id, event)}
+            onkeydown={(event) => handleLinkKeydown(item.link.id, event)}
+            oncontextmenu={(event) =>
+              handleLinkContextMenu(item.link.id, event)}
+            onpointerenter={() => handleLinkPointerEnter(item.link.id)}
+            onpointerleave={(event) =>
+              handleLinkPointerLeave(item.link.id, event)}
+            onfocus={(event) => handleLinkFocus(item.link.id, event)}
+            onblur={() => handleLinkBlur(item.link.id)}
+          >
+            {#if item.selected}
+              <line
+                class="map-link-halo"
+                x1={item.x1}
+                y1={item.y1}
+                x2={item.x2}
+                y2={item.y2}
+              />
+            {/if}
+            <line
+              class="map-link-stroke"
+              x1={item.x1}
+              y1={item.y1}
+              x2={item.x2}
+              y2={item.y2}
+              stroke={item.strokeColor}
+              stroke-dasharray={item.dash}
+              stroke-dashoffset={item.dashOffset}
+            />
+            {#if item.renderEndArrow}
+              <polygon
+                class="map-link-arrow"
+                points={item.endArrowPoints ?? ""}
+                fill={item.strokeColor}
+                style:display={item.endArrowPoints ? undefined : "none"}
+              />
+            {/if}
+            {#if item.renderStartArrow}
+              <polygon
+                class="map-link-arrow"
+                points={item.startArrowPoints ?? ""}
+                fill={item.strokeColor}
+                style:display={item.startArrowPoints ? undefined : "none"}
+              />
+            {/if}
+            <line
+              class="map-link-hit"
+              x1={item.x1}
+              y1={item.y1}
+              x2={item.x2}
+              y2={item.y2}
+            />
+          </g>
         {/if}
-        <line
-          class="map-link-stroke"
-          x1={item.x1}
-          y1={item.y1}
-          x2={item.x2}
-          y2={item.y2}
-          stroke={item.strokeColor}
-        />
-      </g>
-    {:else}
-      <g
-        class="map-link-group"
-        class:selected={item.selected}
-        data-map-link-id={item.link.id}
-        role="button"
-        tabindex="-1"
-        aria-label={item.link.name
-          ? `Link: ${item.link.name}`
-          : "Link between pins"}
-        aria-pressed={item.selected}
-        style:display={item.visible ? undefined : "none"}
-        onclick={(event) => handleLinkClick(item.link.id, event)}
-        onkeydown={(event) => handleLinkKeydown(item.link.id, event)}
-        oncontextmenu={(event) => handleLinkContextMenu(item.link.id, event)}
-      >
-        {#if item.selected}
-          <line
-            class="map-link-halo"
-            x1={item.x1}
-            y1={item.y1}
-            x2={item.x2}
-            y2={item.y2}
-          />
-        {/if}
-        <line
-          class="map-link-stroke"
-          x1={item.x1}
-          y1={item.y1}
-          x2={item.x2}
-          y2={item.y2}
-          stroke={item.strokeColor}
-          stroke-dasharray={item.dash}
-          stroke-dashoffset={item.dashOffset}
-        />
-        {#if item.renderEndArrow}
-          <polygon
-            class="map-link-arrow"
-            points={item.endArrowPoints ?? ""}
-            fill={item.strokeColor}
-            style:display={item.endArrowPoints ? undefined : "none"}
-          />
-        {/if}
-        {#if item.renderStartArrow}
-          <polygon
-            class="map-link-arrow"
-            points={item.startArrowPoints ?? ""}
-            fill={item.strokeColor}
-            style:display={item.startArrowPoints ? undefined : "none"}
-          />
-        {/if}
-        <line
-          class="map-link-hit"
-          x1={item.x1}
-          y1={item.y1}
-          x2={item.x2}
-          y2={item.y2}
-        />
-      </g>
-    {/if}
-  {/each}
+      {/each}
 
-  {#if previewLine}
-    <g class="map-link-preview" aria-hidden="true">
-      <line
-        x1={previewLine.x1}
-        y1={previewLine.y1}
-        x2={previewLine.x2}
-        y2={previewLine.y2}
-        stroke={previewLine.color}
-        stroke-width="2.5"
-        stroke-dasharray={previewLine.dash}
-        stroke-dashoffset={previewLine.dashOffset}
-        stroke-linecap="round"
-      />
-      {#if previewLine.endArrowPoints}
-        <polygon points={previewLine.endArrowPoints} fill={previewLine.color} />
+      {#if previewLine}
+        <g class="map-link-preview" aria-hidden="true">
+          <line
+            x1={previewLine.x1}
+            y1={previewLine.y1}
+            x2={previewLine.x2}
+            y2={previewLine.y2}
+            stroke={previewLine.color}
+            stroke-width="2.5"
+            stroke-dasharray={previewLine.dash}
+            stroke-dashoffset={previewLine.dashOffset}
+            stroke-linecap="round"
+          />
+          {#if previewLine.endArrowPoints}
+            <polygon
+              points={previewLine.endArrowPoints}
+              fill={previewLine.color}
+            />
+          {/if}
+        </g>
       {/if}
-    </g>
-  {/if}
-</svg>
+    </svg>
+  </div>
+</div>
 
 <div class="map-link-labels" class:is-pin-dragging={draggingPin}>
-  {#each projectedLabels as item (item.key)}
-    <button
-      type="button"
-      class="map-link-label"
-      class:selected={item.selected}
-      tabindex="-1"
-      style:display={item.showLabel ? undefined : "none"}
-      style:transform={`translate3d(${item.midX}px, ${item.midY}px, 0) translate(-50%, -50%)`}
-      onclick={(event) => handleLinkClick(item.link.id, event)}
-      oncontextmenu={(event) => handleLinkContextMenu(item.link.id, event)}
-    >
-      {item.link.name}
-    </button>
-  {/each}
+  <div
+    class="map-link-labels-pan"
+    class:is-interacting={interacting}
+    style:transform={panTransform}
+  >
+    {#each projectedLabels as item (item.key)}
+      <button
+        type="button"
+        class="map-link-label"
+        class:selected={item.selected}
+        data-map-link-label-id={item.link.id}
+        tabindex="-1"
+        style:display={item.showLabel ? undefined : "none"}
+        style:transform={`translate3d(${item.midX}px, ${item.midY}px, 0) translate(-50%, -50%)`}
+        onclick={(event) => handleLinkClick(item.link.id, event)}
+        oncontextmenu={(event) => handleLinkContextMenu(item.link.id, event)}
+        onpointerenter={() => handleLinkPointerEnter(item.link.id)}
+        onpointerleave={(event) => handleLinkPointerLeave(item.link.id, event)}
+        onfocus={(event) => handleLinkFocus(item.link.id, event)}
+        onblur={() => handleLinkBlur(item.link.id)}
+      >
+        {item.link.name}
+      </button>
+    {/each}
+  </div>
 </div>

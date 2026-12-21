@@ -1681,4 +1681,555 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
       host.remove()
     }
   })
+
+  it('hides layout gear until focus-within while keeping top-layer menu clickable, and removes rectangular focus outline on teardrop pins', async () => {
+    await page.viewport(1280, 900)
+    const outside = document.createElement('button')
+    outside.type = 'button'
+    outside.textContent = 'Outside focus target'
+    document.body.prepend(outside)
+    const host = document.createElement('div')
+    host.style.width = '760px'
+    host.style.margin = '24px auto'
+    document.body.append(host)
+
+    try {
+      const { container } = render(MapBlock, {
+        target: host,
+        props: {
+          sectionId: 'map-browser-focus-gear',
+          objects: [PIN_AMS, PIN_RTM],
+          height: 440,
+          canWrite: true,
+          networkOnline: true,
+        },
+      })
+      const slot = await waitFor(() =>
+        must(
+          container.querySelector<HTMLElement>('.map-card-slot'),
+          'map card slot',
+        ),
+      )
+      const mapSurface = must(
+        container.querySelector<HTMLElement>('.map-surface'),
+        'map surface',
+      )
+      const gear = must(
+        container.querySelector<HTMLButtonElement>('.block-layout-gear'),
+        'layout gear button',
+      )
+      const pinBtn = await waitFor(() =>
+        must(
+          container.querySelector<HTMLButtonElement>(
+            `[data-map-pin-id="${PIN_AMS.id}"]`,
+          ),
+          'amsterdam pin button',
+        ),
+      )
+
+      outside.focus()
+      await waitFor(() => {
+        const gearStyle = getComputedStyle(gear)
+        expect(gearStyle.opacity).toBe('0')
+        expect(gearStyle.pointerEvents).toBe('none')
+      })
+
+      mapSurface.focus()
+      await waitFor(() => {
+        const gearStyle = getComputedStyle(gear)
+        expect(gearStyle.opacity).toBe('1')
+        expect(gearStyle.pointerEvents).toBe('auto')
+      })
+
+      await userEvent.click(gear)
+      const menu = await waitFor(() =>
+        must(
+          document.querySelector<HTMLElement>('.block-layout-menu'),
+          'block layout menu',
+        ),
+      )
+      expect(menu.matches(':popover-open')).toBe(true)
+      const alignRightBtn = must(
+        menu.querySelector<HTMLButtonElement>(
+          'button[aria-label="Align right"]',
+        ),
+        'align right button',
+      )
+      await userEvent.click(alignRightBtn)
+      await waitFor(() => {
+        expect(slot.dataset.align).toBe('right')
+      })
+      await userEvent.keyboard('{Escape}')
+
+      await userEvent.keyboard('{Tab}')
+      pinBtn.focus()
+      await waitFor(() => {
+        expect(document.activeElement).toBe(pinBtn)
+        expect(pinBtn.matches(':focus-visible')).toBe(true)
+        expect(getComputedStyle(pinBtn).outlineStyle).toBe('none')
+        const ring = must(
+          pinBtn.querySelector<SVGPathElement>('.map-pin-selection-ring'),
+          'pin selection ring',
+        )
+        expect(getComputedStyle(ring).opacity).toBe('1')
+      })
+
+      const dotProbe = document.createElement('button')
+      dotProbe.type = 'button'
+      dotProbe.className = 'map-pin-marker is-dot'
+      host.append(dotProbe)
+      dotProbe.focus()
+      await waitFor(() => {
+        expect(dotProbe.matches(':focus-visible')).toBe(true)
+        expect(getComputedStyle(dotProbe).outlineStyle).toBe('none')
+        const afterStyle = getComputedStyle(dotProbe, '::after')
+        expect(afterStyle.outlineStyle).toBe('solid')
+        expect(Number.parseFloat(afterStyle.outlineWidth)).toBeGreaterThanOrEqual(
+          2,
+        )
+      })
+      dotProbe.remove()
+    } finally {
+      outside.remove()
+      host.remove()
+    }
+  })
+
+  it('prevents real DOM bounding-box overlaps on rendered link labels across pins, clusters, and sibling links', async () => {
+    await page.viewport(1280, 900)
+    const markerStyle = document.createElement('style')
+    markerStyle.textContent =
+      '.maplibregl-marker { position: absolute; top: 0; left: 0; }'
+    document.head.append(markerStyle)
+    const host = document.createElement('div')
+    host.style.width = '800px'
+    host.style.margin = '24px auto'
+    document.body.append(host)
+
+    const p1: MapPinObject = {
+      id: mapObjectId('0190a000-0000-7000-8000-000000006101'),
+      kind: 'pin',
+      coordinates: { lat: 52.37, lng: 3.5 },
+      coordinatesStatus: 'resolved',
+      name: 'West Hub',
+      icon: 'pin',
+      color: 'blue',
+      links: {},
+      locked: [],
+    }
+    const p2: MapPinObject = {
+      id: mapObjectId('0190a000-0000-7000-8000-000000006102'),
+      kind: 'pin',
+      coordinates: { lat: 52.37, lng: 6.5 },
+      coordinatesStatus: 'resolved',
+      name: 'East Hub',
+      icon: 'star',
+      color: 'green',
+      links: {},
+      locked: [],
+    }
+    const p3: MapPinObject = {
+      id: mapObjectId('0190a000-0000-7000-8000-000000006103'),
+      kind: 'pin',
+      coordinates: { lat: 51.4, lng: 3.5 },
+      coordinatesStatus: 'resolved',
+      name: 'South West',
+      icon: 'pin',
+      color: 'red',
+      links: {},
+      locked: [],
+    }
+    const p4: MapPinObject = {
+      id: mapObjectId('0190a000-0000-7000-8000-000000006104'),
+      kind: 'pin',
+      coordinates: { lat: 51.4, lng: 6.5 },
+      coordinatesStatus: 'resolved',
+      name: 'South East',
+      icon: 'flag',
+      color: 'orange',
+      links: {},
+      locked: [],
+    }
+    const crossA: MapLinkObject = {
+      id: mapObjectId('0190a000-0000-7000-8000-000000006201'),
+      kind: 'link',
+      start: p1.id,
+      end: p4.id,
+      name: 'AMS-RTM',
+      color: 'blue',
+      stroke_style: 'solid',
+      arrow: 'end',
+      links: {},
+      locked: [],
+    }
+    const crossB: MapLinkObject = {
+      id: mapObjectId('0190a000-0000-7000-8000-000000006202'),
+      kind: 'link',
+      start: p2.id,
+      end: p3.id,
+      name: 'BUE-SCL',
+      color: 'red',
+      stroke_style: 'solid',
+      arrow: 'end',
+      links: {},
+      locked: [],
+    }
+    const topLink: MapLinkObject = {
+      id: mapObjectId('0190a000-0000-7000-8000-000000006203'),
+      kind: 'link',
+      start: p1.id,
+      end: p2.id,
+      name: 'NYC-LON',
+      color: 'teal',
+      stroke_style: 'solid',
+      arrow: 'end',
+      links: {},
+      locked: [],
+    }
+
+    try {
+      const { container } = render(MapBlock, {
+        target: host,
+        props: {
+          sectionId: 'map-browser-link-cull',
+          objects: [p1, p2, p3, p4, crossA, crossB, topLink],
+          height: 460,
+          display: { ...DEFAULT_MAP_DISPLAY, pinLabels: true },
+          canWrite: true,
+          networkOnline: true,
+        },
+      })
+
+      await waitFor(() => {
+        const visibleLabels = [
+          ...container.querySelectorAll<HTMLButtonElement>('.map-link-label'),
+        ].filter((el) => getComputedStyle(el).display !== 'none')
+        expect(visibleLabels.length).toBeGreaterThanOrEqual(2)
+      })
+
+      const visibleLabels = [
+        ...container.querySelectorAll<HTMLButtonElement>('.map-link-label'),
+      ].filter((el) => getComputedStyle(el).display !== 'none')
+      expect(
+        container.querySelector(`[data-map-link-label-id="${crossA.id}"]`),
+      ).not.toBeNull()
+      expect(
+        container.querySelector(`[data-map-link-label-id="${crossB.id}"]`),
+      ).toBeNull()
+
+      const rectsOverlap = (a: DOMRect, b: DOMRect) =>
+        a.left < b.right &&
+        a.right > b.left &&
+        a.top < b.bottom &&
+        a.bottom > b.top
+
+      const labelRects = visibleLabels.map((el) => el.getBoundingClientRect())
+      for (let i = 0; i < labelRects.length; i += 1) {
+        const a = labelRects[i]
+        if (!a) continue
+        for (let j = i + 1; j < labelRects.length; j += 1) {
+          const b = labelRects[j]
+          if (!b) continue
+          expect(rectsOverlap(a, b)).toBe(false)
+        }
+      }
+      const obstacleEls = [
+        ...container.querySelectorAll<HTMLElement>(
+          '.map-pin-marker, .map-pin-label, .map-cluster-marker',
+        ),
+      ]
+      for (const lblRect of labelRects) {
+        for (const obsEl of obstacleEls) {
+          expect(rectsOverlap(lblRect, obsEl.getBoundingClientRect())).toBe(
+            false,
+          )
+        }
+      }
+    } finally {
+      markerStyle.remove()
+      host.remove()
+    }
+  })
+
+  it('unmounts cleanly without Svelte state_unsafe_mutation or derived_inert warnings while a pin marker or link label has focus', async () => {
+    await page.viewport(1280, 900)
+    const host = document.createElement('div')
+    host.style.width = '760px'
+    host.style.margin = '24px auto'
+    document.body.append(host)
+
+    const errors: unknown[] = []
+    const warnings: unknown[] = []
+    const origError = console.error
+    const origWarn = console.warn
+    console.error = (...args: unknown[]) => {
+      errors.push(args.map(String).join(' '))
+      origError(...args)
+    }
+    console.warn = (...args: unknown[]) => {
+      warnings.push(args.map(String).join(' '))
+      origWarn(...args)
+    }
+    const onWindowError = (event: ErrorEvent) => {
+      errors.push(event.error ?? event.message)
+    }
+    window.addEventListener('error', onWindowError)
+
+    const pinFirst: MapPinObject = {
+      id: mapObjectId('0190a000-0000-7000-8000-000000007100'),
+      kind: 'pin',
+      coordinates: { lat: 52.37, lng: 4.89 },
+      coordinatesStatus: 'resolved',
+      name: 'Cluster Pin 0',
+      icon: 'pin',
+      color: 'blue',
+      links: {},
+      locked: [],
+    }
+    const pinSoloWide: MapPinObject = {
+      id: mapObjectId('0190a000-0000-7000-8000-000000007199'),
+      kind: 'pin',
+      coordinates: { lat: 52.37, lng: 10.5 },
+      coordinatesStatus: 'resolved',
+      name: 'Solo Pin',
+      icon: 'star',
+      color: 'green',
+      links: {},
+      locked: [],
+    }
+    const linkToSolo: MapLinkObject = {
+      id: mapObjectId('0190a000-0000-7000-8000-000000007201'),
+      kind: 'link',
+      start: pinFirst.id,
+      end: pinSoloWide.id,
+      name: 'Teardown',
+      color: 'indigo',
+      stroke_style: 'solid',
+      arrow: 'end',
+      links: {},
+      locked: [],
+    }
+
+    try {
+      const pinDotA: MapPinObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000007301'),
+        kind: 'pin',
+        coordinates: { lat: 52.37, lng: 4.89 },
+        coordinatesStatus: 'resolved',
+        name: 'Dot A',
+        icon: 'pin',
+        color: 'blue',
+        links: {},
+        locked: [],
+      }
+      const pinDotB: MapPinObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000007302'),
+        kind: 'pin',
+        coordinates: { lat: 52.37, lng: 4.91 },
+        coordinatesStatus: 'resolved',
+        name: 'Dot B',
+        icon: 'star',
+        color: 'red',
+        links: {},
+        locked: [],
+      }
+      const pinDotC: MapPinObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000007303'),
+        kind: 'pin',
+        coordinates: { lat: 52.37, lng: 4.9 },
+        coordinatesStatus: 'resolved',
+        name: 'Dot C',
+        icon: 'flag',
+        color: 'teal',
+        links: {},
+        locked: [],
+      }
+      const linkDot: MapLinkObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000007311'),
+        kind: 'link',
+        start: pinDotA.id,
+        end: pinSoloWide.id,
+        name: 'Dot Route',
+        color: 'indigo',
+        stroke_style: 'solid',
+        arrow: 'end',
+        links: {},
+        locked: [],
+      }
+      const mapSection: PageSectionEntry = {
+        id: 'map:teardown-focus' as SectionId,
+        type: 'map',
+        height: 440,
+      }
+      const renderedPin = render(PageSectionsHarness, {
+        target: host,
+        props: {
+          sections: [mapSection],
+          newSectionAfterKey: null,
+          mapObjects: [pinDotA, pinDotB, pinSoloWide, linkDot],
+          networkOnline: true,
+        },
+      })
+      const focusedPin = await waitFor(() =>
+        must(
+          renderedPin.container.querySelector<HTMLButtonElement>(
+            `[data-map-pin-id="${pinDotA.id}"]`,
+          ),
+          'dot pin marker',
+        ),
+      )
+      focusedPin.focus()
+      expect(document.activeElement).toBe(focusedPin)
+      await renderedPin.rerender({
+        sections: [mapSection],
+        newSectionAfterKey: null,
+        mapObjects: [pinDotA, pinDotB, pinDotC, pinSoloWide, linkDot],
+        networkOnline: true,
+      })
+      expect(document.activeElement).toBe(focusedPin)
+      await renderedPin.rerender({
+        sections: [],
+        newSectionAfterKey: null,
+        mapObjects: [],
+        networkOnline: true,
+      })
+      renderedPin.unmount()
+
+      const renderedLink = render(PageSectionsHarness, {
+        target: host,
+        props: {
+          sections: [mapSection],
+          newSectionAfterKey: null,
+          mapObjects: [pinFirst, pinSoloWide, linkToSolo],
+          networkOnline: true,
+        },
+      })
+      const linkLabel = await waitFor(() =>
+        must(
+          renderedLink.container.querySelector<HTMLButtonElement>(
+            `[data-map-link-label-id="${linkToSolo.id}"]`,
+          ),
+          'link label button',
+        ),
+      )
+      linkLabel.focus()
+      expect(document.activeElement).toBe(linkLabel)
+      await renderedLink.rerender({
+        sections: [],
+        newSectionAfterKey: null,
+        mapObjects: [],
+        networkOnline: true,
+      })
+      renderedLink.unmount()
+
+      expect(errors).toEqual([])
+      expect(
+        warnings.filter((w) => String(w).includes('derived_inert')),
+      ).toEqual([])
+    } finally {
+      window.removeEventListener('error', onWindowError)
+      console.error = origError
+      console.warn = origWarn
+      host.remove()
+    }
+  })
+
+  it('preserves a culled link label across focus handoff from link group to label button and hides it again on blur away', async () => {
+    await page.viewport(1280, 900)
+    const outside = document.createElement('button')
+    outside.type = 'button'
+    outside.textContent = 'Outside focus'
+    document.body.prepend(outside)
+    const host = document.createElement('div')
+    host.style.width = '760px'
+    host.style.margin = '24px auto'
+    document.body.append(host)
+
+    const pinShortA: MapPinObject = {
+      id: mapObjectId('0190a000-0000-7000-8000-000000007401'),
+      kind: 'pin',
+      coordinates: { lat: 52.37, lng: 4.89 },
+      coordinatesStatus: 'resolved',
+      name: 'Short A',
+      icon: 'pin',
+      color: 'blue',
+      links: {},
+      locked: [],
+    }
+    const pinShortB: MapPinObject = {
+      id: mapObjectId('0190a000-0000-7000-8000-000000007402'),
+      kind: 'pin',
+      coordinates: { lat: 52.37, lng: 5.25 },
+      coordinatesStatus: 'resolved',
+      name: 'Short B',
+      icon: 'star',
+      color: 'red',
+      links: {},
+      locked: [],
+    }
+    const shortLink: MapLinkObject = {
+      id: mapObjectId('0190a000-0000-7000-8000-000000007411'),
+      kind: 'link',
+      start: pinShortA.id,
+      end: pinShortB.id,
+      name: 'SAO-RIO',
+      color: 'indigo',
+      stroke_style: 'solid',
+      arrow: 'end',
+      links: {},
+      locked: [],
+    }
+
+    try {
+      const { container } = render(MapBlock, {
+        target: host,
+        props: {
+          sectionId: 'map-browser-link-focus-handoff',
+          objects: [pinShortA, pinShortB, shortLink],
+          height: 440,
+          canWrite: true,
+          networkOnline: true,
+        },
+      })
+
+      const linkGroup = await waitFor(() =>
+        must(
+          container.querySelector<SVGGElement>(
+            `[data-map-link-id="${shortLink.id}"]`,
+          ),
+          'short link group',
+        ),
+      )
+      expect(
+        container.querySelector(`[data-map-link-label-id="${shortLink.id}"]`),
+      ).toBeNull()
+
+      linkGroup.focus()
+      const labelBtn = await waitFor(() =>
+        must(
+          container.querySelector<HTMLButtonElement>(
+            `[data-map-link-label-id="${shortLink.id}"]`,
+          ),
+          'revealed link label button',
+        ),
+      )
+
+      labelBtn.focus()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(document.activeElement).toBe(labelBtn)
+      expect(
+        container.querySelector(`[data-map-link-label-id="${shortLink.id}"]`),
+      ).toBe(labelBtn)
+
+      outside.focus()
+      await waitFor(() => {
+        expect(
+          container.querySelector(`[data-map-link-label-id="${shortLink.id}"]`),
+        ).toBeNull()
+      })
+    } finally {
+      outside.remove()
+      host.remove()
+    }
+  })
 })
