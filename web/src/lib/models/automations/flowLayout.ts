@@ -26,3 +26,19 @@ export {
   VALUE_NODE_HEIGHT,
   VALUE_NODE_WIDTH,
 } from './flowGeometry'
+export {
+  computeFlowLodMetrics,
+  FLOW_LOD_DEFAULTS,
+  FLOW_LOD_THRESHOLDS,
+  type FlowEdgeLod,
+  type FlowEffectiveNodeLodOptions,
+  type FlowLodMetrics,
+  type FlowLodMetricsInput,
+  type FlowLodState,
+  type FlowNodeLod,
+  resolveEdgeLod,
+  resolveEffectiveNodeLod,
+  resolveFlowLod,
+  resolveNodeLod,
+  simplifyEdgePath,
+} from './flowLod'
