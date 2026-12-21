@@ -1,4 +1,11 @@
 import {
+  CANVAS_LOD_BIT,
+  type CanvasLodCache,
+  readCanvasLodBit,
+  resolveArrowElbowSimplified,
+  writeCanvasLodBit,
+} from './canvasLod'
+import {
   CANVAS_ANCHORS,
   CANVAS_MAX_SCALE,
   CANVAS_MIN_SCALE,
@@ -1279,9 +1286,17 @@ interface ArrowRouteCacheEntry {
   baseDeps: ArrowRouteDeps
   baseRoute: ArrowRoute | null
   baseCurve?: readonly number[]
+  simplified: boolean
 }
 
 export type ArrowRouteCache = Map<string, ArrowRouteCacheEntry>
+
+export interface ResolveArrowRoutesOptions {
+  zoom?: number
+  lodCache?: CanvasLodCache
+  detailIds?: ReadonlySet<string>
+  previous?: Map<string, ArrowRoute> | null
+}
 
 function sameEndDeps(
   prev: CachedEndDeps | null,
@@ -1456,6 +1471,59 @@ function snapshotArrowDeps(
   }
 }
 
+function facingAnchors(
+  start: Outline,
+  startAnchor: CanvasAnchor | null,
+  end: Outline,
+  endAnchor: CanvasAnchor | null,
+): { a: Point; b: Point } {
+  let sa = startAnchor
+  let ea = endAnchor
+  if (!sa || !ea) {
+    const scx = start.x + start.width / 2
+    const scy = start.y + start.height / 2
+    const ecx = end.x + end.width / 2
+    const ecy = end.y + end.height / 2
+    const dx = ecx - scx
+    const dy = ecy - scy
+    if (Math.abs(dx) >= Math.abs(dy)) {
+      if (!sa) sa = dx >= 0 ? 'e' : 'w'
+      if (!ea) ea = dx >= 0 ? 'w' : 'e'
+    } else {
+      if (!sa) sa = dy >= 0 ? 's' : 'n'
+      if (!ea) ea = dy >= 0 ? 'n' : 's'
+    }
+  }
+  return { a: anchorPoint(start, sa), b: anchorPoint(end, ea) }
+}
+
+export function arrowEndpointSpan(
+  start: Outline,
+  startAnchor: CanvasAnchor | null,
+  end: Outline,
+  endAnchor: CanvasAnchor | null,
+): number {
+  const { a, b } = facingAnchors(start, startAnchor, end, endAnchor)
+  return Math.max(Math.abs(b.x - a.x), Math.abs(b.y - a.y))
+}
+
+export function routeSimplifiedElbowArrow(
+  start: Outline,
+  startAnchor: CanvasAnchor | null,
+  end: Outline,
+  endAnchor: CanvasAnchor | null,
+): ArrowRoute {
+  const { a, b } = facingAnchors(start, startAnchor, end, endAnchor)
+  const path: Point[] = [a, b]
+  return {
+    path,
+    legs: [0],
+    midpoints: [],
+    bounds: pathBounds(path),
+    segments: [],
+  }
+}
+
 export function resolveCachedArrowRoutes(
   cache: ArrowRouteCache,
   objects: readonly Pick<
@@ -1470,18 +1538,72 @@ export function resolveCachedArrowRoutes(
     | 'points'
   >[],
   outlines: ReadonlyMap<string, Outline>,
+  options?: ResolveArrowRoutesOptions,
 ): Map<string, ArrowRoute> {
-  const lines = new Map<string, ArrowRoute>()
+  const previous = options?.previous ?? null
+  let changed = previous === null
   let arrowCount = 0
+  let routedCount = 0
   for (const object of objects) {
     if (object.shape !== 'arrow') continue
     arrowCount += 1
     const start = object.start ? outlines.get(object.start) : undefined
     const end = object.end ? outlines.get(object.end) : undefined
+    let simplifyElbow = false
+    if (
+      options?.zoom !== undefined &&
+      object.arrow_style === 'elbow' &&
+      object.points.length === 0 &&
+      start &&
+      end &&
+      start.shape !== 'arrow' &&
+      end.shape !== 'arrow'
+    ) {
+      const preserveDetail = options.detailIds?.has(object.id) ?? false
+      const prevSimplified = readCanvasLodBit(
+        options.lodCache,
+        object.id,
+        CANVAS_LOD_BIT.arrowElbowSimplified,
+      )
+      const span = arrowEndpointSpan(
+        start,
+        object.start_anchor ?? null,
+        end,
+        object.end_anchor ?? null,
+      )
+      simplifyElbow = resolveArrowElbowSimplified(
+        prevSimplified,
+        span,
+        false,
+        options.zoom,
+        preserveDetail,
+      )
+      if (!preserveDetail) {
+        writeCanvasLodBit(
+          options.lodCache,
+          object.id,
+          CANVAS_LOD_BIT.arrowElbowSimplified,
+          simplifyElbow,
+        )
+      }
+    } else if (options?.lodCache) {
+      writeCanvasLodBit(
+        options.lodCache,
+        object.id,
+        CANVAS_LOD_BIT.arrowElbowSimplified,
+        false,
+      )
+    }
     let cached = cache.get(object.id)
-    if (!cached || !sameArrowRouteDeps(cached.deps, start, end, object)) {
+    if (
+      !cached ||
+      cached.simplified !== simplifyElbow ||
+      !sameArrowRouteDeps(cached.deps, start, end, object)
+    ) {
+      changed = true
       const shift =
         cached?.baseRoute &&
+        cached.simplified === simplifyElbow &&
         rigidTranslationDelta(cached.baseDeps, start, end, object)
       if (cached?.baseRoute && shift) {
         const translated = translateArrowRoute(
@@ -1496,6 +1618,7 @@ export function resolveCachedArrowRoutes(
           baseDeps: cached.baseDeps,
           baseRoute: cached.baseRoute,
           ...(cached.baseCurve ? { baseCurve: cached.baseCurve } : {}),
+          simplified: simplifyElbow,
         }
         cache.set(object.id, cached)
       } else {
@@ -1503,7 +1626,14 @@ export function resolveCachedArrowRoutes(
         let route: ArrowRoute | null = null
         let baseCurve: number[] | undefined
         if (start && end && start.shape !== 'arrow' && end.shape !== 'arrow') {
-          if (object.arrow_style === 'curved') {
+          if (simplifyElbow) {
+            route = routeSimplifiedElbowArrow(
+              start,
+              object.start_anchor ?? null,
+              end,
+              object.end_anchor ?? null,
+            )
+          } else if (object.arrow_style === 'curved') {
             const curved = routeCurvedArrowWithCoords(
               { object: start, anchor: object.start_anchor ?? null },
               object.points,
@@ -1526,13 +1656,20 @@ export function resolveCachedArrowRoutes(
           baseDeps: deps,
           baseRoute: route,
           ...(baseCurve ? { baseCurve } : {}),
+          simplified: simplifyElbow,
         }
         cache.set(object.id, cached)
       }
     }
-    if (cached.route) lines.set(object.id, cached.route)
+    if (cached.route) {
+      routedCount += 1
+      if (!changed && previous !== null && previous.get(object.id) !== cached.route) {
+        changed = true
+      }
+    }
   }
   if (cache.size > arrowCount) {
+    changed = true
     const seen = new Set<string>()
     for (const object of objects) {
       if (object.shape === 'arrow') seen.add(object.id)
@@ -1540,6 +1677,15 @@ export function resolveCachedArrowRoutes(
     for (const id of cache.keys()) {
       if (!seen.has(id)) cache.delete(id)
     }
+  }
+  if (!changed && previous !== null && previous.size === routedCount) {
+    return previous
+  }
+  const lines = new Map<string, ArrowRoute>()
+  for (const object of objects) {
+    if (object.shape !== 'arrow') continue
+    const route = cache.get(object.id)?.route
+    if (route) lines.set(object.id, route)
   }
   return lines
 }

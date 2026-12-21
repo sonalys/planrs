@@ -10,6 +10,7 @@ import {
   arrowPolylineSvgPath,
   arrowRenderStrokeWidth,
   arrowRoute,
+  type ArrowRoute,
   type ArrowRouteCache,
   arrowSvgBox,
   atLeastSize,
@@ -17,6 +18,7 @@ import {
   CANVAS_ANCHORS,
   CANVAS_FONT_SIZES,
   type CanvasAnchor,
+  type CanvasLodCache,
   type CanvasValues,
   type CanvasHandle,
   isPointOccludedAbove,
@@ -2194,5 +2196,143 @@ describe('hover border connectors, curved/straight arrows, and text sizing', () 
         replacementId,
       ),
     ).toEqual(arrowRoute(nanPoint.mainArrow, nanPoint.outlines))
+  })
+  it('simplifies tiny elbow arrows by screen-space span with hysteresis, preserves waypoints and detail IDs, and reuses unchanged route maps', () => {
+    const aId = canvasObjectId('0190a000-0000-7000-8000-00000000c301')
+    const bId = canvasObjectId('0190a000-0000-7000-8000-00000000c302')
+    const cId = canvasObjectId('0190a000-0000-7000-8000-00000000c303')
+    const shortElbowId = canvasObjectId('0190a000-0000-7000-8000-00000000c304')
+    const longElbowId = canvasObjectId('0190a000-0000-7000-8000-00000000c305')
+    const waypointElbowId = canvasObjectId(
+      '0190a000-0000-7000-8000-00000000c306',
+    )
+    const a = {
+      id: aId,
+      shape: 'rectangle' as const,
+      x: 40,
+      y: 40,
+      width: 100,
+      height: 60,
+      start: null,
+      end: null,
+      start_anchor: null,
+      end_anchor: null,
+      arrow_style: 'elbow' as const,
+      points: [] as Point[],
+    }
+    const b = {
+      id: bId,
+      shape: 'rectangle' as const,
+      x: 240,
+      y: 120,
+      width: 100,
+      height: 60,
+      start: null,
+      end: null,
+      start_anchor: null,
+      end_anchor: null,
+      arrow_style: 'elbow' as const,
+      points: [] as Point[],
+    }
+    const c = {
+      id: cId,
+      shape: 'rectangle' as const,
+      x: 680,
+      y: 340,
+      width: 100,
+      height: 60,
+      start: null,
+      end: null,
+      start_anchor: null,
+      end_anchor: null,
+      arrow_style: 'elbow' as const,
+      points: [] as Point[],
+    }
+    const shortElbow = {
+      id: shortElbowId,
+      shape: 'arrow' as const,
+      start: aId,
+      end: bId,
+      start_anchor: 'e' as const,
+      end_anchor: 'w' as const,
+      arrow_style: 'elbow' as const,
+      points: [] as Point[],
+    }
+    const longElbow = {
+      id: longElbowId,
+      shape: 'arrow' as const,
+      start: aId,
+      end: cId,
+      start_anchor: 'e' as const,
+      end_anchor: 'w' as const,
+      arrow_style: 'elbow' as const,
+      points: [] as Point[],
+    }
+    const waypointElbow = {
+      id: waypointElbowId,
+      shape: 'arrow' as const,
+      start: aId,
+      end: bId,
+      start_anchor: 'e' as const,
+      end_anchor: 'w' as const,
+      arrow_style: 'elbow' as const,
+      points: [{ x: 190, y: 110 }],
+    }
+    const objects = [a, b, c, shortElbow, longElbow, waypointElbow]
+    const outlines = new Map<string, Rect & { shape: 'rectangle' }>([
+      [a.id, a],
+      [b.id, b],
+      [c.id, c],
+    ])
+    const cache: ArrowRouteCache = new Map()
+    const lodCache: CanvasLodCache = new Map()
+
+    const atLowZoom = resolveCachedArrowRoutes(cache, objects, outlines, {
+      zoom: 0.18,
+      lodCache,
+      detailIds: new Set(),
+      previous: null,
+    })
+    expect(atLowZoom.get(shortElbowId)?.path).toHaveLength(2)
+    expect(atLowZoom.get(longElbowId)?.path.length ?? 0).toBeGreaterThan(2)
+    expect(atLowZoom.get(waypointElbowId)?.path.length ?? 0).toBeGreaterThan(2)
+
+    const inDeadband = resolveCachedArrowRoutes(cache, objects, outlines, {
+      zoom: 0.28,
+      lodCache,
+      detailIds: new Set(),
+      previous: atLowZoom,
+    })
+    expect(inDeadband).toBe(atLowZoom)
+    expect(inDeadband.get(shortElbowId)?.path).toHaveLength(2)
+
+    const withDetail = resolveCachedArrowRoutes(cache, objects, outlines, {
+      zoom: 0.28,
+      lodCache,
+      detailIds: new Set([shortElbowId]),
+      previous: inDeadband,
+    })
+    expect(withDetail).not.toBe(inDeadband)
+    expect(withDetail.get(shortElbowId)?.path.length ?? 0).toBeGreaterThan(2)
+
+    const restored = resolveCachedArrowRoutes(cache, objects, outlines, {
+      zoom: 0.4,
+      lodCache,
+      detailIds: new Set(),
+      previous: inDeadband,
+    })
+    expect(restored.get(shortElbowId)?.path.length ?? 0).toBeGreaterThan(2)
+    const steady: Map<string, ArrowRoute> = resolveCachedArrowRoutes(
+      cache,
+      objects,
+      outlines,
+      {
+        zoom: 0.5,
+        lodCache,
+        detailIds: new Set(),
+        previous: restored,
+      },
+    )
+    expect(steady).toBe(restored)
   })
 })
