@@ -60,14 +60,21 @@ export const CANVAS_FONT_SIZES = [
 ] as const
 export type CanvasFontSize = (typeof CANVAS_FONT_SIZES)[number]['value']
 
+const FONT_METRICS: Record<CanvasFontSize, { px: number; lineHeight: number }> =
+  {
+    s: CANVAS_FONT_SIZES[0],
+    m: CANVAS_FONT_SIZES[1],
+    l: CANVAS_FONT_SIZES[2],
+    xl: CANVAS_FONT_SIZES[3],
+  }
+
 export function canvasFontMetrics(size: CanvasFontSize): {
   px: number
   lineHeight: number
 } {
-  return (
-    CANVAS_FONT_SIZES.find((entry) => entry.value === size) ??
-    CANVAS_FONT_SIZES[1]
-  )
+  return Object.hasOwn(FONT_METRICS, size)
+    ? FONT_METRICS[size]
+    : CANVAS_FONT_SIZES[1]
 }
 
 export const CANVAS_ARROW_STYLES = [

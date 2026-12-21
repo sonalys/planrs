@@ -20,14 +20,13 @@
     type Point,
     routeArrow,
   } from "@/lib/models/canvas/canvas";
-  import type { CanvasObjectId } from "@/lib/models/ids";
   import type { Attachment, Gesture, Tool } from "./canvasGestures";
 
   interface Props {
     shown: CanvasObject[];
     outlines: ReadonlyMap<string, CanvasObject>;
     routes: ReadonlyMap<string, ArrowRoute>;
-    selection: CanvasObjectId[];
+    selectionSet: ReadonlySet<string>;
     canWrite: boolean;
     gesture: Gesture | null;
     tool: Tool;
@@ -41,7 +40,7 @@
     shown,
     outlines,
     routes,
-    selection,
+    selectionSet,
     canWrite,
     gesture,
     tool,
@@ -51,7 +50,7 @@
     zoom,
   }: Props = $props();
   const MIDPOINT_ROOM = 36;
-  const selectionSet = $derived(new Set(selection));
+  const canvasInverse = $derived(1 / zoom);
   const arrowPreview = $derived.by(() => {
     const active = gesture;
     if (active?.kind !== "arrow" && active?.kind !== "end") return null;
@@ -240,6 +239,7 @@
       class:active={anchorView.active === anchor}
       data-canvas-anchor={anchor}
       aria-hidden="true"
+      style:--canvas-inverse={canvasInverse}
       style:left={`${at.x}px`}
       style:top={`${at.y}px`}
     ></span>
@@ -253,6 +253,7 @@
     data-canvas-connector-object={hoverConnector.object.id}
     title="Drag to another object to draw an arrow"
     aria-hidden="true"
+    style:--canvas-inverse={canvasInverse}
     style:left={`${hoverConnector.at.x}px`}
     style:top={`${hoverConnector.at.y}px`}
   ></span>
@@ -268,6 +269,7 @@
         data-canvas-midpoint={mp.leg}
         title="Drag to add a waypoint"
         aria-hidden="true"
+        style:--canvas-inverse={canvasInverse}
         style:left={`${mp.point.x}px`}
         style:top={`${mp.point.y}px`}
       ></span>
@@ -280,6 +282,7 @@
         data-canvas-end={index === 0 ? "start" : "end"}
         title="Drag to attach this end elsewhere"
         aria-hidden="true"
+        style:--canvas-inverse={canvasInverse}
         style:left={`${at.x}px`}
         style:top={`${at.y}px`}
       ></span>
@@ -291,6 +294,7 @@
       data-canvas-point={index}
       title="Drag to move · Double-click to remove"
       aria-hidden="true"
+      style:--canvas-inverse={canvasInverse}
       style:left={`${point.x}px`}
       style:top={`${point.y}px`}
     ></span>

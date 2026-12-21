@@ -94,6 +94,9 @@ describe('canvasVirtualizer', () => {
     const farPan = canvasViewportRect({ x: -200, y: 0, zoom: 1 }, size, 0)
     expect(shouldRefreshCullRect(cached, farPan, 1, 1)).toBe(true)
 
+    const mildZoom = canvasViewportRect({ x: 0, y: 0, zoom: 1.25 }, size, 0)
+    expect(shouldRefreshCullRect(cached, mildZoom, 1.25, 1)).toBe(false)
+
     const zoomed = canvasViewportRect({ x: 0, y: 0, zoom: 1.5 }, size, 0)
     expect(shouldRefreshCullRect(cached, zoomed, 1.5, 1)).toBe(true)
   })

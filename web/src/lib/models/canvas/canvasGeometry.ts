@@ -1,4 +1,11 @@
 import {
+  CANVAS_LOD_BIT,
+  type CanvasLodCache,
+  readCanvasLodBit,
+  resolveArrowElbowSimplified,
+  writeCanvasLodBit,
+} from './canvasLod'
+import {
   CANVAS_ANCHORS,
   CANVAS_MAX_SCALE,
   CANVAS_MIN_SCALE,
@@ -223,8 +230,6 @@ const SIDE_STEP: Record<Side, Point> = {
   w: { x: -1, y: 0 },
 }
 
-const OPPOSITE: Record<Side, Side> = { n: 's', e: 'w', s: 'n', w: 'e' }
-
 const ANCHOR_SIDES: Record<CanvasAnchor, readonly Side[]> = {
   n: ['n'],
   ne: ['n', 'e'],
@@ -399,21 +404,27 @@ interface Port {
   owner: Outline | null
 }
 
-function moved(point: Point, side: Side, distance: number): Point {
-  const step = SIDE_STEP[side]
-  return { x: point.x + step.x * distance, y: point.y + step.y * distance }
-}
-
 function portsOf(end: ArrowEnd): Port[] {
   if (!('object' in end)) return [{ point: end, side: null, owner: null }]
-  const anchors = end.anchor ? [end.anchor] : (['n', 'e', 's', 'w'] as const)
-  return anchors.flatMap((anchor) =>
-    ANCHOR_SIDES[anchor].map((side) => ({
-      point: anchorPoint(end.object, anchor),
-      side,
-      owner: end.object,
-    })),
-  )
+  if (end.anchor) {
+    const point = anchorPoint(end.object, end.anchor)
+    const sides = ANCHOR_SIDES[end.anchor]
+    const ports: Port[] = []
+    for (let index = 0; index < sides.length; index += 1) {
+      ports.push({
+        point,
+        side: sides[index] as Side,
+        owner: end.object,
+      })
+    }
+    return ports
+  }
+  return [
+    { point: anchorPoint(end.object, 'n'), side: 'n', owner: end.object },
+    { point: anchorPoint(end.object, 'e'), side: 'e', owner: end.object },
+    { point: anchorPoint(end.object, 's'), side: 's', owner: end.object },
+    { point: anchorPoint(end.object, 'w'), side: 'w', owner: end.object },
+  ]
 }
 const ROUTE_STUB = 20
 const ROUTE_CLEAR = 12
@@ -421,103 +432,178 @@ const ROUTE_TURN = 24
 const ROUTE_HUG = 200
 const ROUTE_FAULT = 100_000
 
-function sideOf(a: Point, b: Point): Side | null {
-  if (a.x === b.x && a.y === b.y) return null
-  if (Math.abs(b.x - a.x) >= Math.abs(b.y - a.y)) return b.x > a.x ? 'e' : 'w'
-  return b.y > a.y ? 's' : 'n'
+const SIDE_CODE: Record<Side, number> = { n: 0, e: 1, s: 2, w: 3 }
+const SIDE_DX = new Int8Array([0, 1, 0, -1])
+const SIDE_DY = new Int8Array([-1, 0, 1, 0])
+
+const ROUTE_RAW_X = new Float64Array(6)
+const ROUTE_RAW_Y = new Float64Array(6)
+const ROUTE_SIMP_X = new Float64Array(6)
+const ROUTE_SIMP_Y = new Float64Array(6)
+const ROUTE_BEST_X = new Float64Array(6)
+const ROUTE_BEST_Y = new Float64Array(6)
+const ROUTE_XS = new Float64Array(4)
+const ROUTE_YS = new Float64Array(4)
+const OBS_CX = new Float64Array(2)
+const OBS_CY = new Float64Array(2)
+const OBS_HW = new Float64Array(2)
+const OBS_HH = new Float64Array(2)
+const OBS_HW_CLEAR = new Float64Array(2)
+const OBS_HH_CLEAR = new Float64Array(2)
+const OBS_SHAPE = new Int8Array(2)
+
+function sideOfXY(ax: number, ay: number, bx: number, by: number): number {
+  if (ax === bx && ay === by) return -1
+  const dx = bx - ax
+  const dy = by - ay
+  if (Math.abs(dx) >= Math.abs(dy)) return dx > 0 ? 1 : 3
+  return dy > 0 ? 2 : 0
 }
 
-function simplified(route: readonly Point[]): Point[] {
-  const kept: Point[] = []
-  for (const point of route) {
-    const last = kept[kept.length - 1]
-    if (last && last.x === point.x && last.y === point.y) continue
-    const before = kept[kept.length - 2]
-    if (before && last && sideOf(before, last) === sideOf(last, point)) {
-      kept[kept.length - 1] = point
-      continue
+function crossesXY(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  cx: number,
+  cy: number,
+  halfWidth: number,
+  halfHeight: number,
+  shapeCode: number,
+): boolean {
+  if (halfWidth <= 0 || halfHeight <= 0) return false
+  if (ay === by) {
+    const across = Math.abs(ay - cy) / halfHeight
+    if (across >= 1) return false
+    let reach = halfWidth
+    if (shapeCode === 1) reach *= Math.sqrt(1 - across * across)
+    else if (shapeCode === 2) reach *= 1 - across
+    const from = Math.min(ax, bx)
+    const to = Math.max(ax, bx)
+    return to > cx - reach + 0.5 && from < cx + reach - 0.5
+  }
+  const across = Math.abs(ax - cx) / halfWidth
+  if (across >= 1) return false
+  let reach = halfHeight
+  if (shapeCode === 1) reach *= Math.sqrt(1 - across * across)
+  else if (shapeCode === 2) reach *= 1 - across
+  const from = Math.min(ay, by)
+  const to = Math.max(ay, by)
+  return to > cy - reach + 0.5 && from < cy + reach - 0.5
+}
+
+function simplifyRaw(rawLen: number): number {
+  let kept = 0
+  for (let index = 0; index < rawLen; index += 1) {
+    const px = ROUTE_RAW_X[index] as number
+    const py = ROUTE_RAW_Y[index] as number
+    if (kept > 0) {
+      const lx = ROUTE_SIMP_X[kept - 1] as number
+      const ly = ROUTE_SIMP_Y[kept - 1] as number
+      if (lx === px && ly === py) continue
+      if (kept >= 2) {
+        const bx = ROUTE_SIMP_X[kept - 2] as number
+        const by = ROUTE_SIMP_Y[kept - 2] as number
+        if (sideOfXY(bx, by, lx, ly) === sideOfXY(lx, ly, px, py)) {
+          ROUTE_SIMP_X[kept - 1] = px
+          ROUTE_SIMP_Y[kept - 1] = py
+          continue
+        }
+      }
     }
-    kept.push(point)
+    ROUTE_SIMP_X[kept] = px
+    ROUTE_SIMP_Y[kept] = py
+    kept += 1
   }
   return kept
 }
 
-function crosses(a: Point, b: Point, object: Outline, margin: number): boolean {
-  const halfWidth = object.width / 2 + margin
-  const halfHeight = object.height / 2 + margin
-  if (halfWidth <= 0 || halfHeight <= 0) return false
-  const center = centerOf(object)
-  const horizontal = a.y === b.y
-  const across = horizontal
-    ? Math.abs(a.y - center.y) / halfHeight
-    : Math.abs(a.x - center.x) / halfWidth
-  if (across >= 1) return false
-  let reach = horizontal ? halfWidth : halfHeight
-  if (object.shape === 'ellipse') reach *= Math.sqrt(1 - across * across)
-  else if (object.shape === 'diamond') reach *= 1 - across
-  const middle = horizontal ? center.x : center.y
-  const from = horizontal ? Math.min(a.x, b.x) : Math.min(a.y, b.y)
-  const to = horizontal ? Math.max(a.x, b.x) : Math.max(a.y, b.y)
-  const slack = 0.5
-  return to > middle - reach + slack && from < middle + reach - slack
-}
-
-function candidateRoutes(a: Port, b: Port, around: Rect | null): Point[][] {
-  const aOut = a.side ? moved(a.point, a.side, ROUTE_STUB) : a.point
-  const bOut = b.side ? moved(b.point, b.side, ROUTE_STUB) : b.point
-  const xs = new Set([(a.point.x + b.point.x) / 2, (aOut.x + bOut.x) / 2])
-  const ys = new Set([(a.point.y + b.point.y) / 2, (aOut.y + bOut.y) / 2])
-  if (around) {
-    xs.add(around.x - ROUTE_STUB)
-    xs.add(around.x + around.width + ROUTE_STUB)
-    ys.add(around.y - ROUTE_STUB)
-    ys.add(around.y + around.height + ROUTE_STUB)
-  }
-  const routes: Point[][] = []
-  for (const [from, to] of [
-    [a.point, b.point],
-    [aOut, bOut],
-  ] as const) {
-    const inner: Point[][] = [
-      [from, { x: to.x, y: from.y }, to],
-      [from, { x: from.x, y: to.y }, to],
-    ]
-    for (const x of xs) inner.push([from, { x, y: from.y }, { x, y: to.y }, to])
-    for (const y of ys) inner.push([from, { x: from.x, y }, { x: to.x, y }, to])
-    for (const route of inner) {
-      routes.push(simplified([a.point, ...route, b.point]))
-    }
-  }
-  return routes
-}
-
-function routeCost(
-  route: readonly Point[],
-  a: Port,
-  b: Port,
-  obstacles: readonly Outline[],
-  incoming: Side | null,
+function evaluateSimplified(
+  simpLen: number,
+  aSide: number,
+  bSide: number,
+  aOwnerMask: number,
+  bOwnerMask: number,
+  incoming: number,
+  obsCount: number,
+  lowest: number,
 ): number {
-  const count = route.length - 1
+  const count = simpLen - 1
   if (count < 1) return ROUTE_FAULT * 10
   let cost = ROUTE_TURN * (count - 1)
-  let previous: Side | null = incoming
-  for (let index = 0; index < count; index += 1) {
-    const from = route[index] as Point
-    const to = route[index + 1] as Point
-    const side = sideOf(from, to) as Side
-    cost += Math.abs(to.x - from.x) + Math.abs(to.y - from.y)
-    if (index === 0 && a.side && side !== a.side) cost += ROUTE_FAULT
-    if (index === count - 1 && b.side && side !== OPPOSITE[b.side]) {
+  if (cost >= lowest) return cost
+  if (aSide >= 0) {
+    const firstSide = sideOfXY(
+      ROUTE_SIMP_X[0] as number,
+      ROUTE_SIMP_Y[0] as number,
+      ROUTE_SIMP_X[1] as number,
+      ROUTE_SIMP_Y[1] as number,
+    )
+    if (firstSide !== aSide) {
       cost += ROUTE_FAULT
+      if (cost >= lowest) return cost
     }
-    if (previous && side === OPPOSITE[previous]) cost += ROUTE_FAULT
+  }
+  if (bSide >= 0) {
+    const lastSide = sideOfXY(
+      ROUTE_SIMP_X[count - 1] as number,
+      ROUTE_SIMP_Y[count - 1] as number,
+      ROUTE_SIMP_X[count] as number,
+      ROUTE_SIMP_Y[count] as number,
+    )
+    if (lastSide !== (bSide ^ 2)) {
+      cost += ROUTE_FAULT
+      if (cost >= lowest) return cost
+    }
+  }
+  let previous = incoming
+  for (let index = 0; index < count; index += 1) {
+    const fx = ROUTE_SIMP_X[index] as number
+    const fy = ROUTE_SIMP_Y[index] as number
+    const tx = ROUTE_SIMP_X[index + 1] as number
+    const ty = ROUTE_SIMP_Y[index + 1] as number
+    const side = sideOfXY(fx, fy, tx, ty)
+    cost += Math.abs(tx - fx) + Math.abs(ty - fy)
+    if (previous >= 0 && side === (previous ^ 2)) cost += ROUTE_FAULT
+    if (cost >= lowest) return cost
     previous = side
-    for (const object of obstacles) {
-      if (index === 0 && object === a.owner) continue
-      if (index === count - 1 && object === b.owner) continue
-      if (crosses(from, to, object, 0)) cost += ROUTE_FAULT
-      else if (crosses(from, to, object, ROUTE_CLEAR)) cost += ROUTE_HUG
+    for (let o = 0; o < obsCount; o += 1) {
+      if (index === 0 && ((aOwnerMask >> o) & 1) !== 0) continue
+      if (index === count - 1 && ((bOwnerMask >> o) & 1) !== 0) continue
+      const cx = OBS_CX[o] as number
+      const cy = OBS_CY[o] as number
+      const shapeCode = OBS_SHAPE[o] as number
+      if (
+        crossesXY(
+          fx,
+          fy,
+          tx,
+          ty,
+          cx,
+          cy,
+          OBS_HW[o] as number,
+          OBS_HH[o] as number,
+          shapeCode,
+        )
+      ) {
+        cost += ROUTE_FAULT
+        if (cost >= lowest) return cost
+      } else if (
+        crossesXY(
+          fx,
+          fy,
+          tx,
+          ty,
+          cx,
+          cy,
+          OBS_HW_CLEAR[o] as number,
+          OBS_HH_CLEAR[o] as number,
+          shapeCode,
+        )
+      ) {
+        cost += ROUTE_HUG
+        if (cost >= lowest) return cost
+      }
     }
   }
   return cost
@@ -527,24 +613,307 @@ function bestRoute(
   froms: readonly Port[],
   tos: readonly Port[],
   obstacles: readonly Outline[],
-  incoming: Side | null,
+  incoming: number,
 ): Point[] {
-  const around = boundsOf(obstacles)
-  let best: Point[] | null = null
+  const obsCount = Math.min(2, obstacles.length)
+  let hasAround = false
+  let aroundLeft = 0
+  let aroundRight = 0
+  let aroundTop = 0
+  let aroundBottom = 0
+  if (obsCount > 0) {
+    hasAround = true
+    let minX = Number.POSITIVE_INFINITY
+    let minY = Number.POSITIVE_INFINITY
+    let maxX = Number.NEGATIVE_INFINITY
+    let maxY = Number.NEGATIVE_INFINITY
+    for (let o = 0; o < obsCount; o += 1) {
+      const obj = obstacles[o] as Outline
+      const hw = obj.width * 0.5
+      const hh = obj.height * 0.5
+      OBS_CX[o] = obj.x + hw
+      OBS_CY[o] = obj.y + hh
+      OBS_HW[o] = hw
+      OBS_HH[o] = hh
+      OBS_HW_CLEAR[o] = hw + ROUTE_CLEAR
+      OBS_HH_CLEAR[o] = hh + ROUTE_CLEAR
+      OBS_SHAPE[o] =
+        obj.shape === 'ellipse' ? 1 : obj.shape === 'diamond' ? 2 : 0
+      if (obj.x < minX) minX = obj.x
+      if (obj.y < minY) minY = obj.y
+      const r = obj.x + obj.width
+      const bot = obj.y + obj.height
+      if (r > maxX) maxX = r
+      if (bot > maxY) maxY = bot
+    }
+    aroundLeft = minX - ROUTE_STUB
+    aroundRight = maxX + ROUTE_STUB
+    aroundTop = minY - ROUTE_STUB
+    aroundBottom = maxY + ROUTE_STUB
+  }
+
+  let bestLen = 0
   let lowest = Number.POSITIVE_INFINITY
-  for (const a of froms) {
-    for (const b of tos) {
-      for (const route of candidateRoutes(a, b, around)) {
-        const cost = routeCost(route, a, b, obstacles, incoming)
+
+  for (let fi = 0; fi < froms.length; fi += 1) {
+    const a = froms[fi] as Port
+    const ax = a.point.x
+    const ay = a.point.y
+    const aSide = a.side ? SIDE_CODE[a.side] : -1
+    const aOutX = aSide >= 0 ? ax + (SIDE_DX[aSide] as number) * ROUTE_STUB : ax
+    const aOutY = aSide >= 0 ? ay + (SIDE_DY[aSide] as number) * ROUTE_STUB : ay
+    let aOwnerMask = 0
+    if (a.owner !== null) {
+      for (let o = 0; o < obsCount; o += 1) {
+        if (obstacles[o] === a.owner) aOwnerMask |= 1 << o
+      }
+    }
+
+    for (let ti = 0; ti < tos.length; ti += 1) {
+      const b = tos[ti] as Port
+      const bx = b.point.x
+      const by = b.point.y
+      const bSide = b.side ? SIDE_CODE[b.side] : -1
+      const bOutX =
+        bSide >= 0 ? bx + (SIDE_DX[bSide] as number) * ROUTE_STUB : bx
+      const bOutY =
+        bSide >= 0 ? by + (SIDE_DY[bSide] as number) * ROUTE_STUB : by
+      let bOwnerMask = 0
+      if (b.owner !== null) {
+        for (let o = 0; o < obsCount; o += 1) {
+          if (obstacles[o] === b.owner) bOwnerMask |= 1 << o
+        }
+      }
+
+      const x0 = (ax + bx) * 0.5
+      ROUTE_XS[0] = x0
+      let xCount = 1
+      const x1 = (aOutX + bOutX) * 0.5
+      if (x1 !== x0) {
+        ROUTE_XS[xCount] = x1
+        xCount += 1
+      }
+      if (hasAround) {
+        let dup = false
+        for (let i = 0; i < xCount; i += 1) {
+          if (ROUTE_XS[i] === aroundLeft) {
+            dup = true
+            break
+          }
+        }
+        if (!dup) {
+          ROUTE_XS[xCount] = aroundLeft
+          xCount += 1
+        }
+        dup = false
+        for (let i = 0; i < xCount; i += 1) {
+          if (ROUTE_XS[i] === aroundRight) {
+            dup = true
+            break
+          }
+        }
+        if (!dup) {
+          ROUTE_XS[xCount] = aroundRight
+          xCount += 1
+        }
+      }
+
+      const y0 = (ay + by) * 0.5
+      ROUTE_YS[0] = y0
+      let yCount = 1
+      const y1 = (aOutY + bOutY) * 0.5
+      if (y1 !== y0) {
+        ROUTE_YS[yCount] = y1
+        yCount += 1
+      }
+      if (hasAround) {
+        let dup = false
+        for (let i = 0; i < yCount; i += 1) {
+          if (ROUTE_YS[i] === aroundTop) {
+            dup = true
+            break
+          }
+        }
+        if (!dup) {
+          ROUTE_YS[yCount] = aroundTop
+          yCount += 1
+        }
+        dup = false
+        for (let i = 0; i < yCount; i += 1) {
+          if (ROUTE_YS[i] === aroundBottom) {
+            dup = true
+            break
+          }
+        }
+        if (!dup) {
+          ROUTE_YS[yCount] = aroundBottom
+          yCount += 1
+        }
+      }
+
+      for (let pass = 0; pass < 2; pass += 1) {
+        const fx = pass === 0 ? ax : aOutX
+        const fy = pass === 0 ? ay : aOutY
+        const tx = pass === 0 ? bx : bOutX
+        const ty = pass === 0 ? by : bOutY
+
+        let rawLen = 0
+        if (pass === 0) {
+          ROUTE_RAW_X[0] = ax
+          ROUTE_RAW_Y[0] = ay
+          ROUTE_RAW_X[1] = tx
+          ROUTE_RAW_Y[1] = fy
+          ROUTE_RAW_X[2] = bx
+          ROUTE_RAW_Y[2] = by
+          rawLen = 3
+        } else {
+          ROUTE_RAW_X[0] = ax
+          ROUTE_RAW_Y[0] = ay
+          ROUTE_RAW_X[1] = fx
+          ROUTE_RAW_Y[1] = fy
+          ROUTE_RAW_X[2] = tx
+          ROUTE_RAW_Y[2] = fy
+          ROUTE_RAW_X[3] = tx
+          ROUTE_RAW_Y[3] = ty
+          ROUTE_RAW_X[4] = bx
+          ROUTE_RAW_Y[4] = by
+          rawLen = 5
+        }
+        let simpLen = simplifyRaw(rawLen)
+        let cost = evaluateSimplified(
+          simpLen,
+          aSide,
+          bSide,
+          aOwnerMask,
+          bOwnerMask,
+          incoming,
+          obsCount,
+          lowest,
+        )
         if (cost < lowest) {
-          best = route
           lowest = cost
+          bestLen = simpLen
+          for (let k = 0; k < simpLen; k += 1) {
+            ROUTE_BEST_X[k] = ROUTE_SIMP_X[k] as number
+            ROUTE_BEST_Y[k] = ROUTE_SIMP_Y[k] as number
+          }
+        }
+
+        if (pass === 0) {
+          ROUTE_RAW_X[1] = fx
+          ROUTE_RAW_Y[1] = ty
+        } else {
+          ROUTE_RAW_X[2] = fx
+          ROUTE_RAW_Y[2] = ty
+        }
+        simpLen = simplifyRaw(rawLen)
+        cost = evaluateSimplified(
+          simpLen,
+          aSide,
+          bSide,
+          aOwnerMask,
+          bOwnerMask,
+          incoming,
+          obsCount,
+          lowest,
+        )
+        if (cost < lowest) {
+          lowest = cost
+          bestLen = simpLen
+          for (let k = 0; k < simpLen; k += 1) {
+            ROUTE_BEST_X[k] = ROUTE_SIMP_X[k] as number
+            ROUTE_BEST_Y[k] = ROUTE_SIMP_Y[k] as number
+          }
+        }
+
+        const zLen = pass === 0 ? 4 : 6
+        if (pass === 0) {
+          ROUTE_RAW_X[0] = ax
+          ROUTE_RAW_Y[0] = ay
+          ROUTE_RAW_X[3] = bx
+          ROUTE_RAW_Y[3] = by
+        } else {
+          ROUTE_RAW_X[0] = ax
+          ROUTE_RAW_Y[0] = ay
+          ROUTE_RAW_X[1] = fx
+          ROUTE_RAW_Y[1] = fy
+          ROUTE_RAW_X[4] = tx
+          ROUTE_RAW_Y[4] = ty
+          ROUTE_RAW_X[5] = bx
+          ROUTE_RAW_Y[5] = by
+        }
+        const m1 = pass === 0 ? 1 : 2
+        const m2 = pass === 0 ? 2 : 3
+
+        ROUTE_RAW_Y[m1] = fy
+        ROUTE_RAW_Y[m2] = ty
+        for (let xi = 0; xi < xCount; xi += 1) {
+          const x = ROUTE_XS[xi] as number
+          ROUTE_RAW_X[m1] = x
+          ROUTE_RAW_X[m2] = x
+          simpLen = simplifyRaw(zLen)
+          cost = evaluateSimplified(
+            simpLen,
+            aSide,
+            bSide,
+            aOwnerMask,
+            bOwnerMask,
+            incoming,
+            obsCount,
+            lowest,
+          )
+          if (cost < lowest) {
+            lowest = cost
+            bestLen = simpLen
+            for (let k = 0; k < simpLen; k += 1) {
+              ROUTE_BEST_X[k] = ROUTE_SIMP_X[k] as number
+              ROUTE_BEST_Y[k] = ROUTE_SIMP_Y[k] as number
+            }
+          }
+        }
+
+        ROUTE_RAW_X[m1] = fx
+        ROUTE_RAW_X[m2] = tx
+        for (let yi = 0; yi < yCount; yi += 1) {
+          const y = ROUTE_YS[yi] as number
+          ROUTE_RAW_Y[m1] = y
+          ROUTE_RAW_Y[m2] = y
+          simpLen = simplifyRaw(zLen)
+          cost = evaluateSimplified(
+            simpLen,
+            aSide,
+            bSide,
+            aOwnerMask,
+            bOwnerMask,
+            incoming,
+            obsCount,
+            lowest,
+          )
+          if (cost < lowest) {
+            lowest = cost
+            bestLen = simpLen
+            for (let k = 0; k < simpLen; k += 1) {
+              ROUTE_BEST_X[k] = ROUTE_SIMP_X[k] as number
+              ROUTE_BEST_Y[k] = ROUTE_SIMP_Y[k] as number
+            }
+          }
         }
       }
     }
   }
+
+  if (bestLen > 0) {
+    const result = new Array<Point>(bestLen)
+    for (let k = 0; k < bestLen; k += 1) {
+      result[k] = {
+        x: ROUTE_BEST_X[k] as number,
+        y: ROUTE_BEST_Y[k] as number,
+      }
+    }
+    return result
+  }
   const from = froms[0]?.point ?? { x: 0, y: 0 }
-  return best ?? [from, tos[0]?.point ?? from]
+  return [from, tos[0]?.point ?? from]
 }
 
 interface ArrowMidpoint {
@@ -681,15 +1050,27 @@ function routeStraightArrow(
     legs,
     midpoints,
     bounds: pathBounds(path),
-    segments: pathSegments(path),
+    segments: [],
   }
 }
 
-function routeCurvedArrow(
+function formatCurvedSvgPath(
+  coords: readonly number[],
+  dx: number,
+  dy: number,
+): string {
+  let out = `M ${roundCanvas((coords[0] as number) + dx)} ${roundCanvas((coords[1] as number) + dy)}`
+  for (let i = 2; i < coords.length; i += 6) {
+    out += ` C ${roundCanvas((coords[i] as number) + dx)} ${roundCanvas((coords[i + 1] as number) + dy)}, ${roundCanvas((coords[i + 2] as number) + dx)} ${roundCanvas((coords[i + 3] as number) + dy)}, ${roundCanvas((coords[i + 4] as number) + dx)} ${roundCanvas((coords[i + 5] as number) + dy)}`
+  }
+  return out
+}
+
+function routeCurvedArrowWithCoords(
   start: ArrowEnd,
   dots: readonly Point[],
   end: ArrowEnd,
-): ArrowRoute {
+): { route: ArrowRoute; curveCoords: number[] } {
   const firstTarget = dots[0] ?? endReferencePoint(end)
   const lastTarget = dots[dots.length - 1] ?? endReferencePoint(start)
   let startPort = directAnchorPort(start, firstTarget)
@@ -720,9 +1101,7 @@ function routeCurvedArrow(
   const path: Point[] = [startPort.point]
   const legs: number[] = []
   const midpoints: ArrowMidpoint[] = []
-  const commands: string[] = [
-    `M ${roundCanvas(startPort.point.x)} ${roundCanvas(startPort.point.y)}`,
-  ]
+  const curveCoords: number[] = [startPort.point.x, startPort.point.y]
   const STEPS = 16
 
   if (dots.length === 0) {
@@ -738,9 +1117,7 @@ function routeCurvedArrow(
     const d3 = endPort.dir ?? { x: -fallbackDir.x, y: -fallbackDir.y }
     const c1 = { x: p0.x + d0.x * offset, y: p0.y + d0.y * offset }
     const c2 = { x: p3.x + d3.x * offset, y: p3.y + d3.y * offset }
-    commands.push(
-      `C ${roundCanvas(c1.x)} ${roundCanvas(c1.y)}, ${roundCanvas(c2.x)} ${roundCanvas(c2.y)}, ${roundCanvas(p3.x)} ${roundCanvas(p3.y)}`,
-    )
+    curveCoords.push(c1.x, c1.y, c2.x, c2.y, p3.x, p3.y)
     for (let step = 1; step <= STEPS; step += 1) {
       path.push(cubicPoint(p0, c1, c2, p3, step / STEPS))
       legs.push(0)
@@ -777,9 +1154,7 @@ function routeCurvedArrow(
               x: p2.x - (p3.x - p1.x) / 6,
               y: p2.y - (p3.y - p1.y) / 6,
             }
-      commands.push(
-        `C ${roundCanvas(c1.x)} ${roundCanvas(c1.y)}, ${roundCanvas(c2.x)} ${roundCanvas(c2.y)}, ${roundCanvas(p2.x)} ${roundCanvas(p2.y)}`,
-      )
+      curveCoords.push(c1.x, c1.y, c2.x, c2.y, p2.x, p2.y)
       for (let step = 1; step <= STEPS; step += 1) {
         path.push(cubicPoint(p1, c1, c2, p2, step / STEPS))
         legs.push(leg)
@@ -792,12 +1167,15 @@ function routeCurvedArrow(
     }
   }
   return {
-    path,
-    legs,
-    svgPath: commands.join(' '),
-    midpoints,
-    bounds: pathBounds(path),
-    segments: [],
+    route: {
+      path,
+      legs,
+      svgPath: formatCurvedSvgPath(curveCoords, 0, 0),
+      midpoints,
+      bounds: pathBounds(path),
+      segments: [],
+    },
+    curveCoords,
   }
 }
 
@@ -808,19 +1186,22 @@ export function routeArrow(
   arrowStyle: CanvasArrowStyle = 'elbow',
 ): ArrowRoute {
   if (arrowStyle === 'straight') return routeStraightArrow(start, dots, end)
-  if (arrowStyle === 'curved') return routeCurvedArrow(start, dots, end)
-  const obstacles = [start, end].flatMap((entry) =>
-    'object' in entry ? [entry.object] : [],
-  )
-  const stops = [
-    ...dots.map((dot) => [{ point: dot, side: null, owner: null }]),
-    portsOf(end),
-  ]
+  if (arrowStyle === 'curved') {
+    return routeCurvedArrowWithCoords(start, dots, end).route
+  }
+  const obstacles: Outline[] = []
+  if ('object' in start) obstacles.push(start.object)
+  if ('object' in end) obstacles.push(end.object)
   const path: Point[] = []
   const legs: number[] = []
   let froms = portsOf(start)
-  let incoming: Side | null = null
-  stops.forEach((tos, leg) => {
+  let incoming = -1
+  const legCount = dots.length + 1
+  for (let leg = 0; leg < legCount; leg += 1) {
+    const tos: Port[] =
+      leg < dots.length
+        ? [{ point: dots[leg] as Point, side: null, owner: null }]
+        : portsOf(end)
     const route = bestRoute(froms, tos, obstacles, incoming)
     if (path.length === 0 && route[0]) path.push(route[0])
     for (let index = 1; index < route.length; index += 1) {
@@ -828,9 +1209,11 @@ export function routeArrow(
       legs.push(leg)
     }
     const last = route[route.length - 1] as Point
-    incoming = sideOf(route[route.length - 2] ?? last, last) ?? incoming
+    const prev = route[route.length - 2] ?? last
+    const nextIncoming = sideOfXY(prev.x, prev.y, last.x, last.y)
+    if (nextIncoming >= 0) incoming = nextIncoming
     froms = [{ point: last, side: null, owner: null }]
-  })
+  }
   const midpoints: ArrowMidpoint[] = []
   for (let index = 0; index + 1 < path.length; index += 1) {
     const from = path[index] as Point
@@ -846,7 +1229,7 @@ export function routeArrow(
     legs,
     midpoints,
     bounds: pathBounds(path),
-    segments: pathSegments(path),
+    segments: [],
   }
 }
 
@@ -897,10 +1280,23 @@ interface ArrowRouteDeps {
   points: readonly Point[]
 }
 
-export type ArrowRouteCache = Map<
-  string,
-  { deps: ArrowRouteDeps; route: ArrowRoute | null }
->
+interface ArrowRouteCacheEntry {
+  deps: ArrowRouteDeps
+  route: ArrowRoute | null
+  baseDeps: ArrowRouteDeps
+  baseRoute: ArrowRoute | null
+  baseCurve?: readonly number[]
+  simplified: boolean
+}
+
+export type ArrowRouteCache = Map<string, ArrowRouteCacheEntry>
+
+interface ResolveArrowRoutesOptions {
+  zoom?: number
+  lodCache?: CanvasLodCache
+  detailIds?: ReadonlySet<string>
+  previous?: Map<string, ArrowRoute> | null
+}
 
 function sameEndDeps(
   prev: CachedEndDeps | null,
@@ -953,6 +1349,98 @@ function sameArrowRouteDeps(
   )
 }
 
+function rigidTranslationDelta(
+  base: ArrowRouteDeps,
+  start: Outline | undefined,
+  end: Outline | undefined,
+  object: Pick<
+    CanvasObject,
+    'start_anchor' | 'end_anchor' | 'points' | 'arrow_style'
+  >,
+): Point | null {
+  if (!base.start || !base.end || !start || !end) return null
+  if (
+    base.startAnchor !== object.start_anchor ||
+    base.endAnchor !== object.end_anchor ||
+    base.arrowStyle !== object.arrow_style
+  ) {
+    return null
+  }
+  if (
+    base.start.shape !== start.shape ||
+    base.start.width !== start.width ||
+    base.start.height !== start.height ||
+    base.end.shape !== end.shape ||
+    base.end.width !== end.width ||
+    base.end.height !== end.height
+  ) {
+    return null
+  }
+  if (base.points.length !== object.points.length) return null
+  const dx = start.x - base.start.x
+  const dy = start.y - base.start.y
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) return null
+  if (
+    !(Math.abs(end.x - base.end.x - dx) <= 1e-9) ||
+    !(Math.abs(end.y - base.end.y - dy) <= 1e-9)
+  ) {
+    return null
+  }
+  for (let index = 0; index < base.points.length; index += 1) {
+    const bp = base.points[index] as Point
+    const np = object.points[index] as Point
+    if (
+      !(Math.abs(np.x - bp.x - dx) <= 1e-9) ||
+      !(Math.abs(np.y - bp.y - dy) <= 1e-9)
+    ) {
+      return null
+    }
+  }
+  return { x: dx, y: dy }
+}
+
+function translateArrowRoute(
+  base: ArrowRoute,
+  dx: number,
+  dy: number,
+  baseCurve?: readonly number[],
+): ArrowRoute {
+  const path = new Array<Point>(base.path.length)
+  for (let i = 0; i < base.path.length; i += 1) {
+    const p = base.path[i] as Point
+    path[i] = { x: p.x + dx, y: p.y + dy }
+  }
+  const midpoints = new Array<ArrowMidpoint>(base.midpoints.length)
+  for (let i = 0; i < base.midpoints.length; i += 1) {
+    const mp = base.midpoints[i] as ArrowMidpoint
+    midpoints[i] = {
+      point: { x: mp.point.x + dx, y: mp.point.y + dy },
+      leg: mp.leg,
+      span: mp.span,
+    }
+  }
+  const bounds = base.bounds
+    ? {
+        x: base.bounds.x + dx,
+        y: base.bounds.y + dy,
+        width: base.bounds.width,
+        height: base.bounds.height,
+      }
+    : null
+  return {
+    path,
+    legs: base.legs,
+    ...(baseCurve
+      ? { svgPath: formatCurvedSvgPath(baseCurve, dx, dy) }
+      : base.svgPath !== undefined
+        ? { svgPath: base.svgPath }
+        : {}),
+    midpoints,
+    bounds,
+    segments: [],
+  }
+}
+
 function snapshotEndDeps(end: Outline | undefined): CachedEndDeps | null {
   return end
     ? {
@@ -963,6 +1451,77 @@ function snapshotEndDeps(end: Outline | undefined): CachedEndDeps | null {
         height: end.height,
       }
     : null
+}
+
+function snapshotArrowDeps(
+  start: Outline | undefined,
+  end: Outline | undefined,
+  object: Pick<
+    CanvasObject,
+    'start_anchor' | 'end_anchor' | 'arrow_style' | 'points'
+  >,
+): ArrowRouteDeps {
+  return {
+    start: snapshotEndDeps(start),
+    end: snapshotEndDeps(end),
+    startAnchor: object.start_anchor,
+    endAnchor: object.end_anchor,
+    arrowStyle: object.arrow_style,
+    points: object.points.map((point) => ({ x: point.x, y: point.y })),
+  }
+}
+
+function facingAnchors(
+  start: Outline,
+  startAnchor: CanvasAnchor | null,
+  end: Outline,
+  endAnchor: CanvasAnchor | null,
+): { a: Point; b: Point } {
+  let sa = startAnchor
+  let ea = endAnchor
+  if (!sa || !ea) {
+    const scx = start.x + start.width / 2
+    const scy = start.y + start.height / 2
+    const ecx = end.x + end.width / 2
+    const ecy = end.y + end.height / 2
+    const dx = ecx - scx
+    const dy = ecy - scy
+    if (Math.abs(dx) >= Math.abs(dy)) {
+      if (!sa) sa = dx >= 0 ? 'e' : 'w'
+      if (!ea) ea = dx >= 0 ? 'w' : 'e'
+    } else {
+      if (!sa) sa = dy >= 0 ? 's' : 'n'
+      if (!ea) ea = dy >= 0 ? 'n' : 's'
+    }
+  }
+  return { a: anchorPoint(start, sa), b: anchorPoint(end, ea) }
+}
+
+export function arrowEndpointSpan(
+  start: Outline,
+  startAnchor: CanvasAnchor | null,
+  end: Outline,
+  endAnchor: CanvasAnchor | null,
+): number {
+  const { a, b } = facingAnchors(start, startAnchor, end, endAnchor)
+  return Math.max(Math.abs(b.x - a.x), Math.abs(b.y - a.y))
+}
+
+export function routeSimplifiedElbowArrow(
+  start: Outline,
+  startAnchor: CanvasAnchor | null,
+  end: Outline,
+  endAnchor: CanvasAnchor | null,
+): ArrowRoute {
+  const { a, b } = facingAnchors(start, startAnchor, end, endAnchor)
+  const path: Point[] = [a, b]
+  return {
+    path,
+    legs: [0],
+    midpoints: [],
+    bounds: pathBounds(path),
+    segments: [],
+  }
 }
 
 export function resolveCachedArrowRoutes(
@@ -979,33 +1538,154 @@ export function resolveCachedArrowRoutes(
     | 'points'
   >[],
   outlines: ReadonlyMap<string, Outline>,
+  options?: ResolveArrowRoutesOptions,
 ): Map<string, ArrowRoute> {
-  const lines = new Map<string, ArrowRoute>()
-  const seen = new Set<string>()
+  const previous = options?.previous ?? null
+  let changed = previous === null
+  let arrowCount = 0
+  let routedCount = 0
   for (const object of objects) {
     if (object.shape !== 'arrow') continue
-    seen.add(object.id)
+    arrowCount += 1
     const start = object.start ? outlines.get(object.start) : undefined
     const end = object.end ? outlines.get(object.end) : undefined
-    let cached = cache.get(object.id)
-    if (!cached || !sameArrowRouteDeps(cached.deps, start, end, object)) {
-      cached = {
-        deps: {
-          start: snapshotEndDeps(start),
-          end: snapshotEndDeps(end),
-          startAnchor: object.start_anchor,
-          endAnchor: object.end_anchor,
-          arrowStyle: object.arrow_style,
-          points: object.points.map((point) => ({ x: point.x, y: point.y })),
-        },
-        route: arrowRoute(object, outlines),
+    let simplifyElbow = false
+    if (
+      options?.zoom !== undefined &&
+      object.arrow_style === 'elbow' &&
+      object.points.length === 0 &&
+      start &&
+      end &&
+      start.shape !== 'arrow' &&
+      end.shape !== 'arrow'
+    ) {
+      const preserveDetail = options.detailIds?.has(object.id) ?? false
+      const prevSimplified = readCanvasLodBit(
+        options.lodCache,
+        object.id,
+        CANVAS_LOD_BIT.arrowElbowSimplified,
+      )
+      const span = arrowEndpointSpan(
+        start,
+        object.start_anchor ?? null,
+        end,
+        object.end_anchor ?? null,
+      )
+      simplifyElbow = resolveArrowElbowSimplified(
+        prevSimplified,
+        span,
+        false,
+        options.zoom,
+        preserveDetail,
+      )
+      if (!preserveDetail) {
+        writeCanvasLodBit(
+          options.lodCache,
+          object.id,
+          CANVAS_LOD_BIT.arrowElbowSimplified,
+          simplifyElbow,
+        )
       }
-      cache.set(object.id, cached)
+    } else if (options?.lodCache) {
+      writeCanvasLodBit(
+        options.lodCache,
+        object.id,
+        CANVAS_LOD_BIT.arrowElbowSimplified,
+        false,
+      )
     }
-    if (cached.route) lines.set(object.id, cached.route)
+    let cached = cache.get(object.id)
+    if (
+      !cached ||
+      cached.simplified !== simplifyElbow ||
+      !sameArrowRouteDeps(cached.deps, start, end, object)
+    ) {
+      changed = true
+      const shift =
+        cached?.baseRoute &&
+        cached.simplified === simplifyElbow &&
+        rigidTranslationDelta(cached.baseDeps, start, end, object)
+      if (cached?.baseRoute && shift) {
+        const translated = translateArrowRoute(
+          cached.baseRoute,
+          shift.x,
+          shift.y,
+          cached.baseCurve,
+        )
+        cached = {
+          deps: snapshotArrowDeps(start, end, object),
+          route: translated,
+          baseDeps: cached.baseDeps,
+          baseRoute: cached.baseRoute,
+          ...(cached.baseCurve ? { baseCurve: cached.baseCurve } : {}),
+          simplified: simplifyElbow,
+        }
+        cache.set(object.id, cached)
+      } else {
+        const deps = snapshotArrowDeps(start, end, object)
+        let route: ArrowRoute | null = null
+        let baseCurve: number[] | undefined
+        if (start && end && start.shape !== 'arrow' && end.shape !== 'arrow') {
+          if (simplifyElbow) {
+            route = routeSimplifiedElbowArrow(
+              start,
+              object.start_anchor ?? null,
+              end,
+              object.end_anchor ?? null,
+            )
+          } else if (object.arrow_style === 'curved') {
+            const curved = routeCurvedArrowWithCoords(
+              { object: start, anchor: object.start_anchor ?? null },
+              object.points,
+              { object: end, anchor: object.end_anchor ?? null },
+            )
+            route = curved.route
+            baseCurve = curved.curveCoords
+          } else {
+            route = routeArrow(
+              { object: start, anchor: object.start_anchor ?? null },
+              object.points,
+              { object: end, anchor: object.end_anchor ?? null },
+              object.arrow_style ?? 'elbow',
+            )
+          }
+        }
+        cached = {
+          deps,
+          route,
+          baseDeps: deps,
+          baseRoute: route,
+          ...(baseCurve ? { baseCurve } : {}),
+          simplified: simplifyElbow,
+        }
+        cache.set(object.id, cached)
+      }
+    }
+    if (cached.route) {
+      routedCount += 1
+      if (!changed && previous !== null && previous.get(object.id) !== cached.route) {
+        changed = true
+      }
+    }
   }
-  for (const id of cache.keys()) {
-    if (!seen.has(id)) cache.delete(id)
+  if (cache.size > arrowCount) {
+    changed = true
+    const seen = new Set<string>()
+    for (const object of objects) {
+      if (object.shape === 'arrow') seen.add(object.id)
+    }
+    for (const id of cache.keys()) {
+      if (!seen.has(id)) cache.delete(id)
+    }
+  }
+  if (!changed && previous !== null && previous.size === routedCount) {
+    return previous
+  }
+  const lines = new Map<string, ArrowRoute>()
+  for (const object of objects) {
+    if (object.shape !== 'arrow') continue
+    const route = cache.get(object.id)?.route
+    if (route) lines.set(object.id, route)
   }
   return lines
 }
@@ -1101,9 +1781,13 @@ export function arrowDashArray(
 
 export function arrowPolylineSvgPath(path: readonly Point[]): string {
   if (path.length === 0) return ''
-  return path
-    .map((point, index) => `${index === 0 ? 'M' : 'L'} ${point.x} ${point.y}`)
-    .join(' ')
+  const first = path[0] as Point
+  let out = `M ${first.x} ${first.y}`
+  for (let index = 1; index < path.length; index += 1) {
+    const point = path[index] as Point
+    out += ` L ${point.x} ${point.y}`
+  }
+  return out
 }
 
 export function arrowHeadSvgPath(
@@ -1116,15 +1800,17 @@ export function arrowHeadSvgPath(
   const tipDx = tip.x - before.x
   const tipDy = tip.y - before.y
   if (Math.hypot(tipDx, tipDy) <= 0.001) return ''
+  const rawLength = 8 + strokeWidth * 2
+  const minTotal = rawLength / 0.75
   let totalLength = 0
   for (let index = 1; index < path.length; index += 1) {
     const prev = path[index - 1] as Point
     const curr = path[index] as Point
     totalLength += Math.hypot(curr.x - prev.x, curr.y - prev.y)
+    if (totalLength >= minTotal) break
   }
   const back = Math.atan2(before.y - tip.y, before.x - tip.x)
   const spread = (26 * Math.PI) / 180
-  const rawLength = 8 + strokeWidth * 2
   const length = Math.min(rawLength, Math.max(8, totalLength * 0.75))
   const leftX = roundCanvas(tip.x + Math.cos(back - spread) * length)
   const leftY = roundCanvas(tip.y + Math.sin(back - spread) * length)

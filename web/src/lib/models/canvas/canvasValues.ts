@@ -363,19 +363,25 @@ export function withGroups<T extends { id: string; group: string | null }>(
   objects: readonly T[],
   ids: readonly string[],
 ): T['id'][] {
+  if (ids.length === 0) return []
   const chosen = new Set(ids)
-  const groups = new Set(
-    objects
-      .filter((object) => chosen.has(object.id) && object.group !== null)
-      .map((object) => object.group),
-  )
-  return objects
-    .filter(
-      (object) =>
-        chosen.has(object.id) ||
-        (object.group !== null && groups.has(object.group)),
-    )
-    .map((object) => object.id)
+  let groups: Set<string> | null = null
+  for (const object of objects) {
+    if (object.group !== null && chosen.has(object.id)) {
+      if (!groups) groups = new Set<string>()
+      groups.add(object.group)
+    }
+  }
+  const result: T['id'][] = []
+  for (const object of objects) {
+    if (
+      chosen.has(object.id) ||
+      (groups !== null && object.group !== null && groups.has(object.group))
+    ) {
+      result.push(object.id)
+    }
+  }
+  return result
 }
 
 export function readObjectRef(raw: unknown): CanvasObjectId | null {

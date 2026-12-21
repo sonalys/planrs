@@ -66,6 +66,7 @@ export {
 export {
   anchorPoint,
   arrowDashArray,
+  arrowEndpointSpan,
   arrowHead,
   arrowHeadSvgPath,
   arrowPath,
@@ -100,6 +101,7 @@ export {
   resolveCachedArrowRoutes,
   revealViewport,
   routeArrow,
+  routeSimplifiedElbowArrow,
   scaleBlockRect,
   scaleRectInto,
   snapRectToTargets,
@@ -119,3 +121,19 @@ export {
   shouldRefreshCullRect,
   visibleCanvasObjects,
 } from './canvasVirtualizer'
+
+export {
+  arrowPathMaxDeviation,
+  CANVAS_LOD_BIT,
+  CANVAS_LOD_MAX_DETAIL_SELECTION,
+  type CanvasLodCache,
+  pruneCanvasLodCache,
+  readCanvasLodBit,
+  resolveArrowBendCollapsed,
+  resolveArrowDashHidden,
+  resolveArrowElbowSimplified,
+  resolveArrowHeadHidden,
+  resolveBlockSkeleton,
+  resolveShapeTextHidden,
+  writeCanvasLodBit,
+} from './canvasLod'

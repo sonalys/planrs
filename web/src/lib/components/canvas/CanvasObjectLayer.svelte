@@ -34,13 +34,16 @@
   import {
     arrowDashArray,
     arrowHeadSvgPath,
+    arrowPathMaxDeviation,
     arrowPolylineSvgPath,
     arrowRenderStrokeWidth,
     type ArrowRoute,
     arrowSvgBox,
     CANVAS_DEFAULTS,
     CANVAS_HANDLES,
+    CANVAS_LOD_BIT,
     type CanvasLink,
+    type CanvasLodCache,
     type CanvasObject,
     type CanvasStyle,
     type CanvasValues,
@@ -53,6 +56,13 @@
     type PathSegment,
     pathSegments,
     type Point,
+    readCanvasLodBit,
+    resolveArrowBendCollapsed,
+    resolveArrowDashHidden,
+    resolveArrowHeadHidden,
+    resolveBlockSkeleton,
+    resolveShapeTextHidden,
+    writeCanvasLodBit,
   } from "@/lib/models/canvas/canvas";
   import {
     CANVAS_BLOCK_LABELS,
@@ -67,10 +77,23 @@
     shown: CanvasObject[];
     routes: ReadonlyMap<string, ArrowRoute>;
     inViewportIds: ReadonlySet<string> | null;
-    selection: CanvasObjectId[];
+    selectionSet: ReadonlySet<string>;
     selections: AwarenessCanvasSelection[];
     draggingSelfIds: ReadonlySet<string>;
     draggingRemoteIds: ReadonlySet<string>;
+    lodCache?: CanvasLodCache;
+    detailObjectIds?: ReadonlySet<string>;
+    zoomPinnedBlockIds?: ReadonlySet<string>;
+    zoomActive?: boolean;
+    richBlockViewportIds?: ReadonlySet<string> | null;
+    focusedBlockId?: CanvasObjectId | null;
+    pendingBlockId?: CanvasObjectId | null;
+    moveOffset?: { dx: number; dy: number } | null;
+    movingShapeIds?: ReadonlySet<string>;
+    rigidArrowIds?: ReadonlySet<string>;
+    boundaryArrowIds?: ReadonlySet<string>;
+    boundaryRoutes?: ReadonlyMap<string, ArrowRoute> | null;
+    translateSelectionBox?: boolean;
     hiddenArrowId: CanvasObjectId | null;
     canWrite: boolean;
     inView: boolean;
@@ -98,10 +121,23 @@
     shown,
     routes,
     inViewportIds,
-    selection,
+    selectionSet,
     selections,
     draggingSelfIds,
     draggingRemoteIds,
+    lodCache,
+    detailObjectIds,
+    zoomPinnedBlockIds,
+    zoomActive = false,
+    richBlockViewportIds = null,
+    focusedBlockId = null,
+    pendingBlockId = null,
+    moveOffset = null,
+    movingShapeIds,
+    rigidArrowIds,
+    boundaryArrowIds,
+    boundaryRoutes = null,
+    translateSelectionBox = false,
     hiddenArrowId,
     canWrite,
     inView,
@@ -124,7 +160,12 @@
     onCollapseExpanded,
   }: Props = $props();
 
-  const selectionSet = $derived(new Set(selection));
+  const canvasInverse = $derived(1 / viewportZoom);
+  const dragTransform = $derived(
+    moveOffset
+      ? `translate3d(${moveOffset.dx}px, ${moveOffset.dy}px, 0px)`
+      : undefined,
+  );
   const documentTitles = $derived.by(() => {
     const map = new Map<string, string>();
     for (const document of values.documents) {
@@ -146,7 +187,13 @@
     if (selections.length === 0) return [];
     const rings = new Map<string, number>();
     const frames: Array<
-      Rect & { key: string; color: string; ring: number; name: string | null }
+      Rect & {
+        key: string;
+        objectId: string;
+        color: string;
+        ring: number;
+        name: string | null;
+      }
     > = [];
     for (const person of selections) {
       const chosen = new Set<string>(person.ids);
@@ -155,13 +202,15 @@
         if (!chosen.has(object.id)) continue;
         const box =
           object.shape === "arrow"
-            ? (routes.get(object.id)?.bounds ?? null)
+            ? ((boundaryRoutes?.get(object.id) ?? routes.get(object.id))
+                ?.bounds ?? null)
             : object;
         if (!box) continue;
         const ring = rings.get(object.id) ?? 0;
         rings.set(object.id, ring + 1);
         frames.push({
           key: `${person.clientId}:${object.id}`,
+          objectId: object.id,
           x: box.x,
           y: box.y,
           width: box.width,
@@ -184,6 +233,7 @@
   function embedContext(
     object: CanvasObject,
     block: CanvasBlockValue,
+    selected: boolean,
   ): CanvasEmbedContext {
     const link = object.links.text;
     return {
@@ -199,9 +249,182 @@
       inView,
       ...blockContentBox(object, barHeight),
       zoom: viewportZoom * object.scale,
-      selected: selectionSet.has(object.id),
+      selected,
       inViewport: inViewportIds === null ? true : inViewportIds.has(object.id),
     };
+  }
+
+  function arrowHeadHidden(
+    id: string,
+    spanWorld: number,
+    strokeWidth: number,
+    preserveDetail: boolean,
+  ): boolean {
+    const prev = readCanvasLodBit(
+      lodCache,
+      id,
+      CANVAS_LOD_BIT.arrowHeadHidden,
+    );
+    const next = resolveArrowHeadHidden(
+      prev,
+      spanWorld,
+      strokeWidth,
+      viewportZoom,
+      preserveDetail,
+    );
+    if (!preserveDetail) {
+      writeCanvasLodBit(lodCache, id, CANVAS_LOD_BIT.arrowHeadHidden, next);
+    }
+    return next;
+  }
+
+  function arrowDashHidden(
+    id: string,
+    strokeStyle: CanvasValues["stroke_style"],
+    spanWorld: number,
+    strokeWidth: number,
+    preserveDetail: boolean,
+  ): boolean {
+    const prev = readCanvasLodBit(
+      lodCache,
+      id,
+      CANVAS_LOD_BIT.arrowDashHidden,
+    );
+    const next = resolveArrowDashHidden(
+      prev,
+      strokeStyle,
+      spanWorld,
+      strokeWidth,
+      viewportZoom,
+      preserveDetail,
+    );
+    if (!preserveDetail) {
+      writeCanvasLodBit(lodCache, id, CANVAS_LOD_BIT.arrowDashHidden, next);
+    }
+    return next;
+  }
+
+  function arrowBendCollapsed(
+    object: CanvasObject,
+    path: readonly Point[],
+    preserveDetail: boolean,
+  ): boolean {
+    if (
+      object.arrow_style !== "elbow" ||
+      path.length <= 2 ||
+      object.points.length > 0
+    ) {
+      if (object.arrow_style !== "elbow" || object.points.length > 0) {
+        writeCanvasLodBit(
+          lodCache,
+          object.id,
+          CANVAS_LOD_BIT.arrowBendCollapsed,
+          false,
+        );
+      }
+      return false;
+    }
+    const prev = readCanvasLodBit(
+      lodCache,
+      object.id,
+      CANVAS_LOD_BIT.arrowBendCollapsed,
+    );
+    const next = resolveArrowBendCollapsed(
+      prev,
+      arrowPathMaxDeviation(path),
+      false,
+      viewportZoom,
+      preserveDetail,
+    );
+    if (!preserveDetail) {
+      writeCanvasLodBit(
+        lodCache,
+        object.id,
+        CANVAS_LOD_BIT.arrowBendCollapsed,
+        next,
+      );
+    }
+    return next;
+  }
+
+  function blockUsesSkeleton(
+    object: CanvasObject,
+    block: CanvasBlockValue,
+  ): boolean {
+    const preserveDetail =
+      editing?.id === object.id ||
+      focusedBlockId === object.id ||
+      pendingBlockId === object.id ||
+      (zoomPinnedBlockIds?.has(object.id) ?? false);
+    if (preserveDetail) return false;
+    if (
+      block.type !== "image" &&
+      richBlockViewportIds !== null &&
+      !richBlockViewportIds.has(object.id)
+    ) {
+      writeCanvasLodBit(
+        lodCache,
+        object.id,
+        CANVAS_LOD_BIT.blockOffscreenSkeleton,
+        true,
+      );
+      return true;
+    }
+    const prevSize = readCanvasLodBit(
+      lodCache,
+      object.id,
+      CANVAS_LOD_BIT.blockSkeleton,
+    );
+    const prevOffscreen = readCanvasLodBit(
+      lodCache,
+      object.id,
+      CANVAS_LOD_BIT.blockOffscreenSkeleton,
+    );
+    if ((prevSize || prevOffscreen) && zoomActive && block.type !== "image") {
+      return true;
+    }
+    writeCanvasLodBit(
+      lodCache,
+      object.id,
+      CANVAS_LOD_BIT.blockOffscreenSkeleton,
+      false,
+    );
+    const next = resolveBlockSkeleton(
+      prevSize,
+      block.type,
+      object.width,
+      object.height,
+      viewportZoom,
+      false,
+    );
+    writeCanvasLodBit(lodCache, object.id, CANVAS_LOD_BIT.blockSkeleton, next);
+    return next;
+  }
+
+  function shapeTextHidden(
+    object: CanvasObject,
+    fontPx: number,
+  ): boolean {
+    if (editing?.id === object.id) return false;
+    const preserveDetail = detailObjectIds?.has(object.id) ?? false;
+    const prev = readCanvasLodBit(
+      lodCache,
+      object.id,
+      CANVAS_LOD_BIT.textHidden,
+    );
+    const next = resolveShapeTextHidden(
+      prev,
+      fontPx,
+      object.width,
+      object.height,
+      viewportZoom,
+      object.shape !== "text",
+      preserveDetail,
+    );
+    if (!preserveDetail) {
+      writeCanvasLodBit(lodCache, object.id, CANVAS_LOD_BIT.textHidden, next);
+    }
+    return next;
   }
 
   function blockTitle(object: CanvasObject, block: CanvasBlockValue): string {
@@ -280,26 +503,22 @@
     )}
     {#if clipPaths.fill}
       <span
-        class="canvas-shape"
+        class="canvas-shape sharp"
         style:background={fill}
         style:clip-path={clipPaths.fill}
       ></span>
     {/if}
     <span
-      class="canvas-shape"
+      class="canvas-shape sharp"
       style:background={ink}
       style:clip-path={clipPaths.stroke}
     ></span>
   {:else if shapeValues.shape === "diamond"}
         {@const corners = diamondCorners(box, shapeValues.stroke_width / 2)}
     <span
-      class="canvas-shape"
+      class="canvas-shape sharp"
       style:background={fill}
-      style:clip-path={diamondClipPaths(
-        shapeValues.width,
-        shapeValues.height,
-        0,
-      ).fill}
+      style:clip-path="polygon(50% 0%, 100% 50%, 50% 100%, 0% 50%)"
     ></span>
         {#if shapeValues.stroke_style !== "none"}
       {@render strokes(
@@ -327,20 +546,55 @@
   {@const dragRemote = !dragSelf && draggingRemoteIds.has(object.id)}
   {@const dragState = dragSelf ? "self" : dragRemote ? "remote" : undefined}
   {#if object.shape === "arrow"}
-    {@const route = routes.get(object.id)}
+    {@const isSelected = selectionSet.has(object.id)}
+    {@const isRigidMove = rigidArrowIds?.has(object.id) ?? false}
+    {@const isBoundaryMove = boundaryArrowIds?.has(object.id) ?? false}
+    {@const route = isBoundaryMove
+      ? (boundaryRoutes?.get(object.id) ?? routes.get(object.id))
+      : routes.get(object.id)}
     {@const path = route?.path}
     {#if route && path && hiddenArrowId !== object.id}
+      {@const preserveArrowDetail = detailObjectIds?.has(object.id) ?? false}
+      {@const spanWorld = route.bounds
+        ? Math.max(route.bounds.width, route.bounds.height)
+        : 0}
       {@const strokeWidth = arrowRenderStrokeWidth(
         object.stroke_width,
         viewportZoom,
       )}
       {@const strokeColor = canvasPaint(object.stroke, "stroke")}
-      {@const shaftPath = route.svgPath ?? arrowPolylineSvgPath(path)}
-      {@const headPath = arrowHeadSvgPath(path, strokeWidth)}
+      {@const hideHead = arrowHeadHidden(
+        object.id,
+        spanWorld,
+        strokeWidth,
+        preserveArrowDetail,
+      )}
+      {@const hideDash = arrowDashHidden(
+        object.id,
+        object.stroke_style,
+        spanWorld,
+        strokeWidth,
+        preserveArrowDetail,
+      )}
+      {@const collapseBend = arrowBendCollapsed(
+        object,
+        path,
+        preserveArrowDetail,
+      )}
+      {@const renderPath = collapseBend
+        ? [path[0] as Point, path[path.length - 1] as Point]
+        : path}
+      {@const shaftPath = collapseBend
+        ? arrowPolylineSvgPath(renderPath)
+        : (route.svgPath ?? arrowPolylineSvgPath(path))}
+      {@const headPath = hideHead ? "" : arrowHeadSvgPath(renderPath, strokeWidth)}
+      {@const dashArray = hideDash
+        ? undefined
+        : arrowDashArray(object.stroke_style, strokeWidth)}
       {@const svgBox = arrowSvgBox(route.bounds, strokeWidth)}
       <div
         class="canvas-object canvas-arrow"
-        class:selected={selectionSet.has(object.id)}
+        class:selected={isSelected}
         class:dragging-self={dragSelf}
         class:dragging-remote={dragRemote}
         data-canvas-object={object.id}
@@ -349,6 +603,8 @@
         data-arrow-style={object.arrow_style}
         role="img"
         aria-label="Arrow"
+        style:--canvas-inverse={isSelected ? canvasInverse : undefined}
+        style:transform={isRigidMove ? dragTransform : undefined}
       >
         <svg
           class="canvas-arrow-svg"
@@ -366,10 +622,7 @@
               fill="none"
               stroke={strokeColor}
               stroke-width={strokeWidth}
-              stroke-dasharray={arrowDashArray(
-                object.stroke_style,
-                strokeWidth,
-              )}
+              stroke-dasharray={dashArray}
               stroke-linecap="round"
               stroke-linejoin="round"
             />
@@ -390,11 +643,13 @@
     {/if}
   {:else if object.shape === "block" && object.block}
     {@const block = object.block}
+    {@const isSelected = selectionSet.has(object.id)}
+    {@const blockSkeleton = blockUsesSkeleton(object, block)}
     {@const kind = CANVAS_BLOCK_LABELS[block.type]}
     {@const title = blockTitle(object, block)}
     <div
       class="canvas-object canvas-block-object"
-      class:selected={selectionSet.has(object.id)}
+      class:selected={isSelected}
       class:dragging-self={dragSelf}
       class:dragging-remote={dragRemote}
       class:sharp={object.corner === "sharp"}
@@ -410,6 +665,7 @@
       style:top={`${object.y}px`}
       style:width={`${object.width}px`}
       style:height={`${object.height}px`}
+      style:transform={movingShapeIds?.has(object.id) ? dragTransform : undefined}
       style:--block-stroke={canvasPaint(object.stroke, "stroke")}
       style:--block-border-width={`${object.stroke_width}px`}
       style:--block-border-style={object.stroke_style === "none"
@@ -428,7 +684,7 @@
         style:transform={`scale(${object.scale})`}
       >
         <div class="canvas-block-bar" data-canvas-block-bar={object.id}>
-                    <span class="canvas-block-grip" aria-hidden="true">
+          <span class="canvas-block-grip" aria-hidden="true">
             <Icon name="grip" size={12} />
           </span>
           <span class="canvas-block-icon" aria-hidden="true">
@@ -466,13 +722,26 @@
             </a>
           {/if}
         </div>
-        <div class="canvas-block-content" data-canvas-block-content={object.id}>
-          {@render blockContent?.(embedContext(object, block))}
+        <div
+          class="canvas-block-content"
+          data-canvas-block-content={object.id}
+          data-canvas-block-skeleton={blockSkeleton ? block.type : undefined}
+        >
+          {#if blockSkeleton}
+            <div class="canvas-block-skeleton" aria-hidden="true">
+              <span class="canvas-block-skeleton-line wide"></span>
+              <span class="canvas-block-skeleton-line medium"></span>
+              <span class="canvas-block-skeleton-line short"></span>
+            </div>
+          {:else}
+            {@render blockContent?.(embedContext(object, block, isSelected))}
+          {/if}
         </div>
       </div>
     </div>
   {:else}
     {@const font = canvasFontMetrics(object.font_size)}
+    {@const hideText = shapeTextHidden(object, font.px)}
     <div
       class="canvas-object"
       class:selected={selectionSet.has(object.id)}
@@ -489,6 +758,7 @@
       style:top={`${object.y}px`}
       style:width={`${object.width}px`}
       style:height={`${object.height}px`}
+      style:transform={movingShapeIds?.has(object.id) ? dragTransform : undefined}
       style:color={canvasPaint(object.text_color, "stroke")}
       style:--canvas-text-size={`${font.px}px`}
       style:--canvas-text-leading={`${font.lineHeight}px`}
@@ -512,8 +782,8 @@
             onkeydown={onEditorKeydown}
             onblur={() => onCommitEditing()}></textarea>
         </div>
-      {:else if object.textValue !== undefined}
-                <div class="canvas-object-value" data-canvas-value>
+      {:else if !hideText && object.textValue !== undefined}
+        <div class="canvas-object-value" data-canvas-value>
           <PropertyValueDisplay
             value={object.textValue}
             documents={values.documents}
@@ -525,7 +795,7 @@
             onOpenDocument={() => undefined}
           />
         </div>
-      {:else if object.text !== ""}
+      {:else if !hideText && object.text !== ""}
         <div class="canvas-object-text">{object.text}</div>
       {/if}
       {#if object.links.text}
@@ -535,6 +805,7 @@
           href={`#/p/${encodeURIComponent(object.links.text.$ref)}`}
           aria-label={badge}
           title={badge}
+          style:--canvas-inverse={canvasInverse}
           onpointerdown={(event) => {
             if (event.button === 0) event.stopPropagation();
           }}
@@ -586,10 +857,15 @@
   <div
     class="canvas-remote-selection"
     data-canvas-remote-selection={frame.key}
+    style:--canvas-inverse={canvasInverse}
     style:left={`${frame.x}px`}
     style:top={`${frame.y}px`}
     style:width={`${frame.width}px`}
     style:height={`${frame.height}px`}
+    style:transform={movingShapeIds?.has(frame.objectId) ||
+    rigidArrowIds?.has(frame.objectId)
+      ? dragTransform
+      : undefined}
     style:--person={frame.color}
     style:--ring={frame.ring}
   >
@@ -606,10 +882,12 @@
     class="canvas-selection"
     class:grouped={selectedGroup}
     data-canvas-group={selectedGroup ? "" : undefined}
+    style:--canvas-inverse={canvasInverse}
     style:left={`${selectionBounds.x}px`}
     style:top={`${selectionBounds.y}px`}
     style:width={`${selectionBounds.width}px`}
     style:height={`${selectionBounds.height}px`}
+    style:transform={translateSelectionBox ? dragTransform : undefined}
   >
     {#if selectedGroup}
       <span class="canvas-group-badge" aria-hidden="true">Group</span>
@@ -621,6 +899,10 @@
           style:top={`${member.y - selectionBounds.y}px`}
           style:width={`${member.width}px`}
           style:height={`${member.height}px`}
+          style:transform={!translateSelectionBox &&
+          movingShapeIds?.has(member.id)
+            ? dragTransform
+            : undefined}
         ></span>
       {/each}
     {/if}

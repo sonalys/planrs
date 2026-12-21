@@ -234,6 +234,14 @@ function setup(props: Record<string, unknown> = {}) {
   }
 }
 
+function visualLeft(el: HTMLElement | null): string | undefined {
+  if (!el) return undefined
+  const base = Number.parseFloat(el.style.left)
+  const match = /translate3d\(([-\d.]+)px,/.exec(el.style.transform)
+  const dx = match ? Number.parseFloat(match[1] ?? '0') : 0
+  return `${base + dx}px`
+}
+
 describe('a linked value of every property type on the canvas', () => {
   const linked = (value: unknown) =>
     shape(first, {
@@ -489,7 +497,9 @@ describe('CanvasBlock', () => {
     const moving = container.querySelector<HTMLElement>(
       `[data-canvas-object="${first}"]`,
     )
-    expect(moving?.style.left).toBe('140px')
+    expect(moving?.style.left).toBe('100px')
+    expect(moving?.style.transform).toBe('translate3d(40px, 20px, 0px)')
+    expect(visualLeft(moving)).toBe('140px')
     await pointer('pointerup', 190, 150)
     expect(onchange).toHaveBeenCalledTimes(1)
     expect(onchange).toHaveBeenCalledWith([
@@ -1677,8 +1687,9 @@ describe('CanvasBlock', () => {
   it('puts back a box a first finger was already dragging when a second lands', async () => {
     const { surface, container, onchange } = setup()
     const left = () =>
-      container.querySelector<HTMLElement>(`[data-canvas-object="${first}"]`)
-        ?.style.left
+      visualLeft(
+        container.querySelector<HTMLElement>(`[data-canvas-object="${first}"]`),
+      )
     await finger(surface, 'pointerdown', 1, 150, 130, true)
     await finger(surface, 'pointermove', 1, 180, 130)
     await nextFrame()
@@ -2674,7 +2685,8 @@ describe('block objects', () => {
     expect(surface.setPointerCapture).toHaveBeenCalled()
     await pointer('pointermove', 190, 140)
     await nextFrame()
-    expect(frame()?.style.left).toBe('140px')
+    expect(visualLeft(frame())).toBe('140px')
+    expect(frame()?.style.transform).toBe('translate3d(40px, 30px, 0px)')
     expect(onchange).not.toHaveBeenCalled()
     await pointer('pointerup', 190, 140)
     expect(onchange).toHaveBeenCalledExactlyOnceWith([
@@ -4172,8 +4184,11 @@ describe('CanvasBlock pointermove and route performance', () => {
     try {
       const { pointer, onchange, onpointer, container } = setup()
       const left = () =>
-        container.querySelector<HTMLElement>(`[data-canvas-object="${first}"]`)
-          ?.style.left
+        visualLeft(
+          container.querySelector<HTMLElement>(
+            `[data-canvas-object="${first}"]`,
+          ),
+        )
 
       await pointer('pointerdown', 150, 130)
       await pointer('pointermove', 160, 135)
@@ -5152,8 +5167,9 @@ describe('CanvasBlock virtualization and viewport-gated embeds', () => {
     expect(xGuide).not.toBeNull()
     expect(xGuide?.dataset.guideAt).toBe('300')
     expect(
-      container.querySelector<HTMLElement>(`[data-canvas-object="${first}"]`)
-        ?.style.left,
+      visualLeft(
+        container.querySelector<HTMLElement>(`[data-canvas-object="${first}"]`),
+      ),
     ).toBe('300px')
 
     await pointer('pointerup', 347, 130)
@@ -5391,5 +5407,1089 @@ describe('CanvasBlock virtualization and viewport-gated embeds', () => {
       readOnly.container.querySelector('button.block-resize-handle'),
     ).toBeNull()
     localStorage.clear()
+  })
+
+  it('isolates grid background to a leaf element and keeps --canvas-inverse off canvas-root', async () => {
+    const { container, surface, pointer } = setup()
+    const root = container.querySelector<HTMLElement>('.canvas-root')
+    const grid = container.querySelector<HTMLElement>('.canvas-grid')
+    expect(root?.style.getPropertyValue('--canvas-inverse')).toBe('')
+    expect(surface.style.getPropertyValue('--canvas-grid')).toBe('')
+    expect(surface.style.getPropertyValue('--canvas-grid-x')).toBe('')
+    expect(surface.style.getPropertyValue('--canvas-grid-y')).toBe('')
+    expect(grid).not.toBeNull()
+    expect(grid?.children.length).toBe(0)
+    expect(grid?.style.backgroundSize).toBe('20px 20px')
+
+    await pointer('pointerdown', 150, 130)
+    await pointer('pointerup', 150, 130)
+    const selectionBox =
+      container.querySelector<HTMLElement>('.canvas-selection')
+    expect(selectionBox?.style.getPropertyValue('--canvas-inverse')).toBe('1')
+  })
+
+  it('translates multi-selected shapes and internal arrows with translate3d while re-routing boundary arrows', async () => {
+    const third = canvasObjectId('0190a000-0000-7000-8000-0000000000f3')
+    const internalArrow = canvasObjectId('0190a000-0000-7000-8000-0000000000f4')
+    const boundaryArrow = canvasObjectId('0190a000-0000-7000-8000-0000000000f5')
+    const { container, pointer, onchange } = setup({
+      objects: [
+        shape(first, { x: 100, y: 100, width: 80, height: 60 }),
+        shape(second, { x: 260, y: 100, width: 80, height: 60 }),
+        shape(third, { x: 520, y: 100, width: 80, height: 60 }),
+        shape(internalArrow, {
+          shape: 'arrow',
+          start: first,
+          end: second,
+          x: 0,
+          y: 0,
+          width: 0,
+          height: 0,
+        }),
+        shape(boundaryArrow, {
+          shape: 'arrow',
+          start: second,
+          end: third,
+          x: 0,
+          y: 0,
+          width: 0,
+          height: 0,
+        }),
+      ],
+    })
+    const internalShaft = () =>
+      container
+        .querySelector<SVGPathElement>(
+          `[data-canvas-object="${internalArrow}"] .canvas-arrow-shaft`,
+        )
+        ?.getAttribute('d')
+    const boundaryShaft = () =>
+      container
+        .querySelector<SVGPathElement>(
+          `[data-canvas-object="${boundaryArrow}"] .canvas-arrow-shaft`,
+        )
+        ?.getAttribute('d')
+    const beforeInternalD = internalShaft()
+    const beforeBoundaryD = boundaryShaft()
+
+    await pointer('pointerdown', 140, 130)
+    await pointer('pointerup', 140, 130)
+    await pointer('pointerdown', 300, 130, { shiftKey: true })
+    await pointer('pointerup', 300, 130, { shiftKey: true })
+
+    await pointer('pointerdown', 140, 130)
+    await pointer('pointermove', 190, 170)
+    await nextFrame()
+
+    const elFirst = container.querySelector<HTMLElement>(
+      `[data-canvas-object="${first}"]`,
+    )
+    const elSecond = container.querySelector<HTMLElement>(
+      `[data-canvas-object="${second}"]`,
+    )
+    const elInternal = container.querySelector<HTMLElement>(
+      `[data-canvas-object="${internalArrow}"]`,
+    )
+    const elBoundary = container.querySelector<HTMLElement>(
+      `[data-canvas-object="${boundaryArrow}"]`,
+    )
+    const selectionBox =
+      container.querySelector<HTMLElement>('.canvas-selection')
+
+    expect(elFirst?.style.transform).toBe('translate3d(50px, 40px, 0px)')
+    expect(elSecond?.style.transform).toBe('translate3d(50px, 40px, 0px)')
+    expect(elInternal?.style.transform).toBe('translate3d(50px, 40px, 0px)')
+    expect(internalShaft()).toBe(beforeInternalD)
+    expect(elBoundary?.style.transform).toBe('')
+    expect(boundaryShaft()).not.toBe(beforeBoundaryD)
+    expect(selectionBox?.style.transform).toBe('translate3d(50px, 40px, 0px)')
+
+    await pointer('pointerup', 190, 170)
+    expect(onchange).toHaveBeenCalledExactlyOnceWith([
+      { id: first, values: { x: 150, y: 140 } },
+      { id: second, values: { x: 310, y: 140 } },
+    ])
+    expect(elFirst?.style.transform).toBe('')
+    expect(elInternal?.style.transform).toBe('')
+  })
+
+  it('adds dragging-many class only when dragging more than 12 objects', async () => {
+    const many = Array.from({ length: 14 }, (_, i) =>
+      shape(
+        canvasObjectId(
+          `0190a000-0000-7000-8000-${(0xe000 + i).toString(16).padStart(12, '0')}`,
+        ),
+        { x: 40 + (i % 7) * 90, y: 40 + Math.floor(i / 7) * 90, width: 60, height: 40 },
+      ),
+    )
+    const { surface, pointer } = setup({ objects: many })
+    await pointer('pointerdown', 10, 10)
+    await pointer('pointermove', 700, 260)
+    await nextFrame()
+    await pointer('pointerup', 700, 260)
+
+    await pointer('pointerdown', 70, 60)
+    await pointer('pointermove', 110, 90)
+    await nextFrame()
+    expect(surface.classList.contains('dragging-many')).toBe(true)
+    await pointer('pointerup', 110, 90)
+    expect(surface.classList.contains('dragging-many')).toBe(false)
+  })
+
+  it('pins mounted block embeds across wheel zoom bursts and releases them after zoom settles', async () => {
+    vi.useFakeTimers()
+    const widthSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientWidth', 'get')
+      .mockReturnValue(800)
+    const heightSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientHeight', 'get')
+      .mockReturnValue(400)
+    try {
+      const edgeBlock = canvasObjectId('0190a000-0000-7000-8000-00000000e901')
+      const { container, surface } = setup({
+        fitOnMount: false,
+        objects: [
+          shape(first, { x: 350, y: 170, width: 100, height: 60 }),
+          shape(edgeBlock, {
+            shape: 'block',
+            x: 680,
+            y: 300,
+            width: 120,
+            height: 80,
+            block: { type: 'checklist' },
+          }),
+        ],
+      })
+      await tick()
+      expect(
+        container.querySelector(`[data-canvas-object="${edgeBlock}"]`),
+      ).not.toBeNull()
+
+      for (let i = 0; i < 15; i += 1) {
+        surface.dispatchEvent(
+          new WheelEvent('wheel', {
+            bubbles: true,
+            cancelable: true,
+            ctrlKey: true,
+            deltaY: -120,
+          }),
+        )
+      }
+      await tick()
+      expect(surface.classList.contains('zooming')).toBe(true)
+      expect(
+        container.querySelector(`[data-canvas-object="${edgeBlock}"]`),
+      ).not.toBeNull()
+
+      vi.advanceTimersByTime(200)
+      await tick()
+      expect(surface.classList.contains('zooming')).toBe(false)
+      expect(
+        container.querySelector(`[data-canvas-object="${edgeBlock}"]`),
+      ).toBeNull()
+    } finally {
+      widthSpy.mockRestore()
+      heightSpy.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('pins unselected rigid arrows dragged from outside the viewport while dragging', async () => {
+    const widthSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientWidth', 'get')
+      .mockReturnValue(800)
+    const heightSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientHeight', 'get')
+      .mockReturnValue(420)
+    try {
+      const third = canvasObjectId('0190a000-0000-7000-8000-00000000f103')
+      const farArrow = canvasObjectId('0190a000-0000-7000-8000-00000000f104')
+      const { container, pointer } = setup({
+        fitOnMount: false,
+        objects: [
+          shape(first, { x: 100, y: 100, width: 100, height: 60, group: 'g1' }),
+          shape(second, {
+            x: 2400,
+            y: 100,
+            width: 100,
+            height: 60,
+            group: 'g1',
+          }),
+          shape(third, {
+            x: 2650,
+            y: 100,
+            width: 100,
+            height: 60,
+            group: 'g1',
+          }),
+          shape(farArrow, {
+            shape: 'arrow',
+            start: second,
+            end: third,
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+          }),
+        ],
+      })
+      await tick()
+      expect(
+        container.querySelector(`[data-canvas-object="${farArrow}"]`),
+      ).toBeNull()
+
+      await pointer('pointerdown', 150, 130)
+      await pointer('pointermove', 190, 150)
+      await nextFrame()
+
+      const mountedArrow = container.querySelector<HTMLElement>(
+        `[data-canvas-object="${farArrow}"]`,
+      )
+      expect(mountedArrow).not.toBeNull()
+      expect(mountedArrow?.style.transform).toBe('translate3d(40px, 20px, 0px)')
+
+      await pointer('pointerup', 190, 150)
+      expect(
+        container.querySelector(`[data-canvas-object="${farArrow}"]`),
+      ).toBeNull()
+    } finally {
+      widthSpy.mockRestore()
+      heightSpy.mockRestore()
+    }
+  })
+
+  it('refreshes move snap targets when visible objects change remotely mid-drag', async () => {
+    const { container, pointer, rerender, onchange } = setup({
+      objects: [
+        shape(first, { x: 60, y: 80, width: 100, height: 60 }),
+        shape(second, { x: 360, y: 240, width: 100, height: 60 }),
+      ],
+    })
+    await pointer('pointerdown', 100, 100)
+    await pointer('pointermove', 150, 120)
+    await nextFrame()
+    const elFirst = container.querySelector<HTMLElement>(
+      `[data-canvas-object="${first}"]`,
+    )
+    expect(elFirst?.style.transform).toBe('translate3d(50px, 20px, 0px)')
+
+    await rerender({
+      objects: [
+        shape(first, { x: 60, y: 80, width: 100, height: 60 }),
+        shape(second, { x: 160, y: 240, width: 100, height: 60 }),
+      ],
+    })
+    await tick()
+
+    await pointer('pointermove', 198, 120)
+    await nextFrame()
+    expect(elFirst?.style.transform).toBe('translate3d(100px, 20px, 0px)')
+    const xGuide = container.querySelector<HTMLElement>(
+      '[data-canvas-guide="x"]',
+    )
+    expect(xGuide).not.toBeNull()
+    expect(xGuide?.style.display).not.toBe('none')
+
+    await pointer('pointerup', 198, 120)
+    expect(onchange).toHaveBeenCalledExactlyOnceWith([
+      { id: first, values: { x: 160, y: 100 } },
+    ])
+  })
+
+  it('applies dragTransform to moving group member outlines in partially locked groups', async () => {
+    const { container, pointer, onchange } = setup({
+      objects: [
+        shape(first, { x: 60, y: 80, width: 100, height: 60, group: 'g1' }),
+        shape(second, {
+          x: 260,
+          y: 80,
+          width: 100,
+          height: 60,
+          group: 'g1',
+          locked: ['x', 'y'],
+        }),
+      ],
+    })
+    await pointer('pointerdown', 100, 100)
+    await pointer('pointermove', 150, 130)
+    await nextFrame()
+
+    const selectionBox =
+      container.querySelector<HTMLElement>('.canvas-selection')
+    const members = [
+      ...container.querySelectorAll<HTMLElement>('.canvas-group-member'),
+    ]
+    expect(selectionBox?.style.transform).toBe('')
+    expect(members).toHaveLength(2)
+    expect(members[0]?.style.transform).toBe('translate3d(50px, 30px, 0px)')
+    expect(members[1]?.style.transform).toBe('')
+
+    await pointer('pointerup', 150, 130)
+    expect(onchange).toHaveBeenCalledExactlyOnceWith([
+      { id: first, values: { x: 110, y: 110 } },
+    ])
+    expect(members[0]?.style.transform).toBe('')
+  })
+
+  it('preserves in-flight arrow-waypoint drag when the last moving shape is remotely deleted', async () => {
+    const third = canvasObjectId('0190a000-0000-7000-8000-00000000f203')
+    const bent = canvasObjectId('0190a000-0000-7000-8000-00000000f204')
+    const shapeSecond = shape(second, { x: 340, y: 80, width: 80, height: 60 })
+    const shapeThird = shape(third, { x: 340, y: 240, width: 80, height: 60 })
+    const bentArrow = shape(bent, {
+      shape: 'arrow',
+      start: second,
+      end: third,
+      x: 0,
+      y: 0,
+      width: 0,
+      height: 0,
+      points: [{ x: 260, y: 180 }],
+    })
+    const { pointer, rerender, onchange } = setup({
+      objects: [
+        shape(first, { x: 60, y: 80, width: 80, height: 60 }),
+        shapeSecond,
+        shapeThird,
+        bentArrow,
+      ],
+      selectRequest: { ids: [first, bent], key: 1 },
+    })
+    await tick()
+
+    await pointer('pointerdown', 100, 110)
+    await pointer('pointermove', 140, 140)
+    await nextFrame()
+
+    await rerender({
+      objects: [shapeSecond, shapeThird, bentArrow],
+    })
+    await tick()
+
+    await pointer('pointerup', 140, 140)
+    expect(onchange).toHaveBeenCalledExactlyOnceWith([
+      { id: bent, values: { points: [{ x: 300, y: 210 }] } },
+    ])
+  })
+
+  it('clears translate3d transforms and snap guides on Escape and pointercancel mid-move', async () => {
+    const { container, surface, pointer, onchange } = setup({
+      objects: [
+        shape(first, { x: 60, y: 80, width: 100, height: 60 }),
+        shape(second, { x: 160, y: 240, width: 100, height: 60 }),
+      ],
+    })
+    const elFirst = container.querySelector<HTMLElement>(
+      `[data-canvas-object="${first}"]`,
+    )
+
+    await pointer('pointerdown', 100, 100)
+    await pointer('pointermove', 199, 100)
+    await nextFrame()
+    expect(elFirst?.style.transform).toBe('translate3d(100px, 0px, 0px)')
+    expect(container.querySelector('[data-canvas-guide="x"]')).not.toBeNull()
+
+    await fireEvent.keyDown(surface, { key: 'Escape' })
+    await tick()
+    expect(elFirst?.style.transform).toBe('')
+    expect(container.querySelector('[data-canvas-guide="x"]')).toBeNull()
+    expect(onchange).not.toHaveBeenCalled()
+
+    await pointer('pointerdown', 100, 100)
+    await pointer('pointermove', 199, 100)
+    await nextFrame()
+    expect(elFirst?.style.transform).toBe('translate3d(100px, 0px, 0px)')
+    expect(container.querySelector('[data-canvas-guide="x"]')).not.toBeNull()
+
+    await pointer('pointercancel', 199, 100)
+    await tick()
+    expect(elFirst?.style.transform).toBe('')
+    expect(container.querySelector('[data-canvas-guide="x"]')).toBeNull()
+    expect(onchange).not.toHaveBeenCalled()
+  })
+
+  it('applies screen-space pixel LOD to shape text while keeping xl text and selected shapes visible', async () => {
+    const { container, pointer } = setup({
+      objects: [
+        shape(first, {
+          x: 60,
+          y: 80,
+          width: 120,
+          height: 70,
+          text: 'Small label',
+          font_size: 'm',
+        }),
+        shape(second, {
+          x: 240,
+          y: 80,
+          width: 240,
+          height: 120,
+          text: 'Large 4K heading',
+          font_size: 'xl',
+        }),
+      ],
+    })
+    expect(
+      container.querySelector(
+        `[data-canvas-object="${first}"] .canvas-object-text`,
+      ),
+    ).not.toBeNull()
+    expect(
+      container.querySelector(
+        `[data-canvas-object="${second}"] .canvas-object-text`,
+      ),
+    ).not.toBeNull()
+
+    const zoomOut = within(container).getByRole('button', { name: 'Zoom out' })
+    for (let i = 0; i < 8; i += 1) {
+      await fireEvent.click(zoomOut)
+    }
+    await tick()
+
+    const firstEl = container.querySelector<HTMLElement>(
+      `[data-canvas-object="${first}"]`,
+    )
+    expect(firstEl?.getAttribute('aria-label')).toBe('Small label')
+    expect(firstEl?.querySelector('.canvas-object-text')).toBeNull()
+    expect(
+      container.querySelector(
+        `[data-canvas-object="${second}"] .canvas-object-text`,
+      ),
+    ).not.toBeNull()
+
+    const world = container.querySelector<HTMLElement>('.canvas-world')
+    const m = world?.style.transform.match(
+      /translate\(([-\d.]+)px(?:,\s*([-\d.]+)px)?\)\s*scale\(([-\d.]+)\)/,
+    )
+    const tx = Number(m?.[1] ?? '0')
+    const ty = Number(m?.[2] ?? '0')
+    const zoom = Number(m?.[3] ?? '1')
+    expect(zoom).toBeCloseTo(0.2, 4)
+    const sx = tx + 120 * zoom
+    const sy = ty + 115 * zoom
+    await pointer('pointerdown', sx, sy)
+    await pointer('pointerup', sx, sy)
+    await tick()
+
+    expect(firstEl?.querySelector('.canvas-object-text')?.textContent).toBe(
+      'Small label',
+    )
+  })
+
+  it('swaps tiny rich blocks to lightweight draggable skeletons while keeping large 4K blocks and image thumbnails mounted', async () => {
+    const smallTable = canvasObjectId('0190a000-0000-7000-8000-00000000f301')
+    const largeTable = canvasObjectId('0190a000-0000-7000-8000-00000000f302')
+    const photoBlock = canvasObjectId('0190a000-0000-7000-8000-00000000f303')
+    const blob = documentId('0190a000-0000-7000-8000-00000000f3c1')
+    const content = embeds()
+    const { container, surface, pointer, onchange } = setup({
+      fitOnMount: false,
+      objects: [
+        blockObject(smallTable, {
+          x: 60,
+          y: 80,
+          width: 300,
+          height: 200,
+          block: { type: 'table' },
+        }),
+        blockObject(largeTable, {
+          x: 420,
+          y: 80,
+          width: 600,
+          height: 400,
+          block: { type: 'table' },
+        }),
+        blockObject(photoBlock, {
+          x: 60,
+          y: 340,
+          width: 220,
+          height: 150,
+          block: { type: 'image', image: { blob } },
+        }),
+      ],
+      blockContent: content.blockContent,
+    })
+
+    const zoomOut = within(container).getByRole('button', { name: 'Zoom out' })
+    for (let i = 0; i < 7; i += 1) {
+      await fireEvent.click(zoomOut)
+    }
+    await tick()
+
+    const smallContent = container.querySelector<HTMLElement>(
+      `[data-canvas-block-content="${smallTable}"]`,
+    )
+    const largeContent = container.querySelector<HTMLElement>(
+      `[data-canvas-block-content="${largeTable}"]`,
+    )
+    const photoContent = container.querySelector<HTMLElement>(
+      `[data-canvas-block-content="${photoBlock}"]`,
+    )
+    expect(smallContent?.dataset.canvasBlockSkeleton).toBe('table')
+    expect(smallContent?.querySelector('.canvas-block-skeleton')).not.toBeNull()
+    expect(largeContent?.dataset.canvasBlockSkeleton).toBeUndefined()
+    expect(largeContent?.querySelector('.canvas-block-skeleton')).toBeNull()
+    expect(photoContent?.dataset.canvasBlockSkeleton).toBeUndefined()
+
+    const world = container.querySelector<HTMLElement>('.canvas-world')
+    const m = world?.style.transform.match(
+      /translate\(([-\d.]+)px(?:,\s*([-\d.]+)px)?\)\s*scale\(([-\d.]+)\)/,
+    )
+    const tx = Number(m?.[1] ?? '0')
+    const ty = Number(m?.[2] ?? '0')
+    const zoom = Number(m?.[3] ?? '1')
+    expect(zoom).toBeCloseTo(0.3, 4)
+    const sx = tx + 200 * zoom
+    const sy = ty + 200 * zoom
+
+    await fireEvent.pointerDown(smallContent as HTMLElement, {
+      clientX: sx,
+      clientY: sy,
+      button: 0,
+      buttons: 1,
+      pointerId: 1,
+      pointerType: 'mouse',
+      isPrimary: true,
+    })
+    await pointer('pointermove', sx + 40 * zoom, sy + 20 * zoom, {
+      altKey: true,
+    })
+    await nextFrame()
+    await pointer('pointerup', sx + 40 * zoom, sy + 20 * zoom, {
+      altKey: true,
+    })
+    expect(onchange).toHaveBeenCalledWith([
+      { id: smallTable, values: { x: 100, y: 100 } },
+    ])
+
+    await fireEvent.keyDown(surface, { key: 'Enter' })
+    await tick()
+    expect(smallContent?.dataset.canvasBlockSkeleton).toBeUndefined()
+  })
+
+  it('applies screen-space arrow LOD for heads, dasharrays, and tiny elbows while restoring full detail on selection', async () => {
+    const third = canvasObjectId('0190a000-0000-7000-8000-00000000f403')
+    const tinyArrow = canvasObjectId('0190a000-0000-7000-8000-00000000f404')
+    const wideArrow = canvasObjectId('0190a000-0000-7000-8000-00000000f405')
+    const { container, rerender } = setup({
+      fitOnMount: false,
+      objects: [
+        shape(first, { x: 40, y: 60, width: 100, height: 60 }),
+        shape(second, { x: 220, y: 120, width: 100, height: 60 }),
+        shape(third, { x: 760, y: 360, width: 100, height: 60 }),
+        shape(tinyArrow, {
+          shape: 'arrow',
+          start: first,
+          end: second,
+          start_anchor: 'e',
+          end_anchor: 'w',
+          arrow_style: 'elbow',
+          stroke_style: 'dashed',
+          stroke_width: 2,
+          x: 0,
+          y: 0,
+          width: 0,
+          height: 0,
+        }),
+        shape(wideArrow, {
+          shape: 'arrow',
+          start: first,
+          end: third,
+          start_anchor: 'e',
+          end_anchor: 'w',
+          arrow_style: 'elbow',
+          stroke_style: 'dashed',
+          stroke_width: 4,
+          x: 0,
+          y: 0,
+          width: 0,
+          height: 0,
+        }),
+      ],
+    })
+
+    const zoomOut = within(container).getByRole('button', { name: 'Zoom out' })
+    for (let i = 0; i < 8; i += 1) {
+      await fireEvent.click(zoomOut)
+    }
+    await tick()
+
+    const tinyShaft = () =>
+      container.querySelector<SVGPathElement>(
+        `[data-canvas-object="${tinyArrow}"] .canvas-arrow-shaft`,
+      )
+    const tinyHead = () =>
+      container.querySelector<SVGPathElement>(
+        `[data-canvas-object="${tinyArrow}"] .canvas-arrow-head`,
+      )
+    const wideShaft = () =>
+      container.querySelector<SVGPathElement>(
+        `[data-canvas-object="${wideArrow}"] .canvas-arrow-shaft`,
+      )
+    const wideHead = () =>
+      container.querySelector<SVGPathElement>(
+        `[data-canvas-object="${wideArrow}"] .canvas-arrow-head`,
+      )
+
+    expect(tinyHead()).toBeNull()
+    expect(tinyShaft()?.getAttribute('stroke-dasharray')).toBeNull()
+    expect(tinyShaft()?.getAttribute('d')?.match(/ L /g)?.length).toBe(1)
+
+    expect(wideHead()).not.toBeNull()
+    expect(wideShaft()?.getAttribute('stroke-dasharray')).not.toBeNull()
+    expect(
+      wideShaft()?.getAttribute('d')?.match(/ L /g)?.length ?? 0,
+    ).toBeGreaterThan(1)
+
+    await rerender({ selectRequest: { ids: [tinyArrow], key: 1 } })
+    await tick()
+    expect(tinyHead()).not.toBeNull()
+    expect(tinyShaft()?.getAttribute('stroke-dasharray')).not.toBeNull()
+    expect(
+      tinyShaft()?.getAttribute('d')?.match(/ L /g)?.length ?? 0,
+    ).toBeGreaterThan(1)
+  })
+
+  it('updates marquee rectangle cleanly without stale overlays on pointerup or Escape', async () => {
+    const { container, surface, pointer } = setup()
+    await pointer('pointerdown', 20, 20)
+    await pointer('pointermove', 260, 220)
+    await nextFrame()
+    const box = container.querySelector<HTMLElement>('.canvas-marquee')
+    expect(box).not.toBeNull()
+    expect(box?.style.width).toBe('240px')
+    expect(box?.style.height).toBe('200px')
+
+    await fireEvent.keyDown(surface, { key: 'Escape' })
+    await tick()
+    expect(container.querySelector('.canvas-marquee')).toBeNull()
+
+    await pointer('pointerdown', 20, 20)
+    await pointer('pointermove', 180, 140)
+    await nextFrame()
+    expect(container.querySelector('.canvas-marquee')).not.toBeNull()
+    await pointer('pointerup', 180, 140)
+    await tick()
+    expect(container.querySelector('.canvas-marquee')).toBeNull()
+  })
+
+  it('keeps dasharrays and arrowheads on long 1px dashed and dotted arrows at 50% and 25% zoom while hiding them on short arrows', async () => {
+    const third = canvasObjectId('0190a000-0000-7000-8000-00000000f503')
+    const fourth = canvasObjectId('0190a000-0000-7000-8000-00000000f504')
+    const longDashed = canvasObjectId('0190a000-0000-7000-8000-00000000f505')
+    const longDotted = canvasObjectId('0190a000-0000-7000-8000-00000000f506')
+    const shortDashed = canvasObjectId('0190a000-0000-7000-8000-00000000f507')
+    const { container, surface } = setup({
+      fitOnMount: false,
+      objects: [
+        shape(first, { x: 40, y: 60, width: 100, height: 60 }),
+        shape(second, { x: 210, y: 60, width: 100, height: 60 }),
+        shape(third, { x: 640, y: 60, width: 100, height: 60 }),
+        shape(fourth, { x: 640, y: 260, width: 100, height: 60 }),
+        shape(longDashed, {
+          shape: 'arrow',
+          start: first,
+          end: third,
+          start_anchor: 'e',
+          end_anchor: 'w',
+          arrow_style: 'elbow',
+          stroke_style: 'dashed',
+          stroke_width: 1,
+          x: 0,
+          y: 0,
+          width: 0,
+          height: 0,
+        }),
+        shape(longDotted, {
+          shape: 'arrow',
+          start: first,
+          end: fourth,
+          start_anchor: 's',
+          end_anchor: 'w',
+          arrow_style: 'curved',
+          stroke_style: 'dotted',
+          stroke_width: 1,
+          x: 0,
+          y: 0,
+          width: 0,
+          height: 0,
+        }),
+        shape(shortDashed, {
+          shape: 'arrow',
+          start: first,
+          end: second,
+          start_anchor: 'e',
+          end_anchor: 'w',
+          arrow_style: 'straight',
+          stroke_style: 'dashed',
+          stroke_width: 1,
+          x: 0,
+          y: 0,
+          width: 0,
+          height: 0,
+        }),
+      ],
+    })
+
+    const halveZoom = async () => {
+      surface.dispatchEvent(
+        new WheelEvent('wheel', {
+          bubbles: true,
+          cancelable: true,
+          ctrlKey: true,
+          deltaY: Math.log(2) / 0.0015,
+        }),
+      )
+      await tick()
+    }
+    const shaftOf = (id: CanvasObjectId) =>
+      container.querySelector<SVGPathElement>(
+        `[data-canvas-object="${id}"] .canvas-arrow-shaft`,
+      )
+    const headOf = (id: CanvasObjectId) =>
+      container.querySelector<SVGPathElement>(
+        `[data-canvas-object="${id}"] .canvas-arrow-head`,
+      )
+
+    await halveZoom()
+    expect(shaftOf(longDashed)?.getAttribute('stroke-dasharray')).not.toBeNull()
+    expect(headOf(longDashed)).not.toBeNull()
+    expect(shaftOf(longDotted)?.getAttribute('stroke-dasharray')).not.toBeNull()
+    expect(headOf(longDotted)).not.toBeNull()
+    expect(
+      shaftOf(shortDashed)?.getAttribute('stroke-dasharray'),
+    ).not.toBeNull()
+    expect(headOf(shortDashed)).not.toBeNull()
+
+    await halveZoom()
+    expect(shaftOf(longDashed)?.getAttribute('stroke-dasharray')).not.toBeNull()
+    expect(headOf(longDashed)).not.toBeNull()
+    expect(shaftOf(longDotted)?.getAttribute('stroke-dasharray')).not.toBeNull()
+    expect(headOf(longDotted)).not.toBeNull()
+    expect(shaftOf(shortDashed)?.getAttribute('stroke-dasharray')).toBeNull()
+    expect(headOf(shortDashed)).toBeNull()
+  })
+
+  it('clears marquee and draw previews on middle-button pan interruption, Escape, and pointercancel', async () => {
+    const { container, surface, pointer } = setup()
+
+    await pointer('pointerdown', 20, 20)
+    await pointer('pointermove', 200, 160)
+    await nextFrame()
+    expect(container.querySelector('.canvas-marquee')).not.toBeNull()
+
+    await pointer('pointerdown', 200, 160, { button: 1, buttons: 4 })
+    await tick()
+    expect(container.querySelector('.canvas-marquee')).toBeNull()
+    await pointer('pointerup', 220, 180, { button: 1, buttons: 0 })
+
+    const rectTool = within(container).getByRole('button', {
+      name: 'Rectangle',
+    })
+    await fireEvent.click(rectTool)
+    await pointer('pointerdown', 40, 40)
+    await pointer('pointermove', 180, 140)
+    await nextFrame()
+    expect(container.querySelector('.canvas-object.pending')).not.toBeNull()
+
+    await pointer('pointerdown', 180, 140, { button: 1, buttons: 4 })
+    await tick()
+    expect(container.querySelector('.canvas-object.pending')).toBeNull()
+    await pointer('pointerup', 200, 160, { button: 1, buttons: 0 })
+
+    await pointer('pointerdown', 40, 40)
+    await pointer('pointermove', 160, 120)
+    await nextFrame()
+    expect(container.querySelector('.canvas-object.pending')).not.toBeNull()
+    await fireEvent.keyDown(surface, { key: 'Escape' })
+    await tick()
+    expect(container.querySelector('.canvas-object.pending')).toBeNull()
+
+    await pointer('pointerdown', 40, 40)
+    await pointer('pointermove', 160, 120)
+    await nextFrame()
+    expect(container.querySelector('.canvas-object.pending')).not.toBeNull()
+    await pointer('pointercancel', 160, 120)
+    await tick()
+    expect(container.querySelector('.canvas-object.pending')).toBeNull()
+  })
+
+  it('restores full LOD detail for selections up to 4 objects while keeping LOD active for 5 or more selected objects', async () => {
+    const ids = Array.from({ length: 5 }, (_, i) =>
+      canvasObjectId(
+        `0190a000-0000-7000-8000-${(0xf600 + i).toString(16).padStart(12, '0')}`,
+      ),
+    )
+    const { container, rerender } = setup({
+      fitOnMount: false,
+      objects: ids.map((id, i) =>
+        shape(id, {
+          x: 40 + i * 160,
+          y: 80,
+          width: 120,
+          height: 70,
+          text: `Node ${i + 1}`,
+          font_size: 'm',
+        }),
+      ),
+    })
+
+    const zoomOut = within(container).getByRole('button', { name: 'Zoom out' })
+    for (let i = 0; i < 8; i += 1) {
+      await fireEvent.click(zoomOut)
+    }
+    await tick()
+
+    for (const id of ids) {
+      expect(
+        container.querySelector(
+          `[data-canvas-object="${id}"] .canvas-object-text`,
+        ),
+      ).toBeNull()
+    }
+
+    await rerender({
+      selectRequest: { ids: ids.slice(0, 4), key: 1 },
+    })
+    await tick()
+    for (const id of ids.slice(0, 4)) {
+      expect(
+        container.querySelector(
+          `[data-canvas-object="${id}"] .canvas-object-text`,
+        ),
+      ).not.toBeNull()
+    }
+    expect(
+      container.querySelector(
+        `[data-canvas-object="${ids[4]}"] .canvas-object-text`,
+      ),
+    ).toBeNull()
+
+    await rerender({
+      selectRequest: { ids, key: 2 },
+    })
+    await tick()
+    for (const id of ids) {
+      expect(
+        container.querySelector(
+          `[data-canvas-object="${id}"] .canvas-object-text`,
+        ),
+      ).toBeNull()
+    }
+  })
+
+  it('keeps off-screen overscan rich blocks skeletonized and unpinned during wheel zoom, mounts on pan with edge hysteresis, and promotes on Enter', async () => {
+    const widthSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientWidth', 'get')
+      .mockReturnValue(800)
+    const heightSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientHeight', 'get')
+      .mockReturnValue(420)
+    try {
+      const overscanTable = canvasObjectId(
+        '0190a000-0000-7000-8000-00000000f701',
+      )
+      const farBottomTable = canvasObjectId(
+        '0190a000-0000-7000-8000-00000000f702',
+      )
+      const content = embeds()
+      const { container, surface, pointer, rerender } = setup({
+        fitOnMount: false,
+        objects: [
+          shape(first, { x: 350, y: 170, width: 100, height: 60 }),
+          blockObject(overscanTable, {
+            x: 920,
+            y: 80,
+            width: 320,
+            height: 200,
+            block: { type: 'table' },
+          }),
+          blockObject(farBottomTable, {
+            x: 180,
+            y: 1600,
+            width: 460,
+            height: 220,
+            block: { type: 'table' },
+          }),
+        ],
+        blockContent: content.blockContent,
+      })
+      await tick()
+
+      const overscanContent = () =>
+        container.querySelector<HTMLElement>(
+          `[data-canvas-block-content="${overscanTable}"]`,
+        )
+      expect(overscanContent()?.dataset.canvasBlockSkeleton).toBe('table')
+      expect(overscanContent()?.querySelector('.test-embed')).toBeNull()
+
+      await pointer('pointerdown', 400, 200, { button: 1, buttons: 4 })
+      await pointer('pointermove', 200, 200, { button: 1, buttons: 4 })
+      await nextFrame()
+      await pointer('pointerup', 200, 200, { button: 1, buttons: 0 })
+      await tick()
+      expect(overscanContent()?.dataset.canvasBlockSkeleton).toBeUndefined()
+      expect(overscanContent()?.querySelector('.test-embed')).not.toBeNull()
+
+      await pointer('pointerdown', 200, 200, { button: 1, buttons: 4 })
+      await pointer('pointermove', 340, 200, { button: 1, buttons: 4 })
+      await nextFrame()
+      await pointer('pointerup', 340, 200, { button: 1, buttons: 0 })
+      await tick()
+      expect(overscanContent()?.dataset.canvasBlockSkeleton).toBeUndefined()
+      expect(overscanContent()?.querySelector('.test-embed')).not.toBeNull()
+
+      await pointer('pointerdown', 340, 200, { button: 1, buttons: 4 })
+      await pointer('pointermove', 420, 200, { button: 1, buttons: 4 })
+      await nextFrame()
+      await pointer('pointerup', 420, 200, { button: 1, buttons: 0 })
+      await tick()
+      expect(overscanContent()?.dataset.canvasBlockSkeleton).toBe('table')
+      expect(overscanContent()?.querySelector('.test-embed')).toBeNull()
+
+      await rerender({
+        selectRequest: { ids: [overscanTable], key: 1, reveal: false },
+      })
+      await tick()
+      await fireEvent.keyDown(surface, { key: 'Enter' })
+      await tick()
+      expect(overscanContent()?.dataset.canvasBlockSkeleton).toBeUndefined()
+      expect(overscanContent()?.querySelector('.test-embed')).not.toBeNull()
+
+      await fireEvent.keyDown(surface, { key: 'Escape' })
+      await tick()
+      const zoomOut = within(container).getByRole('button', {
+        name: 'Zoom out',
+      })
+      for (let i = 0; i < 8; i += 1) {
+        await fireEvent.click(zoomOut)
+      }
+      await tick()
+      const farContentBefore = container.querySelector<HTMLElement>(
+        `[data-canvas-block-content="${farBottomTable}"]`,
+      )
+      expect(farContentBefore?.dataset.canvasBlockSkeleton).toBe('table')
+      expect(farContentBefore?.querySelector('.test-embed')).toBeNull()
+
+      for (let i = 0; i < 10; i += 1) {
+        surface.dispatchEvent(
+          new WheelEvent('wheel', {
+            bubbles: true,
+            cancelable: true,
+            ctrlKey: true,
+            deltaY: -120,
+          }),
+        )
+        await tick()
+        expect(
+          container.querySelector(
+            `[data-canvas-block-content="${farBottomTable}"] .test-embed`,
+          ),
+        ).toBeNull()
+      }
+      expect(
+        container.querySelector(`[data-canvas-object="${farBottomTable}"]`),
+      ).toBeNull()
+    } finally {
+      widthSpy.mockRestore()
+      heightSpy.mockRestore()
+    }
+  })
+
+  it('remounts 120x72 min-size rich blocks after off-screen pan and upgrades skeletonized blocks after wheel zoom settles', async () => {
+    vi.useFakeTimers()
+    const widthSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientWidth', 'get')
+      .mockReturnValue(800)
+    const heightSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientHeight', 'get')
+      .mockReturnValue(420)
+    try {
+      const minBlock = canvasObjectId('0190a000-0000-7000-8000-00000000f801')
+      const zoomTable = canvasObjectId('0190a000-0000-7000-8000-00000000f802')
+      const content = embeds()
+      const { container, surface, pointer } = setup({
+        fitOnMount: false,
+        objects: [
+          blockObject(minBlock, {
+            x: 680,
+            y: 80,
+            width: 120,
+            height: 72,
+            block: { type: 'table' },
+          }),
+          blockObject(zoomTable, {
+            x: 240,
+            y: 120,
+            width: 320,
+            height: 200,
+            block: { type: 'table' },
+          }),
+        ],
+        blockContent: content.blockContent,
+      })
+      await tick()
+
+      const minContent = () =>
+        container.querySelector<HTMLElement>(
+          `[data-canvas-block-content="${minBlock}"]`,
+        )
+      const zoomContent = () =>
+        container.querySelector<HTMLElement>(
+          `[data-canvas-block-content="${zoomTable}"]`,
+        )
+
+      expect(minContent()?.dataset.canvasBlockSkeleton).toBeUndefined()
+      expect(minContent()?.querySelector('.test-embed')).not.toBeNull()
+
+      await pointer('pointerdown', 200, 200, { button: 1, buttons: 4 })
+      await pointer('pointermove', 440, 200, { button: 1, buttons: 4 })
+      vi.advanceTimersByTime(20)
+      await pointer('pointerup', 440, 200, { button: 1, buttons: 0 })
+      await tick()
+      expect(minContent()?.dataset.canvasBlockSkeleton).toBe('table')
+      expect(minContent()?.querySelector('.test-embed')).toBeNull()
+
+      await pointer('pointerdown', 440, 200, { button: 1, buttons: 4 })
+      await pointer('pointermove', 200, 200, { button: 1, buttons: 4 })
+      vi.advanceTimersByTime(20)
+      await pointer('pointerup', 200, 200, { button: 1, buttons: 0 })
+      await tick()
+      expect(minContent()?.dataset.canvasBlockSkeleton).toBeUndefined()
+      expect(minContent()?.querySelector('.test-embed')).not.toBeNull()
+
+      const zoomOut = within(container).getByRole('button', {
+        name: 'Zoom out',
+      })
+      for (let i = 0; i < 8; i += 1) {
+        await fireEvent.click(zoomOut)
+      }
+      await tick()
+      expect(zoomContent()?.dataset.canvasBlockSkeleton).toBe('table')
+      expect(zoomContent()?.querySelector('.test-embed')).toBeNull()
+
+      for (let i = 0; i < 10; i += 1) {
+        surface.dispatchEvent(
+          new WheelEvent('wheel', {
+            bubbles: true,
+            cancelable: true,
+            ctrlKey: true,
+            deltaY: -120,
+          }),
+        )
+      }
+      await tick()
+      expect(zoomContent()?.dataset.canvasBlockSkeleton).toBe('table')
+      expect(zoomContent()?.querySelector('.test-embed')).toBeNull()
+
+      vi.advanceTimersByTime(150)
+      await tick()
+      expect(zoomContent()?.dataset.canvasBlockSkeleton).toBeUndefined()
+      expect(zoomContent()?.querySelector('.test-embed')).not.toBeNull()
+    } finally {
+      widthSpy.mockRestore()
+      heightSpy.mockRestore()
+      vi.useRealTimers()
+    }
   })
 })
