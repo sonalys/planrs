@@ -2466,6 +2466,20 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
         ).not.toBeNull()
       })
 
+      await fireEvent.click(
+        must(
+          container.querySelector<SVGGElement>(
+            `[data-map-link-id="${LINK_TRAIN.id}"]`,
+          ),
+          'train link',
+        ),
+      )
+      expect(
+        container
+          .querySelector(`[data-map-link-id="${LINK_TRAIN.id}"]`)
+          ?.classList.contains('selected'),
+      ).toBe(true)
+
       map.emit('dragstart')
       map.center = { lat: 0, lng: -120 }
       map.zoom = 12
@@ -2483,6 +2497,15 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
         expect(
           container.querySelector(`[data-map-pin-id="${PIN_RTM.id}"]`),
         ).not.toBeNull()
+      })
+
+      map.emit('click', { lngLat: { lat: 0, lng: -120 } })
+      await waitFor(() => {
+        expect(
+          container
+            .querySelector(`[data-map-link-id="${LINK_TRAIN.id}"]`)
+            ?.classList.contains('selected'),
+        ).toBe(false)
       })
 
       await rerender({

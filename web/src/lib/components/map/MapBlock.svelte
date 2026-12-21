@@ -369,6 +369,7 @@
   const HAS_CSS_ANCHOR_POS =
     typeof CSS !== "undefined" && CSS.supports?.("position-area: block-end");
   const EMPTY_PIN_POINTS: ReadonlyMap<MapObjectId, ScreenPoint> = new Map();
+  const EMPTY_OBJECT_ID_SET: ReadonlySet<MapObjectId> = new Set();
   const svgIconTemplates = new Map<string, SVGSVGElement>();
   let pinShapeTemplate: SVGSVGElement | null = null;
 
@@ -837,15 +838,16 @@
       ? (selectedIds[0] as MapObjectId)
       : null,
   );
+  const fallbackAnchorPinId = $derived<MapObjectId | null>(
+    !HAS_CSS_ANCHOR_POS && propertiesOpen ? singleSelectedPinId : null,
+  );
   const projectedPinIds = $derived.by((): ReadonlySet<MapObjectId> => {
-    const needsFallbackAnchor =
-      propertiesOpen && !HAS_CSS_ANCHOR_POS && singleSelectedPinId !== null;
     if (
       linkedPinIds.size === 0 &&
       linkStartPinId === null &&
-      !needsFallbackAnchor
+      fallbackAnchorPinId === null
     ) {
-      return new Set<MapObjectId>();
+      return EMPTY_OBJECT_ID_SET;
     }
     const ids = new Set<MapObjectId>();
     for (const id of linkedPinIds) {
@@ -854,8 +856,8 @@
     if (linkStartPinId && resolvedPinsById.has(linkStartPinId)) {
       ids.add(linkStartPinId);
     }
-    if (needsFallbackAnchor && singleSelectedPinId) {
-      ids.add(singleSelectedPinId);
+    if (fallbackAnchorPinId && resolvedPinsById.has(fallbackAnchorPinId)) {
+      ids.add(fallbackAnchorPinId);
     }
     return ids;
   });

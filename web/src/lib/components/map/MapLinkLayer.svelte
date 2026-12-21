@@ -148,9 +148,10 @@
           : null;
       if (!start || !end || !clipped) {
         if (isInteracting && prev) {
+          const selected = Boolean(selectedSet?.has(link.id));
           const hiddenItem: ProjectedLink =
-            prev.visible || prev.showLabel
-              ? { ...prev, visible: false, showLabel: false }
+            prev.visible || prev.showLabel || prev.selected !== selected
+              ? { ...prev, visible: false, showLabel: false, selected }
               : prev;
           nextLinks.set(link.id, hiddenItem);
           items.push(hiddenItem);
