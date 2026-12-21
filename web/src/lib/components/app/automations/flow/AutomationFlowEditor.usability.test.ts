@@ -48,11 +48,22 @@ import {
   roundTripThroughCrdt,
   pickValueInTreeDialog,
   firstTriggerId,
-  firstNodeEl,
-  nodeIdOf,
   clickPort,
   setupAutomationFlowUsabilityHooks
 } from '@/test/automationFlowUsabilityHelpers'
+import {
+  canvasEdges,
+  canvasErrorNodes,
+  canvasMapNodes,
+  canvasNodes,
+  canvasNodesByCategory,
+  clickCanvasEdge,
+  clickCanvasMapOpen,
+  clickCanvasNode,
+  dragCanvasPortToWorld,
+  hasCanvasNodeError,
+  requireCanvasNode,
+} from '@/test/flowCanvasTestHelpers'
 
 setupAutomationFlowUsabilityHooks()
 
@@ -97,8 +108,9 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
         oncancel: vi.fn(),
       },
     })
-    const condCell = firstNodeEl(container, '[data-category="condition"]')
-    await fireEvent.click(condCell)
+    const condNode = canvasNodesByCategory(container, 'condition')[0]
+    if (!condNode) throw new Error('expected condition node')
+    await clickCanvasNode(container, condNode.id)
     const condInspector = screen.getByRole('complementary', {
       name: /Inspector: Condition/,
     })
@@ -166,8 +178,10 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
         oncancel: vi.fn(),
       },
     })
-    const setCell = firstNodeEl(container, '[data-category="action"]')
-    await fireEvent.click(setCell)
+    const setNode = canvasNodesByCategory(container, 'action')[0]
+    if (!setNode) throw new Error('expected action node')
+    const setId = setNode.id
+    await clickCanvasNode(container, setId)
     const setInspector = screen.getByRole('complementary', {
       name: /Inspector: Set #Progress/,
     })
@@ -185,7 +199,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       'type',
       'number',
     )
-    await fireEvent.click(setCell)
+    await clickCanvasNode(container, setId)
     const setInspector2 = screen.getByRole('complementary', {
       name: /Inspector: Set #Progress/,
     })
@@ -209,7 +223,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     await fireEvent.click(
       within(picker).getByRole('option', { name: /\bProgress\b/ }),
     )
-    await fireEvent.click(setCell)
+    await clickCanvasNode(container, setId)
     const setInspectorWired = screen.getByRole('complementary', {
       name: /Inspector: Set #Progress/,
     })
@@ -224,7 +238,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       within(valInspector).getByRole('button', { name: /Change value/ }),
     )
     await pickValueInTreeDialog(screen.getByRole('dialog'), 'Status')
-    await fireEvent.click(setCell)
+    await clickCanvasNode(container, setId)
     const setInspectorAfter = screen.getByRole('complementary', {
       name: /Inspector: Set #Progress/,
     })
@@ -232,7 +246,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       '.flow-wired-pill-row.incompatible',
     )
     expect(wiredRow).not.toBeNull()
-    expect(setCell).toHaveClass('has-error')
+    expect(hasCanvasNodeError(container, setId)).toBe(true)
     const saveBtn = screen.getByRole('button', { name: 'Save automation' })
     await fireEvent.click(saveBtn)
     expect(onsave).not.toHaveBeenCalled()
@@ -274,7 +288,9 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
         { name: /\bProgress\b/ },
       ),
     )
-    const setCard = firstNodeEl(container, '[data-category="value_source"]')
+    const setCard = canvasNodesByCategory(container, 'value_source')[0]
+    if (!setCard) throw new Error('expected value_source node')
+    const setCardId = setCard.id
     const newSetInspector = screen.getByRole('complementary', {
       name: /Inspector: #Progress/,
     })
@@ -300,7 +316,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       'type',
       'number',
     )
-    await fireEvent.click(setCard)
+    await clickCanvasNode(container, setCardId)
     const setInsBool = screen.getByRole('complementary', {
       name: /Inspector: Set #Progress/,
     })
@@ -365,8 +381,9 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       },
     })
 
-    const setCell = firstNodeEl(container, '[data-category="action"]')
-    await fireEvent.click(setCell)
+    const setNode = canvasNodesByCategory(container, 'action')[0]
+    if (!setNode) throw new Error('expected action node')
+    await clickCanvasNode(container, setNode.id)
     const setInspector = screen.getByRole('complementary', {
       name: /Inspector: Set #Progress/,
     })
@@ -427,8 +444,10 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       },
     })
 
-    const appendCell = firstNodeEl(container, '[data-category="action"]')
-    await fireEvent.click(appendCell)
+    const appendNode = canvasNodesByCategory(container, 'action')[0]
+    if (!appendNode) throw new Error('expected append action node')
+    const appendId = appendNode.id
+    await clickCanvasNode(container, appendId)
     const appendInspector = screen.getByRole('complementary', {
       name: /Inspector: Add to #Tags/,
     })
@@ -458,7 +477,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
         name: /#Status string Triggered value/,
       }),
     )
-    await fireEvent.click(appendCell)
+    await clickCanvasNode(container, appendId)
     await fireEvent.click(
       within(
         screen.getByRole('complementary', { name: /Inspector: Add to #Tags/ }),
@@ -475,7 +494,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       screen.getByRole('button', { name: 'Save automation' }),
     )
     expect(onsave).not.toHaveBeenCalled()
-    expect(appendCell).toHaveClass('has-error')
+    expect(hasCanvasNodeError(container, appendId)).toBe(true)
   })
 
   it('1b. Incompatible upstream Transform output (join -> string) into integer Set target is flagged clearly and blocked by WASM', async () => {
@@ -512,16 +531,19 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       },
     })
 
-    const txNode = container.querySelector<HTMLElement>(
-      '[data-category="transform"]',
-    )
-    expect(txNode).not.toBeNull()
-    expect(txNode?.textContent ?? '').toMatch(/text|string/i)
+    const txNode = canvasNodesByCategory(container, 'transform')[0]
+    expect(txNode).toBeDefined()
+    const txSummaryText = [
+      txNode.title,
+      txNode.displayTitle,
+      txNode.outputTypeLabel ?? '',
+      ...Object.values(txNode.portTypeLabels),
+    ].join(' ')
+    expect(txSummaryText).toMatch(/text|string/i)
 
-    const setNode = container.querySelector<HTMLElement>(
-      '[data-category="action"]',
-    )
-    expect(setNode).toHaveClass('has-error')
+    const setNode = canvasNodesByCategory(container, 'action')[0]
+    expect(setNode).toBeDefined()
+    expect(hasCanvasNodeError(container, setNode.id)).toBe(true)
 
     const saveBtn = screen.getByRole('button', { name: 'Save automation' })
     await fireEvent.click(saveBtn)
@@ -564,9 +586,11 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       },
     })
 
-    const setNode = firstNodeEl(container, '[data-category="action"]')
-    expect(setNode).not.toHaveClass('has-error')
-    await clickPort(container, nodeIdOf(setNode), 'in', 'set')
+    const setNode = canvasNodesByCategory(container, 'action')[0]
+    if (!setNode) throw new Error('expected action node')
+    const setId = setNode.id
+    expect(hasCanvasNodeError(container, setId)).toBe(false)
+    await clickPort(container, setId, 'in', 'set')
     const pickerBefore = screen.getByRole('dialog', { name: 'Connect a value' })
     expect(
       within(pickerBefore).getByRole('option', {
@@ -574,9 +598,10 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       }),
     ).toBeInTheDocument()
     await fireEvent.keyDown(document, { key: 'Escape' })
-    const trigNode = firstNodeEl(container, '[data-category="trigger"]')
-    const trig1Id = nodeIdOf(trigNode)
-    await fireEvent.click(trigNode)
+    const trig1Node = canvasNodesByCategory(container, 'trigger')[0]
+    if (!trig1Node) throw new Error('expected trigger node')
+    const trig1Id = trig1Node.id
+    await clickCanvasNode(container, trig1Id)
     const trigInspector = screen.getByRole('complementary', {
       name: /Inspector: Trigger/,
     })
@@ -599,22 +624,24 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       within(trig2Inspector).getByRole('button', { name: /Watch a value/ }),
     )
     await pickValueInTreeDialog(screen.getByRole('dialog'), 'Progress')
-    const allTriggers = [
-      ...container.querySelectorAll<HTMLElement>('[data-category="trigger"]'),
-    ]
+    const allTriggers = canvasNodesByCategory(container, 'trigger')
     expect(allTriggers).toHaveLength(2)
-    const trig2Node = allTriggers.find((el) => nodeIdOf(el) !== trig1Id)
+    const trig2Node = allTriggers.find((n) => n.id !== trig1Id)
     if (!trig2Node) throw new Error('expected 2nd trigger node')
-    await clickPort(container, nodeIdOf(trig2Node), 'out', 'out')
-    await clickPort(container, nodeIdOf(setNode), 'in', 'gate')
-    expect(setNode).toHaveClass('has-error')
-    expect(container.textContent ?? '').toMatch(/old\(#Status\)/)
-    await fireEvent.click(setNode)
+    await clickPort(container, trig2Node.id, 'out', 'out')
+    await clickPort(container, setId, 'in', 'gate')
+    expect(hasCanvasNodeError(container, setId)).toBe(true)
+    expect(
+      canvasNodes(container)
+        .map((n) => `${n.title} ${n.displayTitle}`)
+        .join(' '),
+    ).toMatch(/old\(#Status\)/)
+    await clickCanvasNode(container, setId)
     const setInspectorAfter = screen.getByRole('complementary', {
       name: /Inspector: Set #Summary/,
     })
     expect(setInspectorAfter.textContent ?? '').toMatch(/issues? on this step/i)
-    await clickPort(container, nodeIdOf(setNode), 'in', 'set')
+    await clickPort(container, setId, 'in', 'set')
     const pickerAfter = screen.getByRole('dialog', { name: 'Connect a value' })
     expect(
       within(pickerAfter).queryByRole('option', {
@@ -626,14 +653,14 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       screen.getByRole('button', { name: 'Save automation' }),
     )
     expect(onsave).not.toHaveBeenCalled()
-    await fireEvent.click(trig2Node)
+    await clickCanvasNode(container, trig2Node.id)
     const trigInspector2 = screen.getByRole('complementary', {
       name: /Inspector: Trigger/,
     })
     await fireEvent.click(
       within(trigInspector2).getByRole('button', { name: 'Delete Trigger' }),
     )
-    expect(setNode).not.toHaveClass('has-error')
+    expect(hasCanvasNodeError(container, setId)).toBe(false)
     await fireEvent.click(
       screen.getByRole('button', { name: 'Save automation' }),
     )
@@ -715,17 +742,18 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
         oncancel: vi.fn(),
       },
     })
-    const mapNode = firstNodeEl(container, '.flow-node-map-card')
-    expect(mapNode).not.toHaveClass('has-error')
+    const mapNode = canvasMapNodes(container)[0]
+    if (!mapNode) throw new Error('expected map_list node')
+    expect(hasCanvasNodeError(container, mapNode.id)).toBe(false)
     expect(container.querySelector('.flow-loop-container')).toBeNull()
 
-    await clickPort(container, nodeIdOf(mapNode), 'in', 'list')
+    await clickPort(container, mapNode.id, 'in', 'list')
     const listPicker = screen.getByRole('dialog', { name: 'Connect a value' })
     const removedOpt = within(listPicker).getByRole('option', {
       name: /removed\(#Checklist: Tasks\)/,
     })
     await fireEvent.click(removedOpt)
-    expect(mapNode).not.toHaveClass('has-error')
+    expect(hasCanvasNodeError(container, mapNode.id)).toBe(false)
   })
 
   it('1e. Inside expanded Map List: nested Map List is allowed while side-effect Actions are disabled', async () => {
@@ -768,8 +796,9 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       },
     })
 
-    const mapNode = firstNodeEl(container, '.flow-node-map-card')
-    await fireEvent.click(within(mapNode).getByRole('button', { name: /Open/ }))
+    const mapNode = canvasMapNodes(container)[0]
+    if (!mapNode) throw new Error('expected map_list node')
+    await clickCanvasMapOpen(container, mapNode.id)
     expect(
       screen.getByRole('navigation', { name: 'Map scope' }),
     ).toBeInTheDocument()
@@ -784,7 +813,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     })
     expect(nestedMapBtn).not.toHaveAttribute('aria-disabled', 'true')
     await fireEvent.click(nestedMapBtn)
-    expect(container.querySelectorAll('.flow-node-map-card')).toHaveLength(1)
+    expect(canvasMapNodes(container)).toHaveLength(1)
   })
 
   it('1e-ii. Plugin Call inside Map List on a scheduled rule is refused by construction while Plugin Query is available', async () => {
@@ -850,8 +879,9 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       },
     })
 
-    const mapNode = firstNodeEl(container, '.flow-node-map-card')
-    await fireEvent.click(within(mapNode).getByRole('button', { name: /Open/ }))
+    const mapNode = canvasMapNodes(container)[0]
+    if (!mapNode) throw new Error('expected map_list node')
+    await clickCanvasMapOpen(container, mapNode.id)
     expect(screen.getByRole('button', { name: 'Add Action' })).toHaveAttribute(
       'aria-disabled',
       'true',
@@ -915,13 +945,9 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       },
     })
 
-    const [set0, set1] = [
-      ...container.querySelectorAll<HTMLElement>('[data-category="action"]'),
-    ]
-    expect(set0).toHaveClass('collision')
-    expect(set1).toHaveClass('collision')
-    expect(set0?.getAttribute('aria-label')).toMatch(/FR-AUTO-198|same target/i)
-    expect(set1?.getAttribute('aria-label')).toMatch(/FR-AUTO-198|same target/i)
+    const [set0, set1] = canvasNodesByCategory(container, 'action')
+    expect(set0?.collision).toBe(true)
+    expect(set1?.collision).toBe(true)
 
     const saveBtn = screen.getByRole('button', { name: 'Save automation' })
     await fireEvent.click(saveBtn)
@@ -1004,9 +1030,9 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       },
     )
 
-    expect(
-      allowedContainer.querySelector('[data-category="trigger"]'),
-    ).not.toHaveClass('has-error')
+    const allowedTrig = canvasNodesByCategory(allowedContainer, 'trigger')[0]
+    expect(allowedTrig).toBeDefined()
+    expect(hasCanvasNodeError(allowedContainer, allowedTrig.id)).toBe(false)
     await fireEvent.click(
       screen.getByRole('button', { name: 'Save automation' }),
     )
@@ -1055,9 +1081,9 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       },
     })
 
-    expect(container.querySelector('[data-category="trigger"]')).toHaveClass(
-      'has-error',
-    )
+    const cycleTrig = canvasNodesByCategory(container, 'trigger')[0]
+    expect(cycleTrig).toBeDefined()
+    expect(hasCanvasNodeError(container, cycleTrig.id)).toBe(true)
 
     const saveBtn = screen.getByRole('button', { name: 'Save automation' })
     await fireEvent.click(saveBtn)
@@ -1095,33 +1121,16 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       },
     })
 
-    const valSurface = firstNodeEl(valContainer, '.flow-canvas-surface')
-    const valTrigId = nodeIdOf(
-      firstNodeEl(valContainer, '[data-category="trigger"]'),
+    const valTrig = canvasNodesByCategory(valContainer, 'trigger')[0]
+    if (!valTrig) throw new Error('expected value trigger node')
+    await dragCanvasPortToWorld(
+      valContainer,
+      valTrig.id,
+      'out',
+      'out',
+      valTrig.x + valTrig.width + 220,
+      valTrig.y + 40,
     )
-    const valTrigOut = valContainer.querySelector<HTMLButtonElement>(
-      `[data-port-node-id="${valTrigId}"][data-port-side="out"][data-port-id="out"]`,
-    )
-    if (!valTrigOut) throw new Error('expected value trigger When output port')
-    await fireEvent.pointerDown(valTrigOut, {
-      button: 0,
-      pointerId: 31,
-      clientX: 300,
-      clientY: 110,
-    })
-    await fireEvent.pointerMove(valSurface, {
-      pointerId: 31,
-      buttons: 1,
-      pointerType: 'mouse',
-      clientX: 520,
-      clientY: 150,
-    })
-    await fireEvent.pointerUp(valSurface, {
-      pointerId: 31,
-      pointerType: 'mouse',
-      clientX: 520,
-      clientY: 150,
-    })
     const pal = screen.getByRole('dialog', { name: 'Connect new block' })
     const callOpt = within(pal).getByRole('button', { name: /Slack\.post/ })
     expect(callOpt).toHaveAttribute('aria-disabled', 'true')
@@ -1166,8 +1175,9 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       onsave,
       'Valid scheduled Plugin Call must pass real WASM analysis and Save!',
     ).toHaveBeenCalledOnce()
-    const trigNode = firstNodeEl(container, '[data-category="trigger"]')
-    await fireEvent.click(trigNode)
+    const trigNode = canvasNodesByCategory(container, 'trigger')[0]
+    if (!trigNode) throw new Error('expected scheduled trigger node')
+    await clickCanvasNode(container, trigNode.id)
     const trigInspector = screen.getByRole('complementary', {
       name: /Inspector: Trigger/,
     })
@@ -1211,9 +1221,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       },
     })
 
-    expect(
-      container.querySelectorAll('.flow-node.has-error').length,
-    ).toBeGreaterThan(0)
+    expect(canvasErrorNodes(container).length).toBeGreaterThan(0)
 
     const saveBtn = screen.getByRole('button', { name: 'Save automation' })
     await fireEvent.click(saveBtn)
@@ -1265,9 +1273,10 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     expect(
       screen.queryByRole('button', { name: /Rhai & Diagnostics/ }),
     ).toBeNull()
-    const untargetedAction = firstNodeEl(container, '[data-category="action"]')
-    await fireEvent.click(untargetedAction)
-    expect(untargetedAction).toHaveAttribute('aria-selected', 'true')
+    const untargetedAction = canvasNodesByCategory(container, 'action')[0]
+    if (!untargetedAction) throw new Error('expected untargeted action')
+    await clickCanvasNode(container, untargetedAction.id)
+    expect(requireCanvasNode(container, untargetedAction.id).selected).toBe(true)
     const actInspectorA = container.querySelector('.flow-inspector')
     expect(actInspectorA?.textContent ?? '').toMatch(/pick what it writes to/i)
     unmount()
@@ -1304,10 +1313,11 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       },
     })
     await fireEvent.click(screen.getByRole('button', { name: 'Add Condition' }))
-    const condB = firstNodeEl(cB, '[data-category="condition"]')
-    const setB = firstNodeEl(cB, '[data-category="action"]')
-    await clickPort(cB, nodeIdOf(condB), 'out', 'out')
-    await clickPort(cB, nodeIdOf(setB), 'in', 'gate')
+    const condB = canvasNodesByCategory(cB, 'condition')[0]
+    const setB = canvasNodesByCategory(cB, 'action')[0]
+    if (!condB || !setB) throw new Error('expected condition and action nodes')
+    await clickPort(cB, condB.id, 'out', 'out')
+    await clickPort(cB, setB.id, 'in', 'gate')
     await fireEvent.click(
       screen.getByRole('button', { name: 'Save automation' }),
     )
@@ -1316,7 +1326,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       'Save must NOT succeed and silently drop an empty Condition node!',
     ).not.toHaveBeenCalled()
 
-    await fireEvent.click(condB)
+    await clickCanvasNode(cB, condB.id)
     const condInspector = screen.getByRole('complementary', {
       name: /Inspector: Condition/,
     })
@@ -1378,12 +1388,11 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
         { name: /Slack\.post/ },
       ),
     )
-    const schedTrigId = nodeIdOf(
-      firstNodeEl(callContainer, '[data-category="trigger"]'),
-    )
-    const callNodeId = nodeIdOf(
-      firstNodeEl(callContainer, '[data-category="plugin"]'),
-    )
+    const schedTrigId = canvasNodesByCategory(callContainer, 'trigger')[0]?.id
+    const callNodeId = canvasNodesByCategory(callContainer, 'plugin')[0]?.id
+    if (!schedTrigId || !callNodeId) {
+      throw new Error('expected trigger and plugin call nodes')
+    }
     await clickPort(callContainer, schedTrigId, 'out', 'out')
     await clickPort(callContainer, callNodeId, 'in', 'gate')
     const callSaveBtn = screen.getByRole('button', { name: 'Save automation' })
@@ -1428,18 +1437,11 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
         oncancel: vi.fn(),
       },
     })
-    const boolEdgePath = container.querySelector<SVGPathElement>(
-      'path.flow-edge-path[data-edge-kind="bool"]',
-    )
-    const boolEdgeHit = boolEdgePath?.dataset.edgeId
-      ? container.querySelector<SVGPathElement>(
-          `[data-edge-hit-id="${CSS.escape(boolEdgePath.dataset.edgeId)}"]`,
-        )
-      : null
-    if (!boolEdgeHit) {
-      throw new Error('expected Condition -> Set:gate wire hit path')
+    const boolEdge = canvasEdges(container).find((e) => e.kind === 'bool')
+    if (!boolEdge) {
+      throw new Error('expected Condition -> Set:gate wire')
     }
-    await fireEvent.pointerDown(boolEdgeHit, { button: 0, pointerType: 'mouse' })
+    await clickCanvasEdge(container, boolEdge.id)
     const boolPlus = container.querySelector<HTMLButtonElement>(
       '.flow-edge-insert-btn[data-edge-kind="bool"]',
     )
@@ -1451,18 +1453,17 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
         screen.getByRole('dialog', { name: 'Insert step on wire' }),
       ).getByRole('button', { name: /Match All \(AND\)/ }),
     )
-    const gateCard = firstNodeEl(container, '[data-category="logic_gate"]')
-    expect(gateCard).not.toBeNull()
-    const cond1Id = nodeIdOf(
-      firstNodeEl(container, '[data-category="condition"]'),
-    )
+    const gateCard = canvasNodesByCategory(container, 'logic_gate')[0]
+    expect(gateCard).toBeDefined()
+    const cond1Id = canvasNodesByCategory(container, 'condition')[0]?.id
+    if (!cond1Id) throw new Error('expected 1st Condition node')
     await fireEvent.click(screen.getByRole('button', { name: 'Add Condition' }))
-    const cond2Node = [
-      ...container.querySelectorAll<HTMLElement>('[data-category="condition"]'),
-    ].find((el) => el.dataset.nodeId !== cond1Id)
+    const cond2Node = canvasNodesByCategory(container, 'condition').find(
+      (n) => n.id !== cond1Id,
+    )
     if (!cond2Node) throw new Error('expected 2nd Condition card')
-    await clickPort(container, nodeIdOf(cond2Node), 'out', 'out')
-    await clickPort(container, nodeIdOf(gateCard), 'in', 'in:1')
+    await clickPort(container, cond2Node.id, 'out', 'out')
+    await clickPort(container, gateCard.id, 'in', 'in:1')
 
     const saveBtn = screen.getByRole('button', { name: 'Save automation' })
     await fireEvent.click(saveBtn)
@@ -1472,7 +1473,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     ).not.toHaveBeenCalled()
     expect(saveBtn).toHaveClass('save-error')
     expect(screen.queryByRole('alert')).toBeNull()
-    expect(cond2Node).toHaveAttribute('aria-selected', 'true')
+    expect(requireCanvasNode(container, cond2Node.id).selected).toBe(true)
   })
 
   it('1k. Hostile & arbitrary Rhai expressions: syntax errors, XML-forbidden chars, >2048 chars, and lossless arbitrary Rhai round-trip', async () => {
@@ -1516,9 +1517,9 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
         },
       })
 
-      expect(container.querySelector('[data-category="action"]')).toHaveClass(
-        'has-error',
-      )
+      const badAction = canvasNodesByCategory(container, 'action')[0]
+      expect(badAction).toBeDefined()
+      expect(hasCanvasNodeError(container, badAction.id)).toBe(true)
       expect(
         screen.queryByRole('button', { name: /Rhai & Diagnostics/ }),
       ).toBeNull()
@@ -1607,8 +1608,9 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
         },
       },
     )
-    const hugeSet = firstNodeEl(hugeContainer, '[data-category="action"]')
-    await fireEvent.click(hugeSet)
+    const hugeSet = canvasNodesByCategory(hugeContainer, 'action')[0]
+    if (!hugeSet) throw new Error('expected huge action node')
+    await clickCanvasNode(hugeContainer, hugeSet.id)
     expect(
       screen.queryByRole('button', { name: /Rhai & Diagnostics/ }),
     ).toBeNull()
@@ -1649,11 +1651,12 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
         },
       },
     )
-    const arbSet = firstNodeEl(arbContainer, '[data-category="action"]')
-    await fireEvent.click(arbSet)
-    const arbTrig = firstNodeEl(arbContainer, '[data-category="trigger"]')
-    await fireEvent.click(arbTrig)
-    await fireEvent.click(arbSet)
+    const arbSet = canvasNodesByCategory(arbContainer, 'action')[0]
+    const arbTrig = canvasNodesByCategory(arbContainer, 'trigger')[0]
+    if (!arbSet || !arbTrig) throw new Error('expected action and trigger')
+    await clickCanvasNode(arbContainer, arbSet.id)
+    await clickCanvasNode(arbContainer, arbTrig.id)
+    await clickCanvasNode(arbContainer, arbSet.id)
     await fireEvent.click(
       screen.getByRole('button', { name: 'Save automation' }),
     )
@@ -1740,9 +1743,9 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       },
     })
 
-    await fireEvent.click(
-      firstNodeEl(maxContainer, '[data-category="trigger"]'),
-    )
+    const maxTrig = canvasNodesByCategory(maxContainer, 'trigger')[0]
+    if (!maxTrig) throw new Error('expected trigger node')
+    await clickCanvasNode(maxContainer, maxTrig.id)
     const trigInspector = screen.getByRole('complementary', {
       name: /Inspector: Trigger/,
     })

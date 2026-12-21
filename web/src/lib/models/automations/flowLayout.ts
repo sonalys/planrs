@@ -17,7 +17,6 @@ export {
   MAP_SUMMARY_HEIGHT,
   NODE_HEADER_HEIGHT,
   NODE_HEIGHT,
-  NODE_PAD_BOTTOM,
   NODE_PORT_Y,
   NODE_WIDTH,
   PORT_ROW_HEIGHT,
@@ -30,5 +29,4 @@ export {
   type FlowNodeLod,
   resolveEffectiveNodeLod,
   resolveFlowLod,
-  simplifyEdgePath,
 } from './flowLod'
