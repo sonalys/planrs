@@ -3166,11 +3166,26 @@ describe('CanvasBlock low-zoom thin arrows, magnetic snapping, and Ctrl+C/Ctrl+V
     }
   })
 
-  it('keeps floating canvas properties panel above height and width resize handles', async () => {
+  it('keeps floating canvas properties panel above height, width resize handles, and trailing block carets', async () => {
     await page.viewport(900, 640)
     block += 1
-    const rectSpec = shape(first, { x: 40, y: 120, width: 140, height: 80 })
-    const { container, component } = render(CanvasBlock, {
+    const hostBlock = document.createElement('section')
+    hostBlock.className = 'block page-block canvas-block'
+    hostBlock.style.cssText = 'width: 340px; margin: 40px 0 40px 40px;'
+    const contentWrap = document.createElement('div')
+    contentWrap.className = 'page-block-content'
+    const startCaret = document.createElement('div')
+    startCaret.className = 'block-start-caret'
+    startCaret.contentEditable = 'true'
+    const endCaret = document.createElement('div')
+    endCaret.className = 'block-end-caret'
+    endCaret.contentEditable = 'true'
+    hostBlock.append(contentWrap, startCaret, endCaret)
+    document.body.prepend(hostBlock)
+
+    const rectSpec = shape(first, { x: 40, y: 80, width: 100, height: 60 })
+    const view = render(CanvasBlock, {
+      target: contentWrap,
       props: {
         sectionId: `canvas-browser-z-${block}`,
         objects: [rectSpec],
@@ -3191,58 +3206,89 @@ describe('CanvasBlock low-zoom thin arrows, magnetic snapping, and Ctrl+C/Ctrl+V
         onvalue: vi.fn(),
       },
     })
-    const surface = container.querySelector<HTMLElement>('.canvas-surface')
-    if (!surface) throw new Error('canvas surface missing')
-    surface.focus()
-    const rect = clientRectFor(surface, component.getViewport(), rectSpec)
-    await mouse('mousePressed', {
-      x: rect.left + rect.width / 2,
-      y: rect.top + rect.height / 2,
-    })
-    await mouse('mouseReleased', {
-      x: rect.left + rect.width / 2,
-      y: rect.top + rect.height / 2,
-    })
-    surface.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'ContextMenu', bubbles: true }),
-    )
-    await userEvent.click(
-      await screen.findByRole('menuitem', { name: 'Properties…' }),
-    )
-    const panel = container.querySelector<HTMLElement>('.canvas-panel.floating')
-    const heightHandle = container.querySelector<HTMLElement>(
-      '.canvas-height-handle',
-    )
-    const layoutControl = container.querySelector<HTMLElement>(
-      '.canvas-layout-control',
-    )
-    const edgeHandles = [
-      ...container.querySelectorAll<HTMLElement>('.block-resize-handle'),
-    ]
-    if (!panel || !heightHandle || !layoutControl || edgeHandles.length === 0) {
-      throw new Error('missing panel or resize handles')
-    }
-    const panelZ = Number(getComputedStyle(panel).zIndex)
-    expect(panelZ).toBeLessThan(5)
-    expect(panelZ).toBeGreaterThan(Number(getComputedStyle(heightHandle).zIndex))
-    expect(panelZ).toBeGreaterThan(
-      Number(getComputedStyle(layoutControl).zIndex),
-    )
-    for (const handle of edgeHandles) {
-      expect(panelZ).toBeGreaterThan(Number(getComputedStyle(handle).zIndex))
-    }
-    const panelRect = panel.getBoundingClientRect()
-    const heightRect = heightHandle.getBoundingClientRect()
-    const overlapLeft = Math.max(panelRect.left, heightRect.left)
-    const overlapRight = Math.min(panelRect.right, heightRect.right)
-    const overlapTop = Math.max(panelRect.top, heightRect.top)
-    const overlapBottom = Math.min(panelRect.bottom, heightRect.bottom)
-    if (overlapRight > overlapLeft && overlapBottom > overlapTop) {
-      const hit = document.elementFromPoint(
-        (overlapLeft + overlapRight) / 2,
-        (overlapTop + overlapBottom) / 2,
+    const { container, component } = view
+    try {
+      const surface = container.querySelector<HTMLElement>('.canvas-surface')
+      if (!surface) throw new Error('canvas surface missing')
+      surface.focus()
+      const rect = clientRectFor(surface, component.getViewport(), rectSpec)
+      await mouse('mousePressed', {
+        x: rect.left + rect.width / 2,
+        y: rect.top + rect.height / 2,
+      })
+      await mouse('mouseReleased', {
+        x: rect.left + rect.width / 2,
+        y: rect.top + rect.height / 2,
+      })
+      surface.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ContextMenu', bubbles: true }),
       )
-      expect(hit && panel.contains(hit)).toBe(true)
+      await userEvent.click(
+        await screen.findByRole('menuitem', { name: 'Properties…' }),
+      )
+      const panel = container.querySelector<HTMLElement>(
+        '.canvas-panel.floating',
+      )
+      const heightHandle = container.querySelector<HTMLElement>(
+        '.canvas-height-handle',
+      )
+      const layoutControl = container.querySelector<HTMLElement>(
+        '.canvas-layout-control',
+      )
+      const edgeHandles = [
+        ...container.querySelectorAll<HTMLElement>('.block-resize-handle'),
+      ]
+      if (
+        !panel ||
+        !heightHandle ||
+        !layoutControl ||
+        edgeHandles.length === 0
+      ) {
+        throw new Error('missing panel or resize handles')
+      }
+      const panelZ = Number(getComputedStyle(panel).zIndex)
+      expect(panelZ).toBeLessThan(5)
+      expect(panelZ).toBeGreaterThan(
+        Number(getComputedStyle(heightHandle).zIndex),
+      )
+      expect(panelZ).toBeGreaterThan(
+        Number(getComputedStyle(layoutControl).zIndex),
+      )
+      expect(panelZ).toBeGreaterThan(Number(getComputedStyle(startCaret).zIndex))
+      expect(panelZ).toBeGreaterThan(Number(getComputedStyle(endCaret).zIndex))
+      for (const handle of edgeHandles) {
+        expect(panelZ).toBeGreaterThan(Number(getComputedStyle(handle).zIndex))
+      }
+      const endCaretRect = endCaret.getBoundingClientRect()
+      const panelRect = panel.getBoundingClientRect()
+      const caretHitX = endCaretRect.left + endCaretRect.width / 2
+      const caretHitY = Math.min(
+        panelRect.bottom - 12,
+        Math.max(panelRect.top + 12, endCaretRect.top + endCaretRect.height / 2),
+      )
+      expect(caretHitX).toBeGreaterThanOrEqual(panelRect.left)
+      expect(caretHitX).toBeLessThanOrEqual(panelRect.right)
+      await mouse('mouseMoved', { x: caretHitX, y: caretHitY })
+      const caretHit = document.elementFromPoint(caretHitX, caretHitY)
+      expect(caretHit && panel.contains(caretHit)).toBe(true)
+      expect(getComputedStyle(endCaret).backgroundColor).toBe(
+        'rgba(0, 0, 0, 0)',
+      )
+      const heightRect = heightHandle.getBoundingClientRect()
+      const overlapLeft = Math.max(panelRect.left, heightRect.left)
+      const overlapRight = Math.min(panelRect.right, heightRect.right)
+      const overlapTop = Math.max(panelRect.top, heightRect.top)
+      const overlapBottom = Math.min(panelRect.bottom, heightRect.bottom)
+      if (overlapRight > overlapLeft && overlapBottom > overlapTop) {
+        const hit = document.elementFromPoint(
+          (overlapLeft + overlapRight) / 2,
+          (overlapTop + overlapBottom) / 2,
+        )
+        expect(hit && panel.contains(hit)).toBe(true)
+      }
+    } finally {
+      view.unmount()
+      hostBlock.remove()
     }
   })
 
