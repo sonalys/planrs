@@ -668,6 +668,7 @@
   let viewportSize = $state<MapViewportSize>({ width: 0, height: 0 });
   let cachedViewportSize: MapViewportSize = { width: 0, height: 0 };
   let activePointerPinId: MapObjectId | null = null;
+  let deferredPointerCoordSync = false;
   let focusedPinId: MapObjectId | null = null;
   let pinContrastCacheKey = "";
   const pinContrastCache = new Map<MapColor, "#000000" | "#ffffff">();
@@ -790,6 +791,7 @@
     labelEl: HTMLSpanElement | null;
     dragging: boolean;
     draggable: boolean;
+    cleanupDragGuard: (() => void) | null;
     lastBodyKey: string;
     lastLabelText: string;
     lastAttrKey: string;
@@ -898,19 +900,92 @@
   }
 
   function clearActivePointerPin(): void {
+    const needsSync = deferredPointerCoordSync;
     activePointerPinId = null;
+    deferredPointerCoordSync = false;
     if (typeof window !== "undefined") {
       window.removeEventListener("pointerup", clearActivePointerPin, true);
       window.removeEventListener("pointercancel", clearActivePointerPin, true);
+    }
+    if (needsSync && !destroyed && mapReady && mapInstance) {
+      reconcileMarkers(true);
+      syncProjectedPoints();
     }
   }
 
   function markActivePointerPin(pinId: MapObjectId): void {
     activePointerPinId = pinId;
+    deferredPointerCoordSync = false;
     if (typeof window !== "undefined") {
       window.addEventListener("pointerup", clearActivePointerPin, true);
       window.addEventListener("pointercancel", clearActivePointerPin, true);
     }
+  }
+
+  function clearMarkerDragGuard(record: MarkerRecord): void {
+    record.cleanupDragGuard?.();
+    record.cleanupDragGuard = null;
+  }
+
+  function finalizeStuckMarkerDrag(
+    pinId: MapObjectId,
+    record: MarkerRecord,
+  ): void {
+    clearMarkerDragGuard(record);
+    if (!record.dragging) return;
+    record.dragging = false;
+    activeDragCount = Math.max(0, activeDragCount - 1);
+    if (activePointerPinId === pinId) {
+      deferredPointerCoordSync = false;
+      clearActivePointerPin();
+    }
+    draggingCoords.delete(pinId);
+    const latest = pinsById.get(pinId);
+    if (latest?.coordinates && markerRecords.get(pinId) === record) {
+      record.marker.setLngLat([latest.coordinates.lng, latest.coordinates.lat]);
+    }
+    if (!destroyed && mapReady && mapInstance) {
+      reconcileMarkers(true);
+      syncProjectedPoints();
+    }
+  }
+
+  function attachMarkerDragGuard(
+    pinId: MapObjectId,
+    record: MarkerRecord,
+  ): void {
+    clearMarkerDragGuard(record);
+    if (typeof window === "undefined") return;
+    let releaseTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearReleaseTimer = (): void => {
+      if (releaseTimer !== null) {
+        clearTimeout(releaseTimer);
+        releaseTimer = null;
+      }
+    };
+    const onPointerUp = (): void => {
+      clearReleaseTimer();
+      releaseTimer = setTimeout(() => {
+        releaseTimer = null;
+        if (destroyed || !record.dragging) return;
+        finalizeStuckMarkerDrag(pinId, record);
+      }, 0);
+    };
+    const onCancelOrBlur = (): void => {
+      if (destroyed || !record.dragging) return;
+      finalizeStuckMarkerDrag(pinId, record);
+    };
+    window.addEventListener("pointerup", onPointerUp, true);
+    window.addEventListener("pointercancel", onCancelOrBlur, true);
+    window.addEventListener("touchcancel", onCancelOrBlur, true);
+    window.addEventListener("blur", onCancelOrBlur);
+    record.cleanupDragGuard = () => {
+      clearReleaseTimer();
+      window.removeEventListener("pointerup", onPointerUp, true);
+      window.removeEventListener("pointercancel", onCancelOrBlur, true);
+      window.removeEventListener("touchcancel", onCancelOrBlur, true);
+      window.removeEventListener("blur", onCancelOrBlur);
+    };
   }
 
   function cancelPendingFrames(): void {
@@ -1141,6 +1216,7 @@
       } else {
         if (cameraKey === lastSyncedCameraKey) return;
         lastSyncedCameraKey = cameraKey;
+        lastForcedCullCameraKey = "";
       }
     }
     if (pendingStepZoom === null) {
@@ -1401,6 +1477,7 @@
   }
 
   function beginCameraInteraction(instance: MapLibreMap): void {
+    clearWheelSettleTimer();
     if (!cameraInteracting) {
       cameraInteracting = true;
       lastInteractiveCullMs =
@@ -1410,6 +1487,7 @@
   }
 
   function endCameraInteraction(instance: MapLibreMap): void {
+    clearWheelSettleTimer();
     clearInteractionIdleTimer();
     interactiveMoveSyncPending = false;
     const wasInteracting = cameraInteracting;
@@ -2787,6 +2865,10 @@
       interactiveMoveSyncPending = false;
       cameraInteracting = false;
       globeCoverCheckPending = false;
+      for (const record of markerRecords.values()) {
+        clearMarkerDragGuard(record);
+      }
+      deferredPointerCoordSync = false;
       clearPointerInsideCard();
       clearActivePointerPin();
       cancelPendingFrames();
@@ -2882,7 +2964,13 @@
 
     const sync = (): void => {
       const show = isExpanded();
-      if (lastSyncedShow === show && attribEl.open === show) return;
+      if (
+        lastSyncedShow === show &&
+        attribEl.open === show &&
+        attribEl.classList.contains("maplibregl-compact-show") === show
+      ) {
+        return;
+      }
       lastSyncedShow = show;
       attribEl.classList.add("maplibregl-compact");
       attribEl.classList.toggle("maplibregl-compact-show", show);
@@ -3172,6 +3260,7 @@
             }
             reconcileMarkers(true);
             syncProjectedPoints();
+            scheduleGlobeCoverCheck();
           };
           instance.on("style.load", syncStyleDecorations);
 
@@ -3308,6 +3397,11 @@
         instance.on("pitch", onCameraChange);
         instance.on("projectiontransition", onProjectionOrTerrain);
         instance.on("terrain", onProjectionOrTerrain);
+        instance.on("idle", () => {
+          if (!surfaceHidden && mapProjection === "globe") {
+            scheduleGlobeCoverCheck();
+          }
+        });
         instance.on("resize", () => {
           if (surfaceHidden) return;
           syncViewportSize();
@@ -3419,11 +3513,13 @@
       cleanupAttribution?.();
       cleanupAttribution = null;
       for (const record of markerRecords.values()) {
+        clearMarkerDragGuard(record);
         record.marker.remove?.();
       }
       markerRecords.clear();
       draggingCoords.clear();
       activeDragCount = 0;
+      deferredPointerCoordSync = false;
       pinPoints = EMPTY_PIN_POINTS;
       if (mountedMap) {
         rememberViewport(mountedMap);
@@ -3522,6 +3618,7 @@
       applyStyleDecorations(instance, cfg, active.styleSpec);
       reconcileMarkers(true);
       syncProjectedPoints();
+      scheduleGlobeCoverCheck();
     });
   });
   $effect(() => {
@@ -3809,6 +3906,7 @@
         !wantedIds.has(id) &&
         (!interactingNow || !resolvedPinsById.has(id))
       ) {
+        clearMarkerDragGuard(record);
         if (record.dragging) {
           record.dragging = false;
           activeDragCount = Math.max(0, activeDragCount - 1);
@@ -3898,6 +3996,7 @@
           labelEl,
           dragging: false,
           draggable: isDraggable,
+          cleanupDragGuard: null,
           lastBodyKey: bodyKey,
           lastLabelText: labelText,
           lastAttrKey: attrKey,
@@ -3910,6 +4009,7 @@
             currentRecord.dragging = true;
             activeDragCount += 1;
           }
+          attachMarkerDragGuard(pinId, currentRecord);
           userControlledViewport = true;
           collapseAttributionOnInteraction?.();
         });
@@ -3923,6 +4023,7 @@
           updateSingleProjectedPin(pinId);
         });
         marker.on("dragend", () => {
+          clearMarkerDragGuard(currentRecord);
           if (currentRecord.dragging) {
             currentRecord.dragging = false;
             activeDragCount = Math.max(0, activeDragCount - 1);
@@ -3988,6 +4089,15 @@
               ]);
             }
           }
+        } else if (!record.dragging && activePointerPinId === pin.id) {
+          const currentPos = record.marker.getLngLat();
+          if (
+            !currentPos ||
+            Math.abs(currentPos.lat - pin.coordinates.lat) > 1e-6 ||
+            Math.abs(currentPos.lng - pin.coordinates.lng) > 1e-6
+          ) {
+            deferredPointerCoordSync = true;
+          }
         }
         if (record.lastAttrKey !== attrKey) {
           record.lastAttrKey = attrKey;
@@ -4017,6 +4127,13 @@
         }
         if (record.draggable !== isDraggable) {
           record.draggable = isDraggable;
+          if (!isDraggable && record.dragging) {
+            clearMarkerDragGuard(record);
+            record.dragging = false;
+            activeDragCount = Math.max(0, activeDragCount - 1);
+            draggingCoords.delete(pin.id);
+            record.marker.setLngLat([pin.coordinates.lng, pin.coordinates.lat]);
+          }
           record.marker.setDraggable?.(isDraggable);
         }
       }
@@ -4173,7 +4290,7 @@
           {viewportSize}
           {selectedIds}
           canWrite={isWritable}
-          interacting={cameraInteracting || activeDragCount > 0}
+          interacting={cameraInteracting}
           mountEpoch={linkMountEpoch}
           pendingLink={pendingLinkPreview}
           onSelectLink={handleSelectLink}

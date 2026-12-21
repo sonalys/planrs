@@ -59,6 +59,14 @@ export function clipSegmentToMapViewport(
   size: MapViewportSize,
   marginPx = MAP_LINK_OVERSCAN_PX,
 ): ClippedMapSegment | null {
+  if (
+    !Number.isFinite(a.x) ||
+    !Number.isFinite(a.y) ||
+    !Number.isFinite(b.x) ||
+    !Number.isFinite(b.y)
+  ) {
+    return null
+  }
   if (size.width <= 0 || size.height <= 0) {
     return { x1: a.x, y1: a.y, x2: b.x, y2: b.y, t0: 0, t1: 1 }
   }

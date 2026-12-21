@@ -2352,6 +2352,440 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
     }
   })
 
+  it('computes exact stroke-dashoffset phase on clipped dashed and dotted links', async () => {
+    const widthSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientWidth', 'get')
+      .mockReturnValue(600)
+    const heightSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientHeight', 'get')
+      .mockReturnValue(420)
+    try {
+      const amsCoords = must(PIN_AMS.coordinates, 'Amsterdam coords')
+      const pinWest: MapPinObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000001911'),
+        kind: 'pin',
+        coordinates: { lat: amsCoords.lat, lng: amsCoords.lng - 50.15 },
+        coordinatesStatus: 'resolved',
+        name: 'Far West',
+        icon: 'pin',
+        color: 'blue',
+        links: {},
+        locked: [],
+      }
+      const dashedLink: MapLinkObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000002911'),
+        kind: 'link',
+        start: pinWest.id,
+        end: PIN_AMS.id,
+        name: '',
+        color: 'red',
+        stroke_style: 'dashed',
+        arrow: 'none',
+        links: {},
+        locked: [],
+      }
+      const dottedLink: MapLinkObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000002912'),
+        kind: 'link',
+        start: pinWest.id,
+        end: PIN_AMS.id,
+        name: '',
+        color: 'purple',
+        stroke_style: 'dotted',
+        arrow: 'none',
+        links: {},
+        locked: [],
+      }
+      const { container } = render(MapBlock, {
+        sectionId: 'map-dash-phase',
+        objects: [PIN_AMS, pinWest, dashedLink, dottedLink],
+        canWrite: true,
+        networkOnline: true,
+      })
+      await waitFor(() => expect(mapMocks.maps).toHaveLength(1))
+      const map = must(mapMocks.maps[0], 'map')
+
+      map.emit('dragstart')
+      map.center = { ...amsCoords }
+      map.zoom = 13
+      map.emit('moveend')
+
+      await waitFor(() => {
+        const dashedStroke = must(
+          container.querySelector<SVGLineElement>(
+            `[data-map-link-id="${dashedLink.id}"] .map-link-stroke`,
+          ),
+          'dashed stroke',
+        )
+        const dottedStroke = must(
+          container.querySelector<SVGLineElement>(
+            `[data-map-link-id="${dottedLink.id}"] .map-link-stroke`,
+          ),
+          'dotted stroke',
+        )
+        expect(Number(dashedStroke.getAttribute('x1'))).toBe(-96)
+        expect(Number(dashedStroke.getAttribute('x2'))).toBe(200)
+        expect(Number(dashedStroke.getAttribute('stroke-dashoffset'))).toBeCloseTo(
+          7,
+          2,
+        )
+        expect(Number(dottedStroke.getAttribute('stroke-dashoffset'))).toBeCloseTo(
+          3,
+          2,
+        )
+      })
+    } finally {
+      widthSpy.mockRestore()
+      heightSpy.mockRestore()
+    }
+  })
+
+  it('defers off-screen marker and link removal during drag while immediately removing deleted objects', async () => {
+    const widthSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientWidth', 'get')
+      .mockReturnValue(600)
+    const heightSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientHeight', 'get')
+      .mockReturnValue(420)
+    try {
+      const { container, rerender } = render(MapBlock, {
+        sectionId: 'map-defer-drag',
+        objects: [PIN_AMS, PIN_RTM, LINK_TRAIN],
+        canWrite: true,
+        networkOnline: true,
+      })
+      await waitFor(() => expect(mapMocks.maps).toHaveLength(1))
+      const map = must(mapMocks.maps[0], 'map')
+
+      await waitFor(() => {
+        expect(
+          container.querySelector(`[data-map-pin-id="${PIN_AMS.id}"]`),
+        ).not.toBeNull()
+        expect(
+          container.querySelector(`[data-map-link-id="${LINK_TRAIN.id}"]`),
+        ).not.toBeNull()
+      })
+
+      map.emit('dragstart')
+      map.center = { lat: 0, lng: -120 }
+      map.zoom = 12
+      map.emit('move')
+
+      await waitFor(() => {
+        const linkEl = container.querySelector<SVGGElement>(
+          `[data-map-link-id="${LINK_TRAIN.id}"]`,
+        )
+        expect(linkEl).not.toBeNull()
+        expect(linkEl?.style.display).toBe('none')
+        expect(
+          container.querySelector(`[data-map-pin-id="${PIN_AMS.id}"]`),
+        ).not.toBeNull()
+        expect(
+          container.querySelector(`[data-map-pin-id="${PIN_RTM.id}"]`),
+        ).not.toBeNull()
+      })
+
+      await rerender({
+        sectionId: 'map-defer-drag',
+        objects: [PIN_AMS],
+        canWrite: true,
+        networkOnline: true,
+      })
+
+      expect(
+        container.querySelector(`[data-map-pin-id="${PIN_RTM.id}"]`),
+      ).toBeNull()
+      expect(
+        container.querySelector(`[data-map-link-id="${LINK_TRAIN.id}"]`),
+      ).toBeNull()
+
+      map.emit('moveend')
+      await waitFor(() => {
+        expect(
+          container.querySelector(`[data-map-pin-id="${PIN_AMS.id}"]`),
+        ).toBeNull()
+      })
+    } finally {
+      widthSpy.mockRestore()
+      heightSpy.mockRestore()
+    }
+  })
+
+  it('keeps link hit targets synced immediately after wheel zoom and allows clicking before settle', async () => {
+    const { container } = render(MapBlock, {
+      sectionId: 'map-wheel-hit',
+      objects: [PIN_AMS, PIN_RTM, LINK_TRAIN],
+      canWrite: true,
+      networkOnline: true,
+    })
+    await waitFor(() => expect(mapMocks.maps).toHaveLength(1))
+    const map = must(mapMocks.maps[0], 'map')
+    map.project.mockImplementation(([lng, lat]: [number, number]) => ({
+      x: 200 + (lng - map.center.lng) * 20 * map.zoom,
+      y: 160 - (lat - map.center.lat) * 20 * map.zoom,
+    }))
+    map.emit('moveend')
+
+    const viewport = must(
+      container.querySelector<HTMLElement>('.map-card-viewport'),
+      'map viewport',
+    )
+    await fireEvent.wheel(viewport, {
+      deltaY: -240,
+      ctrlKey: true,
+      clientX: 200,
+      clientY: 160,
+    })
+
+    const linkGroup = must(
+      container.querySelector<SVGGElement>(
+        `[data-map-link-id="${LINK_TRAIN.id}"]`,
+      ),
+      'link group',
+    )
+    const stroke = must(
+      linkGroup.querySelector<SVGLineElement>('.map-link-stroke'),
+      'link stroke',
+    )
+    const hit = must(
+      linkGroup.querySelector<SVGLineElement>('.map-link-hit'),
+      'link hit',
+    )
+    expect(hit.getAttribute('x1')).toBe(stroke.getAttribute('x1'))
+    expect(hit.getAttribute('y1')).toBe(stroke.getAttribute('y1'))
+    expect(hit.getAttribute('x2')).toBe(stroke.getAttribute('x2'))
+    expect(hit.getAttribute('y2')).toBe(stroke.getAttribute('y2'))
+
+    await fireEvent.click(hit)
+    expect(linkGroup.getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('recovers stuck pin drag on pointercancel, blur, outside pointerup, and disabling draggable mid-drag', async () => {
+    const amsCoords = must(PIN_AMS.coordinates, 'Amsterdam coords')
+    const { rerender } = render(MapBlock, {
+      sectionId: 'map-stuck-drag',
+      objects: [PIN_AMS, PIN_RTM],
+      canWrite: true,
+      networkOnline: true,
+    })
+    await waitFor(() => expect(mapMocks.maps).toHaveLength(1))
+    const amsMarker = must(
+      mapMocks.markers.find(
+        (entry) => entry.el.dataset.mapPinId === PIN_AMS.id,
+      ),
+      'Amsterdam marker',
+    )
+
+    amsMarker.emit('dragstart')
+    amsMarker.lat = 52.8
+    amsMarker.lng = 5.4
+    amsMarker.emit('drag')
+    window.dispatchEvent(new Event('pointercancel'))
+    expect(amsMarker.lat).toBeCloseTo(amsCoords.lat, 5)
+    expect(amsMarker.lng).toBeCloseTo(amsCoords.lng, 5)
+
+    amsMarker.emit('dragstart')
+    amsMarker.lat = 52.9
+    amsMarker.lng = 5.5
+    amsMarker.emit('drag')
+    window.dispatchEvent(new Event('blur'))
+    expect(amsMarker.lat).toBeCloseTo(amsCoords.lat, 5)
+
+    amsMarker.emit('dragstart')
+    amsMarker.lat = 53.0
+    amsMarker.lng = 5.6
+    amsMarker.emit('drag')
+    window.dispatchEvent(new Event('pointerup'))
+    await waitFor(() => {
+      expect(amsMarker.lat).toBeCloseTo(amsCoords.lat, 5)
+    })
+
+    amsMarker.emit('dragstart')
+    amsMarker.lat = 53.1
+    amsMarker.lng = 5.7
+    amsMarker.emit('drag')
+    await rerender({
+      sectionId: 'map-stuck-drag',
+      objects: [{ ...PIN_AMS, locked: ['coordinates'] }, PIN_RTM],
+      canWrite: true,
+      networkOnline: true,
+    })
+    expect(amsMarker.setDraggable).toHaveBeenCalledWith(false)
+    expect(amsMarker.lat).toBeCloseTo(amsCoords.lat, 5)
+
+    const updatedCoords = { lat: 52.41, lng: 4.95 }
+    await rerender({
+      sectionId: 'map-stuck-drag',
+      objects: [
+        { ...PIN_AMS, coordinates: updatedCoords, locked: ['coordinates'] },
+        PIN_RTM,
+      ],
+      canWrite: true,
+      networkOnline: true,
+    })
+    expect(amsMarker.lat).toBeCloseTo(updatedCoords.lat, 5)
+    expect(amsMarker.lng).toBeCloseTo(updatedCoords.lng, 5)
+  })
+
+  it('performs final forced cull when camera pans away and reverses back to the prior settled position', async () => {
+    const widthSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientWidth', 'get')
+      .mockReturnValue(600)
+    const heightSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientHeight', 'get')
+      .mockReturnValue(420)
+    let fakeNow = 1000
+    const nowSpy = vi
+      .spyOn(performance, 'now')
+      .mockImplementation(() => fakeNow)
+    try {
+      const amsCoords = must(PIN_AMS.coordinates, 'Amsterdam coords')
+      const tokyoCoords = { lat: 35.6762, lng: 139.6503 }
+      const pinTokyo: MapPinObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000001921'),
+        kind: 'pin',
+        coordinates: tokyoCoords,
+        coordinatesStatus: 'resolved',
+        name: 'Tokyo',
+        icon: 'pin',
+        color: 'blue',
+        links: {},
+        locked: [],
+      }
+      const { container } = render(MapBlock, {
+        sectionId: 'map-reverse-cull',
+        objects: [PIN_AMS, pinTokyo],
+        canWrite: true,
+        networkOnline: true,
+      })
+      await waitFor(() => expect(mapMocks.maps).toHaveLength(1))
+      const map = must(mapMocks.maps[0], 'map')
+
+      map.emit('dragstart')
+      map.center = { ...amsCoords }
+      map.zoom = 13
+      map.emit('moveend')
+      await waitFor(() => {
+        expect(
+          container.querySelector(`[data-map-pin-id="${pinTokyo.id}"]`),
+        ).toBeNull()
+      })
+
+      map.emit('dragstart')
+      fakeNow += 500
+      map.center = { ...tokyoCoords }
+      map.emit('move')
+      await waitFor(() => {
+        expect(
+          container.querySelector(`[data-map-pin-id="${pinTokyo.id}"]`),
+        ).not.toBeNull()
+      })
+
+      fakeNow += 50
+      map.center = { ...amsCoords }
+      map.emit('move')
+      await tick()
+      map.emit('moveend')
+
+      await waitFor(() => {
+        expect(
+          container.querySelector(`[data-map-pin-id="${pinTokyo.id}"]`),
+        ).toBeNull()
+      })
+
+      map.center = { ...tokyoCoords }
+      map.emit('move')
+      map.center = { ...amsCoords }
+      map.emit('move')
+      map.project.mockClear()
+      map.emit('moveend')
+      expect(map.project).toHaveBeenCalled()
+    } finally {
+      nowSpy.mockRestore()
+      widthSpy.mockRestore()
+      heightSpy.mockRestore()
+    }
+  })
+
+  it('syncs globe maplibregl-marker-covered occlusion via microtask and idle events', async () => {
+    const { container } = render(MapBlock, {
+      sectionId: 'map-globe-covered',
+      objects: [PIN_AMS, PIN_RTM, LINK_TRAIN],
+      display: { ...DEFAULT_MAP_DISPLAY, projection: 'globe' },
+      canWrite: true,
+      networkOnline: true,
+    })
+    await waitFor(() => expect(mapMocks.maps).toHaveLength(1))
+    const map = must(mapMocks.maps[0], 'map')
+
+    const amsBtn = must(
+      container.querySelector<HTMLButtonElement>(
+        `[data-map-pin-id="${PIN_AMS.id}"]`,
+      ),
+      'Amsterdam pin button',
+    )
+    await waitFor(() => {
+      expect(
+        container.querySelector(`[data-map-link-id="${LINK_TRAIN.id}"]`),
+      ).not.toBeNull()
+    })
+
+    amsBtn.classList.add('maplibregl-marker-covered')
+    map.emit('idle')
+    await waitFor(() => {
+      expect(
+        container.querySelector(`[data-map-link-id="${LINK_TRAIN.id}"]`),
+      ).toBeNull()
+    })
+
+    amsBtn.classList.remove('maplibregl-marker-covered')
+    map.emit('idle')
+    await waitFor(() => {
+      expect(
+        container.querySelector(`[data-map-link-id="${LINK_TRAIN.id}"]`),
+      ).not.toBeNull()
+    })
+  })
+
+  it('updates --map-pin-fg in place on theme switches without rebuilding markers', async () => {
+    const meta = document.createElement('meta')
+    meta.name = 'color-scheme'
+    meta.content = 'light'
+    document.head.append(meta)
+    try {
+      const pinBlue: MapPinObject = {
+        ...PIN_AMS,
+        id: mapObjectId('0190a000-0000-7000-8000-000000001931'),
+        color: 'blue',
+      }
+      const { container } = render(MapBlock, {
+        sectionId: 'map-theme-fg',
+        objects: [pinBlue],
+        canWrite: true,
+        networkOnline: true,
+      })
+      await waitFor(() => expect(mapMocks.maps).toHaveLength(1))
+
+      const btn = must(
+        container.querySelector<HTMLButtonElement>(
+          `[data-map-pin-id="${pinBlue.id}"]`,
+        ),
+        'blue pin button',
+      )
+      const shapeBefore = btn.querySelector('.map-pin-shape')
+      expect(btn.style.getPropertyValue('--map-pin-fg')).toBe('#ffffff')
+
+      meta.content = 'dark'
+      window.dispatchEvent(new Event('planrs:theme-change'))
+      await waitFor(() => {
+        expect(btn.style.getPropertyValue('--map-pin-fg')).toBe('#000000')
+      })
+      expect(btn.querySelector('.map-pin-shape')).toBe(shapeBefore)
+    } finally {
+      meta.remove()
+    }
+  })
+
   it('debounces viewport persistence during wheel zoom and flushes cleanly on unmount', async () => {
     localStorage.clear()
     const setItemSpy = vi.spyOn(Storage.prototype, 'setItem')

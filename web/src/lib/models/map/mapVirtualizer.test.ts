@@ -249,5 +249,90 @@ describe('mapVirtualizer', () => {
       t0: 0,
       t1: 1,
     })
+
+    expect(
+      clipSegmentToMapViewport(
+        { x: 100, y: 100 },
+        { x: 100, y: 100 },
+        VIEW,
+        0,
+      ),
+    ).toEqual({ x1: 100, y1: 100, x2: 100, y2: 100, t0: 0, t1: 1 })
+    expect(
+      clipSegmentToMapViewport({ x: 0, y: 0 }, { x: 0, y: 0 }, VIEW, 0),
+    ).toEqual({ x1: 0, y1: 0, x2: 0, y2: 0, t0: 0, t1: 1 })
+    expect(
+      clipSegmentToMapViewport(
+        { x: -10, y: 100 },
+        { x: -10, y: 100 },
+        VIEW,
+        0,
+      ),
+    ).toBeNull()
+
+    const verticalEdge = clipSegmentToMapViewport(
+      { x: 0, y: -100 },
+      { x: 0, y: 500 },
+      VIEW,
+      0,
+    )
+    expect(verticalEdge).not.toBeNull()
+    expect(verticalEdge?.x1).toBe(0)
+    expect(verticalEdge?.y1).toBe(0)
+    expect(verticalEdge?.x2).toBe(0)
+    expect(verticalEdge?.y2).toBe(420)
+    expect(verticalEdge?.t0).toBeCloseTo(100 / 600, 8)
+    expect(verticalEdge?.t1).toBeCloseTo(520 / 600, 8)
+
+    const horizontalEdge = clipSegmentToMapViewport(
+      { x: -50, y: 420 },
+      { x: 700, y: 420 },
+      VIEW,
+      0,
+    )
+    expect(horizontalEdge).not.toBeNull()
+    expect(horizontalEdge?.x1).toBe(0)
+    expect(horizontalEdge?.y1).toBe(420)
+    expect(horizontalEdge?.x2).toBe(640)
+    expect(horizontalEdge?.y2).toBe(420)
+
+    const diagonal = clipSegmentToMapViewport(
+      { x: -200, y: -200 },
+      { x: 800, y: 800 },
+      VIEW,
+      0,
+    )
+    expect(diagonal).not.toBeNull()
+    expect(diagonal?.x1).toBe(0)
+    expect(diagonal?.y1).toBe(0)
+    expect(diagonal?.x2).toBe(420)
+    expect(diagonal?.y2).toBe(420)
+    expect(diagonal?.t0).toBeCloseTo(200 / 1000, 8)
+    expect(diagonal?.t1).toBeCloseTo(620 / 1000, 8)
+
+    expect(
+      clipSegmentToMapViewport(
+        { x: Number.NaN, y: 100 },
+        { x: 200, y: 100 },
+        VIEW,
+        0,
+      ),
+    ).toBeNull()
+    expect(
+      clipSegmentToMapViewport(
+        { x: 100, y: Number.POSITIVE_INFINITY },
+        { x: 200, y: 100 },
+        VIEW,
+        0,
+      ),
+    ).toBeNull()
+    expect(
+      clipSegmentToMapViewport(
+        { x: 100, y: 100 },
+        { x: Number.NEGATIVE_INFINITY, y: 100 },
+        { width: 0, height: 0 },
+        0,
+      ),
+    ).toBeNull()
   })
 })

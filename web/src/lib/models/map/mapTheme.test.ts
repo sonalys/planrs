@@ -264,6 +264,16 @@ describe('mapTheme', () => {
     expect(contrastInkForColor('#ffd43b')).toBe('#000000')
     expect(contrastInkForColor('rgb(255, 255, 255)')).toBe('#000000')
     expect(contrastInkForColor('rgb(15, 23, 42)')).toBe('#ffffff')
+    expect(contrastInkForColor('rgb(100%, 100%, 0%)')).toBe('#000000')
+    expect(contrastInkForColor('rgb(10% 10% 10%)')).toBe('#ffffff')
+    expect(contrastInkForColor('color(srgb 1 1 0)')).toBe('#000000')
+    expect(contrastInkForColor('color(srgb 0.05 0.08 0.15)')).toBe('#ffffff')
+    expect(contrastInkForColor('hsl(60, 100%, 50%)')).toBe('#000000')
+    expect(contrastInkForColor('hsl(240 100% 25%)')).toBe('#ffffff')
+    expect(contrastInkForColor('oklch(0.92 0.14 100)')).toBe('#000000')
+    expect(contrastInkForColor('oklch(0.3 0.1 260)')).toBe('#ffffff')
+    expect(contrastInkForColor('oklab(0.92 -0.02 0.12)')).toBe('#000000')
+    expect(contrastInkForColor('#1g2z3q')).toBe('#ffffff')
 
     const el = document.createElement('div')
     document.body.append(el)
@@ -274,10 +284,28 @@ describe('mapTheme', () => {
       expect(resolvePinContrastInk('blue', el, true)).toBe('#000000')
       expect(resolvePinContrastInk('#f8fafc', el, false)).toBe('#000000')
       expect(resolvePinContrastInk('#1e293b', el, true)).toBe('#ffffff')
+      expect(resolvePinContrastInk('gold', el, false)).toBe('#000000')
+      expect(resolvePinContrastInk('white', el, false)).toBe('#000000')
+      expect(resolvePinContrastInk('hsl(60, 100%, 50%)', el, false)).toBe(
+        '#000000',
+      )
 
       el.style.setProperty('--ink-blue-stroke', 'light-dark(#f8fafc, #111827)')
       expect(resolvePinContrastInk('blue', el, false)).toBe('#000000')
       expect(resolvePinContrastInk('blue', el, true)).toBe('#ffffff')
+
+      el.style.setProperty('--ink-blue-stroke', 'gold')
+      expect(resolvePinContrastInk('blue', el, false)).toBe('#000000')
+      el.style.setProperty('--ink-blue-stroke', 'white')
+      expect(resolvePinContrastInk('blue', el, false)).toBe('#000000')
+      el.style.setProperty('--ink-blue-stroke', 'hsl(60, 100%, 50%)')
+      expect(resolvePinContrastInk('blue', el, false)).toBe('#000000')
+      el.style.setProperty('--ink-blue-stroke', 'rgb(100%, 100%, 0%)')
+      expect(resolvePinContrastInk('blue', el, false)).toBe('#000000')
+      el.style.setProperty('--ink-yellow-stroke', '#1g2z3q')
+      expect(resolvePinContrastInk('yellow', el, false)).toBe('#000000')
+      el.style.setProperty('--ink-blue-stroke', '#1g2z3q')
+      expect(resolvePinContrastInk('blue', el, false)).toBe('#ffffff')
     } finally {
       el.remove()
     }

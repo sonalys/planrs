@@ -57,10 +57,6 @@
     y1: number;
     x2: number;
     y2: number;
-    hitX1: number;
-    hitY1: number;
-    hitX2: number;
-    hitY2: number;
     midX: number;
     midY: number;
     dashOffset: number | undefined;
@@ -216,10 +212,6 @@
         y1,
         x2,
         y2,
-        hitX1: isInteracting && prev ? prev.hitX1 : x1,
-        hitY1: isInteracting && prev ? prev.hitY1 : y1,
-        hitX2: isInteracting && prev ? prev.hitX2 : x2,
-        hitY2: isInteracting && prev ? prev.hitY2 : y2,
         midX,
         midY,
         dashOffset,
@@ -357,10 +349,10 @@
       {/if}
       <line
         class="map-link-hit"
-        x1={item.hitX1}
-        y1={item.hitY1}
-        x2={item.hitX2}
-        y2={item.hitY2}
+        x1={item.x1}
+        y1={item.y1}
+        x2={item.x2}
+        y2={item.y2}
       />
     </g>
   {/each}
