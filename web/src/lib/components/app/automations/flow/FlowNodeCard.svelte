@@ -10,6 +10,7 @@
     type NodePort,
   } from "@/lib/models/automations/flowGraph";
   import {
+    type FlowNodeLod,
     GATE_HEADER_HEIGHT,
     MAP_SUMMARY_HEIGHT,
     NODE_HEADER_HEIGHT,
@@ -68,6 +69,8 @@
     traceStatus?: TraceStepStatus | null;
     traceDurationUs?: number | null;
     traceFocused?: boolean;
+    lod?: FlowNodeLod;
+    onlyCompatiblePorts?: boolean;
     onselect: (id: string) => void;
 
     onedit?: (id: string) => void;
@@ -127,6 +130,8 @@
     traceStatus = null,
     traceDurationUs = null,
     traceFocused = false,
+    lod = "full",
+    onlyCompatiblePorts = false,
     onselect,
     onedit,
     onopenmap,
@@ -139,9 +144,34 @@
     onkeydown,
   }: Props = $props();
 
-  const inPorts = $derived(ports.filter((p) => p.side === "in"));
-  const outPorts = $derived(ports.filter((p) => p.side === "out"));
-  const rowCount = $derived(Math.max(1, inPorts.length, outPorts.length));
+  const EMPTY_VISIBLE_PORTS: readonly NodePort[] = [];
+  const inPorts = $derived(
+    lod === "full" ? ports.filter((p) => p.side === "in") : EMPTY_VISIBLE_PORTS,
+  );
+  const outPorts = $derived(
+    lod === "full"
+      ? ports.filter((p) => p.side === "out")
+      : EMPTY_VISIBLE_PORTS,
+  );
+  const rowCount = $derived(
+    lod === "full" ? Math.max(1, inPorts.length, outPorts.length) : 0,
+  );
+  const visiblePorts = $derived.by<readonly NodePort[]>(() => {
+    if (lod === "full") return ports;
+    if (!onlyCompatiblePorts) return EMPTY_VISIBLE_PORTS;
+    const out: NodePort[] = [];
+    for (let i = 0; i < ports.length; i += 1) {
+      const port = ports[i];
+      const st = portStates[portStateKey(port)];
+      if (st === "compatible" || st === "active") out.push(port);
+    }
+    return out.length > 0 ? out : EMPTY_VISIBLE_PORTS;
+  });
+
+  function handleHeaderPointerDown(event: PointerEvent): void {
+    if ((event.target as HTMLElement).closest("button")) return;
+    if (canEdit && onpointerdragstart) onpointerdragstart(id, event);
+  }
 
   const accessibleName = $derived.by(() => {
     const parts = [`${kindLabel}: ${title}`];
@@ -240,6 +270,7 @@
   class:trace-focused={traceActive && traceFocused}
   data-node-id={id}
   data-category={category}
+  data-lod={lod}
   data-anchor={anchor ?? undefined}
   data-value-type={valueTypeName ?? undefined}
   data-trace-status={traceActive
@@ -328,7 +359,7 @@
     </div>
   {/if}
 
-    {#each ports as port (`${port.side}:${port.id}`)}
+  {#each visiblePorts as port (`${port.side}:${port.id}`)}
     {@const portKey = portStateKey(port)}
     {@const portState = portStates[portKey]}
     <FlowPort
@@ -348,7 +379,31 @@
     />
   {/each}
 
-  {#if variant === "value"}
+  {#if lod === "skeleton"}
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div
+      class="flow-node-header flow-node-skeleton-body"
+      class:draggable={canEdit && Boolean(onpointerdragstart)}
+      onpointerdown={handleHeaderPointerDown}
+    >
+      <span class="flow-node-skeleton-bar" aria-hidden="true"></span>
+    </div>
+  {:else if lod === "compact"}
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div
+      class="flow-node-header flow-node-compact-body"
+      class:draggable={canEdit && Boolean(onpointerdragstart)}
+      onpointerdown={handleHeaderPointerDown}
+    >
+      <span
+        class="flow-node-title"
+        class:has-error={errorCount > 0}
+        title={summary || title}
+      >
+        {title}
+      </span>
+    </div>
+  {:else if variant === "value"}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div
       class="flow-node-header flow-value-card-inner"

@@ -55,10 +55,14 @@
   import {
     cubicBezierPath,
     FLOW_GRID_SIZE,
+    type FlowEdgeLod,
     type FlowLayout,
+    type FlowNodeLod,
     NODE_HEIGHT,
     NODE_PORT_Y,
     NODE_WIDTH,
+    resolveEffectiveNodeLod,
+    resolveFlowLod,
     snapToFlowGrid,
     VALUE_NODE_HEIGHT,
     VALUE_NODE_WIDTH,
@@ -279,17 +283,53 @@
     onstopfollow,
   }: Props = $props();
 
+  function readRootFontSizePx(): number {
+    if (
+      typeof document === "undefined" ||
+      typeof getComputedStyle !== "function"
+    ) {
+      return 16;
+    }
+    const parsed = Number.parseFloat(
+      getComputedStyle(document.documentElement).fontSize,
+    );
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 16;
+  }
+
+  function readDevicePixelRatio(): number {
+    if (typeof window === "undefined") return 1;
+    const dpr = window.devicePixelRatio;
+    return Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
+  }
+
   let surface = $state<HTMLDivElement | null>(null);
   let toolbarRef = $state<FlowToolbar | null>(null);
   let surfaceSize = $state({ width: 960, height: 560 });
   let hasMeasuredSurfaceSize = false;
+  let rootFontSizePx = $state(readRootFontSizePx());
+  let devicePixelRatio = $state(readDevicePixelRatio());
   let viewport = $state<Viewport>({ x: 32, y: 40, zoom: 1 });
-  const inverseZoom = $derived(1 / viewport.zoom);
+  const currentZoom = $derived(viewport.zoom);
+  const inverseZoom = $derived(1 / currentZoom);
+  let lastLod: { nodeLod: FlowNodeLod; edgeLod: FlowEdgeLod } | undefined ;
+  const lodState = $derived.by(() => {
+    const next = resolveFlowLod(
+      {
+        zoom: currentZoom,
+        rootFontSizePx,
+        devicePixelRatio,
+      },
+      lastLod,
+    );
+    lastLod = { nodeLod: next.nodeLod, edgeLod: next.edgeLod };
+    return next;
+  });
+  const baseNodeLod = $derived(lodState.nodeLod);
+  const baseEdgeLod = $derived(lodState.edgeLod);
   const gridStep = $derived(
     Math.max(
       1,
-      (viewport.zoom < 0.5 ? FLOW_GRID_SIZE * 5 : FLOW_GRID_SIZE) *
-        viewport.zoom,
+      (currentZoom < 0.5 ? FLOW_GRID_SIZE * 5 : FLOW_GRID_SIZE) * currentZoom,
     ),
   );
   const gridOffsetX = $derived(
@@ -773,6 +813,11 @@
   const isConnecting = $derived(Boolean(wireDrag || pendingConnect));
   const isDraggingWire = $derived(Boolean(wireDrag?.moved));
   const isDraggingNode = $derived(Boolean(draggingNode?.moved));
+  const draggingNodeId = $derived(draggingNode?.nodeId ?? null);
+  const wireAnchorNodeId = $derived(
+    wireDrag?.anchorNodeId ?? pendingConnect?.fromNodeId ?? null,
+  );
+  const wireHoverNodeId = $derived(wireDrag?.hoverTarget?.nodeId ?? null);
   const activeGesturePointerId = $derived(
     draggingNode?.pointerId ?? wireDrag?.pointerId ?? null,
   );
@@ -1154,6 +1199,10 @@
     const updateSize = () => {
       if (!surface) return;
       gestures.invalidatePanRect();
+      const nextRootFont = readRootFontSizePx();
+      if (nextRootFont !== rootFontSizePx) rootFontSizePx = nextRootFont;
+      const nextDpr = readDevicePixelRatio();
+      if (nextDpr !== devicePixelRatio) devicePixelRatio = nextDpr;
       const rect = surface.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
         const prevWidth = surfaceSize.width;
@@ -2126,6 +2175,8 @@
     class:panning
     class:dragging-node={isDraggingNode}
     class:dragging-wire={isDraggingWire}
+    data-node-lod={baseNodeLod}
+    data-edge-lod={baseEdgeLod}
     role="grid"
     tabindex="-1"
     aria-label={inMapScope
@@ -2226,6 +2277,27 @@
             : false}
           {@const nodeRemoteSelectors =
             remoteSelectorsByNode.get(node.id) ?? EMPTY_REMOTE_SELECTORS}
+          {@const isNodeSelected = !traceOverlay && selectedNodeId === node.id}
+          {@const isNodeFocused = activeFocusId === node.id}
+          {@const isNodeTraceFocused = traceFocusedNodeId === node.id}
+          {@const nodeLod =
+            baseNodeLod === "full"
+              ? "full"
+              : resolveEffectiveNodeLod(baseNodeLod, {
+                  selected: isNodeSelected,
+                  hovered: hoveredNodeId === node.id,
+                  focused: isNodeFocused,
+                  dragging: draggingNodeId === node.id,
+                  wireAnchor:
+                    wireAnchorNodeId === node.id ||
+                    wireHoverNodeId === node.id,
+                  traceFocused: isNodeTraceFocused,
+                  widthPx: rect.width,
+                  heightPx: rect.height,
+                  zoom: currentZoom,
+                  rootFontSizePx,
+                  devicePixelRatio,
+                })}
           <FlowNodeCard
             id={node.id}
             category={cardCategory(graph, node, values)}
@@ -2255,8 +2327,8 @@
             ports={rect.ports}
             portStates={portStatesByNode[node.id] ?? EMPTY_PORT_STATES}
             errorPorts={errorPortsByNode[node.id] ?? EMPTY_ERROR_PORTS}
-            selected={!traceOverlay && selectedNodeId === node.id}
-            focused={activeFocusId === node.id}
+            selected={isNodeSelected}
+            focused={isNodeFocused}
             {canEdit}
             errorCount={problems.length}
             errorSummary={problemSummary(problems)}
@@ -2283,7 +2355,9 @@
             traceDurationUs={traceOverlay
               ? (traceOverlay.durationByNodeId.get(node.id) ?? null)
               : null}
-            traceFocused={traceFocusedNodeId === node.id}
+            traceFocused={isNodeTraceFocused}
+            lod={nodeLod}
+            onlyCompatiblePorts={nodeLod !== "full" && isConnecting}
             {onselect}
             onedit={handleCardEdit}
             onopenmap={handleCardOpenMap}
@@ -2309,6 +2383,7 @@
         canEdit={canEdit && !traceOverlay}
         animateFlow={!wireMotionPaused && !prefersReducedMotion}
         mountAllActions={keyboardEdgeActions}
+        edgeLod={baseEdgeLod}
         checkInsertable={canEdit && !traceOverlay
           ? checkEdgeInsertable
           : undefined}

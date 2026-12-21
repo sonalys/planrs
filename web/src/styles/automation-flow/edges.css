@@ -316,6 +316,12 @@
   }
 }
 
+.flow-edges-svg[data-edge-lod="simplified"] .flow-edge-path,
+.flow-edges-svg[data-edge-lod="minimal"] .flow-edge-path {
+  stroke-dasharray: none;
+  animation: none;
+}
+
 @media (pointer: coarse) {
   .flow-edge-hit {
     stroke-width: 28;

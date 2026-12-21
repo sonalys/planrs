@@ -3223,4 +3223,147 @@ describe('FlowCanvas', () => {
       })
     }
   })
+
+  it('applies screen-space node and edge LOD on zoom-out while preserving interacted nodes, error paths, and wire-drag compatible ports', async () => {
+    let graph = createEmptyFlowGraph('lod-canvas', 'rules')
+    const trigId = Object.keys(graph.nodes)[0]
+    const cond = must(
+      addNode(graph, 'condition', {
+        afterNodeId: trigId,
+        pos: { x: 420, y: 40 },
+        values: VALUES,
+      }),
+    )
+    const setAct = must(
+      addNode(cond.graph, 'set', {
+        afterNodeId: cond.nodeId,
+        pos: { x: 840, y: 180 },
+        values: VALUES,
+      }),
+    )
+    const errAct = must(
+      addNode(setAct.graph, 'set', {
+        afterNodeId: cond.nodeId,
+        pos: { x: 840, y: 420 },
+        values: VALUES,
+      }),
+    )
+    graph = errAct.graph
+    const errEdge = graph.edges.find((e) => e.toNodeId === errAct.nodeId)
+    const okEdge = graph.edges.find((e) => e.toNodeId === setAct.nodeId)
+    if (!errEdge || !okEdge) throw new Error('expected ok and error edges')
+
+    const layout = computeFlowLayout(graph, VALUES, CATALOG)
+    const { container } = render(FlowCanvas, {
+      props: {
+        graph,
+        layout,
+        values: VALUES,
+        catalog: CATALOG,
+        problemsByNode: {},
+        errorEdgeIds: new Set([errEdge.id]),
+        collisionNodeIds: new Set<string>(),
+        selectedNodeId: null,
+        canEdit: true,
+        ...defaultHandlers(),
+      },
+    })
+
+    const surface = container.querySelector<HTMLElement>('.flow-canvas-surface')
+    const trigCard = container.querySelector<HTMLElement>(
+      `[data-node-id="${CSS.escape(trigId)}"]`,
+    )
+    const setCard = container.querySelector<HTMLElement>(
+      `[data-node-id="${CSS.escape(setAct.nodeId)}"]`,
+    )
+    if (!surface || !trigCard || !setCard) {
+      throw new Error('expected surface, trigger card, and set card')
+    }
+
+    expect(surface.dataset.nodeLod).toBe('full')
+    expect(surface.dataset.edgeLod).toBe('full')
+    expect(setCard.dataset.lod).toBe('full')
+    expect(setCard.querySelectorAll('.flow-port').length).toBeGreaterThan(0)
+    expect(container.querySelectorAll('linearGradient').length).toBeGreaterThan(0)
+
+    await fireEvent.wheel(surface, {
+      deltaY: 560,
+      ctrlKey: true,
+      clientX: 400,
+      clientY: 300,
+    })
+
+    expect(surface.dataset.nodeLod).toBe('compact')
+    expect(surface.dataset.edgeLod).toBe('simplified')
+    expect(trigCard.dataset.lod).toBe('full')
+    expect(setCard.dataset.lod).toBe('compact')
+    expect(setCard.querySelectorAll('.flow-port')).toHaveLength(0)
+    expect(setCard.querySelector('.flow-node-title')).not.toBeNull()
+    expect(setCard.querySelector('.flow-node-header')).not.toBeNull()
+    expect(container.querySelectorAll('linearGradient')).toHaveLength(0)
+
+    await fireEvent.wheel(surface, {
+      deltaY: 420,
+      ctrlKey: true,
+      clientX: 400,
+      clientY: 300,
+    })
+
+    expect(surface.dataset.nodeLod).toBe('skeleton')
+    expect(surface.dataset.edgeLod).toBe('minimal')
+    expect(trigCard.dataset.lod).toBe('full')
+    expect(setCard.dataset.lod).toBe('skeleton')
+    expect(setCard.querySelector('.flow-node-skeleton-bar')).not.toBeNull()
+    expect(setCard.querySelector('.flow-node-header')).not.toBeNull()
+    expect(setCard.getAttribute('aria-label')).toBeTruthy()
+
+    const okPath = container.querySelector<SVGPathElement>(
+      `path.flow-edge-path[data-edge-id="${CSS.escape(okEdge.id)}"]`,
+    )
+    const errPath = container.querySelector<SVGPathElement>(
+      `path.flow-edge-path[data-edge-id="${CSS.escape(errEdge.id)}"]`,
+    )
+    expect(okPath?.getAttribute('d')).toMatch(/^M [\d.-]+ [\d.-]+ L [\d.-]+ [\d.-]+$/)
+    expect(errPath?.getAttribute('d')).toContain('C ')
+
+    await fireEvent.mouseEnter(setCard)
+    expect(setCard.dataset.lod).toBe('full')
+    expect(setCard.querySelectorAll('.flow-port').length).toBeGreaterThan(0)
+    await fireEvent.mouseLeave(setCard)
+    expect(setCard.dataset.lod).toBe('skeleton')
+    expect(setCard.querySelectorAll('.flow-port')).toHaveLength(0)
+
+    const trigOutPort = trigCard.querySelector<HTMLButtonElement>(
+      `[data-port-node-id="${CSS.escape(trigId)}"][data-port-side="out"][data-port-id="out"]`,
+    )
+    if (!trigOutPort) throw new Error('expected trigger out port')
+    await fireEvent.pointerDown(trigOutPort, {
+      button: 0,
+      buttons: 1,
+      pointerId: 88,
+      pointerType: 'mouse',
+      clientX: 100,
+      clientY: 100,
+    })
+    expect(
+      setCard.querySelector(
+        `[data-port-node-id="${CSS.escape(setAct.nodeId)}"][data-port-id="gate"]`,
+      ),
+    ).not.toBeNull()
+    expect(
+      setCard.querySelector(
+        `[data-port-node-id="${CSS.escape(setAct.nodeId)}"][data-port-id="value"]`,
+      ),
+    ).toBeNull()
+
+    await fireEvent.pointerUp(surface, {
+      button: 0,
+      buttons: 0,
+      pointerId: 88,
+      pointerType: 'mouse',
+      clientX: 100,
+      clientY: 100,
+    })
+    expect(setCard.querySelectorAll('.flow-port')).toHaveLength(0)
+  })
 })

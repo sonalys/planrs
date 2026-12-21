@@ -6,6 +6,10 @@
   import { untrack } from "svelte";
   import Icon from "@/lib/components/common/Icon.svelte";
   import type { PortKind } from "@/lib/models/automations/flowGraph";
+  import {
+    type FlowEdgeLod,
+    simplifyEdgePath,
+  } from "@/lib/models/automations/flowLayout";
 
   export interface FlowEdgeRenderItem {
     id: string;
@@ -56,6 +60,7 @@
 
     animateFlow?: boolean;
     mountAllActions?: boolean;
+    edgeLod?: FlowEdgeLod;
     checkInsertable?: (edgeId: string) => boolean;
     oninsert?: (edge: FlowEdgeRenderItem, anchor: HTMLElement) => void;
     ondisconnect?: (edge: FlowEdgeRenderItem) => void;
@@ -70,6 +75,7 @@
     canEdit,
     animateFlow = true,
     mountAllActions = false,
+    edgeLod = "full",
     checkInsertable,
     oninsert,
     ondisconnect,
@@ -205,6 +211,14 @@
 
   function shouldMountActions(edge: FlowEdgeRenderItem): boolean {
     if (hasDraftWire || !hasEdgeControls(edge)) return false;
+    if (edgeLod === "minimal") {
+      return (
+        mountAllActions ||
+        selectedEdgeId === edge.id ||
+        focusedEdgeId === edge.id ||
+        isSelectedOrFocusedNodeEdge(edge)
+      );
+    }
     return (
       mountAllActions ||
       hoveredEdgeId === edge.id ||
@@ -216,6 +230,9 @@
 
   function isTypeTooltipVisible(edge: FlowEdgeRenderItem): boolean {
     if (hasDraftWire) return false;
+    if (edgeLod === "minimal") {
+      return selectedEdgeId === edge.id || focusedEdgeId === edge.id;
+    }
     return (
       hoveredEdgeId === edge.id ||
       selectedEdgeId === edge.id ||
@@ -224,7 +241,10 @@
   }
 
   const visibleTooltipEdges = $derived.by<readonly FlowEdgeRenderItem[]>(() => {
-    if (hasDraftWire || (!hoveredEdgeId && !selectedEdgeId && !focusedEdgeId)) {
+    if (hasDraftWire) return EMPTY_EDGE_LIST;
+    if (edgeLod === "minimal") {
+      if (!selectedEdgeId && !focusedEdgeId) return EMPTY_EDGE_LIST;
+    } else if (!hoveredEdgeId && !selectedEdgeId && !focusedEdgeId) {
       return EMPTY_EDGE_LIST;
     }
     const out: FlowEdgeRenderItem[] = [];
@@ -245,7 +265,7 @@
     if (!canEdit || hasDraftWire) return EMPTY_EDGE_LIST;
     if (
       !mountAllActions &&
-      !hoveredEdgeId &&
+      (edgeLod === "minimal" || !hoveredEdgeId) &&
       !selectedEdgeId &&
       !focusedEdgeId &&
       !selectedNodeId &&
@@ -513,7 +533,9 @@
     hovEdgeId: string | null,
     selEdgeId: string | null,
     focEdgeId: string | null,
+    currentEdgeLod: FlowEdgeLod,
   ): void {
+    const useGradients = currentEdgeLod === "full";
     const seenIds = new Set<string>();
     const nextDefsByKey = new Map<string, EdgeGradientDef>();
     const b0: EdgeRenderCell[] = [];
@@ -534,31 +556,35 @@
         selEdgeId,
         focEdgeId,
       );
-      const spec = computeGradientSpec(edge, active);
-      let def = nextDefsByKey.get(spec.key);
-      if (!def) {
-        const pooled = gradientDefPool.get(spec.key);
-        def = pooled ?? {
-          id: `${uid}-edge-grad-${spec.key.replace(/[^a-zA-Z0-9_-]/g, "_")}`,
-          units: spec.units,
-          x1: spec.x1,
-          y1: spec.y1,
-          x2: spec.x2,
-          y2: spec.y2,
-          troughColor: edgeGradientTroughColor(edge, active),
-          baseColor: edgeBaseColor(edge, active),
-        };
-        nextDefsByKey.set(spec.key, def);
+      let gradId = "";
+      if (useGradients) {
+        const spec = computeGradientSpec(edge, active);
+        let def = nextDefsByKey.get(spec.key);
+        if (!def) {
+          const pooled = gradientDefPool.get(spec.key);
+          def = pooled ?? {
+            id: `${uid}-edge-grad-${spec.key.replace(/[^a-zA-Z0-9_-]/g, "_")}`,
+            units: spec.units,
+            x1: spec.x1,
+            y1: spec.y1,
+            x2: spec.x2,
+            y2: spec.y2,
+            troughColor: edgeGradientTroughColor(edge, active),
+            baseColor: edgeBaseColor(edge, active),
+          };
+          nextDefsByKey.set(spec.key, def);
+        }
+        gradId = def.id;
       }
 
       let cell = edgeCellMap.get(edge.id);
       if (!cell) {
-        cell = new EdgeRenderCell(edge, active, def.id);
+        cell = new EdgeRenderCell(edge, active, gradId);
         edgeCellMap.set(edge.id, cell);
       } else {
         if (cell.edge !== edge) cell.edge = edge;
         if (cell.active !== active) cell.active = active;
-        if (cell.gradientId !== def.id) cell.gradientId = def.id;
+        if (cell.gradientId !== gradId) cell.gradientId = gradId;
       }
 
       if (
@@ -594,7 +620,7 @@
     }
 
     gradientDefPool = nextDefsByKey;
-    const nextDefs = [...nextDefsByKey.values()];
+    const nextDefs = useGradients ? [...nextDefsByKey.values()] : [];
     if (!sameRefArray(gradientDefs, nextDefs)) {
       gradientDefs = nextDefs;
     }
@@ -617,6 +643,7 @@
       hoveredEdgeId,
       selectedEdgeId,
       focusedEdgeId,
+      edgeLod,
     ),
   );
 
@@ -629,6 +656,7 @@
       hoveredEdgeId,
       selectedEdgeId,
       focusedEdgeId,
+      edgeLod,
     );
   });
 
@@ -651,7 +679,13 @@
   }
 </script>
 
-<svg class="flow-edges-svg" width="1" height="1" aria-hidden="true">
+<svg
+  class="flow-edges-svg"
+  data-edge-lod={edgeLod}
+  width="1"
+  height="1"
+  aria-hidden="true"
+>
   <defs>
         <marker
       id={`${uid}-arrow-bool`}
@@ -734,7 +768,17 @@
     {@const edge = cell.edge}
     {@const active = cell.active}
     {@const animateThisEdge =
-      showAnimatedWires && edge.traceState !== "dimmed"}
+      edgeLod === "full" && showAnimatedWires && edge.traceState !== "dimmed"}
+    {@const useSimplePath =
+      edgeLod === "minimal" &&
+      !active &&
+      !edge.error &&
+      !edge.errorFocused &&
+      edge.traceState !== "error" &&
+      edge.traceState !== "taken"}
+    {@const edgePath = useSimplePath
+      ? simplifyEdgePath(edge.fromX, edge.fromY, edge.toX, edge.toY)
+      : edge.path}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <g
       onpointerenter={(event) => {
@@ -749,7 +793,7 @@
         class="flow-edge-hit"
         class:interactive={hasEdgeControls(edge)}
         data-edge-hit-id={edge.id}
-        d={edge.path}
+        d={edgePath}
       />
       <path
         class="flow-edge-path"
@@ -770,15 +814,17 @@
         data-to-node={edge.toId}
         data-to-port={edge.toPortId}
         data-value-type={edge.valueTypeName ?? ""}
-        d={edge.path}
-        style:stroke={`url(#${cell.gradientId})`}
+        d={edgePath}
+        style:stroke={edgeLod === "full"
+          ? `url(#${cell.gradientId})`
+          : edgeBaseColor(edge, active)}
         marker-end={markerFor(edge, active)}
       />
       {#if animateThisEdge && edge.kind === "bool"}
         <path
           class="flow-edge-pulse"
           class:highlighted={active}
-          d={edge.path}
+          d={edgePath}
           style:stroke={edgeGradientCrestColor(edge, active)}
         />
       {/if}
