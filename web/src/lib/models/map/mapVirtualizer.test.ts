@@ -251,23 +251,13 @@ describe('mapVirtualizer', () => {
     })
 
     expect(
-      clipSegmentToMapViewport(
-        { x: 100, y: 100 },
-        { x: 100, y: 100 },
-        VIEW,
-        0,
-      ),
+      clipSegmentToMapViewport({ x: 100, y: 100 }, { x: 100, y: 100 }, VIEW, 0),
     ).toEqual({ x1: 100, y1: 100, x2: 100, y2: 100, t0: 0, t1: 1 })
     expect(
       clipSegmentToMapViewport({ x: 0, y: 0 }, { x: 0, y: 0 }, VIEW, 0),
     ).toEqual({ x1: 0, y1: 0, x2: 0, y2: 0, t0: 0, t1: 1 })
     expect(
-      clipSegmentToMapViewport(
-        { x: -10, y: 100 },
-        { x: -10, y: 100 },
-        VIEW,
-        0,
-      ),
+      clipSegmentToMapViewport({ x: -10, y: 100 }, { x: -10, y: 100 }, VIEW, 0),
     ).toBeNull()
 
     const verticalEdge = clipSegmentToMapViewport(

@@ -153,6 +153,44 @@ function isGlobeMarkerOccluded(
   return cosAngle < cosThreshold
 }
 
+export function projectVisibleMapPin(
+  coords: MapCoordinates,
+  project: (lngLat: [number, number]) => MapScreenPoint | null | undefined,
+  size: MapViewportSize,
+  wasMounted: boolean,
+  globeCenter: MapCoordinates | null,
+): MapScreenPoint | null {
+  if (size.width <= 0 || size.height <= 0) {
+    const projected = project([coords.lng, coords.lat])
+    if (
+      projected &&
+      Number.isFinite(projected.x) &&
+      Number.isFinite(projected.y)
+    ) {
+      return projected
+    }
+    return { x: 0, y: 0 }
+  }
+  if (globeCenter) {
+    const threshold = wasMounted
+      ? GLOBE_MARKER_UNMOUNT_COS
+      : GLOBE_MARKER_MOUNT_COS
+    if (isGlobeMarkerOccluded(globeCenter, coords, threshold)) return null
+  }
+  const projected = project([coords.lng, coords.lat])
+  if (
+    !projected ||
+    !Number.isFinite(projected.x) ||
+    !Number.isFinite(projected.y)
+  ) {
+    return null
+  }
+  const margin = wasMounted
+    ? MAP_MARKER_UNMOUNT_OVERSCAN_PX
+    : MAP_MARKER_MOUNT_OVERSCAN_PX
+  return isPointInMapViewport(projected, size, margin) ? projected : null
+}
+
 export function isPinVisibleInMapViewport(
   coords: MapCoordinates,
   project: (lngLat: [number, number]) => MapScreenPoint | null | undefined,
@@ -161,24 +199,10 @@ export function isPinVisibleInMapViewport(
   globeCenter: MapCoordinates | null,
 ): boolean {
   if (size.width <= 0 || size.height <= 0) return true
-  if (globeCenter) {
-    const threshold = wasMounted
-      ? GLOBE_MARKER_UNMOUNT_COS
-      : GLOBE_MARKER_MOUNT_COS
-    if (isGlobeMarkerOccluded(globeCenter, coords, threshold)) return false
-  }
-  const projected = project([coords.lng, coords.lat])
-  if (
-    !projected ||
-    !Number.isFinite(projected.x) ||
-    !Number.isFinite(projected.y)
-  ) {
-    return false
-  }
-  const margin = wasMounted
-    ? MAP_MARKER_UNMOUNT_OVERSCAN_PX
-    : MAP_MARKER_MOUNT_OVERSCAN_PX
-  return isPointInMapViewport(projected, size, margin)
+  return (
+    projectVisibleMapPin(coords, project, size, wasMounted, globeCenter) !==
+    null
+  )
 }
 
 export function shouldRefreshMapMarkerCull(
@@ -218,9 +242,9 @@ export function shouldRefreshMapMarkerCull(
   )
 }
 
-export function sameMapPinPoints(
-  prev: ReadonlyMap<MapObjectId, MapScreenPoint>,
-  next: ReadonlyMap<MapObjectId, MapScreenPoint>,
+export function sameMapPinPoints<K extends string = MapObjectId>(
+  prev: ReadonlyMap<K, MapScreenPoint>,
+  next: ReadonlyMap<K, MapScreenPoint>,
 ): boolean {
   if (prev === next) return true
   if (prev.size !== next.size) return false

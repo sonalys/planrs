@@ -9,6 +9,7 @@ import {
   resolveMapStyleName,
   resolvePinContrastInk,
 } from './mapTheme'
+
 describe('mapTheme', () => {
   it('resolves allowlisted OpenFreeMap styles and falls back to positron/dark', () => {
     expect(resolveMapStyleName('bright', false)).toBe('bright')

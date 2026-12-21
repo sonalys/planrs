@@ -1962,10 +1962,17 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
         ),
         'Amsterdam pin button',
       )
-      const svgBeforeSelect = amsBtn.querySelector('.map-pin-shape')
+      expect(amsBtn.dataset.lod).toBe('dot')
+      expect(amsBtn.querySelector('.map-pin-shape')).toBeNull()
       await fireEvent.click(amsBtn)
       expect(amsBtn.classList.contains('selected')).toBe(true)
-      expect(amsBtn.querySelector('.map-pin-shape')).toBe(svgBeforeSelect)
+      expect(amsBtn.dataset.lod).toBe('full')
+      const svgAfterSelect = must(
+        amsBtn.querySelector('.map-pin-shape'),
+        'promoted pin shape',
+      )
+      await fireEvent.click(amsBtn)
+      expect(amsBtn.querySelector('.map-pin-shape')).toBe(svgAfterSelect)
 
       const amsMarker = must(
         mapMocks.markers.find(
@@ -2340,11 +2347,11 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
         expect(Number.isFinite(Number(dashOffset))).toBe(true)
         expect(inGroup?.querySelectorAll('.map-link-arrow')).toHaveLength(1)
 
-        const labelPos = must(
-          container.querySelector<HTMLDivElement>('.map-link-label-pos'),
-          'link label wrapper',
+        const linkLabel = must(
+          container.querySelector<HTMLButtonElement>('.map-link-label'),
+          'link label button',
         )
-        expect(labelPos.style.transform).toContain('translate3d(')
+        expect(linkLabel.style.transform).toContain('translate3d(')
       })
     } finally {
       widthSpy.mockRestore()
@@ -2425,14 +2432,12 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
         )
         expect(Number(dashedStroke.getAttribute('x1'))).toBe(-96)
         expect(Number(dashedStroke.getAttribute('x2'))).toBe(200)
-        expect(Number(dashedStroke.getAttribute('stroke-dashoffset'))).toBeCloseTo(
-          7,
-          2,
-        )
-        expect(Number(dottedStroke.getAttribute('stroke-dashoffset'))).toBeCloseTo(
-          3,
-          2,
-        )
+        expect(
+          Number(dashedStroke.getAttribute('stroke-dashoffset')),
+        ).toBeCloseTo(7, 2)
+        expect(
+          Number(dottedStroke.getAttribute('stroke-dashoffset')),
+        ).toBeCloseTo(3, 2)
       })
     } finally {
       widthSpy.mockRestore()
@@ -2896,6 +2901,359 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
     } finally {
       setItemSpy.mockRestore()
       localStorage.clear()
+    }
+  })
+
+  it('clusters dense pins with click-to-zoom, excludes selected pins, hides intra-cluster links, and aggregates parallel cluster links', async () => {
+    const widthSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientWidth', 'get')
+      .mockReturnValue(640)
+    const heightSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientHeight', 'get')
+      .mockReturnValue(420)
+    try {
+      const clusterPins: MapPinObject[] = [0, 1, 2, 3, 4].map((i) => ({
+        id: mapObjectId(`0190a000-0000-7000-8000-00000000310${i}`),
+        kind: 'pin',
+        coordinates: { lat: 52.37 + i * 0.05, lng: 4.89 + i * 0.05 },
+        coordinatesStatus: 'resolved',
+        name: `Hub Pin ${i}`,
+        icon: 'pin',
+        color: 'blue',
+        links: {},
+        locked: [],
+      }))
+      const distantPin: MapPinObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000003199'),
+        kind: 'pin',
+        coordinates: { lat: 52.37, lng: 14.89 },
+        coordinatesStatus: 'resolved',
+        name: 'Berlin Hub',
+        icon: 'star',
+        color: 'green',
+        links: {},
+        locked: [],
+      }
+      const p0 = must(clusterPins[0], 'p0')
+      const p1 = must(clusterPins[1], 'p1')
+      const intraLink: MapLinkObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000003201'),
+        kind: 'link',
+        start: p0.id,
+        end: p1.id,
+        name: 'Internal Shuttle',
+        color: 'red',
+        stroke_style: 'solid',
+        arrow: 'end',
+        links: {},
+        locked: [],
+      }
+      const outLink1: MapLinkObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000003202'),
+        kind: 'link',
+        start: p0.id,
+        end: distantPin.id,
+        name: 'Corridor A',
+        color: 'indigo',
+        stroke_style: 'solid',
+        arrow: 'end',
+        links: {},
+        locked: [],
+      }
+      const outLink2: MapLinkObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000003203'),
+        kind: 'link',
+        start: p1.id,
+        end: distantPin.id,
+        name: 'Corridor B',
+        color: 'teal',
+        stroke_style: 'dashed',
+        arrow: 'end',
+        links: {},
+        locked: [],
+      }
+      const objects: MapObject[] = [
+        ...clusterPins,
+        distantPin,
+        intraLink,
+        outLink1,
+        outLink2,
+      ]
+      const { container, rerender } = render(MapBlock, {
+        props: {
+          sectionId: 'map-lod-cluster',
+          objects,
+          canWrite: true,
+          networkOnline: true,
+        },
+      })
+      await waitFor(() => expect(mapMocks.maps).toHaveLength(1))
+      const map = must(mapMocks.maps[0], 'map')
+
+      await waitFor(() => {
+        const clusterBtn = container.querySelector<HTMLButtonElement>(
+          '.map-cluster-marker',
+        )
+        expect(clusterBtn).not.toBeNull()
+        expect(clusterBtn?.textContent).toBe('5')
+        expect(clusterBtn?.getAttribute('aria-label')).toBe('Cluster of 5 pins')
+        expect(
+          container.querySelector(`[data-map-pin-id="${p0.id}"]`),
+        ).toBeNull()
+        expect(
+          container.querySelector(`[data-map-pin-id="${distantPin.id}"]`),
+        ).not.toBeNull()
+        expect(
+          container.querySelector(`[data-map-link-id="${intraLink.id}"]`),
+        ).toBeNull()
+        const agg = container.querySelector(
+          '.map-link-group.is-aggregated[data-aggregate-count="2"]',
+        )
+        expect(agg).not.toBeNull()
+      })
+
+      map.fitBounds.mockClear()
+      const clusterBtn = must(
+        container.querySelector<HTMLButtonElement>('.map-cluster-marker'),
+        'cluster button',
+      )
+      await fireEvent.click(clusterBtn)
+      expect(map.fitBounds).toHaveBeenCalled()
+
+      await rerender({
+        sectionId: 'map-lod-cluster',
+        objects,
+        canWrite: true,
+        networkOnline: true,
+        selectRequest: { ids: [p0.id], key: 1, fit: false },
+      })
+
+      await waitFor(() => {
+        const selectedPinEl = container.querySelector<HTMLButtonElement>(
+          `[data-map-pin-id="${p0.id}"]`,
+        )
+        expect(selectedPinEl).not.toBeNull()
+        expect(selectedPinEl?.dataset.lod).toBe('full')
+        expect(selectedPinEl?.querySelector('.map-pin-shape')).not.toBeNull()
+        const updatedCluster = container.querySelector<HTMLButtonElement>(
+          '.map-cluster-marker',
+        )
+        expect(updatedCluster?.textContent).toBe('4')
+      })
+    } finally {
+      widthSpy.mockRestore()
+      heightSpy.mockRestore()
+    }
+  })
+
+  it('renders close pairs as lightweight dot markers and promotes in place on hover and click', async () => {
+    const widthSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientWidth', 'get')
+      .mockReturnValue(640)
+    const heightSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientHeight', 'get')
+      .mockReturnValue(420)
+    try {
+      const pinA: MapPinObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000003301'),
+        kind: 'pin',
+        coordinates: { lat: 52.37, lng: 4.89 },
+        coordinatesStatus: 'resolved',
+        name: 'Close Alpha',
+        icon: 'pin',
+        color: 'blue',
+        links: {},
+        locked: [],
+      }
+      const pinB: MapPinObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000003302'),
+        kind: 'pin',
+        coordinates: { lat: 52.37, lng: 5.79 },
+        coordinatesStatus: 'resolved',
+        name: 'Close Beta',
+        icon: 'star',
+        color: 'red',
+        links: {},
+        locked: [],
+      }
+      const { container } = render(MapBlock, {
+        props: {
+          sectionId: 'map-lod-dots',
+          objects: [pinA, pinB],
+          canWrite: true,
+          networkOnline: true,
+        },
+      })
+      await waitFor(() => expect(mapMocks.maps).toHaveLength(1))
+
+      await waitFor(() => {
+        const aEl = container.querySelector<HTMLButtonElement>(
+          `[data-map-pin-id="${pinA.id}"]`,
+        )
+        const bEl = container.querySelector<HTMLButtonElement>(
+          `[data-map-pin-id="${pinB.id}"]`,
+        )
+        expect(aEl?.dataset.lod).toBe('dot')
+        expect(bEl?.dataset.lod).toBe('dot')
+        expect(container.querySelectorAll('.map-pin-shape')).toHaveLength(0)
+        expect(container.querySelectorAll('.map-pin-label')).toHaveLength(0)
+      })
+
+      const aBtn = must(
+        container.querySelector<HTMLButtonElement>(
+          `[data-map-pin-id="${pinA.id}"]`,
+        ),
+        'pin A button',
+      )
+      await fireEvent.pointerEnter(aBtn)
+      await waitFor(() => {
+        expect(aBtn.dataset.lod).toBe('full')
+        expect(aBtn.querySelector('.map-pin-shape')).not.toBeNull()
+        expect(aBtn.querySelector('.map-pin-label')?.textContent).toBe(
+          'Close Alpha',
+        )
+      })
+
+      await fireEvent.pointerLeave(aBtn)
+      await waitFor(() => {
+        expect(aBtn.dataset.lod).toBe('dot')
+        expect(aBtn.querySelector('.map-pin-shape')).toBeNull()
+      })
+
+      await fireEvent.click(aBtn)
+      await waitFor(() => {
+        expect(aBtn.dataset.lod).toBe('full')
+        expect(aBtn.classList.contains('selected')).toBe(true)
+        expect(aBtn.querySelector('.map-pin-shape')).not.toBeNull()
+      })
+    } finally {
+      widthSpy.mockRestore()
+      heightSpy.mockRestore()
+    }
+  })
+
+  it('auto-hides overlapping pin labels with selection priority and preserves pin SVGs on pinLabels toggle', async () => {
+    const widthSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientWidth', 'get')
+      .mockReturnValue(640)
+    const heightSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientHeight', 'get')
+      .mockReturnValue(420)
+    try {
+      const pinLeft: MapPinObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000003401'),
+        kind: 'pin',
+        coordinates: { lat: 52.37, lng: 0 },
+        coordinatesStatus: 'resolved',
+        name: 'Central Station Alpha',
+        icon: 'pin',
+        color: 'blue',
+        links: {},
+        locked: [],
+      }
+      const pinMid: MapPinObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000003402'),
+        kind: 'pin',
+        coordinates: { lat: 52.37, lng: 2.2 },
+        coordinatesStatus: 'resolved',
+        name: 'Central Station Beta',
+        icon: 'star',
+        color: 'red',
+        links: {},
+        locked: [],
+      }
+      const pinRight: MapPinObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000003403'),
+        kind: 'pin',
+        coordinates: { lat: 52.37, lng: 14 },
+        coordinatesStatus: 'resolved',
+        name: 'Far East Terminal',
+        icon: 'flag',
+        color: 'green',
+        links: {},
+        locked: [],
+      }
+      const objects: MapObject[] = [pinLeft, pinMid, pinRight]
+      const { container, rerender } = render(MapBlock, {
+        props: {
+          sectionId: 'map-lod-labels',
+          objects,
+          canWrite: true,
+          networkOnline: true,
+          display: { ...DEFAULT_MAP_DISPLAY, pinLabels: true },
+        },
+      })
+      await waitFor(() => expect(mapMocks.maps).toHaveLength(1))
+
+      await waitFor(() => {
+        const leftEl = container.querySelector<HTMLButtonElement>(
+          `[data-map-pin-id="${pinLeft.id}"]`,
+        )
+        const midEl = container.querySelector<HTMLButtonElement>(
+          `[data-map-pin-id="${pinMid.id}"]`,
+        )
+        const rightEl = container.querySelector<HTMLButtonElement>(
+          `[data-map-pin-id="${pinRight.id}"]`,
+        )
+        expect(leftEl?.dataset.lod).toBe('full')
+        expect(midEl?.dataset.lod).toBe('full')
+        expect(rightEl?.dataset.lod).toBe('full')
+        expect(leftEl?.querySelector('.map-pin-label')).not.toBeNull()
+        expect(midEl?.querySelector('.map-pin-label')).toBeNull()
+        expect(rightEl?.querySelector('.map-pin-label')).not.toBeNull()
+      })
+
+      const midBtn = must(
+        container.querySelector<HTMLButtonElement>(
+          `[data-map-pin-id="${pinMid.id}"]`,
+        ),
+        'mid pin button',
+      )
+      const leftBtn = must(
+        container.querySelector<HTMLButtonElement>(
+          `[data-map-pin-id="${pinLeft.id}"]`,
+        ),
+        'left pin button',
+      )
+      const midShape = must(midBtn.querySelector('.map-pin-shape'), 'mid shape')
+
+      await fireEvent.click(midBtn)
+      await waitFor(() => {
+        expect(midBtn.querySelector('.map-pin-label')?.textContent).toBe(
+          'Central Station Beta',
+        )
+        expect(leftBtn.querySelector('.map-pin-label')).toBeNull()
+      })
+
+      await rerender({
+        sectionId: 'map-lod-labels',
+        objects,
+        canWrite: true,
+        networkOnline: true,
+        display: { ...DEFAULT_MAP_DISPLAY, pinLabels: false },
+      })
+      await waitFor(() => {
+        expect(container.querySelectorAll('.map-pin-label')).toHaveLength(0)
+        expect(midBtn.querySelector('.map-pin-shape')).toBe(midShape)
+      })
+
+      await rerender({
+        sectionId: 'map-lod-labels',
+        objects,
+        canWrite: true,
+        networkOnline: true,
+        display: { ...DEFAULT_MAP_DISPLAY, pinLabels: true },
+      })
+      await waitFor(() => {
+        expect(midBtn.querySelector('.map-pin-label')?.textContent).toBe(
+          'Central Station Beta',
+        )
+        expect(leftBtn.querySelector('.map-pin-label')).toBeNull()
+        expect(midBtn.querySelector('.map-pin-shape')).toBe(midShape)
+      })
+    } finally {
+      widthSpy.mockRestore()
+      heightSpy.mockRestore()
     }
   })
 })

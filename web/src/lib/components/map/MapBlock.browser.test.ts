@@ -1,14 +1,14 @@
 import { cleanup, render, waitFor } from '@testing-library/svelte'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cdp, page, userEvent } from 'vitest/browser'
-import { mapObjectId, type SectionId } from '@/lib/models/ids'
-import { DEFAULT_MAP_DISPLAY } from '@/lib/models/map/mapDisplay'
 import { clearThemePreview, setThemePreview } from '@/lib/app/core/theme.svelte'
+import { mapObjectId, type SectionId } from '@/lib/models/ids'
 import type {
   MapLinkObject,
   MapObject,
   MapPinObject,
 } from '@/lib/models/map/map'
+import { DEFAULT_MAP_DISPLAY } from '@/lib/models/map/mapDisplay'
 import type { PageSectionEntry } from '@/lib/models/types'
 import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'
 import MapBlock from './MapBlock.svelte'
@@ -272,7 +272,8 @@ vi.mock('maplibre-gl', () => {
           }
           this.onUp = () => {
             this.el.style.pointerEvents = 'auto'
-            if (this.onMove) container.removeEventListener('mousemove', this.onMove)
+            if (this.onMove)
+              container.removeEventListener('mousemove', this.onMove)
             if (this.onUp) container.removeEventListener('mouseup', this.onUp)
             const wasActive = this.dragState === 'active'
             this.dragState = 'inactive'
@@ -283,7 +284,8 @@ vi.mock('maplibre-gl', () => {
             if (!this.el.contains(event.target as Node | null)) return
             event.preventDefault()
             this.dragState = 'pending'
-            if (this.onMove) container.addEventListener('mousemove', this.onMove)
+            if (this.onMove)
+              container.addEventListener('mousemove', this.onMove)
             if (this.onUp) container.addEventListener('mouseup', this.onUp)
           }
           container.addEventListener('mousedown', this.onDown)
