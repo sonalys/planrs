@@ -3422,13 +3422,37 @@ async fn graphql_search_and_directory_fuzzy_search_enforce_auth_and_rebac() {
         &state,
         member_ext.clone(),
         format!(
-            "{{ queryDocuments(folder: \"{folder_a}\", search: \"trigrm\") {{ items {{ id }} }} }}"
+            "{{ queryDocuments(folder: \"{folder_a}\", search: \"trigrm\", includeSnippets: true) {{ items {{ id }} snippets {{ documentId snippet }} }} }}"
         ),
     )
     .await;
     assert_eq!(
         dir_only["data"]["queryDocuments"]["items"],
         json!([{ "id": doc_visible.id.to_string() }])
+    );
+    let dir_snippets = dir_only["data"]["queryDocuments"]["snippets"]
+        .as_array()
+        .unwrap();
+    assert_eq!(dir_snippets.len(), 1);
+    assert_eq!(dir_snippets[0]["documentId"], doc_visible.id.to_string());
+    assert!(
+        dir_snippets[0]["snippet"]
+            .as_str()
+            .unwrap()
+            .contains("trigram")
+    );
+
+    let dir_no_snippets = graphql_call(
+        &state,
+        member_ext.clone(),
+        format!(
+            "{{ queryDocuments(folder: \"{folder_a}\", search: \"trigrm\") {{ items {{ id }} snippets {{ documentId snippet }} }} }}"
+        ),
+    )
+    .await;
+    assert_eq!(
+        dir_no_snippets["data"]["queryDocuments"]["snippets"],
+        json!([])
     );
 
     let admin_global = graphql_call(

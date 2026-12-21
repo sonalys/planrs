@@ -27,9 +27,9 @@ use super::{
     PostgresRepository, allow_long_statements, column, commit_transaction, document_insert_error,
     document_write_error,
     rows::{
-        RawStoredDocument, TailUpdate, client_owners_json, document_summary_from_row,
-        every_minutes_from_row, optional_user_id_from_row, raw_stored_document,
-        restore_stored_document, tail_update_from_row, user_id_from_row,
+        RawStoredDocument, client_owners_json, document_summary_from_row, every_minutes_from_row,
+        optional_user_id_from_row, raw_stored_document, restore_stored_document,
+        tail_updates_from_row, user_id_from_row,
     },
     search_debounce::{PendingChunksGuard, SearchChunkDebouncer},
 };
@@ -84,6 +84,16 @@ fn escape_like_prefix_folder(prefix: &str) -> String {
     }
     pattern.push_str("/%");
     pattern
+}
+
+fn folder_subtree_range(prefix: &str) -> (String, String) {
+    let mut lo = String::with_capacity(prefix.len() + 1);
+    lo.push_str(prefix);
+    lo.push('/');
+    let mut hi = String::with_capacity(prefix.len() + 1);
+    hi.push_str(prefix);
+    hi.push('0');
+    (lo, hi)
 }
 
 struct TrgmToken<'a> {
@@ -161,48 +171,53 @@ impl<'a> SearchPlan<'a> {
     }
 }
 
-fn push_search_candidate_cte_body(qb: &mut QueryBuilder<sqlx::Postgres>, plan: &SearchPlan<'_>) {
+fn push_search_candidate_cte_body(
+    qb: &mut QueryBuilder<sqlx::Postgres>,
+    plan: &SearchPlan<'_>,
+    exact_body_only: bool,
+) {
     let total = plan.trgm_tokens.len() + plan.trgm_marker_groups.len();
+    qb.push("matched_docs AS MATERIALIZED (");
     let mut index = 0usize;
     for entry in &plan.trgm_tokens {
         if index > 0 {
-            qb.push(", ");
+            qb.push(" INTERSECT ");
         }
-        if total == 1 {
-            qb.push("matched_docs AS (");
-        } else {
-            qb.push("tok_");
-            qb.push(index);
-            qb.push(" AS (");
+        if total > 1 {
+            qb.push("(");
         }
+        let union_kw = if total > 1 { " UNION ALL " } else { " UNION " };
         let like_pattern = escape_like_pattern(entry.token);
         qb.push("SELECT document_id FROM document_search_index WHERE title_lower LIKE ")
             .push_bind(like_pattern.clone())
             .push(" ESCAPE '\\' OR ")
             .push_bind(entry.token.to_string())
-            .push(" OPERATOR(public.<%) title_lower UNION SELECT document_id FROM document_search_chunks WHERE chunk_text_lower LIKE ")
+            .push(" OPERATOR(public.<%) title_lower")
+            .push(union_kw)
+            .push("SELECT document_id FROM document_search_chunks WHERE chunk_text_lower LIKE ")
             .push_bind(like_pattern)
-            .push(" ESCAPE '\\' OR ")
-            .push_bind(entry.token.to_string())
-            .push(" OPERATOR(public.<%) chunk_text_lower");
+            .push(" ESCAPE '\\'");
+        if !exact_body_only {
+            qb.push(" OR ")
+                .push_bind(entry.token.to_string())
+                .push(" OPERATOR(public.<%) chunk_text_lower");
+        }
         for marker in entry.marker_alts {
             qb.push(" OR chunk_text_lower LIKE ")
                 .push_bind(escape_like_pattern(marker))
                 .push(" ESCAPE '\\'");
         }
-        qb.push(")");
+        if total > 1 {
+            qb.push(")");
+        }
         index += 1;
     }
     for group in &plan.trgm_marker_groups {
         if index > 0 {
-            qb.push(", ");
+            qb.push(" INTERSECT ");
         }
-        if total == 1 {
-            qb.push("matched_docs AS (");
-        } else {
-            qb.push("tok_");
-            qb.push(index);
-            qb.push(" AS (");
+        if total > 1 {
+            qb.push("(");
         }
         qb.push("SELECT DISTINCT document_id FROM document_search_chunks WHERE ");
         for (idx, marker) in group.iter().enumerate() {
@@ -213,23 +228,21 @@ fn push_search_candidate_cte_body(qb: &mut QueryBuilder<sqlx::Postgres>, plan: &
                 .push_bind(escape_like_pattern(marker))
                 .push(" ESCAPE '\\'");
         }
-        qb.push(")");
+        if total > 1 {
+            qb.push(")");
+        }
         index += 1;
     }
-    if total > 1 {
-        qb.push(", matched_docs AS (SELECT tok_0.document_id FROM tok_0");
-        for idx in 1..total {
-            qb.push(" INNER JOIN tok_");
-            qb.push(idx);
-            qb.push(" USING (document_id)");
-        }
-        qb.push(")");
-    }
+    qb.push(")");
 }
 
-fn push_search_candidate_cte(qb: &mut QueryBuilder<sqlx::Postgres>, plan: &SearchPlan<'_>) {
+fn push_search_candidate_cte(
+    qb: &mut QueryBuilder<sqlx::Postgres>,
+    plan: &SearchPlan<'_>,
+    exact_body_only: bool,
+) {
     qb.push("WITH ");
-    push_search_candidate_cte_body(qb, plan);
+    push_search_candidate_cte_body(qb, plan, exact_body_only);
     qb.push(" ");
 }
 
@@ -245,12 +258,14 @@ fn push_search_doc_filters(
     );
     if let Some(folder) = &query.folder {
         if query.include_subfolders {
-            let prefix = escape_like_prefix_folder(folder);
-            qb.push(" AND (d.properties->>'folder' = ")
+            let (lo, hi) = folder_subtree_range(folder);
+            qb.push(" AND (d.folder_path COLLATE \"C\" = ")
                 .push_bind(folder.clone())
-                .push(" OR d.properties->>'folder' LIKE ")
-                .push_bind(prefix)
-                .push(" ESCAPE '\\')");
+                .push(" OR (d.folder_path COLLATE \"C\" >= ")
+                .push_bind(lo)
+                .push(" AND d.folder_path COLLATE \"C\" < ")
+                .push_bind(hi)
+                .push("))");
         } else {
             qb.push(" AND d.properties->>'folder' = ")
                 .push_bind(folder.clone());
@@ -306,6 +321,7 @@ fn push_search_chunk_match_predicates(
     all_tag_markers: &[&str],
     all_alt_markers: &[&str],
     column_expr: &str,
+    exact_body_only: bool,
 ) {
     let mut clause_count = 0usize;
     for token in tokens {
@@ -314,7 +330,7 @@ fn push_search_chunk_match_predicates(
         }
         clause_count += 1;
         let like_pattern = escape_like_pattern(token);
-        if token.chars().count() >= 3 {
+        if !exact_body_only && token.chars().count() >= 3 {
             qb.push("(")
                 .push(column_expr)
                 .push(" LIKE ")
@@ -623,35 +639,46 @@ fn push_collection_rule_sql(
                         .push(") = ''");
                 }
                 Op::Equals => {
-                    qb.push("COALESCE(d.properties->>'folder', '') = ")
-                        .push_bind(expected);
+                    if expected.is_empty() {
+                        qb.push("COALESCE(d.properties->>'folder', '') = ''");
+                    } else {
+                        qb.push("d.properties->>'folder' = ").push_bind(expected);
+                    }
                 }
                 Op::NotEquals => {
-                    qb.push("COALESCE(d.properties->>'folder', '') <> ")
-                        .push_bind(expected);
+                    if expected.is_empty() {
+                        qb.push("COALESCE(d.properties->>'folder', '') <> ''");
+                    } else {
+                        qb.push("d.properties->>'folder' IS DISTINCT FROM ")
+                            .push_bind(expected);
+                    }
                 }
                 Op::Contains | Op::Includes => {
                     if expected.is_empty() {
                         qb.push("FALSE");
                     } else {
-                        let prefix = escape_like_prefix_folder(&expected);
-                        qb.push("(COALESCE(d.properties->>'folder', '') = ")
+                        let (lo, hi) = folder_subtree_range(&expected);
+                        qb.push("(d.folder_path COLLATE \"C\" = ")
                             .push_bind(expected)
-                            .push(" OR COALESCE(d.properties->>'folder', '') LIKE ")
-                            .push_bind(prefix)
-                            .push(")");
+                            .push(" OR (d.folder_path COLLATE \"C\" >= ")
+                            .push_bind(lo)
+                            .push(" AND d.folder_path COLLATE \"C\" < ")
+                            .push_bind(hi)
+                            .push("))");
                     }
                 }
                 Op::NotContains | Op::NotIncludes => {
                     if expected.is_empty() {
                         qb.push("TRUE");
                     } else {
-                        let prefix = escape_like_prefix_folder(&expected);
-                        qb.push("NOT (COALESCE(d.properties->>'folder', '') = ")
+                        let (lo, hi) = folder_subtree_range(&expected);
+                        qb.push("NOT (d.folder_path COLLATE \"C\" = ")
                             .push_bind(expected)
-                            .push(" OR COALESCE(d.properties->>'folder', '') LIKE ")
-                            .push_bind(prefix)
-                            .push(")");
+                            .push(" OR (d.folder_path COLLATE \"C\" >= ")
+                            .push_bind(lo)
+                            .push(" AND d.folder_path COLLATE \"C\" < ")
+                            .push_bind(hi)
+                            .push("))");
                     }
                 }
                 _ => {
@@ -781,86 +808,165 @@ fn push_collection_rule_sql(
                 .push(" AND NOT p.is_empty)");
             }
             Op::Equals | Op::NotEquals => {
-                if rule.operator == Op::NotEquals {
-                    qb.push("NOT ");
-                }
-                qb.push(
-                    "EXISTS (SELECT 1 FROM document_property_values p \
-                     WHERE p.document_id = d.id AND p.prop_name_lower COLLATE \"C\" = ",
-                )
-                .push_bind(key_lower)
-                .push(" AND (");
+                let negated = rule.operator == Op::NotEquals;
                 let trimmed_owned = trimmed.to_string();
-                let trimmed_prefix = dpv_prefix(&trimmed_owned);
-                let val_prefix = dpv_prefix(&val_lower);
-                if val_lower == "true" || val_lower == "false" {
-                    let bool_val = val_lower == "true";
-                    qb.push("(p.bool_val IS NOT NULL AND p.bool_val = ")
-                        .push_bind(bool_val)
-                        .push(
-                            ") OR (p.bool_val IS NULL AND p.num_val IS NULL AND p.date_val IS NULL AND (\
-                             (p.ref_val IS NOT NULL AND ((left(p.ref_val, 256) COLLATE \"C\" = ",
+                let is_short_text = val_lower.chars().count() <= 255;
+                let needs_ref_branch = !trimmed_owned.is_ascii();
+                let is_short_ref = trimmed_owned.chars().count() <= 255;
+                let push_text_select = |qb: &mut QueryBuilder<sqlx::Postgres>,
+                                        key: &str,
+                                        val: &str,
+                                        correlated: bool| {
+                    if correlated {
+                        qb.push(
+                            "NOT EXISTS (SELECT 1 FROM document_property_values p \
+                             WHERE p.document_id = d.id AND p.prop_name_lower COLLATE \"C\" = ",
+                        );
+                    } else {
+                        qb.push(
+                            "SELECT p.document_id FROM document_property_values p \
+                             WHERE p.prop_name_lower COLLATE \"C\" = ",
+                        );
+                    }
+                    qb.push_bind(key.to_owned())
+                        .push(" AND p.text_val_lower IS NOT NULL AND p.text_only");
+                    if is_short_text {
+                        qb.push(" AND left(p.text_val_lower, 256) COLLATE \"C\" = ")
+                            .push_bind(val.to_owned());
+                    } else {
+                        qb.push(" AND left(p.text_val_lower, 256) COLLATE \"C\" = ")
+                            .push_bind(dpv_prefix(val))
+                            .push(" AND p.text_val_lower COLLATE \"C\" = ")
+                            .push_bind(val.to_owned());
+                    }
+                    if correlated {
+                        qb.push(")");
+                    }
+                    if needs_ref_branch {
+                        if correlated {
+                            qb.push(
+                                " AND NOT EXISTS (SELECT 1 FROM document_property_values p \
+                                 WHERE p.document_id = d.id AND p.prop_name_lower COLLATE \"C\" = ",
+                            );
+                        } else {
+                            qb.push(
+                                " UNION ALL SELECT p.document_id FROM document_property_values p \
+                                 WHERE p.prop_name_lower COLLATE \"C\" = ",
+                            );
+                        }
+                        qb.push_bind(key.to_owned())
+                            .push(" AND p.ref_val IS NOT NULL");
+                        if is_short_ref {
+                            qb.push(" AND left(p.ref_val, 256) COLLATE \"C\" = ")
+                                .push_bind(trimmed_owned.clone());
+                        } else {
+                            qb.push(" AND left(p.ref_val, 256) COLLATE \"C\" = ")
+                                .push_bind(dpv_prefix(&trimmed_owned))
+                                .push(" AND p.ref_val COLLATE \"C\" = ")
+                                .push_bind(trimmed_owned.clone());
+                        }
+                        if correlated {
+                            qb.push(")");
+                        }
+                    }
+                };
+                if negated {
+                    qb.push("(");
+                    if val_lower == "true" || val_lower == "false" {
+                        let bool_val = val_lower == "true";
+                        qb.push(
+                            "NOT EXISTS (SELECT 1 FROM document_property_values p \
+                             WHERE p.document_id = d.id AND p.prop_name_lower COLLATE \"C\" = ",
                         )
-                        .push_bind(trimmed_prefix)
-                        .push(" AND p.ref_val COLLATE \"C\" = ")
-                        .push_bind(trimmed_owned)
-                        .push(") OR (p.text_val_lower IS NOT NULL AND left(p.text_val_lower, 256) COLLATE \"C\" = ")
-                        .push_bind(val_prefix.clone())
-                        .push(" AND p.text_val_lower COLLATE \"C\" = ")
-                        .push_bind(val_lower.clone())
-                        .push("))) OR (p.ref_val IS NULL AND p.text_val_lower IS NOT NULL AND left(p.text_val_lower, 256) COLLATE \"C\" = ")
-                        .push_bind(val_prefix)
-                        .push(" AND p.text_val_lower COLLATE \"C\" = ")
-                        .push_bind(val_lower)
-                        .push(")))");
-                } else if let Ok(num) = trimmed.parse::<f64>()
-                    && num.is_finite()
-                {
-                    let lo = num - NUMERIC_EPSILON;
-                    let hi = num + NUMERIC_EPSILON;
-                    qb.push("(p.num_val IS NOT NULL AND p.num_val >= ")
+                        .push_bind(key_lower.clone())
+                        .push(" AND p.bool_val IS NOT NULL AND p.bool_val = ")
+                        .push_bind(bool_val)
+                        .push(") AND ");
+                        push_text_select(qb, &key_lower, &val_lower, true);
+                    } else if let Ok(num) = trimmed.parse::<f64>()
+                        && num.is_finite()
+                    {
+                        let lo = num - NUMERIC_EPSILON;
+                        let hi = num + NUMERIC_EPSILON;
+                        qb.push(
+                            "NOT EXISTS (SELECT 1 FROM document_property_values p \
+                             WHERE p.document_id = d.id AND p.prop_name_lower COLLATE \"C\" = ",
+                        )
+                        .push_bind(key_lower.clone())
+                        .push(" AND p.num_val IS NOT NULL AND p.num_val >= ")
                         .push_bind(lo)
                         .push(" AND p.num_val <= ")
                         .push_bind(hi)
                         .push(
-                            ") OR (p.bool_val IS NULL AND p.num_val IS NULL AND (\
-                             (p.date_val IS NOT NULL AND p.date_val COLLATE \"C\" = ",
+                            ") AND NOT EXISTS (SELECT 1 FROM document_property_values p \
+                             WHERE p.document_id = d.id AND p.prop_name_lower COLLATE \"C\" = ",
                         )
+                        .push_bind(key_lower.clone())
+                        .push(" AND p.date_val IS NOT NULL AND p.date_val COLLATE \"C\" = ")
                         .push_bind(trimmed_owned.clone())
-                        .push(") OR (p.date_val IS NULL AND p.ref_val IS NOT NULL AND ((left(p.ref_val, 256) COLLATE \"C\" = ")
-                        .push_bind(trimmed_prefix)
-                        .push(" AND p.ref_val COLLATE \"C\" = ")
-                        .push_bind(trimmed_owned)
-                        .push(") OR (p.text_val_lower IS NOT NULL AND left(p.text_val_lower, 256) COLLATE \"C\" = ")
-                        .push_bind(val_prefix.clone())
-                        .push(" AND p.text_val_lower COLLATE \"C\" = ")
-                        .push_bind(val_lower.clone())
-                        .push("))) OR (p.date_val IS NULL AND p.ref_val IS NULL AND p.text_val_lower IS NOT NULL AND left(p.text_val_lower, 256) COLLATE \"C\" = ")
-                        .push_bind(val_prefix)
-                        .push(" AND p.text_val_lower COLLATE \"C\" = ")
-                        .push_bind(val_lower)
-                        .push(")))");
+                        .push(") AND ");
+                        push_text_select(qb, &key_lower, &val_lower, true);
+                    } else {
+                        qb.push(
+                            "NOT EXISTS (SELECT 1 FROM document_property_values p \
+                             WHERE p.document_id = d.id AND p.prop_name_lower COLLATE \"C\" = ",
+                        )
+                        .push_bind(key_lower.clone())
+                        .push(" AND p.date_val IS NOT NULL AND p.date_val COLLATE \"C\" = ")
+                        .push_bind(trimmed_owned.clone())
+                        .push(") AND ");
+                        push_text_select(qb, &key_lower, &val_lower, true);
+                    }
+                    qb.push(")");
                 } else {
-                    qb.push(
-                        "p.bool_val IS NULL AND p.num_val IS NULL AND (\
-                         (p.date_val IS NOT NULL AND p.date_val COLLATE \"C\" = ",
-                    )
-                    .push_bind(trimmed_owned.clone())
-                    .push(") OR (p.date_val IS NULL AND p.ref_val IS NOT NULL AND ((left(p.ref_val, 256) COLLATE \"C\" = ")
-                    .push_bind(trimmed_prefix)
-                    .push(" AND p.ref_val COLLATE \"C\" = ")
-                    .push_bind(trimmed_owned)
-                    .push(") OR (p.text_val_lower IS NOT NULL AND left(p.text_val_lower, 256) COLLATE \"C\" = ")
-                    .push_bind(val_prefix.clone())
-                    .push(" AND p.text_val_lower COLLATE \"C\" = ")
-                    .push_bind(val_lower.clone())
-                    .push("))) OR (p.date_val IS NULL AND p.ref_val IS NULL AND p.text_val_lower IS NOT NULL AND left(p.text_val_lower, 256) COLLATE \"C\" = ")
-                    .push_bind(val_prefix)
-                    .push(" AND p.text_val_lower COLLATE \"C\" = ")
-                    .push_bind(val_lower)
-                    .push("))");
+                    qb.push("d.id IN (");
+                    if val_lower == "true" || val_lower == "false" {
+                        let bool_val = val_lower == "true";
+                        qb.push(
+                            "SELECT p.document_id FROM document_property_values p \
+                             WHERE p.prop_name_lower COLLATE \"C\" = ",
+                        )
+                        .push_bind(key_lower.clone())
+                        .push(" AND p.bool_val IS NOT NULL AND p.bool_val = ")
+                        .push_bind(bool_val)
+                        .push(" UNION ALL ");
+                        push_text_select(qb, &key_lower, &val_lower, false);
+                    } else if let Ok(num) = trimmed.parse::<f64>()
+                        && num.is_finite()
+                    {
+                        let lo = num - NUMERIC_EPSILON;
+                        let hi = num + NUMERIC_EPSILON;
+                        qb.push(
+                            "SELECT p.document_id FROM document_property_values p \
+                             WHERE p.prop_name_lower COLLATE \"C\" = ",
+                        )
+                        .push_bind(key_lower.clone())
+                        .push(" AND p.num_val IS NOT NULL AND p.num_val >= ")
+                        .push_bind(lo)
+                        .push(" AND p.num_val <= ")
+                        .push_bind(hi)
+                        .push(
+                            " UNION ALL SELECT p.document_id FROM document_property_values p \
+                             WHERE p.prop_name_lower COLLATE \"C\" = ",
+                        )
+                        .push_bind(key_lower.clone())
+                        .push(" AND p.date_val IS NOT NULL AND p.date_val COLLATE \"C\" = ")
+                        .push_bind(trimmed_owned.clone())
+                        .push(" UNION ALL ");
+                        push_text_select(qb, &key_lower, &val_lower, false);
+                    } else {
+                        qb.push(
+                            "SELECT p.document_id FROM document_property_values p \
+                             WHERE p.prop_name_lower COLLATE \"C\" = ",
+                        )
+                        .push_bind(key_lower.clone())
+                        .push(" AND p.date_val IS NOT NULL AND p.date_val COLLATE \"C\" = ")
+                        .push_bind(trimmed_owned.clone())
+                        .push(" UNION ALL ");
+                        push_text_select(qb, &key_lower, &val_lower, false);
+                    }
+                    qb.push(")");
                 }
-                qb.push("))");
             }
             Op::Contains | Op::NotContains => {
                 if val_lower.is_empty() {
@@ -870,20 +976,44 @@ fn push_collection_rule_sql(
                         "TRUE"
                     });
                 } else {
-                    if rule.operator == Op::NotContains {
-                        qb.push("NOT ");
-                    }
                     let pattern = escape_like_pattern(&val_lower);
-                    qb.push(
-                        "EXISTS (SELECT 1 FROM document_property_values p \
-                         WHERE p.document_id = d.id AND p.prop_name_lower COLLATE \"C\" = ",
-                    )
-                    .push_bind(key_lower)
-                    .push(" AND ((p.text_val_lower IS NOT NULL AND p.text_val_lower LIKE ")
-                    .push_bind(pattern.clone())
-                    .push(") OR (p.list_vals IS NOT NULL AND EXISTS (SELECT 1 FROM unnest(p.list_vals) AS item WHERE item LIKE ")
-                    .push_bind(pattern)
-                    .push("))))");
+                    if rule.operator == Op::NotContains {
+                        qb.push(
+                            "(NOT EXISTS (SELECT 1 FROM document_property_values p \
+                              WHERE p.document_id = d.id AND p.prop_name_lower COLLATE \"C\" = ",
+                        )
+                        .push_bind(key_lower.clone())
+                        .push(" AND p.text_val_lower IS NOT NULL AND p.text_val_lower LIKE ")
+                        .push_bind(pattern.clone())
+                        .push(
+                            " ESCAPE '\\') AND NOT EXISTS (SELECT 1 FROM document_property_values p \
+                              WHERE p.document_id = d.id AND p.prop_name_lower COLLATE \"C\" = ",
+                        )
+                        .push_bind(key_lower)
+                        .push(" AND p.list_search IS NOT NULL AND p.list_search LIKE ")
+                        .push_bind(pattern.clone())
+                        .push(" ESCAPE '\\' AND EXISTS (SELECT 1 FROM unnest(p.list_vals) AS item WHERE item LIKE ")
+                        .push_bind(pattern)
+                        .push(" ESCAPE '\\')))");
+                    } else {
+                        qb.push(
+                            "d.id IN (SELECT p.document_id FROM document_property_values p \
+                              WHERE p.prop_name_lower COLLATE \"C\" = ",
+                        )
+                        .push_bind(key_lower.clone())
+                        .push(" AND p.text_val_lower IS NOT NULL AND p.text_val_lower LIKE ")
+                        .push_bind(pattern.clone())
+                        .push(
+                            " ESCAPE '\\' UNION ALL SELECT p.document_id FROM document_property_values p \
+                              WHERE p.prop_name_lower COLLATE \"C\" = ",
+                        )
+                        .push_bind(key_lower)
+                        .push(" AND p.list_search IS NOT NULL AND p.list_search LIKE ")
+                        .push_bind(pattern.clone())
+                        .push(" ESCAPE '\\' AND EXISTS (SELECT 1 FROM unnest(p.list_vals) AS item WHERE item LIKE ")
+                        .push_bind(pattern)
+                        .push(" ESCAPE '\\'))");
+                    }
                 }
             }
             Op::Includes | Op::NotIncludes => {
@@ -902,7 +1032,7 @@ fn push_collection_rule_sql(
                          WHERE p.document_id = d.id AND p.prop_name_lower COLLATE \"C\" = ",
                     )
                     .push_bind(key_lower)
-                    .push(" AND p.list_vals @> ARRAY[")
+                    .push(" AND p.list_vals IS NOT NULL AND p.list_vals @> ARRAY[")
                     .push_bind(val_lower)
                     .push("]::text[])");
                 }
@@ -919,28 +1049,31 @@ fn push_collection_rule_sql(
                     && num.is_finite()
                 {
                     qb.push(
-                        "EXISTS (SELECT 1 FROM document_property_values p \
-                         WHERE p.document_id = d.id AND p.prop_name_lower COLLATE \"C\" = ",
+                        "d.id IN (SELECT p.document_id FROM document_property_values p \
+                          WHERE p.prop_name_lower COLLATE \"C\" = ",
                     )
-                    .push_bind(key_lower)
-                    .push(" AND ((p.num_val IS NOT NULL AND p.num_val ")
+                    .push_bind(key_lower.clone())
+                    .push(" AND p.num_val IS NOT NULL AND p.num_val ")
                     .push(sql_op)
                     .push(" ")
                     .push_bind(num)
                     .push(
-                        ") OR (p.num_val IS NULL AND p.date_val IS NOT NULL AND p.date_val <> '' AND p.date_val COLLATE \"C\" ",
+                        " UNION ALL SELECT p.document_id FROM document_property_values p \
+                          WHERE p.prop_name_lower COLLATE \"C\" = ",
                     )
+                    .push_bind(key_lower)
+                    .push(" AND p.date_val IS NOT NULL AND p.date_val COLLATE \"C\" ")
                     .push(sql_op)
                     .push(" ")
                     .push_bind(trimmed.to_string())
-                    .push(")))");
+                    .push(")");
                 } else if !trimmed.is_empty() {
                     qb.push(
                         "EXISTS (SELECT 1 FROM document_property_values p \
                          WHERE p.document_id = d.id AND p.prop_name_lower COLLATE \"C\" = ",
                     )
                     .push_bind(key_lower)
-                    .push(" AND p.date_val IS NOT NULL AND p.date_val <> '' AND p.date_val COLLATE \"C\" ")
+                    .push(" AND p.date_val IS NOT NULL AND p.date_val COLLATE \"C\" ")
                     .push(sql_op)
                     .push(" ")
                     .push_bind(trimmed.to_string())
@@ -985,7 +1118,7 @@ pub(super) fn folder_property_schema_from_row(
     })
 }
 
-fn folder_property_schemas_from_json(
+pub(super) fn folder_property_schemas_from_json(
     raw: &Value,
 ) -> RepositoryResult<Vec<FolderPropertySchemaRecord>> {
     let items = raw.as_array().ok_or_else(|| {
@@ -1033,28 +1166,6 @@ fn folder_property_schemas_from_json(
     Ok(records)
 }
 
-pub(super) async fn load_folder_property_schemas_in_tx(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    folder_keys: &[String],
-) -> RepositoryResult<Vec<FolderPropertySchemaRecord>> {
-    if folder_keys.is_empty() {
-        return Ok(Vec::new());
-    }
-    let rows = sqlx::query(
-        "SELECT folder_key, schema, version, updated_at \
-         FROM folder_property_schemas \
-         WHERE folder_key = ANY($1) \
-         ORDER BY folder_key ASC",
-    )
-    .bind(folder_keys)
-    .fetch_all(&mut **transaction)
-    .await
-    .map_err(RepositoryError::storage(
-        "Failed to load folder property schemas",
-    ))?;
-    rows.iter().map(folder_property_schema_from_row).collect()
-}
-
 async fn load_all_folder_property_schemas_in_tx(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
 ) -> RepositoryResult<Vec<FolderPropertySchemaRecord>> {
@@ -1078,28 +1189,38 @@ async fn folder_subtrees_have_pages_in_tx(
     if folder_keys.is_empty() {
         return Ok(false);
     }
-    let prefixes: Vec<String> = folder_keys
-        .iter()
-        .map(|key| escape_like_prefix_folder(key))
-        .collect();
+    let mut lo_keys = Vec::with_capacity(folder_keys.len());
+    let mut hi_keys = Vec::with_capacity(folder_keys.len());
+    for key in folder_keys {
+        let (lo, hi) = folder_subtree_range(key);
+        lo_keys.push(lo);
+        hi_keys.push(hi);
+    }
     let row = sqlx::query(
         "SELECT EXISTS ( \
              SELECT 1 \
-             FROM documents \
-             WHERE deleted_at IS NULL \
-               AND properties->>'content_type' = 'page' \
-               AND NULLIF(properties->>'parent', '') IS NULL \
-               AND ( \
-                   properties->>'folder' = ANY($1) \
-                   OR EXISTS ( \
-                       SELECT 1 FROM unnest($2::text[]) AS prefix \
-                       WHERE properties->>'folder' LIKE prefix ESCAPE '\\' \
-                   ) \
-               ) \
+             FROM unnest($1::text[], $2::text[], $3::text[]) AS target(exact_key, lo_key, hi_key) \
+             WHERE EXISTS ( \
+                 SELECT 1 \
+                 FROM documents d \
+                 WHERE d.deleted_at IS NULL \
+                   AND d.properties->>'content_type' = 'page' \
+                   AND NULLIF(d.properties->>'parent', '') IS NULL \
+                   AND d.folder_path COLLATE \"C\" = target.exact_key \
+             ) OR EXISTS ( \
+                 SELECT 1 \
+                 FROM documents d \
+                 WHERE d.deleted_at IS NULL \
+                   AND d.properties->>'content_type' = 'page' \
+                   AND NULLIF(d.properties->>'parent', '') IS NULL \
+                   AND d.folder_path COLLATE \"C\" >= target.lo_key \
+                   AND d.folder_path COLLATE \"C\" < target.hi_key \
+             ) \
          ) AS has_pages",
     )
     .bind(folder_keys)
-    .bind(&prefixes)
+    .bind(&lo_keys)
+    .bind(&hi_keys)
     .fetch_one(&mut **transaction)
     .await
     .map_err(RepositoryError::storage(
@@ -1144,6 +1265,48 @@ macro_rules! projected_properties {
         )
     };
 }
+const APPEND_UPDATE_TYPING: &str = "WITH perm_ok AS MATERIALIZED ( \
+         SELECT 1 FROM access_generation \
+         WHERE $7::bigint IS NOT NULL AND id = TRUE AND generation = $7 \
+         FOR SHARE \
+     ), \
+     live AS ( \
+         SELECT id, state_current, author_id IS NULL AS unauthored \
+         FROM documents \
+         WHERE id = $1 AND created_at = $5 AND deleted_at IS NULL \
+           AND ($7::bigint IS NULL OR EXISTS (SELECT 1 FROM perm_ok)) \
+           AND ($8::bigint IS NULL OR snapshot_epoch = $8) \
+           AND snapshot_epoch = $9 \
+           AND COALESCE(( \
+               SELECT id FROM document_updates WHERE document_id = $1 ORDER BY id DESC LIMIT 1 \
+           ), 0) <= $4 \
+         FOR NO KEY UPDATE \
+     ), \
+     event AS ( \
+         INSERT INTO document_updates (document_id, actor_id, update_data) \
+         SELECT id, $2, $3 FROM live \
+         RETURNING id, created_at \
+     ), \
+     activity AS ( \
+         INSERT INTO user_document_activity \
+             (actor_id, document_id, last_event_id, last_activity_at, activity_count) \
+         SELECT $2, $1, id, created_at, 1 FROM event \
+         ON CONFLICT (actor_id, document_id) DO UPDATE SET \
+             last_event_id = GREATEST(user_document_activity.last_event_id, EXCLUDED.last_event_id), \
+             last_activity_at = GREATEST(user_document_activity.last_activity_at, EXCLUDED.last_activity_at), \
+             activity_count = user_document_activity.activity_count + 1 \
+     ), \
+     row_update AS ( \
+         UPDATE documents SET state_current = false, \
+             author_id = COALESCE(documents.author_id, $2), \
+             updated_at = now(), \
+             crdt_clients = COALESCE($6::jsonb, '{}'::jsonb) || documents.crdt_clients \
+         FROM live \
+         WHERE documents.id = live.id AND EXISTS (SELECT 1 FROM event) \
+           AND (live.state_current OR live.unauthored OR $6::jsonb IS NOT NULL) \
+     ) \
+     SELECT event.id, event.created_at FROM event";
+
 const APPEND_UPDATE: &str = concat!(
     "WITH perm_ok AS MATERIALIZED ( \
          SELECT 1 FROM access_generation \
@@ -2294,54 +2457,37 @@ pub(super) struct PgDocumentStore {
     pub(super) search_debouncer: Arc<SearchChunkDebouncer>,
 }
 
-async fn load_updates_after<'e, E>(
-    executor: E,
-    id: DocumentId,
-    event_id: i64,
-) -> RepositoryResult<Vec<TailUpdate>>
-where
-    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
-{
-    let rows = sqlx::query(
-        "SELECT id, created_at, update_data FROM document_updates \
-         WHERE document_id = $1 AND id > $2 ORDER BY id",
-    )
-    .bind(id.as_uuid())
-    .bind(event_id)
-    .fetch_all(executor)
-    .await
-    .map_err(RepositoryError::storage("Failed to load document updates"))?;
-    rows.iter().map(tail_update_from_row).collect()
-}
-
 #[async_trait::async_trait]
 impl DocumentStore for PgDocumentStore {
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn load(&self, id: DocumentId) -> RepositoryResult<Option<StoredDocument>> {
         const CONTEXT: &str = "Failed to load document";
-        let mut transaction = self
-            .pool
-            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-            .await
-            .map_err(RepositoryError::storage(CONTEXT))?;
         let row = sqlx::query(
-            "SELECT snapshot, snapshot_event_id, snapshot_epoch, state_current, created_at, \
-                    crdt_clients, properties \
-             FROM documents WHERE id = $1",
+            "SELECT d.snapshot, d.snapshot_event_id, d.snapshot_epoch, d.state_current, \
+                    d.created_at, d.crdt_clients, d.properties, \
+                    COALESCE(t.tail_ids, '{}'::bigint[]) AS tail_ids, \
+                    COALESCE(t.tail_created_ats, '{}'::timestamptz[]) AS tail_created_ats, \
+                    COALESCE(t.tail_updates, '{}'::bytea[]) AS tail_updates \
+             FROM documents d \
+             LEFT JOIN LATERAL ( \
+                 SELECT array_agg(u.id ORDER BY u.id) AS tail_ids, \
+                        array_agg(u.created_at ORDER BY u.id) AS tail_created_ats, \
+                        array_agg(u.update_data ORDER BY u.id) AS tail_updates \
+                 FROM document_updates u \
+                 WHERE NOT d.state_current \
+                   AND u.document_id = d.id \
+                   AND u.id > d.snapshot_event_id \
+             ) AS t ON true \
+             WHERE d.id = $1",
         )
         .bind(id.as_uuid())
-        .fetch_optional(&mut *transaction)
+        .fetch_optional(&self.pool)
         .await
         .map_err(RepositoryError::storage(CONTEXT))?;
         let Some(row) = row else {
             return Ok(None);
         };
-        let tail = if column(&row, "state_current")? {
-            Vec::new()
-        } else {
-            load_updates_after(&mut *transaction, id, column(&row, "snapshot_event_id")?).await?
-        };
-        drop(transaction);
+        let tail = tail_updates_from_row(&row)?;
         let raw = raw_stored_document(&row, id, tail, self.pages_by_id)?;
         let stored = if raw.snapshot.len() >= BLOCKING_RESTORE_MIN_BYTES || !raw.tail.is_empty() {
             tokio::task::spawn_blocking(move || restore_stored_document(raw))
@@ -2365,56 +2511,34 @@ impl DocumentStore for PgDocumentStore {
             return Ok(HashMap::new());
         }
         let uuids: Vec<Uuid> = ids.iter().map(DocumentId::as_uuid).collect();
-        let mut transaction = self
-            .pool
-            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-            .await
-            .map_err(RepositoryError::storage(CONTEXT))?;
         let rows = sqlx::query(
-            "SELECT id, snapshot, snapshot_event_id, snapshot_epoch, state_current, created_at, \
-                    crdt_clients, properties \
-             FROM documents WHERE id = ANY($1)",
+            "SELECT d.id, d.snapshot, d.snapshot_event_id, d.snapshot_epoch, d.state_current, \
+                    d.created_at, d.crdt_clients, d.properties, \
+                    COALESCE(t.tail_ids, '{}'::bigint[]) AS tail_ids, \
+                    COALESCE(t.tail_created_ats, '{}'::timestamptz[]) AS tail_created_ats, \
+                    COALESCE(t.tail_updates, '{}'::bytea[]) AS tail_updates \
+             FROM documents d \
+             LEFT JOIN LATERAL ( \
+                 SELECT array_agg(u.id ORDER BY u.id) AS tail_ids, \
+                        array_agg(u.created_at ORDER BY u.id) AS tail_created_ats, \
+                        array_agg(u.update_data ORDER BY u.id) AS tail_updates \
+                 FROM document_updates u \
+                 WHERE NOT d.state_current \
+                   AND u.document_id = d.id \
+                   AND u.id > d.snapshot_event_id \
+             ) AS t ON true \
+             WHERE d.id = ANY($1)",
         )
         .bind(&uuids)
-        .fetch_all(&mut *transaction)
+        .fetch_all(&self.pool)
         .await
         .map_err(RepositoryError::storage(CONTEXT))?;
-        let mut behind_ids: Vec<Uuid> = Vec::new();
-        let mut behind_event_ids: Vec<i64> = Vec::new();
-        for row in &rows {
-            if !column::<bool>(row, "state_current")? {
-                behind_ids.push(column(row, "id")?);
-                behind_event_ids.push(column(row, "snapshot_event_id")?);
-            }
-        }
-        let mut tails: HashMap<Uuid, Vec<TailUpdate>> = HashMap::new();
-        if !behind_ids.is_empty() {
-            let updates = sqlx::query(
-                "SELECT event.document_id, event.id, event.created_at, event.update_data \
-                 FROM unnest($1::uuid[], $2::bigint[]) AS behind(id, snapshot_event_id) \
-                 JOIN document_updates event \
-                   ON event.document_id = behind.id AND event.id > behind.snapshot_event_id \
-                 ORDER BY event.document_id, event.id",
-            )
-            .bind(&behind_ids)
-            .bind(&behind_event_ids)
-            .fetch_all(&mut *transaction)
-            .await
-            .map_err(RepositoryError::storage("Failed to load document updates"))?;
-            for row in &updates {
-                tails
-                    .entry(column(row, "document_id")?)
-                    .or_default()
-                    .push(tail_update_from_row(row)?);
-            }
-        }
-        drop(transaction);
         let mut raws: Vec<RawStoredDocument> = Vec::with_capacity(rows.len());
         let mut total_bytes: usize = 0;
         let mut any_tail = false;
         for row in &rows {
             let id: Uuid = column(row, "id")?;
-            let tail = tails.remove(&id).unwrap_or_default();
+            let tail = tail_updates_from_row(row)?;
             if !tail.is_empty() {
                 any_tail = true;
             }
@@ -2676,6 +2800,20 @@ impl DocumentStore for PgDocumentStore {
                 }
             }
             row
+        } else if append.mentions.is_none() && append.commenters.is_none() {
+            sqlx::query(APPEND_UPDATE_TYPING)
+                .bind(append.id.as_uuid())
+                .bind(append.actor_id.as_uuid())
+                .bind(append.update)
+                .bind(append.after_event_id)
+                .bind(append.created_at)
+                .bind(&claims_json)
+                .bind(append.expected_permission_generation)
+                .bind(append.expected_snapshot_epoch)
+                .bind(append.cached_snapshot_epoch)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(document_write_error("Failed to persist document update"))?
         } else {
             sqlx::query(APPEND_UPDATE)
                 .bind(append.id.as_uuid())
@@ -3208,16 +3346,6 @@ impl DocumentRepository for PostgresRepository {
         properties: &BTreeMap<String, String>,
         trashed: bool,
     ) -> RepositoryResult<Vec<DocumentSummary>> {
-        let filter = if properties.is_empty() {
-            None
-        } else {
-            Some(Json(Value::Object(
-                properties
-                    .iter()
-                    .map(|(key, value)| (key.clone(), Value::String(value.clone())))
-                    .collect(),
-            )))
-        };
         let mut qb = QueryBuilder::<sqlx::Postgres>::new(
             "SELECT id, created_at, updated_at, deleted_at, deleted_by, properties FROM documents WHERE ",
         );
@@ -3229,9 +3357,22 @@ impl DocumentRepository for PostgresRepository {
         if let Some(before) = before {
             qb.push(" AND id < ").push_bind(before.as_uuid());
         }
-        if let Some(filter) = filter {
+        let mut remaining = serde_json::Map::new();
+        for (key, value) in properties {
+            if key == "content_type" && value == "page" {
+                qb.push(" AND properties->>'content_type' = 'page'");
+            } else if key == "content_type" && value == crate::auth::BLOB_CONTENT_TYPE {
+                qb.push(" AND properties->>'content_type' = 'blob'");
+            } else if key == "folder" {
+                qb.push(" AND properties->>'folder' = ")
+                    .push_bind(value.clone());
+            } else {
+                remaining.insert(key.clone(), Value::String(value.clone()));
+            }
+        }
+        if !remaining.is_empty() {
             qb.push(" AND properties @> ")
-                .push_bind(filter)
+                .push_bind(Json(Value::Object(remaining)))
                 .push("::jsonb");
         }
         qb.push(" ORDER BY id DESC LIMIT ").push_bind(limit);
@@ -3275,16 +3416,40 @@ impl DocumentRepository for PostgresRepository {
             .as_ref()
             .is_some_and(SearchPlan::needs_search_index_join)
             || query.filter.as_ref().is_some_and(filter_needs_search_index);
+        let filter_has_dpv = query.filter.as_ref().is_some_and(|filter| {
+            filter.rules.iter().chain(filter.refine.iter()).any(|rule| {
+                !matches!(
+                    rule.property.trim().to_lowercase().as_str(),
+                    "title" | "folder" | "created_at" | "updated_at"
+                )
+            })
+        });
+        let use_ranked_cte = query.folder.is_none()
+            && (has_cte || filter_has_dpv)
+            && matches!(query.ordering, Ord::UpdatedAt(_) | Ord::CreatedAt(_));
 
         let mut qb = QueryBuilder::<sqlx::Postgres>::new("");
         if let Some(plan) = &search_plan
             && plan.has_cte()
         {
-            push_search_candidate_cte(&mut qb, plan);
+            push_search_candidate_cte(&mut qb, plan, false);
+            if use_ranked_cte {
+                qb.push(", ranked_docs AS (");
+            }
+        } else if use_ranked_cte {
+            qb.push("WITH ranked_docs AS (");
         }
-        qb.push(
-            "SELECT d.id, d.created_at, d.updated_at, d.deleted_at, d.deleted_by, d.properties FROM ",
-        );
+        if use_ranked_cte {
+            match query.ordering {
+                Ord::UpdatedAt(_) => qb.push("SELECT d.id, d.updated_at AS sort_at FROM "),
+                Ord::CreatedAt(_) => qb.push("SELECT d.id, d.created_at AS sort_at FROM "),
+                _ => unreachable!(),
+            };
+        } else {
+            qb.push(
+                "SELECT d.id, d.created_at, d.updated_at, d.deleted_at, d.deleted_by, d.properties FROM ",
+            );
+        }
         if has_cte {
             qb.push("matched_docs m JOIN documents d ON d.id = m.document_id ");
         } else {
@@ -3446,30 +3611,27 @@ impl DocumentRepository for PostgresRepository {
         };
 
         qb.push(" LIMIT ").push_bind(query.limit.max(0));
+        if use_ranked_cte {
+            let dir_sql = match query.ordering {
+                Ord::UpdatedAt(Dir::Asc) | Ord::CreatedAt(Dir::Asc) => "ASC",
+                _ => "DESC",
+            };
+            qb.push(
+                ") SELECT d.id, d.created_at, d.updated_at, d.deleted_at, d.deleted_by, d.properties \
+                 FROM ranked_docs r \
+                 JOIN documents d ON d.id = r.id \
+                 ORDER BY r.sort_at ",
+            )
+            .push(dir_sql)
+            .push(", r.id ")
+            .push(dir_sql);
+        }
 
-        let rows = if query.search.is_some() {
-            let mut transaction = self
-                .pool
-                .begin_with("BEGIN READ ONLY")
-                .await
-                .map_err(RepositoryError::storage("Failed to query documents"))?;
-            sqlx::query("SELECT set_config('pg_trgm.word_similarity_threshold', '0.4', true)")
-                .execute(&mut *transaction)
-                .await
-                .map_err(RepositoryError::storage("Failed to query documents"))?;
-            let rows = qb
-                .build()
-                .fetch_all(&mut *transaction)
-                .await
-                .map_err(RepositoryError::storage("Failed to query documents"))?;
-            drop(transaction);
-            rows
-        } else {
-            qb.build()
-                .fetch_all(&self.pool)
-                .await
-                .map_err(RepositoryError::storage("Failed to query documents"))?
-        };
+        let rows = qb
+            .build()
+            .fetch_all(&self.pool)
+            .await
+            .map_err(RepositoryError::storage("Failed to query documents"))?;
 
         rows.into_iter()
             .map(|row| document_summary_from_row(&row))
@@ -3481,222 +3643,87 @@ impl DocumentRepository for PostgresRepository {
         &self,
         query: &RepoDocumentSearchQuery,
     ) -> RepositoryResult<Vec<RepoDocumentSearchCandidate>> {
-        if query.query.is_empty_search() || query.limit <= 0 {
-            return Ok(Vec::new());
-        }
-        let search_plan = SearchPlan::from_query(&query.query);
-        if search_plan.unresolvable {
-            return Ok(Vec::new());
-        }
-        self.search_debouncer.flush_all(&self.pool).await?;
-        let mut transaction = self
-            .pool
-            .begin_with("BEGIN READ ONLY")
-            .await
-            .map_err(RepositoryError::storage("Failed to search documents"))?;
-        sqlx::query("SELECT set_config('pg_trgm.word_similarity_threshold', '0.35', true)")
-            .execute(&mut *transaction)
-            .await
-            .map_err(RepositoryError::storage("Failed to search documents"))?;
+        self.search_documents_inner(query, false).await
+    }
 
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn search_documents_exact(
+        &self,
+        query: &RepoDocumentSearchQuery,
+    ) -> RepositoryResult<Vec<RepoDocumentSearchCandidate>> {
+        self.search_documents_inner(query, true).await
+    }
+
+    #[tracing::instrument(
+        skip_all,
+        fields(db.system.name = "postgresql", otel.kind = "client", documents = document_ids.len())
+    )]
+    async fn load_search_snippets(
+        &self,
+        document_ids: &[DocumentId],
+        query: &planrs_api::ParsedSearchQuery,
+    ) -> RepositoryResult<HashMap<DocumentId, (String, String)>> {
+        if document_ids.is_empty() || query.is_empty_search() || query.has_unresolvable_tag() {
+            return Ok(HashMap::new());
+        }
+        let uuids: Vec<Uuid> = document_ids.iter().map(DocumentId::as_uuid).collect();
         let all_tag_markers: Vec<&str> = query
-            .query
             .marker_groups
             .iter()
             .flat_map(|group| group.iter().map(String::as_str))
             .collect();
         let all_alt_markers: Vec<&str> = query
-            .query
             .token_marker_alts
             .iter()
             .flat_map(|alts| alts.iter().map(String::as_str))
             .collect();
-
-        let full_like = escape_like_pattern(&query.query.normalized);
-        let single_pass_trgm = search_plan.trgm_tokens.len() == 1
-            && search_plan.trgm_marker_groups.is_empty()
-            && search_plan.short_tokens.is_empty()
-            && search_plan.short_marker_groups.is_empty()
-            && all_tag_markers.is_empty()
-            && all_alt_markers.is_empty();
-
-        let mut qb = QueryBuilder::<sqlx::Postgres>::new("");
-        if single_pass_trgm {
-            let token = search_plan.trgm_tokens[0].token;
-            let token_like = escape_like_pattern(token);
-            let exact_word_like = (token == query.query.normalized
-                && !token.is_empty()
-                && token.bytes().all(|b| b.is_ascii_alphanumeric()))
-            .then(|| format!("% {token} %"));
-            qb.push(
-                "WITH title_hits AS ( \
-                     SELECT document_id FROM document_search_index \
-                     WHERE title_lower LIKE ",
-            )
-            .push_bind(token_like.clone())
-            .push(" ESCAPE '\\' OR ")
-            .push_bind(token.to_string())
-            .push(
-                " OPERATOR(public.<%) title_lower \
-                 ), \
-                 chunk_hits AS ( \
-                     SELECT document_id, MAX(",
-            );
-            if let Some(ref word_like) = exact_word_like {
-                qb.push("CASE WHEN (' ' || chunk_text_lower || ' ') LIKE ")
-                    .push_bind(word_like.clone())
-                    .push(" ESCAPE '\\' THEN 1.0::real ELSE public.word_similarity(")
-                    .push_bind(query.query.normalized.clone())
-                    .push(", chunk_text_lower) END");
-            } else {
-                qb.push("public.word_similarity(")
-                    .push_bind(query.query.normalized.clone())
-                    .push(", chunk_text_lower)");
-            }
-            qb.push(
-                ") AS max_chunk_rank \
-                     FROM document_search_chunks \
-                     WHERE chunk_text_lower LIKE ",
-            )
-            .push_bind(token_like)
-            .push(" ESCAPE '\\' OR ")
-            .push_bind(token.to_string())
-            .push(
-                " OPERATOR(public.<%) chunk_text_lower \
-                     GROUP BY document_id \
-                 ), \
-                 matched_docs AS ( \
-                     SELECT COALESCE(t.document_id, c.document_id) AS document_id, \
-                            COALESCE(c.max_chunk_rank, 0.0::real) AS max_chunk_rank \
-                     FROM title_hits t \
-                     FULL OUTER JOIN chunk_hits c ON c.document_id = t.document_id \
-                 ), \
-                 ranked_docs AS ( \
-                     SELECT d.id, d.created_at, d.updated_at, d.deleted_at, d.deleted_by, d.properties, \
-                            s.title_text, \
-                            (CASE WHEN s.title_lower LIKE ",
-            )
-            .push_bind(full_like)
-            .push(" ESCAPE '\\' THEN 4.0 ELSE 0.0 END + ");
-            if let Some(ref word_like) = exact_word_like {
-                qb.push("CASE WHEN (' ' || s.title_lower || ' ') LIKE ")
-                    .push_bind(word_like.clone())
-                    .push(" ESCAPE '\\' THEN 1.0::real ELSE public.word_similarity(")
-                    .push_bind(query.query.normalized.clone())
-                    .push(", s.title_lower) END");
-            } else {
-                qb.push("public.word_similarity(")
-                    .push_bind(query.query.normalized.clone())
-                    .push(", s.title_lower)");
-            }
-            qb.push(
-                " * 3.0 + m.max_chunk_rank) AS score \
-                     FROM matched_docs m \
-                     JOIN documents d ON d.id = m.document_id \
-                     JOIN document_search_index s ON s.document_id = d.id ",
-            );
-            push_search_doc_filters(&mut qb, query, &search_plan);
-            qb.push(" ORDER BY score DESC, d.updated_at DESC, d.id DESC LIMIT ")
-                .push_bind(query.limit)
-                .push(
-                    ") \
-                     SELECT r.id, r.created_at, r.updated_at, r.deleted_at, r.deleted_by, r.properties, \
-                            r.title_text, COALESCE(mc.body_text, '') AS body_text \
-                     FROM ranked_docs r \
-                     LEFT JOIN LATERAL ( \
-                         SELECT string_agg(sub.chunk_text, ' ' ORDER BY sub.chunk_rank DESC, sub.chunk_key ASC) AS body_text \
-                         FROM ( \
-                             SELECT c.chunk_key, c.chunk_text, ",
-                );
-            push_search_chunk_rank_expr(
-                &mut qb,
-                &query.query.normalized,
-                &all_tag_markers,
-                "c.chunk_text_lower",
-            );
-            qb.push(
-                " AS chunk_rank FROM document_search_chunks c WHERE c.document_id = r.id AND (",
-            );
-            push_search_chunk_match_predicates(
-                &mut qb,
-                &query.query.tokens,
-                &all_tag_markers,
-                &all_alt_markers,
-                "c.chunk_text_lower",
-            );
-            qb.push(
-                ") ORDER BY chunk_rank DESC, c.chunk_key ASC LIMIT 12 \
-                         ) AS sub \
-                     ) AS mc ON true \
-                     ORDER BY r.score DESC, r.updated_at DESC, r.id DESC",
-            );
-        } else {
-            if search_plan.has_cte() {
-                push_search_candidate_cte(&mut qb, &search_plan);
-            }
-            qb.push(
-                "SELECT d.id, d.created_at, d.updated_at, d.deleted_at, d.deleted_by, d.properties, \
-                        s.title_text, COALESCE(mc.body_text, '') AS body_text FROM ",
-            );
-            if search_plan.has_cte() {
-                qb.push("matched_docs m JOIN documents d ON d.id = m.document_id ");
-            } else {
-                qb.push("documents d ");
-            }
-            qb.push(
-                "JOIN document_search_index s ON s.document_id = d.id \
-                 LEFT JOIN LATERAL ( \
-                     SELECT string_agg(sub.chunk_text, ' ' ORDER BY sub.chunk_rank DESC, sub.chunk_key ASC) AS body_text, \
-                            MAX(sub.chunk_rank) AS max_chunk_rank \
-                     FROM ( \
-                         SELECT c.chunk_key, c.chunk_text, ",
-            );
-            push_search_chunk_rank_expr(
-                &mut qb,
-                &query.query.normalized,
-                &all_tag_markers,
-                "c.chunk_text_lower",
-            );
-            qb.push(
-                " AS chunk_rank FROM document_search_chunks c WHERE c.document_id = d.id AND (",
-            );
-            push_search_chunk_match_predicates(
-                &mut qb,
-                &query.query.tokens,
-                &all_tag_markers,
-                &all_alt_markers,
-                "c.chunk_text_lower",
-            );
-            qb.push(
-                ") ORDER BY chunk_rank DESC, c.chunk_key ASC LIMIT 12 \
-                     ) AS sub \
-                 ) AS mc ON true ",
-            );
-            push_search_doc_filters(&mut qb, query, &search_plan);
-            qb.push(" ORDER BY (CASE WHEN s.title_lower LIKE ")
-                .push_bind(full_like)
-                .push(" ESCAPE '\\' THEN 4.0 ELSE 0.0 END + public.word_similarity(")
-                .push_bind(query.query.normalized.clone())
-                .push(", s.title_lower) * 3.0 + COALESCE(mc.max_chunk_rank, 0.0)) DESC, d.updated_at DESC, d.id DESC LIMIT ")
-                .push_bind(query.limit);
-        }
-
+        let mut qb = QueryBuilder::<sqlx::Postgres>::new(
+            "SELECT target.id AS document_id, \
+                    COALESCE(s.title_text, '') AS title_text, \
+                    COALESCE(mc.body_text, '') AS body_text \
+             FROM unnest(",
+        );
+        qb.push_bind(uuids).push(
+            "::uuid[]) AS target(id) \
+             LEFT JOIN document_search_index s ON s.document_id = target.id \
+             LEFT JOIN LATERAL ( \
+                 SELECT string_agg(sub.chunk_text, ' ' ORDER BY sub.chunk_rank DESC, sub.chunk_key ASC) AS body_text \
+                 FROM ( \
+                     SELECT c.chunk_key, c.chunk_text, ",
+        );
+        push_search_chunk_rank_expr(
+            &mut qb,
+            &query.normalized,
+            &all_tag_markers,
+            "c.chunk_text_lower",
+        );
+        qb.push(
+            " AS chunk_rank FROM document_search_chunks c WHERE c.document_id = target.id AND (",
+        );
+        push_search_chunk_match_predicates(
+            &mut qb,
+            &query.tokens,
+            &all_tag_markers,
+            &all_alt_markers,
+            "c.chunk_text_lower",
+            false,
+        );
+        qb.push(") ORDER BY chunk_rank DESC, c.chunk_key ASC LIMIT 12) AS sub) AS mc ON true");
         let rows = qb
             .build()
-            .fetch_all(&mut *transaction)
+            .fetch_all(&self.pool)
             .await
-            .map_err(RepositoryError::storage("Failed to search documents"))?;
-        drop(transaction);
-
-        rows.into_iter()
-            .map(|row| {
-                Ok(RepoDocumentSearchCandidate {
-                    document: document_summary_from_row(&row)?,
-                    title_text: column(&row, "title_text")?,
-                    body_text: column(&row, "body_text")?,
-                })
-            })
-            .collect()
+            .map_err(RepositoryError::storage(
+                "Failed to load document search snippets",
+            ))?;
+        let mut snippets = HashMap::with_capacity(rows.len());
+        for row in rows {
+            let id = DocumentId::from(column::<Uuid>(&row, "document_id")?);
+            let title_text: String = column(&row, "title_text")?;
+            let body_text: String = column(&row, "body_text")?;
+            snippets.insert(id, (title_text, body_text));
+        }
+        Ok(snippets)
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
@@ -3806,23 +3833,33 @@ impl DocumentRepository for PostgresRepository {
         let uuids: Vec<Uuid> = ids.iter().map(DocumentId::as_uuid).collect();
         let max_depth = i32::try_from(max_depth).unwrap_or(i32::MAX);
         let rows = sqlx::query(
-            "WITH RECURSIVE chain(id, parent_text, depth) AS ( \
-                 SELECT id, properties->>'parent', 0 \
+            "WITH RECURSIVE chain(id, created_at, updated_at, deleted_at, deleted_by, properties, parent_text, depth, visited) AS ( \
+                 SELECT id, created_at, updated_at, deleted_at, deleted_by, properties, \
+                        properties->>'parent', 0, ARRAY[id] \
                  FROM documents \
                  WHERE id = ANY($1) \
-                 UNION \
-                 SELECT parent.id, parent.properties->>'parent', chain.depth + 1 \
+                 UNION ALL \
+                 SELECT parent.id, parent.created_at, parent.updated_at, parent.deleted_at, \
+                        parent.deleted_by, parent.properties, parent.properties->>'parent', \
+                        chain.depth + 1, chain.visited || parent.id \
                  FROM chain \
                  JOIN documents parent \
                    ON parent.id = CASE \
-                       WHEN chain.parent_text ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' \
+                       WHEN length(chain.parent_text) = 36 \
+                        AND substr(chain.parent_text, 9, 1) = '-' \
+                        AND substr(chain.parent_text, 14, 1) = '-' \
+                        AND substr(chain.parent_text, 19, 1) = '-' \
+                        AND substr(chain.parent_text, 24, 1) = '-' \
+                        AND pg_input_is_valid(chain.parent_text, 'uuid') \
                        THEN chain.parent_text::uuid \
                    END \
                  WHERE chain.depth < $2 \
+                   AND NOT (parent.id = ANY(chain.visited)) \
              ) \
-             SELECT d.id, d.created_at, d.updated_at, d.deleted_at, d.deleted_by, d.properties \
-             FROM documents d \
-             WHERE d.id IN (SELECT id FROM chain)",
+             SELECT DISTINCT ON (id) \
+                    id, created_at, updated_at, deleted_at, deleted_by, properties \
+             FROM chain \
+             ORDER BY id",
         )
         .bind(&uuids)
         .bind(max_depth)
@@ -3934,8 +3971,7 @@ impl DocumentRepository for PostgresRepository {
             "SELECT h.id, h.event_id, h.actor_id, h.created_at, h.size_bytes \
              FROM documents d \
              LEFT JOIN LATERAL ( \
-                 SELECT id, event_id, actor_id, created_at, \
-                        octet_length(snapshot)::bigint AS size_bytes \
+                 SELECT id, event_id, actor_id, created_at, size_bytes \
                  FROM document_snapshot_histories \
                  WHERE document_id = d.id",
         );
@@ -4376,27 +4412,41 @@ impl DocumentRepository for PostgresRepository {
         before: Option<(DateTime<Utc>, DocumentId)>,
         limit: i64,
     ) -> RepositoryResult<Vec<DocumentSummary>> {
-        let (before_created_at, before_id) = match before {
-            Some((created_at, id)) => (Some(created_at), Some(id.as_uuid())),
-            None => (None, None),
-        };
-        let rows = sqlx::query(
-            "SELECT id, created_at, updated_at, deleted_at, deleted_by, properties \
-             FROM documents \
-             WHERE author_id = $1 \
-               AND ($2::timestamptz IS NULL \
-                    OR (created_at, id) < ($2::timestamptz, $3::uuid)) \
-               AND deleted_at IS NULL \
-               AND properties->>'content_type' = 'page' \
-               AND properties ? 'folder' \
-             ORDER BY created_at DESC, id DESC LIMIT $4",
-        )
-        .bind(actor_id.as_uuid())
-        .bind(before_created_at)
-        .bind(before_id)
-        .bind(limit)
-        .fetch_all(&self.pool)
-        .await
+        let rows = match before {
+            Some((before_created_at, before_id)) => {
+                sqlx::query(
+                    "SELECT id, created_at, updated_at, deleted_at, deleted_by, properties \
+                     FROM documents \
+                     WHERE author_id = $1 \
+                       AND (created_at, id) < ($2, $3) \
+                       AND deleted_at IS NULL \
+                       AND properties->>'content_type' = 'page' \
+                       AND properties ? 'folder' \
+                     ORDER BY created_at DESC, id DESC LIMIT $4",
+                )
+                .bind(actor_id.as_uuid())
+                .bind(before_created_at)
+                .bind(before_id.as_uuid())
+                .bind(limit)
+                .fetch_all(&self.pool)
+                .await
+            }
+            None => {
+                sqlx::query(
+                    "SELECT id, created_at, updated_at, deleted_at, deleted_by, properties \
+                     FROM documents \
+                     WHERE author_id = $1 \
+                       AND deleted_at IS NULL \
+                       AND properties->>'content_type' = 'page' \
+                       AND properties ? 'folder' \
+                     ORDER BY created_at DESC, id DESC LIMIT $2",
+                )
+                .bind(actor_id.as_uuid())
+                .bind(limit)
+                .fetch_all(&self.pool)
+                .await
+            }
+        }
         .map_err(RepositoryError::storage(
             "Failed to list documents created by member",
         ))?;
@@ -4414,28 +4464,43 @@ impl DocumentRepository for PostgresRepository {
         before: Option<(DateTime<Utc>, DocumentId)>,
         limit: i64,
     ) -> RepositoryResult<Vec<DocumentMention>> {
-        let (before_mentioned_at, before_id) = match before {
-            Some((mentioned_at, id)) => (Some(mentioned_at), Some(id.as_uuid())),
-            None => (None, None),
-        };
-        let rows = sqlx::query(
-            "SELECT document.id, document.created_at, document.updated_at, document.deleted_at, \
-                    document.deleted_by, document.properties, mention.mentioned_at \
-             FROM document_mentions mention \
-             JOIN documents document ON document.id = mention.document_id \
-             WHERE mention.user_id = $1 \
-               AND ($2::timestamptz IS NULL \
-                    OR (mention.mentioned_at, mention.document_id) < ($2::timestamptz, $3::uuid)) \
-               AND document.deleted_at IS NULL \
-               AND document.properties->>'content_type' IS DISTINCT FROM 'user-profile' \
-             ORDER BY mention.mentioned_at DESC, mention.document_id DESC LIMIT $4",
-        )
-        .bind(member.as_uuid())
-        .bind(before_mentioned_at)
-        .bind(before_id)
-        .bind(limit)
-        .fetch_all(&self.pool)
-        .await
+        let rows = match before {
+            Some((before_mentioned_at, before_id)) => {
+                sqlx::query(
+                    "SELECT document.id, document.created_at, document.updated_at, document.deleted_at, \
+                            document.deleted_by, document.properties, mention.mentioned_at \
+                     FROM document_mentions mention \
+                     JOIN documents document ON document.id = mention.document_id \
+                     WHERE mention.user_id = $1 \
+                       AND (mention.mentioned_at, mention.document_id) < ($2, $3) \
+                       AND document.deleted_at IS NULL \
+                       AND document.properties->>'content_type' IS DISTINCT FROM 'user-profile' \
+                     ORDER BY mention.mentioned_at DESC, mention.document_id DESC LIMIT $4",
+                )
+                .bind(member.as_uuid())
+                .bind(before_mentioned_at)
+                .bind(before_id.as_uuid())
+                .bind(limit)
+                .fetch_all(&self.pool)
+                .await
+            }
+            None => {
+                sqlx::query(
+                    "SELECT document.id, document.created_at, document.updated_at, document.deleted_at, \
+                            document.deleted_by, document.properties, mention.mentioned_at \
+                     FROM document_mentions mention \
+                     JOIN documents document ON document.id = mention.document_id \
+                     WHERE mention.user_id = $1 \
+                       AND document.deleted_at IS NULL \
+                       AND document.properties->>'content_type' IS DISTINCT FROM 'user-profile' \
+                     ORDER BY mention.mentioned_at DESC, mention.document_id DESC LIMIT $2",
+                )
+                .bind(member.as_uuid())
+                .bind(limit)
+                .fetch_all(&self.pool)
+                .await
+            }
+        }
         .map_err(RepositoryError::storage(
             "Failed to list documents that tag a member",
         ))?;
@@ -4457,28 +4522,43 @@ impl DocumentRepository for PostgresRepository {
         before: Option<(DateTime<Utc>, DocumentId)>,
         limit: i64,
     ) -> RepositoryResult<Vec<DocumentComment>> {
-        let (before_commented_at, before_id) = match before {
-            Some((commented_at, id)) => (Some(commented_at), Some(id.as_uuid())),
-            None => (None, None),
-        };
-        let rows = sqlx::query(
-            "SELECT document.id, document.created_at, document.updated_at, document.deleted_at, \
-                    document.deleted_by, document.properties, comment.commented_at \
-             FROM document_comments comment \
-             JOIN documents document ON document.id = comment.document_id \
-             WHERE comment.user_id = $1 \
-               AND ($2::timestamptz IS NULL \
-                    OR (comment.commented_at, comment.document_id) < ($2::timestamptz, $3::uuid)) \
-               AND document.deleted_at IS NULL \
-               AND document.properties->>'content_type' IS DISTINCT FROM 'user-profile' \
-             ORDER BY comment.commented_at DESC, comment.document_id DESC LIMIT $4",
-        )
-        .bind(member.as_uuid())
-        .bind(before_commented_at)
-        .bind(before_id)
-        .bind(limit)
-        .fetch_all(&self.pool)
-        .await
+        let rows = match before {
+            Some((before_commented_at, before_id)) => {
+                sqlx::query(
+                    "SELECT document.id, document.created_at, document.updated_at, document.deleted_at, \
+                            document.deleted_by, document.properties, comment.commented_at \
+                     FROM document_comments comment \
+                     JOIN documents document ON document.id = comment.document_id \
+                     WHERE comment.user_id = $1 \
+                       AND (comment.commented_at, comment.document_id) < ($2, $3) \
+                       AND document.deleted_at IS NULL \
+                       AND document.properties->>'content_type' IS DISTINCT FROM 'user-profile' \
+                     ORDER BY comment.commented_at DESC, comment.document_id DESC LIMIT $4",
+                )
+                .bind(member.as_uuid())
+                .bind(before_commented_at)
+                .bind(before_id.as_uuid())
+                .bind(limit)
+                .fetch_all(&self.pool)
+                .await
+            }
+            None => {
+                sqlx::query(
+                    "SELECT document.id, document.created_at, document.updated_at, document.deleted_at, \
+                            document.deleted_by, document.properties, comment.commented_at \
+                     FROM document_comments comment \
+                     JOIN documents document ON document.id = comment.document_id \
+                     WHERE comment.user_id = $1 \
+                       AND document.deleted_at IS NULL \
+                       AND document.properties->>'content_type' IS DISTINCT FROM 'user-profile' \
+                     ORDER BY comment.commented_at DESC, comment.document_id DESC LIMIT $2",
+                )
+                .bind(member.as_uuid())
+                .bind(limit)
+                .fetch_all(&self.pool)
+                .await
+            }
+        }
         .map_err(RepositoryError::storage(
             "Failed to list documents where a member has commented",
         ))?;
@@ -5150,14 +5230,13 @@ impl DocumentRepository for PostgresRepository {
              FROM unnest($1::text[]) AS target(id) \
              CROSS JOIN LATERAL ( \
                  SELECT id FROM documents \
-                 WHERE properties @> jsonb_build_object( \
-                     'content_type', $2::text, \
-                     'referrers', jsonb_build_array(target.id) \
-                 ) \
+                 WHERE properties->>'content_type' = 'blob' \
+                   AND properties @> jsonb_build_object( \
+                       'referrers', jsonb_build_array(target.id) \
+                   ) \
              ) AS blob",
         )
         .bind(&ids)
-        .bind(crate::auth::BLOB_CONTENT_TYPE)
         .fetch_all(&self.pool)
         .await
         .map_err(RepositoryError::storage(
@@ -5273,11 +5352,10 @@ impl DocumentRepository for PostgresRepository {
     async fn blob_paths(&self) -> RepositoryResult<HashSet<String>> {
         let rows = sqlx::query(
             "SELECT properties->>'path' AS path FROM documents \
-             WHERE properties @> $1::jsonb AND properties->>'path' IS NOT NULL",
+             WHERE properties->>'content_type' = 'blob' \
+               AND properties @> '{\"content_type\":\"blob\"}'::jsonb \
+               AND properties->>'path' IS NOT NULL",
         )
-        .bind(Json(
-            serde_json::json!({ "content_type": crate::auth::BLOB_CONTENT_TYPE }),
-        ))
         .fetch_all(&self.pool)
         .await
         .map_err(RepositoryError::storage("Failed to list blob paths"))?;
@@ -5299,16 +5377,13 @@ impl DocumentRepository for PostgresRepository {
                  properties, '{referrers}', \
                  COALESCE(properties->'referrers', '[]'::jsonb) || to_jsonb($2::text)) \
              WHERE id = $1 \
-               AND properties @> $3::jsonb \
+               AND properties->>'content_type' = 'blob' \
                AND jsonb_typeof(COALESCE(properties->'referrers', '[]'::jsonb)) = 'array' \
                AND NOT COALESCE(properties->'referrers', '[]'::jsonb) ? $2::text \
-               AND jsonb_array_length(COALESCE(properties->'referrers', '[]'::jsonb)) < $4",
+               AND jsonb_array_length(COALESCE(properties->'referrers', '[]'::jsonb)) < $3",
         )
         .bind(blob.as_uuid())
         .bind(referrer.to_string())
-        .bind(Json(
-            serde_json::json!({ "content_type": crate::auth::BLOB_CONTENT_TYPE }),
-        ))
         .bind(i64::try_from(limit).unwrap_or(i64::MAX))
         .execute(&self.pool)
         .await
@@ -5330,7 +5405,9 @@ impl DocumentRepository for PostgresRepository {
         let updated: i64 = sqlx::query_scalar(
             "WITH updated AS ( \
                  UPDATE documents SET properties = properties || $2::jsonb, updated_at = now() \
-                 WHERE id = $1 AND properties @> $3::jsonb \
+                 WHERE id = $1 \
+                   AND properties->>'content_type' = 'blob' \
+                   AND properties @> $3::jsonb \
                  RETURNING id, created_at, properties \
              ), \
              indexed AS ( \
@@ -5420,7 +5497,8 @@ impl DocumentRepository for PostgresRepository {
         });
         let ids: Vec<Uuid> = sqlx::query_scalar(
             "SELECT id FROM documents \
-             WHERE properties @> $2::jsonb \
+             WHERE properties->>'content_type' = 'blob' \
+               AND properties @> $2::jsonb \
                AND created_at < $1 \
                AND NOT EXISTS ( \
                    SELECT 1 FROM document_snapshot_blobs sb WHERE sb.blob_id = documents.id \
@@ -5478,42 +5556,54 @@ impl DocumentRepository for PostgresRepository {
             .map_err(RepositoryError::storage(
                 "Failed to lock access generation for blob document purge",
             ))?;
-        let blob_filter = serde_json::json!({ "content_type": crate::auth::BLOB_CONTENT_TYPE });
         let candidates = sqlx::query_scalar::<_, Uuid>(
-            "SELECT blob.id \
+            "WITH blobs AS MATERIALIZED ( \
+                 SELECT id, created_at, \
+                        CASE WHEN jsonb_typeof(properties->'referrers') = 'array' \
+                             THEN properties->'referrers' \
+                             ELSE '[]'::jsonb END AS referrers \
+                 FROM documents \
+                 WHERE properties->>'content_type' = 'blob' \
+             ), \
+             parsed_refs AS ( \
+                 SELECT b.id AS blob_id, \
+                        CASE \
+                            WHEN length(r.val) = 36 \
+                             AND substr(r.val, 9, 1) = '-' \
+                             AND substr(r.val, 14, 1) = '-' \
+                             AND substr(r.val, 19, 1) = '-' \
+                             AND substr(r.val, 24, 1) = '-' \
+                             AND pg_input_is_valid(r.val, 'uuid') \
+                            THEN r.val::uuid \
+                        END AS ref_uuid \
+                 FROM blobs b \
+                 CROSS JOIN LATERAL jsonb_array_elements_text(b.referrers) AS r(val) \
+             ), \
+             ref_stats AS ( \
+                 SELECT pr.blob_id, count(*) AS total_refs, count(d.id) AS live_refs \
+                 FROM parsed_refs pr \
+                 LEFT JOIN documents d ON d.id = pr.ref_uuid \
+                 GROUP BY pr.blob_id \
+             ), \
+             candidate_ids AS ( \
+                 SELECT b.id \
+                 FROM blobs b \
+                 LEFT JOIN ref_stats rs ON rs.blob_id = b.id \
+                 WHERE ( \
+                     b.created_at < $1 \
+                     AND COALESCE(rs.live_refs, 0) = 0 \
+                     AND NOT EXISTS (SELECT 1 FROM document_snapshot_blobs sb WHERE sb.blob_id = b.id) \
+                 ) OR ( \
+                     COALESCE(rs.total_refs, 0) > COALESCE(rs.live_refs, 0) \
+                 ) \
+             ) \
+             SELECT blob.id \
              FROM documents blob \
-             WHERE blob.properties @> $2::jsonb \
-               AND ( \
-                   (blob.created_at < $1 \
-                    AND NOT EXISTS ( \
-                        SELECT 1 FROM document_snapshot_blobs sb WHERE sb.blob_id = blob.id \
-                    ) \
-                    AND NOT EXISTS ( \
-                        SELECT 1 \
-                        FROM jsonb_array_elements_text( \
-                            CASE WHEN jsonb_typeof(blob.properties->'referrers') = 'array' \
-                                 THEN blob.properties->'referrers' \
-                                 ELSE '[]'::jsonb END) AS referrer(id) \
-                        JOIN documents document ON document.id = CASE \
-                            WHEN referrer.id ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' \
-                            THEN referrer.id::uuid END \
-                    )) \
-                   OR (jsonb_typeof(blob.properties->'referrers') = 'array' \
-                       AND EXISTS ( \
-                           SELECT 1 \
-                           FROM jsonb_array_elements_text(blob.properties->'referrers') AS referrer(id) \
-                           WHERE NOT EXISTS ( \
-                               SELECT 1 FROM documents document WHERE document.id = CASE \
-                                   WHEN referrer.id ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' \
-                                   THEN referrer.id::uuid END \
-                           ) \
-                       )) \
-               ) \
+             WHERE blob.id IN (SELECT id FROM candidate_ids) \
              ORDER BY blob.id \
              FOR UPDATE SKIP LOCKED",
         )
         .bind(before)
-        .bind(Json(&blob_filter))
         .fetch_all(&mut *transaction)
         .await
         .map_err(RepositoryError::storage("Failed to lock candidate blob documents"))?;
@@ -5527,8 +5617,8 @@ impl DocumentRepository for PostgresRepository {
         }
         let purged = sqlx::query(
             "DELETE FROM documents blob \
-             WHERE blob.id = ANY($3) \
-               AND blob.properties @> $2::jsonb \
+             WHERE blob.id = ANY($2) \
+               AND blob.properties->>'content_type' = 'blob' \
                AND blob.created_at < $1 \
                AND NOT EXISTS ( \
                    SELECT 1 FROM document_snapshot_blobs sb WHERE sb.blob_id = blob.id \
@@ -5540,13 +5630,17 @@ impl DocumentRepository for PostgresRepository {
                             THEN blob.properties->'referrers' \
                             ELSE '[]'::jsonb END) AS referrer(id) \
                    JOIN documents document ON document.id = CASE \
-                       WHEN referrer.id ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' \
+                       WHEN length(referrer.id) = 36 \
+                        AND substr(referrer.id, 9, 1) = '-' \
+                        AND substr(referrer.id, 14, 1) = '-' \
+                        AND substr(referrer.id, 19, 1) = '-' \
+                        AND substr(referrer.id, 24, 1) = '-' \
+                        AND pg_input_is_valid(referrer.id, 'uuid') \
                        THEN referrer.id::uuid END \
                ) \
              RETURNING blob.id",
         )
         .bind(before)
-        .bind(Json(&blob_filter))
         .bind(&candidates)
         .fetch_all(&mut *transaction)
         .await
@@ -5560,23 +5654,32 @@ impl DocumentRepository for PostgresRepository {
                  FROM jsonb_array_elements_text(blob.properties->'referrers') \
                       WITH ORDINALITY AS referrer(id, position) \
                  JOIN documents document ON document.id = CASE \
-                     WHEN referrer.id ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' \
+                     WHEN length(referrer.id) = 36 \
+                      AND substr(referrer.id, 9, 1) = '-' \
+                      AND substr(referrer.id, 14, 1) = '-' \
+                      AND substr(referrer.id, 19, 1) = '-' \
+                      AND substr(referrer.id, 24, 1) = '-' \
+                      AND pg_input_is_valid(referrer.id, 'uuid') \
                      THEN referrer.id::uuid END \
              ), '[]'::jsonb)) \
-             WHERE blob.id = ANY($2) \
-               AND blob.properties @> $1::jsonb \
+             WHERE blob.id = ANY($1) \
+               AND blob.properties->>'content_type' = 'blob' \
                AND jsonb_typeof(blob.properties->'referrers') = 'array' \
                AND EXISTS ( \
                    SELECT 1 \
                    FROM jsonb_array_elements_text(blob.properties->'referrers') AS referrer(id) \
                    WHERE NOT EXISTS ( \
                        SELECT 1 FROM documents document WHERE document.id = CASE \
-                           WHEN referrer.id ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' \
+                           WHEN length(referrer.id) = 36 \
+                            AND substr(referrer.id, 9, 1) = '-' \
+                            AND substr(referrer.id, 14, 1) = '-' \
+                            AND substr(referrer.id, 19, 1) = '-' \
+                            AND substr(referrer.id, 24, 1) = '-' \
+                            AND pg_input_is_valid(referrer.id, 'uuid') \
                            THEN referrer.id::uuid END \
                    ) \
                )",
         )
-        .bind(Json(&blob_filter))
         .bind(&candidates)
         .execute(&mut *transaction)
         .await
@@ -5962,29 +6065,44 @@ impl DocumentRepository for PostgresRepository {
         after: Option<(DateTime<Utc>, DocumentId, &str)>,
         limit: i64,
     ) -> RepositoryResult<Vec<IndexedRecurringTaskTrigger>> {
-        let after_fire_at = after.map(|(at, _, _)| at);
-        let after_doc_id = after.map(|(_, doc_id, _)| doc_id.as_uuid());
-        let after_owner_id = after.map(|(_, _, owner_id)| owner_id);
-        let rows = sqlx::query(
-            "SELECT d.id, d.created_at, d.updated_at, d.deleted_at, d.deleted_by, d.properties, \
-                    t.owner_id, t.parent_block_id, t.fire_at, t.occurrence_key, t.metadata_json \
-             FROM document_triggers t \
-             JOIN documents d ON d.id = t.document_id \
-             WHERE t.trigger_kind = $1 \
-               AND t.fire_at IS NOT NULL \
-               AND d.deleted_at IS NULL \
-               AND ($3::timestamptz IS NULL \
-                    OR (t.fire_at, t.document_id, t.owner_id) > ($3, $4, $5)) \
-             ORDER BY t.fire_at ASC, t.document_id ASC, t.owner_id ASC \
-             LIMIT $2",
-        )
-        .bind(RECURRING_TASK_DUE_KIND)
-        .bind(limit.max(0))
-        .bind(after_fire_at)
-        .bind(after_doc_id)
-        .bind(after_owner_id)
-        .fetch_all(&self.pool)
-        .await
+        let rows = match after {
+            Some((after_fire_at, after_doc_id, after_owner_id)) => {
+                sqlx::query(
+                    "SELECT d.id, d.created_at, d.updated_at, d.deleted_at, d.deleted_by, d.properties, \
+                            t.owner_id, t.parent_block_id, t.fire_at, t.occurrence_key, t.metadata_json \
+                     FROM document_triggers t \
+                     JOIN documents d ON d.id = t.document_id \
+                     WHERE t.trigger_kind = 'recurring.task_due' \
+                       AND t.fire_at IS NOT NULL \
+                       AND d.deleted_at IS NULL \
+                       AND (t.fire_at, t.document_id, t.owner_id) > ($2, $3, $4) \
+                     ORDER BY t.fire_at ASC, t.document_id ASC, t.owner_id ASC \
+                     LIMIT $1",
+                )
+                .bind(limit.max(0))
+                .bind(after_fire_at)
+                .bind(after_doc_id.as_uuid())
+                .bind(after_owner_id)
+                .fetch_all(&self.pool)
+                .await
+            }
+            None => {
+                sqlx::query(
+                    "SELECT d.id, d.created_at, d.updated_at, d.deleted_at, d.deleted_by, d.properties, \
+                            t.owner_id, t.parent_block_id, t.fire_at, t.occurrence_key, t.metadata_json \
+                     FROM document_triggers t \
+                     JOIN documents d ON d.id = t.document_id \
+                     WHERE t.trigger_kind = 'recurring.task_due' \
+                       AND t.fire_at IS NOT NULL \
+                       AND d.deleted_at IS NULL \
+                     ORDER BY t.fire_at ASC, t.document_id ASC, t.owner_id ASC \
+                     LIMIT $1",
+                )
+                .bind(limit.max(0))
+                .fetch_all(&self.pool)
+                .await
+            }
+        }
         .map_err(RepositoryError::storage(
             "Failed to list indexed recurring task triggers",
         ))?;
@@ -6009,23 +6127,39 @@ impl DocumentRepository for PostgresRepository {
         let mut rescheduled = 0;
         let mut cursor: Option<(Uuid, String)> = None;
         loop {
-            let after_doc = cursor.as_ref().map(|(doc_id, _)| *doc_id);
-            let after_auto = cursor.as_ref().map(|(_, auto_id)| auto_id.as_str());
-            let rows = sqlx::query(
-                "SELECT a.document_id, a.automation_id, a.definition, a.anchor_at \
-                 FROM document_automations a \
-                 JOIN documents d ON d.id = a.document_id \
-                 WHERE a.schedule_error IS NOT NULL \
-                   AND d.deleted_at IS NULL \
-                   AND ($1::uuid IS NULL OR (a.document_id, a.automation_id) > ($1, $2)) \
-                 ORDER BY a.document_id, a.automation_id \
-                 LIMIT $3",
-            )
-            .bind(after_doc)
-            .bind(after_auto)
-            .bind(BATCH_SIZE)
-            .fetch_all(&self.pool)
-            .await
+            let rows = match cursor.as_ref() {
+                Some((after_doc, after_auto)) => {
+                    sqlx::query(
+                        "SELECT a.document_id, a.automation_id, a.definition, a.anchor_at \
+                         FROM document_automations a \
+                         JOIN documents d ON d.id = a.document_id \
+                         WHERE a.schedule_error IS NOT NULL \
+                           AND d.deleted_at IS NULL \
+                           AND (a.document_id, a.automation_id) > ($1, $2) \
+                         ORDER BY a.document_id, a.automation_id \
+                         LIMIT $3",
+                    )
+                    .bind(*after_doc)
+                    .bind(after_auto.as_str())
+                    .bind(BATCH_SIZE)
+                    .fetch_all(&self.pool)
+                    .await
+                }
+                None => {
+                    sqlx::query(
+                        "SELECT a.document_id, a.automation_id, a.definition, a.anchor_at \
+                         FROM document_automations a \
+                         JOIN documents d ON d.id = a.document_id \
+                         WHERE a.schedule_error IS NOT NULL \
+                           AND d.deleted_at IS NULL \
+                         ORDER BY a.document_id, a.automation_id \
+                         LIMIT $1",
+                    )
+                    .bind(BATCH_SIZE)
+                    .fetch_all(&self.pool)
+                    .await
+                }
+            }
             .map_err(RepositoryError::storage(
                 "Failed to read the automations the server could not schedule",
             ))?;
@@ -6033,6 +6167,10 @@ impl DocumentRepository for PostgresRepository {
                 break;
             }
             let batch_len = rows.len();
+            let mut u_docs = Vec::new();
+            let mut u_autos = Vec::new();
+            let mut u_nexts: Vec<Option<DateTime<Utc>>> = Vec::new();
+            let mut u_errors: Vec<Option<String>> = Vec::new();
             for row in &rows {
                 let doc_id: Uuid = column(row, "document_id")?;
                 let auto_id: String = column(row, "automation_id")?;
@@ -6042,30 +6180,36 @@ impl DocumentRepository for PostgresRepository {
                 else {
                     continue;
                 };
-                let runs = next.at.is_some();
-                let updated = sqlx::query(
-                    "UPDATE document_automations a \
-                     SET next_run_at = $3, schedule_error = $4 \
-                     FROM documents d \
-                     WHERE a.document_id = $1 \
-                       AND a.automation_id = $2 \
-                       AND d.id = a.document_id \
-                       AND d.deleted_at IS NULL \
-                       AND a.schedule_error IS NOT NULL",
+                u_docs.push(doc_id);
+                u_autos.push(auto_id);
+                u_nexts.push(next.at);
+                u_errors.push(next.error);
+            }
+            if !u_docs.is_empty() {
+                let updated: i64 = sqlx::query_scalar(
+                    "WITH updated AS ( \
+                         UPDATE document_automations a \
+                         SET next_run_at = u.next_run_at, schedule_error = u.schedule_error \
+                         FROM unnest($1::uuid[], $2::text[], $3::timestamptz[], $4::text[]) \
+                              AS u(document_id, automation_id, next_run_at, schedule_error) \
+                         JOIN documents d ON d.id = u.document_id AND d.deleted_at IS NULL \
+                         WHERE a.document_id = u.document_id \
+                           AND a.automation_id = u.automation_id \
+                           AND a.schedule_error IS NOT NULL \
+                         RETURNING a.next_run_at IS NOT NULL AS has_next \
+                     ) \
+                     SELECT count(*) FILTER (WHERE has_next)::bigint FROM updated",
                 )
-                .bind(doc_id)
-                .bind(&auto_id)
-                .bind(next.at)
-                .bind(next.error)
-                .execute(&self.pool)
+                .bind(&u_docs)
+                .bind(&u_autos)
+                .bind(&u_nexts)
+                .bind(&u_errors)
+                .fetch_one(&self.pool)
                 .await
                 .map_err(RepositoryError::storage(
                     "Failed to schedule an automation again",
-                ))?
-                .rows_affected();
-                if runs {
-                    rescheduled += updated;
-                }
+                ))?;
+                rescheduled += u64::try_from(updated).unwrap_or(0);
             }
             if i64::try_from(batch_len).unwrap_or(BATCH_SIZE) < BATCH_SIZE {
                 break;
@@ -6523,18 +6667,29 @@ impl DocumentRepository for PostgresRepository {
         &self,
         folder_key: &str,
     ) -> RepositoryResult<Vec<(DocumentId, String)>> {
-        let prefix = escape_like_prefix_folder(folder_key);
+        let (lo, hi) = folder_subtree_range(folder_key);
         let rows = sqlx::query(
-            "SELECT id, properties->>'folder' AS folder \
-             FROM documents \
-             WHERE deleted_at IS NULL \
-               AND properties->>'content_type' = 'page' \
-               AND NULLIF(properties->>'parent', '') IS NULL \
-               AND (properties->>'folder' = $1 OR properties->>'folder' LIKE $2 ESCAPE '\\') \
+            "SELECT id, folder FROM ( \
+                 SELECT id, folder_path AS folder \
+                 FROM documents \
+                 WHERE deleted_at IS NULL \
+                   AND properties->>'content_type' = 'page' \
+                   AND NULLIF(properties->>'parent', '') IS NULL \
+                   AND folder_path COLLATE \"C\" = $1 \
+                 UNION ALL \
+                 SELECT id, folder_path AS folder \
+                 FROM documents \
+                 WHERE deleted_at IS NULL \
+                   AND properties->>'content_type' = 'page' \
+                   AND NULLIF(properties->>'parent', '') IS NULL \
+                   AND folder_path COLLATE \"C\" >= $2 \
+                   AND folder_path COLLATE \"C\" < $3 \
+             ) AS s \
              ORDER BY id ASC",
         )
         .bind(folder_key)
-        .bind(&prefix)
+        .bind(&lo)
+        .bind(&hi)
         .fetch_all(&self.pool)
         .await
         .map_err(RepositoryError::storage(
@@ -6545,6 +6700,275 @@ impl DocumentRepository for PostgresRepository {
                 let id = DocumentId::from(column::<Uuid>(row, "id")?);
                 let folder: String = column(row, "folder")?;
                 Ok((id, folder))
+            })
+            .collect()
+    }
+}
+
+impl PostgresRepository {
+    async fn search_documents_inner(
+        &self,
+        query: &RepoDocumentSearchQuery,
+        exact_body_only: bool,
+    ) -> RepositoryResult<Vec<RepoDocumentSearchCandidate>> {
+        if query.query.is_empty_search() || query.limit <= 0 {
+            return Ok(Vec::new());
+        }
+        let search_plan = SearchPlan::from_query(&query.query);
+        if search_plan.unresolvable {
+            return Ok(Vec::new());
+        }
+        self.search_debouncer.flush_all(&self.pool).await?;
+
+        let all_tag_markers: Vec<&str> = query
+            .query
+            .marker_groups
+            .iter()
+            .flat_map(|group| group.iter().map(String::as_str))
+            .collect();
+        let all_alt_markers: Vec<&str> = query
+            .query
+            .token_marker_alts
+            .iter()
+            .flat_map(|alts| alts.iter().map(String::as_str))
+            .collect();
+
+        let full_like = escape_like_pattern(&query.query.normalized);
+        let single_pass_trgm = search_plan.trgm_tokens.len() == 1
+            && search_plan.trgm_marker_groups.is_empty()
+            && search_plan.short_tokens.is_empty()
+            && search_plan.short_marker_groups.is_empty()
+            && all_tag_markers.is_empty()
+            && all_alt_markers.is_empty();
+
+        let mut qb = QueryBuilder::<sqlx::Postgres>::new("");
+        if single_pass_trgm {
+            let token = search_plan.trgm_tokens[0].token;
+            let token_like = escape_like_pattern(token);
+            let exact_word_like = (token == query.query.normalized
+                && !token.is_empty()
+                && token.bytes().all(|b| b.is_ascii_alphanumeric()))
+            .then(|| format!("% {token} %"));
+            qb.push(
+                "WITH title_hits AS ( \
+                     SELECT document_id, (CASE WHEN title_lower LIKE ",
+            )
+            .push_bind(full_like)
+            .push(" ESCAPE '\\' THEN 4.0 ELSE 0.0 END + ");
+            if let Some(ref word_like) = exact_word_like {
+                qb.push("CASE WHEN (' ' || title_lower || ' ') LIKE ")
+                    .push_bind(word_like.clone())
+                    .push(" ESCAPE '\\' THEN 1.0::real ELSE public.word_similarity(")
+                    .push_bind(query.query.normalized.clone())
+                    .push(", title_lower) END");
+            } else {
+                qb.push("public.word_similarity(")
+                    .push_bind(query.query.normalized.clone())
+                    .push(", title_lower)");
+            }
+            qb.push(
+                " * 3.0) AS title_score \
+                     FROM document_search_index \
+                     WHERE title_lower LIKE ",
+            )
+            .push_bind(token_like.clone())
+            .push(" ESCAPE '\\' OR ")
+            .push_bind(token.to_string())
+            .push(
+                " OPERATOR(public.<%) title_lower \
+                 ), \
+                 chunk_hits AS ( \
+                     SELECT document_id, MAX(",
+            );
+            if let Some(ref word_like) = exact_word_like {
+                qb.push("CASE WHEN (' ' || chunk_text_lower || ' ') LIKE ")
+                    .push_bind(word_like.clone())
+                    .push(" ESCAPE '\\' THEN 1.0::real ELSE public.word_similarity(")
+                    .push_bind(query.query.normalized.clone())
+                    .push(", chunk_text_lower) END");
+            } else {
+                qb.push("public.word_similarity(")
+                    .push_bind(query.query.normalized.clone())
+                    .push(", chunk_text_lower)");
+            }
+            qb.push(
+                ") AS max_chunk_rank \
+                     FROM document_search_chunks \
+                     WHERE chunk_text_lower LIKE ",
+            )
+            .push_bind(token_like)
+            .push(" ESCAPE '\\'");
+            if !exact_body_only {
+                qb.push(" OR ")
+                    .push_bind(token.to_string())
+                    .push(" OPERATOR(public.<%) chunk_text_lower");
+            }
+            qb.push(
+                " GROUP BY document_id \
+                 ), \
+                 matched_docs AS ( \
+                     SELECT COALESCE(t.document_id, c.document_id) AS document_id, \
+                            (COALESCE(t.title_score, 0.0) + COALESCE(c.max_chunk_rank, 0.0::real)) AS score \
+                     FROM title_hits t \
+                     FULL OUTER JOIN chunk_hits c ON c.document_id = t.document_id \
+                 ), \
+                 ranked_docs AS ( \
+                     SELECT d.id, d.updated_at, m.score \
+                     FROM matched_docs m \
+                     JOIN documents d ON d.id = m.document_id ",
+            );
+            push_search_doc_filters(&mut qb, query, &search_plan);
+            qb.push(" ORDER BY m.score DESC, d.updated_at DESC, d.id DESC LIMIT ")
+                .push_bind(query.limit)
+                .push(
+                    ") \
+                     SELECT d.id, d.created_at, d.updated_at, d.deleted_at, d.deleted_by, d.properties, \
+                            s.title_text, COALESCE(mc.body_text, '') AS body_text \
+                     FROM ranked_docs r \
+                     JOIN documents d ON d.id = r.id \
+                     JOIN document_search_index s ON s.document_id = r.id \
+                     LEFT JOIN LATERAL ( \
+                         SELECT string_agg(sub.chunk_text, ' ' ORDER BY sub.chunk_rank DESC, sub.chunk_key ASC) AS body_text \
+                         FROM ( \
+                             SELECT c.chunk_key, c.chunk_text, ",
+                );
+            if let Some(ref word_like) = exact_word_like {
+                qb.push("CASE WHEN (' ' || c.chunk_text_lower || ' ') LIKE ")
+                    .push_bind(word_like.clone())
+                    .push(" ESCAPE '\\' THEN 1.0::real ELSE public.word_similarity(")
+                    .push_bind(query.query.normalized.clone())
+                    .push(", c.chunk_text_lower) END");
+            } else {
+                push_search_chunk_rank_expr(
+                    &mut qb,
+                    &query.query.normalized,
+                    &all_tag_markers,
+                    "c.chunk_text_lower",
+                );
+            }
+            qb.push(
+                " AS chunk_rank FROM document_search_chunks c WHERE c.document_id = r.id AND (",
+            );
+            push_search_chunk_match_predicates(
+                &mut qb,
+                &query.query.tokens,
+                &all_tag_markers,
+                &all_alt_markers,
+                "c.chunk_text_lower",
+                exact_body_only,
+            );
+            qb.push(
+                ") ORDER BY chunk_rank DESC, c.chunk_key ASC LIMIT 12 \
+                         ) AS sub \
+                     ) AS mc ON true \
+                     ORDER BY r.score DESC, r.updated_at DESC, r.id DESC",
+            );
+        } else {
+            let has_title_any = !query.query.tokens.is_empty();
+            let needs_search_index_in_rank = search_plan.has_short_predicates();
+            qb.push("WITH ");
+            if search_plan.has_cte() {
+                push_search_candidate_cte_body(&mut qb, &search_plan, exact_body_only);
+                qb.push(", ");
+            }
+            if has_title_any {
+                qb.push(
+                    "title_any AS MATERIALIZED (SELECT document_id, (CASE WHEN title_lower LIKE ",
+                )
+                .push_bind(full_like)
+                .push(" ESCAPE '\\' THEN 4.0 ELSE 0.0 END + public.word_similarity(")
+                .push_bind(query.query.normalized.clone())
+                .push(", title_lower) * 3.0) AS title_score FROM document_search_index WHERE ");
+                for (idx, token) in query.query.tokens.iter().enumerate() {
+                    if idx > 0 {
+                        qb.push(" OR ");
+                    }
+                    let pat = escape_like_pattern(token);
+                    if token.chars().count() >= 3 {
+                        qb.push("(title_lower LIKE ")
+                            .push_bind(pat)
+                            .push(" ESCAPE '\\' OR ")
+                            .push_bind(token.clone())
+                            .push(" OPERATOR(public.<%) title_lower)");
+                    } else {
+                        qb.push("title_lower LIKE ")
+                            .push_bind(pat)
+                            .push(" ESCAPE '\\'");
+                    }
+                }
+                qb.push("), ");
+            }
+            qb.push("ranked_docs AS (SELECT d.id, d.updated_at, ");
+            if has_title_any {
+                qb.push("COALESCE(ta.title_score, 0.0)");
+            } else {
+                qb.push("0.0::double precision");
+            }
+            qb.push(" AS score FROM ");
+            if search_plan.has_cte() {
+                qb.push("matched_docs m JOIN documents d ON d.id = m.document_id ");
+            } else {
+                qb.push("documents d ");
+            }
+            if needs_search_index_in_rank {
+                qb.push("JOIN document_search_index s ON s.document_id = d.id ");
+            }
+            if has_title_any {
+                qb.push("LEFT JOIN title_any ta ON ta.document_id = d.id ");
+            }
+            push_search_doc_filters(&mut qb, query, &search_plan);
+            qb.push(" ORDER BY score DESC, d.updated_at DESC, d.id DESC LIMIT ")
+                .push_bind(query.limit)
+                .push(
+                    ") \
+                     SELECT d.id, d.created_at, d.updated_at, d.deleted_at, d.deleted_by, d.properties, \
+                            s.title_text, COALESCE(mc.body_text, '') AS body_text \
+                     FROM ranked_docs r \
+                     JOIN documents d ON d.id = r.id \
+                     JOIN document_search_index s ON s.document_id = r.id \
+                     LEFT JOIN LATERAL ( \
+                         SELECT string_agg(sub.chunk_text, ' ' ORDER BY sub.chunk_rank DESC, sub.chunk_key ASC) AS body_text \
+                         FROM ( \
+                             SELECT c.chunk_key, c.chunk_text, ",
+                );
+            push_search_chunk_rank_expr(
+                &mut qb,
+                &query.query.normalized,
+                &all_tag_markers,
+                "c.chunk_text_lower",
+            );
+            qb.push(
+                " AS chunk_rank FROM document_search_chunks c WHERE c.document_id = r.id AND (",
+            );
+            push_search_chunk_match_predicates(
+                &mut qb,
+                &query.query.tokens,
+                &all_tag_markers,
+                &all_alt_markers,
+                "c.chunk_text_lower",
+                exact_body_only,
+            );
+            qb.push(
+                ") ORDER BY chunk_rank DESC, c.chunk_key ASC LIMIT 12 \
+                         ) AS sub \
+                     ) AS mc ON true \
+                     ORDER BY r.score DESC, r.updated_at DESC, r.id DESC",
+            );
+        }
+
+        let rows = qb
+            .build()
+            .fetch_all(&self.pool)
+            .await
+            .map_err(RepositoryError::storage("Failed to search documents"))?;
+
+        rows.into_iter()
+            .map(|row| {
+                Ok(RepoDocumentSearchCandidate {
+                    document: document_summary_from_row(&row)?,
+                    title_text: column(&row, "title_text")?,
+                    body_text: column(&row, "body_text")?,
+                })
             })
             .collect()
     }

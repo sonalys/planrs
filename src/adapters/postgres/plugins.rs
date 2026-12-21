@@ -871,37 +871,168 @@ impl PluginRepository for PostgresRepository {
     async fn log_page(&self, id: Uuid, query: &LogQuery) -> RepositoryResult<Vec<StoredLogLine>> {
         let levels = levels_from(query.level);
         let limit = i64::try_from(query.limit).unwrap_or(i64::MAX);
-        let rows = if let Some(after) = query.after {
-            sqlx::query(
-                "SELECT id, at, level, source, message, call_id, automation_id, document_id \
-                 FROM plugin_logs \
-                 WHERE installation_id = $1 AND id > $2 AND level = ANY($3) \
-                   AND ($4::BIGINT IS NULL OR id < $4) \
-                 ORDER BY id LIMIT $5",
-            )
-            .bind(id)
-            .bind(after)
-            .bind(&levels)
-            .bind(query.before)
-            .bind(limit)
-            .fetch_all(&self.pool)
-            .await
-        } else {
-            sqlx::query(
-                "SELECT * FROM (\
-                    SELECT id, at, level, source, message, call_id, automation_id, document_id \
-                    FROM plugin_logs \
-                    WHERE installation_id = $1 AND level = ANY($2) \
-                      AND ($3::BIGINT IS NULL OR id < $3) \
-                    ORDER BY id DESC LIMIT $4) newest \
-                 ORDER BY id",
-            )
-            .bind(id)
-            .bind(&levels)
-            .bind(query.before)
-            .bind(limit)
-            .fetch_all(&self.pool)
-            .await
+        if limit <= 0 || query.before == Some(i64::MIN) {
+            return Ok(Vec::new());
+        }
+        let filter_by_level = levels.len() < 4;
+        let after = query.after.filter(|&value| value > i64::MIN);
+        let rows = match (after, query.before, filter_by_level) {
+            (Some(after), Some(before), true) => {
+                sqlx::query(
+                    "SELECT p.id, p.at, p.level, p.source, p.message, p.call_id, \
+                            p.automation_id, p.document_id \
+                     FROM unnest($2::text[]) AS lvl \
+                     CROSS JOIN LATERAL ( \
+                         SELECT id, at, level, source, message, call_id, automation_id, document_id \
+                         FROM plugin_logs \
+                         WHERE installation_id = $1 AND level = lvl \
+                           AND (-id) < $3 AND (-id) > $4 \
+                         ORDER BY (-id) DESC LIMIT $5 \
+                     ) AS p \
+                     ORDER BY p.id ASC LIMIT $5",
+                )
+                .bind(id)
+                .bind(&levels)
+                .bind(-after)
+                .bind(-before)
+                .bind(limit)
+                .fetch_all(&self.pool)
+                .await
+            }
+            (Some(after), Some(before), false) => {
+                sqlx::query(
+                    "SELECT id, at, level, source, message, call_id, automation_id, document_id \
+                     FROM plugin_logs \
+                     WHERE installation_id = $1 AND (-id) < $3 AND (-id) > $4 \
+                       AND level = ANY($2) \
+                     ORDER BY (-id) DESC LIMIT $5",
+                )
+                .bind(id)
+                .bind(&levels)
+                .bind(-after)
+                .bind(-before)
+                .bind(limit)
+                .fetch_all(&self.pool)
+                .await
+            }
+            (Some(after), None, true) => {
+                sqlx::query(
+                    "SELECT p.id, p.at, p.level, p.source, p.message, p.call_id, \
+                            p.automation_id, p.document_id \
+                     FROM unnest($2::text[]) AS lvl \
+                     CROSS JOIN LATERAL ( \
+                         SELECT id, at, level, source, message, call_id, automation_id, document_id \
+                         FROM plugin_logs \
+                         WHERE installation_id = $1 AND level = lvl AND (-id) < $3 \
+                         ORDER BY (-id) DESC LIMIT $4 \
+                     ) AS p \
+                     ORDER BY p.id ASC LIMIT $4",
+                )
+                .bind(id)
+                .bind(&levels)
+                .bind(-after)
+                .bind(limit)
+                .fetch_all(&self.pool)
+                .await
+            }
+            (Some(after), None, false) => {
+                sqlx::query(
+                    "SELECT id, at, level, source, message, call_id, automation_id, document_id \
+                     FROM plugin_logs \
+                     WHERE installation_id = $1 AND (-id) < $3 AND level = ANY($2) \
+                     ORDER BY (-id) DESC LIMIT $4",
+                )
+                .bind(id)
+                .bind(&levels)
+                .bind(-after)
+                .bind(limit)
+                .fetch_all(&self.pool)
+                .await
+            }
+            (None, Some(before), true) => {
+                sqlx::query(
+                    "SELECT id, at, level, source, message, call_id, automation_id, document_id \
+                     FROM ( \
+                         SELECT p.id, p.at, p.level, p.source, p.message, p.call_id, \
+                                p.automation_id, p.document_id \
+                         FROM unnest($2::text[]) AS lvl \
+                         CROSS JOIN LATERAL ( \
+                             SELECT id, at, level, source, message, call_id, \
+                                    automation_id, document_id \
+                             FROM plugin_logs \
+                             WHERE installation_id = $1 AND level = lvl AND (-id) > $3 \
+                             ORDER BY (-id) ASC LIMIT $4 \
+                         ) AS p \
+                         ORDER BY p.id DESC LIMIT $4 \
+                     ) AS newest \
+                     ORDER BY id ASC",
+                )
+                .bind(id)
+                .bind(&levels)
+                .bind(-before)
+                .bind(limit)
+                .fetch_all(&self.pool)
+                .await
+            }
+            (None, Some(before), false) => {
+                sqlx::query(
+                    "SELECT id, at, level, source, message, call_id, automation_id, document_id \
+                     FROM ( \
+                         SELECT id, at, level, source, message, call_id, automation_id, document_id \
+                         FROM plugin_logs \
+                         WHERE installation_id = $1 AND (-id) > $3 AND level = ANY($2) \
+                         ORDER BY (-id) ASC LIMIT $4 \
+                     ) AS newest \
+                     ORDER BY id ASC",
+                )
+                .bind(id)
+                .bind(&levels)
+                .bind(-before)
+                .bind(limit)
+                .fetch_all(&self.pool)
+                .await
+            }
+            (None, None, true) => {
+                sqlx::query(
+                    "SELECT id, at, level, source, message, call_id, automation_id, document_id \
+                     FROM ( \
+                         SELECT p.id, p.at, p.level, p.source, p.message, p.call_id, \
+                                p.automation_id, p.document_id \
+                         FROM unnest($2::text[]) AS lvl \
+                         CROSS JOIN LATERAL ( \
+                             SELECT id, at, level, source, message, call_id, \
+                                    automation_id, document_id \
+                             FROM plugin_logs \
+                             WHERE installation_id = $1 AND level = lvl \
+                             ORDER BY (-id) ASC LIMIT $3 \
+                         ) AS p \
+                         ORDER BY p.id DESC LIMIT $3 \
+                     ) AS newest \
+                     ORDER BY id ASC",
+                )
+                .bind(id)
+                .bind(&levels)
+                .bind(limit)
+                .fetch_all(&self.pool)
+                .await
+            }
+            (None, None, false) => {
+                sqlx::query(
+                    "SELECT id, at, level, source, message, call_id, automation_id, document_id \
+                     FROM ( \
+                         SELECT id, at, level, source, message, call_id, automation_id, document_id \
+                         FROM plugin_logs \
+                         WHERE installation_id = $1 AND level = ANY($2) \
+                         ORDER BY (-id) ASC LIMIT $3 \
+                     ) AS newest \
+                     ORDER BY id ASC",
+                )
+                .bind(id)
+                .bind(&levels)
+                .bind(limit)
+                .fetch_all(&self.pool)
+                .await
+            }
         }
         .map_err(RepositoryError::storage("Failed to read a plugin's log"))?;
         rows.iter().map(log_line_from_row).collect()
@@ -915,15 +1046,24 @@ impl PluginRepository for PostgresRepository {
             .await
             .map_err(RepositoryError::storage("Failed to trim plugin logs"))?;
         let many = sqlx::query(
-            "DELETE FROM plugin_logs l USING (\
-                SELECT id FROM (\
-                    SELECT id, row_number() OVER \
-                        (PARTITION BY installation_id ORDER BY id DESC) AS n \
-                    FROM plugin_logs) ranked \
-                WHERE n > $1) past \
-             WHERE l.id = past.id",
+            "WITH cutoffs AS ( \
+                 SELECT i.id AS installation_id, c.cutoff_id \
+                 FROM plugin_installations i \
+                 CROSS JOIN LATERAL ( \
+                     SELECT l.id AS cutoff_id \
+                     FROM plugin_logs l \
+                     WHERE l.installation_id = i.id \
+                     ORDER BY (-l.id) ASC \
+                     OFFSET $1 \
+                     LIMIT 1 \
+                 ) AS c \
+             ) \
+             DELETE FROM plugin_logs l \
+             USING cutoffs c \
+             WHERE l.installation_id = c.installation_id \
+               AND (-l.id) >= (-c.cutoff_id)",
         )
-        .bind(keep_newest)
+        .bind(keep_newest.max(0))
         .execute(&self.pool)
         .await
         .map_err(RepositoryError::storage("Failed to trim plugin logs"))?;
@@ -1006,32 +1146,36 @@ impl PostgresRepository {
                 .await
                 .map_err(RepositoryError::storage("Failed to write a plugin's store"))?;
         }
-        for (key, value) in &change.set {
+        if !change.set.is_empty() {
+            let set_keys: Vec<&str> = change.set.keys().map(String::as_str).collect();
+            let set_vals: Vec<&[u8]> = change.set.values().map(Vec::as_slice).collect();
             sqlx::query(
-                "INSERT INTO plugin_storage (installation_id, key, value) VALUES ($1, $2, $3) \
+                "INSERT INTO plugin_storage (installation_id, key, value) \
+                 SELECT $1, entry.key, entry.value \
+                 FROM unnest($2::text[], $3::bytea[]) AS entry(key, value) \
                  ON CONFLICT (installation_id, key) DO UPDATE SET value = EXCLUDED.value",
             )
             .bind(id)
-            .bind(key)
-            .bind(value)
+            .bind(&set_keys)
+            .bind(&set_vals)
             .execute(&mut *transaction)
             .await
             .map_err(RepositoryError::storage("Failed to write a plugin's store"))?;
-        }
-        let used: i64 = sqlx::query(
-            "SELECT COALESCE(SUM(octet_length(key) + octet_length(value)), 0)::BIGINT AS used \
-             FROM plugin_storage WHERE installation_id = $1",
-        )
-        .bind(id)
-        .fetch_one(&mut *transaction)
-        .await
-        .map_err(RepositoryError::storage(
-            "Failed to measure a plugin's store",
-        ))?
-        .try_get("used")
-        .map_err(RepositoryError::corrupt("Failed to decode a stored column"))?;
-        if !change.set.is_empty() && u64::try_from(used).unwrap_or(u64::MAX) > quota {
-            return Err(RepositoryError::PluginStorageFull);
+            let used: i64 = sqlx::query(
+                "SELECT COALESCE(SUM(octet_length(key) + octet_length(value)), 0)::BIGINT AS used \
+                 FROM plugin_storage WHERE installation_id = $1",
+            )
+            .bind(id)
+            .fetch_one(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to measure a plugin's store",
+            ))?
+            .try_get("used")
+            .map_err(RepositoryError::corrupt("Failed to decode a stored column"))?;
+            if u64::try_from(used).unwrap_or(u64::MAX) > quota {
+                return Err(RepositoryError::PluginStorageFull);
+            }
         }
         commit_transaction(transaction)
             .await

@@ -277,6 +277,35 @@ async fn resolve_mention_placeholders(
     if !text.contains(PREFIX) {
         return text.to_string();
     }
+    let mut missing = Vec::new();
+    let mut scan = text;
+    while let Some(start) = scan.find(PREFIX) {
+        let after_prefix = &scan[start + PREFIX.len()..];
+        let Some(end) = after_prefix.find(']') else {
+            break;
+        };
+        if let Ok(uid) = UserId::parse(&after_prefix[..end])
+            && !cache.contains_key(&uid)
+            && !missing.contains(&uid)
+        {
+            missing.push(uid);
+        }
+        scan = &after_prefix[end + 1..];
+    }
+    if !missing.is_empty() {
+        let fetched = state
+            .dependencies
+            .user_repository
+            .get_user_summaries_by_ids(&missing)
+            .await
+            .unwrap_or_default();
+        for uid in missing {
+            let username = fetched
+                .get(&uid)
+                .map_or_else(|| "user".to_string(), |user| user.username.clone());
+            cache.insert(uid, username);
+        }
+    }
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(start) = rest.find(PREFIX) {
@@ -289,18 +318,9 @@ async fn resolve_mention_placeholders(
         let raw_id = &after_prefix[..end];
         rest = &after_prefix[end + 1..];
         if let Ok(uid) = UserId::parse(raw_id) {
-            let username = if let Some(cached) = cache.get(&uid) {
-                cached.clone()
-            } else {
-                let resolved = match state.dependencies.user_repository.get_user_by_id(uid).await {
-                    Ok(Some(user)) => user.username,
-                    _ => "user".to_string(),
-                };
-                cache.insert(uid, resolved.clone());
-                resolved
-            };
+            let username = cache.get(&uid).map_or("user", String::as_str);
             out.push('@');
-            out.push_str(&username);
+            out.push_str(username);
         } else {
             out.push_str("@user");
         }
@@ -323,21 +343,12 @@ async fn load_user_summaries(
     if unique.is_empty() {
         return HashMap::new();
     }
-    if unique.len() > 2 {
-        return state
-            .dependencies
-            .user_repository
-            .list_users()
-            .await
-            .map_or_default(|users| users.into_iter().map(|user| (user.id, user)).collect());
-    }
-    let mut map = HashMap::with_capacity(unique.len());
-    for id in unique {
-        if let Ok(Some(user)) = state.dependencies.user_repository.get_user_by_id(id).await {
-            map.insert(user.id, user.summary());
-        }
-    }
-    map
+    state
+        .dependencies
+        .user_repository
+        .get_user_summaries_by_ids(&unique)
+        .await
+        .unwrap_or_default()
 }
 
 async fn filter_readable_recipients(

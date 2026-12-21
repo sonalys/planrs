@@ -6,10 +6,14 @@ use sqlx::{
 };
 use tokio::sync::{Notify, watch};
 
-use super::{access::AccessCache, users::SessionCache};
+use super::{
+    access::AccessCache,
+    users::{DirectoryCache, SessionCache},
+};
 
 const ACCESS_GENERATION_CHANNEL: &str = "access_generation";
 const SESSION_INVALIDATION_CHANNEL: &str = "session_invalidation";
+const DIRECTORY_CHANGED_CHANNEL: &str = "directory_changed";
 const INITIAL_RETRY_BACKOFF: Duration = Duration::from_millis(100);
 const MAX_RETRY_BACKOFF: Duration = Duration::from_secs(5);
 
@@ -23,12 +27,21 @@ impl AccessListener {
         options: PgConnectOptions,
         access_cache: Arc<AccessCache>,
         session_cache: Arc<SessionCache>,
+        directory_cache: Arc<DirectoryCache>,
     ) -> Self {
         let (stop_tx, stop_rx) = watch::channel(false);
         let wake = Arc::new(Notify::new());
         let task_wake = Arc::clone(&wake);
         tokio::spawn(async move {
-            run_listener(options, access_cache, session_cache, stop_rx, task_wake).await;
+            run_listener(
+                options,
+                access_cache,
+                session_cache,
+                directory_cache,
+                stop_rx,
+                task_wake,
+            )
+            .await;
         });
         Self { stop_tx, wake }
     }
@@ -67,6 +80,7 @@ async fn sync_listener_state(
     listener: &mut PgListener,
     access_cache: &AccessCache,
     session_cache: &SessionCache,
+    directory_cache: &DirectoryCache,
 ) -> Result<String, sqlx::Error> {
     let observed_seq = access_cache.begin_generation_sync();
     let row = sqlx::query(
@@ -78,6 +92,7 @@ async fn sync_listener_state(
     let schema: String = row.try_get("schema_name")?;
     let generation: i64 = row.try_get("generation")?;
     session_cache.invalidate_all();
+    directory_cache.invalidate_all();
     access_cache.finish_generation_sync(observed_seq, generation);
     access_cache.set_listener_connected(true);
     Ok(schema)
@@ -98,6 +113,7 @@ async fn run_listener(
     options: PgConnectOptions,
     access_cache: Arc<AccessCache>,
     session_cache: Arc<SessionCache>,
+    directory_cache: Arc<DirectoryCache>,
     mut stop_rx: watch::Receiver<bool>,
     wake: Arc<Notify>,
 ) {
@@ -125,6 +141,7 @@ async fn run_listener(
             Err(error) => {
                 access_cache.set_listener_connected(false);
                 session_cache.invalidate_all();
+                directory_cache.invalidate_all();
                 tracing::debug!(%error, "PostgreSQL access listener connection failed; falling back to SQL polling");
                 if !wait_retry(&mut stop_rx, &wake, backoff).await {
                     break;
@@ -136,11 +153,16 @@ async fn run_listener(
 
         listener.eager_reconnect(false);
         if let Err(error) = listener
-            .listen_all([ACCESS_GENERATION_CHANNEL, SESSION_INVALIDATION_CHANNEL])
+            .listen_all([
+                ACCESS_GENERATION_CHANNEL,
+                SESSION_INVALIDATION_CHANNEL,
+                DIRECTORY_CHANGED_CHANNEL,
+            ])
             .await
         {
             access_cache.set_listener_connected(false);
             session_cache.invalidate_all();
+            directory_cache.invalidate_all();
             tracing::debug!(%error, "PostgreSQL LISTEN setup failed; retrying");
             drop(listener);
             if !wait_retry(&mut stop_rx, &wake, backoff).await {
@@ -150,8 +172,13 @@ async fn run_listener(
             continue;
         }
 
-        let mut schema = match sync_listener_state(&mut listener, &access_cache, &session_cache)
-            .await
+        let mut schema = match sync_listener_state(
+            &mut listener,
+            &access_cache,
+            &session_cache,
+            &directory_cache,
+        )
+        .await
         {
             Ok(schema) => {
                 backoff = INITIAL_RETRY_BACKOFF;
@@ -160,6 +187,7 @@ async fn run_listener(
             Err(error) => {
                 access_cache.set_listener_connected(false);
                 session_cache.invalidate_all();
+                directory_cache.invalidate_all();
                 tracing::debug!(%error, "PostgreSQL access listener bootstrap sync failed; retrying");
                 drop(listener);
                 if !wait_retry(&mut stop_rx, &wake, backoff).await {
@@ -192,6 +220,7 @@ async fn run_listener(
                             && access_cache.observe_generation(generation)
                         {
                             session_cache.invalidate_all();
+                            directory_cache.invalidate_all();
                         }
                     }
                     SESSION_INVALIDATION_CHANNEL
@@ -199,11 +228,17 @@ async fn run_listener(
                     {
                         session_cache.invalidate_all();
                     }
+                    DIRECTORY_CHANGED_CHANNEL
+                        if matches_schema_marker(notification.payload(), &schema) =>
+                    {
+                        directory_cache.invalidate_all();
+                    }
                     _ => {}
                 },
                 Ok(None) => {
                     access_cache.set_listener_connected(false);
                     session_cache.invalidate_all();
+                    directory_cache.invalidate_all();
                     let resynced = tokio::select! {
                         biased;
                         changed = stop_rx.changed() => {
@@ -213,9 +248,9 @@ async fn run_listener(
                                 listener_pool.close().await;
                                 return;
                             }
-                            sync_listener_state(&mut listener, &access_cache, &session_cache).await
+                            sync_listener_state(&mut listener, &access_cache, &session_cache, &directory_cache).await
                         }
-                        result = sync_listener_state(&mut listener, &access_cache, &session_cache) => result,
+                        result = sync_listener_state(&mut listener, &access_cache, &session_cache, &directory_cache) => result,
                     };
                     match resynced {
                         Ok(refreshed_schema) => {
@@ -224,6 +259,7 @@ async fn run_listener(
                         Err(error) => {
                             access_cache.set_listener_connected(false);
                             session_cache.invalidate_all();
+                            directory_cache.invalidate_all();
                             tracing::debug!(%error, "PostgreSQL access listener resync failed after reconnect");
                             break;
                         }
@@ -232,6 +268,7 @@ async fn run_listener(
                 Err(error) => {
                     access_cache.set_listener_connected(false);
                     session_cache.invalidate_all();
+                    directory_cache.invalidate_all();
                     tracing::debug!(%error, "PostgreSQL access listener disconnected; retrying");
                     break;
                 }

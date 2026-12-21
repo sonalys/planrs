@@ -904,3 +904,70 @@ async fn postgres_access_relations_support_none_and_inheritance_breaks() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn directory_cache_invalidates_across_instances_and_batches_user_lookups() {
+    with_database(|database| async move {
+        let primary = &database.repository;
+        let peer = database.restarted().await;
+        seed_groups(primary).await;
+        let alice = account("alice", &["admin"]);
+        let bob = account("bob", &["member"]);
+        primary.create_user(&alice).await.unwrap();
+        primary.create_user(&bob).await.unwrap();
+
+        let _ = primary.list_users().await.unwrap();
+        let _ = peer.list_users().await.unwrap();
+        let _ = peer.list_groups().await.unwrap();
+
+        let batch = peer
+            .get_user_summaries_by_ids(&[alice.id, bob.id, UserId::new()])
+            .await
+            .unwrap();
+        assert_eq!(batch.len(), 2);
+        assert_eq!(batch[&alice.id].username, "alice");
+        assert_eq!(batch[&bob.id].username, "bob");
+
+        primary
+            .set_user_profile(
+                alice.id,
+                &UserProfile {
+                    first_name: Some("Alice".to_string()),
+                    last_name: Some("Lovelace".to_string()),
+                    avatar_url: None,
+                },
+            )
+            .await
+            .unwrap();
+        let local_after = primary
+            .get_user_summaries_by_ids(&[alice.id])
+            .await
+            .unwrap();
+        assert_eq!(
+            local_after[&alice.id].profile.first_name.as_deref(),
+            Some("Alice")
+        );
+
+        primary.ensure_group("platform").await.unwrap();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let users = peer.list_users().await.unwrap();
+            let groups = peer.list_groups().await.unwrap();
+            let alice_updated = users
+                .iter()
+                .find(|u| u.id == alice.id)
+                .and_then(|u| u.profile.first_name.as_deref())
+                == Some("Alice");
+            let has_platform = groups.iter().any(|g| g.name == "platform");
+            if alice_updated && has_platform {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "peer directory cache did not invalidate via LISTEN directory_changed"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await;
+}

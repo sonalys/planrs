@@ -1954,6 +1954,25 @@ async fn postgres_document_search_index_supports_fuzzy_content_directory_and_bac
             .unwrap();
         assert_eq!(partial_hit.len(), 1);
         assert_eq!(partial_hit[0].document.id, doc_a.id);
+
+        let parsed = planrs_api::parse_document_search_query(Some("incrementl reindex"))
+            .unwrap()
+            .unwrap();
+        let snippets = repo
+            .load_search_snippets(&[doc_a.id, doc_b.id], &parsed)
+            .await
+            .unwrap();
+        assert_eq!(snippets.len(), 2);
+        assert!(
+            snippets[&doc_a.id].1.to_lowercase().contains("reindexing"),
+            "expected matching chunk snippet for doc_a, got {:?}",
+            snippets[&doc_a.id]
+        );
+        assert!(
+            snippets[&doc_b.id].1.is_empty(),
+            "expected no matching chunk snippet for doc_b, got {:?}",
+            snippets[&doc_b.id]
+        );
     })
     .await;
 }
