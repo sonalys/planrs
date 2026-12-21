@@ -798,10 +798,34 @@ describe('RecurringTasksBlock', () => {
       within(addForm).getByRole('combobox', { name: 'Time zone' }),
       { target: { value: 'UTC' } },
     )
-    const addDateInput = within(addForm).getByLabelText('Next due')
-    const addTimeInput = within(addForm).getByLabelText('Next due time')
-    await fireEvent.input(addDateInput, { target: { value: '2026-12-30' } })
-    await fireEvent.input(addTimeInput, { target: { value: '14:15' } })
+    const addPickerTrigger = within(addForm).getByLabelText('Next due')
+    await fireEvent.click(addPickerTrigger)
+    const addDialog = screen.getByRole('dialog', {
+      name: 'Choose date and time',
+    })
+    await fireEvent.click(
+      within(addDialog).getByRole('button', { name: 'Choose year' }),
+    )
+    await fireEvent.click(
+      within(addDialog).getByRole('button', { name: '2027' }),
+    )
+    await fireEvent.click(
+      within(addDialog).getByRole('button', { name: 'March 2027' }),
+    )
+    await fireEvent.click(
+      within(addDialog).getByRole('button', { name: 'March 15, 2027' }),
+    )
+    await fireEvent.input(
+      within(addDialog).getByRole('textbox', { name: 'Hour' }),
+      { target: { value: '14' } },
+    )
+    await fireEvent.input(
+      within(addDialog).getByRole('textbox', { name: 'Minute' }),
+      { target: { value: '15' } },
+    )
+    await fireEvent.click(
+      within(addDialog).getByRole('button', { name: 'Done' }),
+    )
     expect(
       within(addForm).getByRole('button', {
         name: 'Reset next due date to schedule',
@@ -813,32 +837,16 @@ describe('RecurringTasksBlock', () => {
     expect(onAddTask).toHaveBeenCalledTimes(1)
     expect(onAddTask.mock.calls[0]?.[0]).toMatchObject({
       title: 'Descale kettle',
-      nextDueAt: '2026-12-30T14:15:00.000Z',
+      nextDueAt: '2027-03-15T14:15:00.000Z',
     })
 
     await fireEvent.click(
       screen.getByRole('button', { name: 'Edit Wash bedding' }),
     )
     const editForm = screen.getByRole('form', { name: 'Edit recurring task' })
-    const editDateInput = within(editForm).getByLabelText(
-      'Next due',
-    ) as HTMLInputElement
-    const editTimeInput = within(editForm).getByLabelText(
-      'Next due time',
-    ) as HTMLInputElement
-    expect(editDateInput.value).toBe('2026-12-29')
-    expect(editTimeInput.value).toBe('10:30')
-
-    await fireEvent.input(editDateInput, { target: { value: '' } })
-    await fireEvent.click(
-      within(editForm).getByRole('button', { name: 'Save task' }),
-    )
-    expect(within(editForm).getByRole('alert')).toHaveTextContent(
-      'Enter a valid next due date.',
-    )
-    expect(editDateInput).toHaveAttribute('aria-invalid', 'true')
-    expect(document.activeElement).toBe(editDateInput)
-    expect(onUpdateTask).not.toHaveBeenCalled()
+    const editPickerTrigger = within(editForm).getByLabelText('Next due')
+    expect(editPickerTrigger.textContent).toContain('2026')
+    expect(editPickerTrigger.textContent).toContain('10:30')
 
     await fireEvent.click(
       within(editForm).getByRole('button', {

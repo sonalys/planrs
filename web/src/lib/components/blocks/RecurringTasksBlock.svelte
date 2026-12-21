@@ -1107,7 +1107,7 @@
                     </button>
                     <button
                       type="button"
-                      class="icon-button borderless recurring-icon-btn recurring-row-action recurring-delete-btn recurring-nav-stop"
+                      class="icon-button borderless danger recurring-icon-btn recurring-row-action recurring-delete-btn recurring-nav-stop"
                       aria-label={`Delete ${task.title}`}
                       title="Delete task"
                       onclick={() => {

@@ -78,6 +78,7 @@
   } from "@/lib/api/recurringWasm.svelte";
   import Icon from "@/lib/components/common/Icon.svelte";
   import MemberAvatar from "@/lib/components/common/MemberAvatar.svelte";
+  import DateTimePicker from "@/lib/components/forms/DateTimePicker.svelte";
   import SegmentedControl, {
     type SegmentedOption,
   } from "@/lib/components/forms/SegmentedControl.svelte";
@@ -332,8 +333,7 @@
     | "days"
     | "cron"
     | "time"
-    | "nextDueDate"
-    | "nextDueTime"
+    | "nextDue"
     | "rotateAfter"
     | null;
 
@@ -344,8 +344,7 @@
   let everyInputEl = $state<HTMLInputElement | null>(null);
   let cronInputEl = $state<HTMLInputElement | null>(null);
   let timeInputEl = $state<HTMLInputElement | null>(null);
-  let nextDueDateInputEl = $state<HTMLInputElement | null>(null);
-  let nextDueTimeInputEl = $state<HTMLInputElement | null>(null);
+  let nextDueTriggerEl = $state<HTMLButtonElement | null>(null);
   let daysGroupEl = $state<HTMLDivElement | null>(null);
   let rotateAfterInputEl = $state<HTMLInputElement | null>(null);
   let interacted = false;
@@ -806,35 +805,19 @@
     }
   });
 
-  function markNextDueDateChanged(): void {
+  function handleNextDueChange(next: { date: string; time: string }): void {
     interacted = true;
-    customNextDue = true;
-    nextDueEditedInSession = true;
-    clearedNextDue = false;
-    if (nextDueDate.trim() !== "" && nextDueTime.trim() === "") {
-      nextDueTime =
-        preset !== "interval" && preset !== "cron"
+    nextDueDate = next.date;
+    nextDueTime =
+      next.time.trim() !== ""
+        ? next.time
+        : preset !== "interval" && preset !== "cron"
           ? normalizeTimeValue(time) || "09:00"
           : "09:00";
-    }
-    if (
-      formErrorField === "nextDueDate" ||
-      formErrorField === "nextDueTime"
-    ) {
-      formError = "";
-      formErrorField = null;
-    }
-  }
-
-  function markNextDueTimeChanged(): void {
-    interacted = true;
     customNextDue = true;
     nextDueEditedInSession = true;
     clearedNextDue = false;
-    if (
-      formErrorField === "nextDueDate" ||
-      formErrorField === "nextDueTime"
-    ) {
+    if (formErrorField === "nextDue") {
       formError = "";
       formErrorField = null;
     }
@@ -845,10 +828,7 @@
     customNextDue = false;
     nextDueEditedInSession = false;
     clearedNextDue = initialHasCustomNextDue;
-    if (
-      formErrorField === "nextDueDate" ||
-      formErrorField === "nextDueTime"
-    ) {
+    if (formErrorField === "nextDue") {
       formError = "";
       formErrorField = null;
     }
@@ -994,14 +974,14 @@
       const normalizedNextTime = normalizeTimeValue(nextDueTime);
       if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmedDate)) {
         formError = "Enter a valid next due date.";
-        formErrorField = "nextDueDate";
-        nextDueDateInputEl?.focus();
+        formErrorField = "nextDue";
+        nextDueTriggerEl?.focus();
         return;
       }
       if (!/^([01]\d|2[0-3]):([0-5]\d)$/.test(normalizedNextTime)) {
         formError = "Enter a valid next due time.";
-        formErrorField = "nextDueTime";
-        nextDueTimeInputEl?.focus();
+        formErrorField = "nextDue";
+        nextDueTriggerEl?.focus();
         return;
       }
       const resolved = resolveDueDateTimeInZone(
@@ -1011,8 +991,8 @@
       );
       if (!resolved) {
         formError = "Enter a valid next due date.";
-        formErrorField = "nextDueDate";
-        nextDueDateInputEl?.focus();
+        formErrorField = "nextDue";
+        nextDueTriggerEl?.focus();
         return;
       }
       nextDueAt = resolved.iso;
@@ -1323,38 +1303,21 @@
         </span>
       </div>
 
-      <label class="recurring-form-label" for={`${uid}-next-due-date`}>
+      <label class="recurring-form-label" for={`${uid}-next-due`}>
         Next due
       </label>
       <div class="recurring-form-control recurring-form-inline">
-        <input
-          bind:this={nextDueDateInputEl}
-          id={`${uid}-next-due-date`}
-          name="nextDueDate"
-          class="recurring-date-input"
-          type="date"
-          aria-invalid={formErrorField === "nextDueDate" ? "true" : "false"}
-          aria-describedby={formErrorField === "nextDueDate"
+        <DateTimePicker
+          bind:triggerEl={nextDueTriggerEl}
+          id={`${uid}-next-due`}
+          date={nextDueDate}
+          time={nextDueTime}
+          timeZone={effectiveNextDueZone}
+          invalid={formErrorField === "nextDue"}
+          ariaDescribedby={formErrorField === "nextDue"
             ? `${uid}-error`
             : undefined}
-          bind:value={nextDueDate}
-          oninput={markNextDueDateChanged}
-          onchange={markNextDueDateChanged}
-        />
-        <input
-          bind:this={nextDueTimeInputEl}
-          id={`${uid}-next-due-time`}
-          name="nextDueTime"
-          class="recurring-time-input"
-          type="time"
-          aria-label="Next due time"
-          aria-invalid={formErrorField === "nextDueTime" ? "true" : "false"}
-          aria-describedby={formErrorField === "nextDueTime"
-            ? `${uid}-error`
-            : undefined}
-          bind:value={nextDueTime}
-          oninput={markNextDueTimeChanged}
-          onchange={markNextDueTimeChanged}
+          onchange={handleNextDueChange}
         />
         {#if customNextDue}
           <button

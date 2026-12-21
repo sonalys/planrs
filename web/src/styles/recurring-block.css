@@ -550,20 +550,10 @@
 .recurring-row-action {
   opacity: 0;
   pointer-events: none;
-  transition: opacity 120ms ease;
-}
-
-.recurring-card:focus-within .recurring-row-action,
-.recurring-card[data-editing="true"] .recurring-row-action {
-  opacity: 0.55;
-  pointer-events: auto;
-}
-
-@media (hover: hover) {
-  .recurring-card:hover .recurring-row-action {
-    opacity: 0.55;
-    pointer-events: auto;
-  }
+  transition:
+    opacity 120ms ease,
+    background-color 120ms ease,
+    color 120ms ease;
 }
 
 .recurring-row:focus-within .recurring-row-action,
@@ -596,7 +586,7 @@
   min-inline-size: 22px;
   min-block-size: 22px;
   padding: 0;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-control);
   color: var(--muted);
 }
 
@@ -610,9 +600,17 @@
 }
 
 @media (hover: hover) {
+  .icon-button.recurring-icon-btn:hover:not(:disabled),
+  .recurring-icon-btn:hover:not(:disabled) {
+    background: var(--hover);
+    color: var(--text);
+    filter: none;
+  }
+
+  .icon-button.recurring-icon-btn.danger:hover:not(:disabled),
   .recurring-delete-btn:hover:not(:disabled) {
+    background: var(--hover);
     color: var(--bad);
-    background: var(--bad-bg);
     filter: none;
   }
 }
@@ -905,10 +903,6 @@
 
 .recurring-number-input {
   inline-size: 5rem;
-}
-
-.recurring-date-input {
-  inline-size: 9.75rem;
 }
 
 .recurring-time-input {
