@@ -3,6 +3,7 @@
 </script>
 
 <script lang="ts">
+  import { untrack } from "svelte";
   import Icon from "@/lib/components/common/Icon.svelte";
   import type { PortKind } from "@/lib/models/automations/flowGraph";
 
@@ -260,63 +261,31 @@
     return out.length > 0 ? out : EMPTY_EDGE_LIST;
   });
 
-  function isSelectedNodeEdge(edge: FlowEdgeRenderItem): boolean {
-    if (!selectedNodeId) return false;
-    return edge.fromId === selectedNodeId || edge.toId === selectedNodeId;
-  }
-
-  function isDirectEdgeActive(edge: FlowEdgeRenderItem): boolean {
-    return (
-      hoveredEdgeId === edge.id ||
-      selectedEdgeId === edge.id ||
-      focusedEdgeId === edge.id
-    );
-  }
-
-  function isHighlighted(edge: FlowEdgeRenderItem): boolean {
-    if (isDirectEdgeActive(edge) || isSelectedOrFocusedNodeEdge(edge))
-      return true;
-    if (!highlightedNodeId) return false;
-    return edge.fromId === highlightedNodeId || edge.toId === highlightedNodeId;
-  }
-  const orderedEdges = $derived.by<readonly FlowEdgeRenderItem[]>(() => {
-    const b0: FlowEdgeRenderItem[] = [];
-    const b1: FlowEdgeRenderItem[] = [];
-    const b2: FlowEdgeRenderItem[] = [];
-    const b3: FlowEdgeRenderItem[] = [];
-    const b4: FlowEdgeRenderItem[] = [];
-    for (let i = 0; i < edges.length; i += 1) {
-      const edge = edges[i];
-      if (isDirectEdgeActive(edge)) {
-        b4.push(edge);
-      } else if (isSelectedNodeEdge(edge)) {
-        b3.push(edge);
-      } else if (
-        highlightedNodeId &&
-        (edge.fromId === highlightedNodeId || edge.toId === highlightedNodeId)
-      ) {
-        b2.push(edge);
-      } else if (
-        edge.traceState === "taken" ||
-        edge.traceState === "error" ||
-        edge.error ||
-        edge.errorFocused
-      ) {
-        b1.push(edge);
-      } else {
-        b0.push(edge);
-      }
-    }
+  function isHighlightedFor(
+    edge: FlowEdgeRenderItem,
+    selNodeId: string | null,
+    focNodeId: string | null,
+    hlNodeId: string | null,
+    hovEdgeId: string | null,
+    selEdgeId: string | null,
+    focEdgeId: string | null,
+  ): boolean {
     if (
-      b1.length === 0 &&
-      b2.length === 0 &&
-      b3.length === 0 &&
-      b4.length === 0
+      hovEdgeId === edge.id ||
+      selEdgeId === edge.id ||
+      focEdgeId === edge.id
     ) {
-      return edges;
+      return true;
     }
-    return [...b0, ...b1, ...b2, ...b3, ...b4];
-  });
+    if (selNodeId && (edge.fromId === selNodeId || edge.toId === selNodeId)) {
+      return true;
+    }
+    if (focNodeId && (edge.fromId === focNodeId || edge.toId === focNodeId)) {
+      return true;
+    }
+    if (!hlNodeId) return false;
+    return edge.fromId === hlNodeId || edge.toId === hlNodeId;
+  }
 
   function handleEdgePointerDown(
     edge: FlowEdgeRenderItem,
@@ -428,88 +397,239 @@
     baseColor: string;
   }
 
-  const edgeGradientPlan = $derived.by(() => {
-    const defsByKey = new Map<string, EdgeGradientDef>();
-    const idByEdgeId = new Map<string, string>();
-    for (let i = 0; i < edges.length; i += 1) {
-      const edge = edges[i];
-      const active = isHighlighted(edge);
-      const styleKey = edgeStyleKey(edge, active);
-      const hasVerticalSpan =
-        edge.fromY !== edge.toY || edge.midY !== edge.fromY;
-      const hasHorizontalSpan =
-        edge.fromX !== edge.toX || edge.midX !== edge.fromX;
+  class EdgeRenderCell {
+    id: string;
+    edge = $state.raw<FlowEdgeRenderItem>(
+      undefined as unknown as FlowEdgeRenderItem,
+    );
+    active = $state.raw<boolean>(false);
+    gradientId = $state.raw<string>("");
+    constructor(edge: FlowEdgeRenderItem, active: boolean, gradientId: string) {
+      this.id = edge.id;
+      this.edge = edge;
+      this.active = active;
+      this.gradientId = gradientId;
+    }
+  }
 
-      let key: string;
-      let units: "objectBoundingBox" | "userSpaceOnUse";
-      let x1: string | number;
-      let y1: string | number;
-      let x2: string | number;
-      let y2: string | number;
+  const edgeCellMap = new Map<string, EdgeRenderCell>();
+  let gradientDefPool = new Map<string, EdgeGradientDef>();
+  let orderedEdgeCells = $state.raw<readonly EdgeRenderCell[]>([]);
+  let gradientDefs = $state.raw<readonly EdgeGradientDef[]>([]);
 
-      if (hasVerticalSpan && hasHorizontalSpan) {
-        units = "objectBoundingBox";
-        if (edge.fromX < edge.toX) {
-          key = `obb-${styleKey}-lr`;
-          x1 = "0%";
-          y1 = "0%";
-          x2 = "100%";
-          y2 = "0%";
-        } else if (edge.fromX > edge.toX) {
-          key = `obb-${styleKey}-rl`;
-          x1 = "100%";
-          y1 = "0%";
-          x2 = "0%";
-          y2 = "0%";
-        } else if (edge.fromY <= edge.toY) {
-          key = `obb-${styleKey}-tb`;
-          x1 = "0%";
-          y1 = "0%";
-          x2 = "0%";
-          y2 = "100%";
-        } else {
-          key = `obb-${styleKey}-bt`;
-          x1 = "0%";
-          y1 = "100%";
-          x2 = "0%";
-          y2 = "0%";
-        }
-      } else if (!hasVerticalSpan) {
-        units = "userSpaceOnUse";
-        x1 = edge.fromX;
-        y1 = 0;
-        x2 = edge.fromX === edge.toX ? edge.toX + 1 : edge.toX;
-        y2 = 0;
-        key = `h-${styleKey}-${x1}-${x2}`;
-      } else {
-        units = "userSpaceOnUse";
-        x1 = 0;
-        y1 = edge.fromY;
-        x2 = 0;
-        y2 = edge.fromY === edge.toY ? edge.toY + 1 : edge.toY;
-        key = `v-${styleKey}-${y1}-${y2}`;
+  function computeGradientSpec(
+    edge: FlowEdgeRenderItem,
+    active: boolean,
+  ): {
+    key: string;
+    units: "objectBoundingBox" | "userSpaceOnUse";
+    x1: string | number;
+    y1: string | number;
+    x2: string | number;
+    y2: string | number;
+  } {
+    const styleKey = edgeStyleKey(edge, active);
+    const hasVerticalSpan = edge.fromY !== edge.toY || edge.midY !== edge.fromY;
+    const hasHorizontalSpan =
+      edge.fromX !== edge.toX || edge.midX !== edge.fromX;
+
+    if (hasVerticalSpan && hasHorizontalSpan) {
+      if (edge.fromX < edge.toX) {
+        return {
+          key: `obb-${styleKey}-lr`,
+          units: "objectBoundingBox",
+          x1: "0%",
+          y1: "0%",
+          x2: "100%",
+          y2: "0%",
+        };
       }
+      if (edge.fromX > edge.toX) {
+        return {
+          key: `obb-${styleKey}-rl`,
+          units: "objectBoundingBox",
+          x1: "100%",
+          y1: "0%",
+          x2: "0%",
+          y2: "0%",
+        };
+      }
+      if (edge.fromY <= edge.toY) {
+        return {
+          key: `obb-${styleKey}-tb`,
+          units: "objectBoundingBox",
+          x1: "0%",
+          y1: "0%",
+          x2: "0%",
+          y2: "100%",
+        };
+      }
+      return {
+        key: `obb-${styleKey}-bt`,
+        units: "objectBoundingBox",
+        x1: "0%",
+        y1: "100%",
+        x2: "0%",
+        y2: "0%",
+      };
+    }
+    if (!hasVerticalSpan) {
+      const x1 = edge.fromX;
+      const x2 = edge.fromX === edge.toX ? edge.toX + 1 : edge.toX;
+      return {
+        key: `h-${styleKey}-${x1}-${x2}`,
+        units: "userSpaceOnUse",
+        x1,
+        y1: 0,
+        x2,
+        y2: 0,
+      };
+    }
+    const y1 = edge.fromY;
+    const y2 = edge.fromY === edge.toY ? edge.toY + 1 : edge.toY;
+    return {
+      key: `v-${styleKey}-${y1}-${y2}`,
+      units: "userSpaceOnUse",
+      x1: 0,
+      y1,
+      x2: 0,
+      y2,
+    };
+  }
 
-      let def = defsByKey.get(key);
+  function sameRefArray<T>(a: readonly T[], b: readonly T[]): boolean {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (a[i] !== b[i]) return false;
+    }
+    return true;
+  }
+
+  function syncEdgeCells(
+    list: readonly FlowEdgeRenderItem[],
+    selNodeId: string | null,
+    focNodeId: string | null,
+    hlNodeId: string | null,
+    hovEdgeId: string | null,
+    selEdgeId: string | null,
+    focEdgeId: string | null,
+  ): void {
+    const seenIds = new Set<string>();
+    const nextDefsByKey = new Map<string, EdgeGradientDef>();
+    const b0: EdgeRenderCell[] = [];
+    const b1: EdgeRenderCell[] = [];
+    const b2: EdgeRenderCell[] = [];
+    const b3: EdgeRenderCell[] = [];
+    const b4: EdgeRenderCell[] = [];
+
+    for (let i = 0; i < list.length; i += 1) {
+      const edge = list[i];
+      seenIds.add(edge.id);
+      const active = isHighlightedFor(
+        edge,
+        selNodeId,
+        focNodeId,
+        hlNodeId,
+        hovEdgeId,
+        selEdgeId,
+        focEdgeId,
+      );
+      const spec = computeGradientSpec(edge, active);
+      let def = nextDefsByKey.get(spec.key);
       if (!def) {
-        def = {
-          id: `${uid}-edge-grad-${key.replace(/[^a-zA-Z0-9_-]/g, "_")}`,
-          units,
-          x1,
-          y1,
-          x2,
-          y2,
+        const pooled = gradientDefPool.get(spec.key);
+        def = pooled ?? {
+          id: `${uid}-edge-grad-${spec.key.replace(/[^a-zA-Z0-9_-]/g, "_")}`,
+          units: spec.units,
+          x1: spec.x1,
+          y1: spec.y1,
+          x2: spec.x2,
+          y2: spec.y2,
           troughColor: edgeGradientTroughColor(edge, active),
           baseColor: edgeBaseColor(edge, active),
         };
-        defsByKey.set(key, def);
+        nextDefsByKey.set(spec.key, def);
       }
-      idByEdgeId.set(edge.id, def.id);
+
+      let cell = edgeCellMap.get(edge.id);
+      if (!cell) {
+        cell = new EdgeRenderCell(edge, active, def.id);
+        edgeCellMap.set(edge.id, cell);
+      } else {
+        if (cell.edge !== edge) cell.edge = edge;
+        if (cell.active !== active) cell.active = active;
+        if (cell.gradientId !== def.id) cell.gradientId = def.id;
+      }
+
+      if (
+        hovEdgeId === edge.id ||
+        selEdgeId === edge.id ||
+        focEdgeId === edge.id
+      ) {
+        b4.push(cell);
+      } else if (
+        selNodeId &&
+        (edge.fromId === selNodeId || edge.toId === selNodeId)
+      ) {
+        b3.push(cell);
+      } else if (
+        hlNodeId &&
+        (edge.fromId === hlNodeId || edge.toId === hlNodeId)
+      ) {
+        b2.push(cell);
+      } else if (
+        edge.traceState === "taken" ||
+        edge.traceState === "error" ||
+        edge.error ||
+        edge.errorFocused
+      ) {
+        b1.push(cell);
+      } else {
+        b0.push(cell);
+      }
     }
-    return {
-      defs: [...defsByKey.values()],
-      idByEdgeId,
-    };
+
+    for (const id of edgeCellMap.keys()) {
+      if (!seenIds.has(id)) edgeCellMap.delete(id);
+    }
+
+    gradientDefPool = nextDefsByKey;
+    const nextDefs = [...nextDefsByKey.values()];
+    if (!sameRefArray(gradientDefs, nextDefs)) {
+      gradientDefs = nextDefs;
+    }
+
+    const nextOrder =
+      b1.length === 0 && b2.length === 0 && b3.length === 0 && b4.length === 0
+        ? b0
+        : [...b0, ...b1, ...b2, ...b3, ...b4];
+    if (!sameRefArray(orderedEdgeCells, nextOrder)) {
+      orderedEdgeCells = nextOrder;
+    }
+  }
+
+  untrack(() =>
+    syncEdgeCells(
+      edges,
+      selectedNodeId,
+      focusedNodeId,
+      highlightedNodeId,
+      hoveredEdgeId,
+      selectedEdgeId,
+      focusedEdgeId,
+    ),
+  );
+
+  $effect.pre(() => {
+    syncEdgeCells(
+      edges,
+      selectedNodeId,
+      focusedNodeId,
+      highlightedNodeId,
+      hoveredEdgeId,
+      selectedEdgeId,
+      focusedEdgeId,
+    );
   });
 
   function edgeGradientTroughColor(
@@ -595,7 +715,7 @@
         <path d="M 1.5 2 L 9 5 L 1.5 8 z" fill={`var(${item.colorVar})`} />
       </marker>
     {/each}
-    {#each edgeGradientPlan.defs as grad (grad.id)}
+    {#each gradientDefs as grad (grad.id)}
       <linearGradient
         id={grad.id}
         gradientUnits={grad.units}
@@ -610,19 +730,20 @@
     {/each}
   </defs>
 
-  {#each orderedEdges as edge (edge.id)}
-    {@const active = isHighlighted(edge)}
+  {#each orderedEdgeCells as cell (cell.id)}
+    {@const edge = cell.edge}
+    {@const active = cell.active}
     {@const animateThisEdge =
       showAnimatedWires && edge.traceState !== "dimmed"}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <g
       onpointerenter={(event) => {
-        if (event.pointerType !== "touch") setHoveredEdge(edge.id);
+        if (event.pointerType !== "touch") setHoveredEdge(cell.id);
       }}
       onpointerleave={(event) => {
-        if (event.pointerType !== "touch") scheduleHoverClear(edge.id);
+        if (event.pointerType !== "touch") scheduleHoverClear(cell.id);
       }}
-      onpointerdown={(event) => handleEdgePointerDown(edge, event)}
+      onpointerdown={(event) => handleEdgePointerDown(cell.edge, event)}
     >
       <path
         class="flow-edge-hit"
@@ -650,7 +771,7 @@
         data-to-port={edge.toPortId}
         data-value-type={edge.valueTypeName ?? ""}
         d={edge.path}
-        style:stroke={`url(#${edgeGradientPlan.idByEdgeId.get(edge.id)})`}
+        style:stroke={`url(#${cell.gradientId})`}
         marker-end={markerFor(edge, active)}
       />
       {#if animateThisEdge && edge.kind === "bool"}

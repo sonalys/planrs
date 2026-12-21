@@ -1641,7 +1641,7 @@
             type="checkbox"
             class="property-boolean"
             disabled={!canEdit}
-            checked={graph.enabled}
+            checked={graphEnabled}
             onchange={(event) =>
               actions.handleToggleEnabled(event.currentTarget.checked)}
           />
@@ -1653,7 +1653,7 @@
             id={`${uid}-concurrency`}
             ariaLabel="Parallelism"
             disabled={!canEdit}
-            value={normalizeConcurrencyPolicy(graph.concurrency)}
+            value={graphConcurrency}
             options={[
               { value: "single", label: "Limit to 1 at a time" },
               { value: "parallel", label: "Allow parallel" },
@@ -1664,14 +1664,14 @@
           />
         </div>
 
-        {#if graph.mode === "formula"}
+        {#if displayGraph.mode === "formula"}
           <span class="flow-pill flow-pill-formula">
             <FlowIcon name="formula" size={12} />
             <span>Formula</span>
           </span>
         {/if}
 
-        {#if canEdit && graph.mode === "formula"}
+        {#if canEdit && displayGraph.mode === "formula"}
           <button
             type="button"
             class="secondary small"
@@ -1830,7 +1830,7 @@
       onaddconditiontogate={actions.handleAddConditionToGate}
       onsplittrigger={actions.handleSplitTrigger}
       onselectnode={(id) => focusNodeAcrossScopes(id)}
-      onconvertformula={graph.mode === "formula"
+      onconvertformula={displayGraph.mode === "formula"
         ? actions.handleConvertFormula
         : undefined}
       onreturnfocus={handleInspectorReturnFocus}
@@ -1913,7 +1913,7 @@
             {selectedStepIndex}
             overlay={traceOverlay}
             {graphNodeIds}
-            {graph}
+            graph={displayGraph}
             values={baseValues}
             {catalog}
             {now}

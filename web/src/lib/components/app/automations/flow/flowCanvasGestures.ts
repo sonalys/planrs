@@ -566,6 +566,7 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
   let suppressCanvasClick = false
   let cachedSurfaceRect: DOMRect | null = null
   let cachedSurfaceEl: HTMLDivElement | null = null
+  let cachedSurfaceRectAt = 0
   let wireHoverCache: {
     graph: FlowGraph
     layout: FlowLayout
@@ -578,12 +579,22 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
   } | null = null
 
   function getSurfaceRect(surface: HTMLDivElement, refresh = false): DOMRect {
-    if (!refresh && cachedSurfaceRect && cachedSurfaceEl === surface) {
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
+    const inActiveGesture = Boolean(
+      panStart || host.getWireDrag() || host.getDraggingNode(),
+    )
+    if (
+      !refresh &&
+      cachedSurfaceRect &&
+      cachedSurfaceEl === surface &&
+      (inActiveGesture || now - cachedSurfaceRectAt < 250)
+    ) {
       return cachedSurfaceRect
     }
     const rect = surface.getBoundingClientRect()
     cachedSurfaceEl = surface
     cachedSurfaceRect = rect
+    cachedSurfaceRectAt = now
     return rect
   }
 
@@ -649,6 +660,7 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
 
   function invalidatePanRect(): void {
     cachedSurfaceRect = null
+    cachedSurfaceRectAt = 0
     if (panStart) panStart.rect = null
   }
 

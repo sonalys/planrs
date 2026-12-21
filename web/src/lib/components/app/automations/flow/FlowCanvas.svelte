@@ -1083,6 +1083,72 @@
     });
   });
 
+  type LayoutNodeRect = FlowLayout["nodes"][string];
+  class NodeRectCell {
+    rect = $state.raw<LayoutNodeRect>(undefined as unknown as LayoutNodeRect);
+    constructor(initial: LayoutNodeRect) {
+      this.rect = initial;
+    }
+  }
+  const nodeRectCellMap = new Map<string, NodeRectCell>();
+
+  function fallbackNodeRect(node: FlowGraph["nodes"][string]): LayoutNodeRect {
+    return {
+      id: node.id,
+      x: node.pos.x,
+      y: node.pos.y,
+      width: NODE_WIDTH,
+      height: NODE_HEIGHT,
+      portY: NODE_PORT_Y,
+      ports: [],
+    };
+  }
+
+  function getNodeRectCell(node: FlowGraph["nodes"][string]): NodeRectCell {
+    let cell = nodeRectCellMap.get(node.id);
+    if (!cell) {
+      cell = new NodeRectCell(
+        untrack(() => layout.nodes[node.id]) ?? fallbackNodeRect(node),
+      );
+      nodeRectCellMap.set(node.id, cell);
+    }
+    return cell;
+  }
+
+  $effect.pre(() => {
+    const nodes = layout.nodes;
+    for (const [id, nextRect] of Object.entries(nodes)) {
+      const cell = nodeRectCellMap.get(id);
+      if (!cell) {
+        nodeRectCellMap.set(id, new NodeRectCell(nextRect));
+      } else if (cell.rect !== nextRect) {
+        cell.rect = nextRect;
+      }
+    }
+    for (const id of nodeRectCellMap.keys()) {
+      if (!(id in nodes)) {
+        nodeRectCellMap.delete(id);
+      }
+    }
+  });
+
+  function handleCardEdit(id: string): void {
+    if (oneditnode) oneditnode(id);
+    else onselect(id);
+  }
+
+  function handleCardOpenMap(id: string): void {
+    onopenmap?.(id);
+  }
+
+  function handleCardFocus(id: string): void {
+    focusedNodeId = id;
+  }
+
+  function handleCardHover(id: string | null): void {
+    hoveredNodeId = id;
+  }
+
   onMount(() => {
     if (!surface) return;
     const updateSize = () => {
@@ -1120,21 +1186,12 @@
     document.addEventListener("keydown", gestures.handleWindowKeyDown);
     document.addEventListener("keyup", gestures.handleWindowKeyUp);
     window.addEventListener("blur", gestures.handleWindowBlur);
-    window.addEventListener("resize", gestures.invalidatePanRect);
-    window.addEventListener("scroll", gestures.invalidatePanRect, {
-      capture: true,
-      passive: true,
-    });
 
     return () => {
       observer?.disconnect();
       document.removeEventListener("keydown", gestures.handleWindowKeyDown);
       document.removeEventListener("keyup", gestures.handleWindowKeyUp);
       window.removeEventListener("blur", gestures.handleWindowBlur);
-      window.removeEventListener("resize", gestures.invalidatePanRect);
-      window.removeEventListener("scroll", gestures.invalidatePanRect, {
-        capture: true,
-      });
     };
   });
   $effect(() => {
@@ -2150,15 +2207,8 @@
             : "Automation flow blocks"}
       >
         {#each scopeNodes as node (node.id)}
-          {@const rect = layout.nodes[node.id] ?? {
-            id: node.id,
-            x: node.pos.x,
-            y: node.pos.y,
-            width: NODE_WIDTH,
-            height: NODE_HEIGHT,
-            portY: NODE_PORT_Y,
-            ports: [],
-          }}
+          {@const rectCell = getNodeRectCell(node)}
+          {@const rect = rectCell.rect}
           {@const isMapNode = isLoopContainerNode(node)}
           {@const problems = isMapNode
             ? aggregatedProblemsForScope(graph, node.id, problemsByNode)
@@ -2235,14 +2285,14 @@
               : null}
             traceFocused={traceFocusedNodeId === node.id}
             {onselect}
-            onedit={(id) => (oneditnode ? oneditnode(id) : onselect(id))}
-            onopenmap={(id) => onopenmap?.(id)}
-            onfocus={(id) => (focusedNodeId = id)}
+            onedit={handleCardEdit}
+            onopenmap={handleCardOpenMap}
+            onfocus={handleCardFocus}
             {onrenameport}
             onpointerdragstart={gestures.handleNodeDragStart}
             onportpointerdown={gestures.handlePortPointerDown}
             onportclick={gestures.handlePortClick}
-            onhover={(id) => (hoveredNodeId = id)}
+            onhover={handleCardHover}
             onkeydown={handleNodeKeyDown}
           />
         {/each}
