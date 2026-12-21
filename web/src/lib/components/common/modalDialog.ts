@@ -3,6 +3,10 @@ import {
   createTouchReleaseGuard,
   readActiveTouchPointerIds,
 } from '@/lib/utils/activeTouchPointers'
+import {
+  popOverlayHistory,
+  pushOverlayHistory,
+} from '@/lib/navigation/overlayHistory'
 import { closeAllFloatingMenus } from '@/lib/utils/floatingMenus'
 
 function isOutside(event: PointerEvent, dialog: HTMLDialogElement): boolean {
@@ -21,6 +25,7 @@ export function modalDialog(
 ): { update: (next: () => void) => void; destroy: () => void } {
   let requestClose = onclose
   closeAllFloatingMenus()
+  const overlayToken = pushOverlayHistory(() => requestClose())
   const rawOpener = document.activeElement
   const opener =
     rawOpener instanceof HTMLElement &&
@@ -91,6 +96,7 @@ export function modalDialog(
       requestClose = next
     },
     destroy() {
+      popOverlayHistory(overlayToken)
       touchReleaseGuard.clear(false)
       listeners.abort()
       const active = document.activeElement

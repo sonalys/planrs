@@ -135,6 +135,7 @@
   let newTriggerEl = $state<HTMLButtonElement | null>(null)
   let newSubmenuEl = $state<HTMLDivElement | null>(null)
   let newSubmenuOpen = $state(false)
+  let newSubmenuPushHistory = $state(false)
   let newSubmenuEnter = $state(false)
   let newHoverTimer: ReturnType<typeof setTimeout> | null = null
   let stopBridgeCleanup: (() => void) | null = null
@@ -260,6 +261,7 @@
         newHoverTimer = setTimeout(() => {
           newHoverTimer = null
           newSubmenuEnter = false
+          newSubmenuPushHistory = false
           newSubmenuOpen = true
         }, 80)
       }}
@@ -275,6 +277,7 @@
           closeNewSubmenu(false)
         } else {
           newSubmenuEnter = event.detail === 0
+          newSubmenuPushHistory = true
           newSubmenuOpen = true
         }
       }}
@@ -285,6 +288,7 @@
         clearNewHoverTimer()
         if (!newSubmenuOpen) {
           newSubmenuEnter = true
+          newSubmenuPushHistory = true
           newSubmenuOpen = true
           return
         }
@@ -310,6 +314,7 @@
         returnFocusTo={newTriggerEl}
         ariaLabelledBy={newTriggerId}
         gap={2}
+        pushHistory={newSubmenuPushHistory}
         blockContextMenu
         onclose={() => closeNewSubmenu(false)}
       >

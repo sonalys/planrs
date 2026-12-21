@@ -50,6 +50,7 @@ import {
   syncDocuments,
 } from '@/lib/app/core/documents.svelte'
 import { showNotice } from '@/lib/app/core/notices.svelte'
+import { replaceHistoryRoute } from '@/lib/navigation/overlayHistory'
 import { closeSelectedPage } from '@/lib/app/page/pageDocument.svelte'
 import {
   applyRoute,
@@ -449,8 +450,7 @@ export async function cleanupOrphanedPages(
       try {
         await workspace.deleteDocument(page.id)
         deleted.push(page.id)
-      } catch {
-      }
+      } catch {}
     }
     if (deleted.length === 0) return
     removeRecurringScheduleForDocuments(deleted)
@@ -514,9 +514,7 @@ export async function resolvePageTree(refetch = false): Promise<void> {
     if (token !== treeResolveToken) return
     const commitRouteHash = () => {
       const hash = currentRouteHash()
-      if (location.hash !== hash) {
-        window.history.replaceState(null, '', hash)
-      }
+      replaceHistoryRoute(hash)
       routingState.lastAppliedHash = hash
       if (!settingsState.settingsOpen) cacheRoute(hash)
     }

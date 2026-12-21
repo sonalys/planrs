@@ -19,7 +19,7 @@ import {
 import { authState } from '@/lib/app/core/auth.svelte'
 import { openContextMenu } from '@/lib/app/core/dialogs.svelte'
 import { pageTitle } from '@/lib/app/core/documents.svelte'
-import { layoutState } from '@/lib/app/core/layout.svelte'
+import { setMobileSidebarOpen } from '@/lib/app/core/layout.svelte'
 import { requestFolderSearchFocus } from './folderQuery.svelte'
 import { pageCreateState } from './pageCreate.svelte'
 import { closeSelectedPage } from '@/lib/app/page/pageDocument.svelte'
@@ -197,8 +197,9 @@ export function handlePageClick(
 ): void {
   if (fromCollection) {
     clearSelection()
-    layoutState.mobileSidebarOpen = false
-    void openDocumentReference(pageId)
+    const opening = openDocumentReference(pageId)
+    setMobileSidebarOpen(false)
+    void opening
     return
   }
   if (event.metaKey || event.ctrlKey) {
@@ -215,7 +216,7 @@ export function handlePageClick(
   sidebarSelectionState.selectionAnchorId = pageId
   routingState.selectedFolderId = folderId
   pushRoute(pageId, folderId)
-  layoutState.mobileSidebarOpen = false
+  setMobileSidebarOpen(false)
   void selectPage(pageId)
 }
 
@@ -225,7 +226,7 @@ export function openFolder(folder: ResolvedFolder): void {
   routingState.selectedFolderId = folder.id
   sidebarSelectionState.folderSelectionAnchorId = folder.id
   pushRoute(null, folder.id)
-  layoutState.mobileSidebarOpen = false
+  setMobileSidebarOpen(false)
 }
 
 export function openFolderShowMore(folder: ResolvedFolder): void {

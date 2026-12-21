@@ -36,7 +36,11 @@ import {
 import { authState, handleUnauthorized, loadInvitation } from './auth.svelte'
 import { connectionState, workspace } from './connection.svelte'
 import { documentsState, pageTitle, userLabel } from './documents.svelte'
-import { layoutState } from './layout.svelte'
+import {
+  pushHistoryRoute,
+  replaceHistoryRoute,
+} from '@/lib/navigation/overlayHistory'
+import { layoutState, setMobileSidebarOpen } from './layout.svelte'
 import { coreLifecycle } from './lifecycle'
 import { noticesState, showNotice, showWarning } from './notices.svelte'
 import { offlinePolicyFor } from './offline.svelte'
@@ -238,9 +242,7 @@ async function copyLinkHash(hash: string, label: string): Promise<void> {
 }
 
 function applyRouteUrl(hash: string): void {
-  if (location.hash !== hash) {
-    window.history.replaceState(null, '', hash)
-  }
+  replaceHistoryRoute(hash)
   routingState.lastAppliedHash = hash
   cacheRoute(hash)
 }
@@ -325,14 +327,14 @@ export function currentRouteHash(): string {
 
 export function pushCurrentRoute(): void {
   const hash = currentRouteHash()
-  if (hash !== location.hash) window.history.pushState(null, '', hash)
+  pushHistoryRoute(hash)
   routingState.lastAppliedHash = hash
   cacheRoute(hash)
 }
 
 export function replaceCurrentRoute(): void {
   const hash = currentRouteHash()
-  if (hash !== location.hash) window.history.replaceState(null, '', hash)
+  replaceHistoryRoute(hash)
   routingState.lastAppliedHash = hash
   cacheRoute(hash)
 }
@@ -353,7 +355,7 @@ export function pushRoute(
     !pageId && folder && isCollectionNode(folder)
       ? routeHash(null, null, null, null, folder.blockId)
       : routeHash(folderRouteKey(folder), pageId, focus)
-  if (hash !== location.hash) window.history.pushState(null, '', hash)
+  pushHistoryRoute(hash)
   routingState.lastAppliedHash = hash
   cacheRoute(hash)
 }
@@ -371,9 +373,9 @@ export function openUserProfile(userId: UserId | null | undefined): void {
   routingState.profileUserId = userId
   routingState.focusedSectionKey = null
   routingState.selectedFolderId = null
-  layoutState.mobileSidebarOpen = false
   const hash = profileRouteHash(userId)
-  if (hash !== location.hash) window.history.pushState(null, '', hash)
+  pushHistoryRoute(hash)
+  setMobileSidebarOpen(false)
   routingState.lastAppliedHash = hash
   cacheRoute(hash)
 }
@@ -393,9 +395,10 @@ export async function closeUserProfile(): Promise<void> {
     if (targetRoute && !targetRoute.profileId) {
       routeApplying = true
       try {
-        const applied = await applyRoute(targetRoute)
+        const applied = await applyRoute(targetRoute, { closeSidebar: false })
         if (applied) {
           pushCurrentRoute()
+          setMobileSidebarOpen(false)
           return
         }
       } finally {
@@ -412,7 +415,10 @@ export async function closeUserProfile(): Promise<void> {
   }
 }
 
-export async function applyRoute(route: AppRoute | null): Promise<boolean> {
+export async function applyRoute(
+  route: AppRoute | null,
+  options?: { closeSidebar?: boolean },
+): Promise<boolean> {
   if (!route) return false
   coreLifecycle.onRouteApplyStart()
   if (route.settingsTab) {
@@ -574,7 +580,7 @@ export async function applyRoute(route: AppRoute | null): Promise<boolean> {
     await selectPage(route.pageId)
   }
   if (!coreLifecycle.isPageInitialLoaded()) return false
-  layoutState.mobileSidebarOpen = false
+  if (options?.closeSidebar !== false) setMobileSidebarOpen(false)
   routingState.profileUserId = null
   routingState.profileReturnHash = null
   const pageFolderMap = coreLifecycle.getPageFolderMap()
@@ -589,7 +595,11 @@ export async function applyRoute(route: AppRoute | null): Promise<boolean> {
   if (route.snapshotId) {
     coreLifecycle.showAutomations(null)
     if (coreLifecycle.getViewingSnapshotId() !== route.snapshotId) {
-      await coreLifecycle.openSnapshotById(route.pageId, route.snapshotId, false)
+      await coreLifecycle.openSnapshotById(
+        route.pageId,
+        route.snapshotId,
+        false,
+      )
     }
     return true
   }
@@ -653,13 +663,10 @@ export async function openRouteHash(rawUrlOrHash: string): Promise<boolean> {
   const parsed = parseRoute(nextHash)
   if (!parsed) return false
 
-  layoutState.mobileSidebarOpen = false
   if (authState.booting || !routingState.initialRouteDone) {
     routingState.pendingRoute = parsed
     routingState.focusedSectionKey = parsed.pageId ? parsed.focus : null
-    if (location.hash !== nextHash) {
-      window.history.replaceState(null, '', nextHash)
-    }
+    replaceHistoryRoute(nextHash, { consumeOverlays: true })
     routingState.lastAppliedHash = nextHash
     if (!parsed.settingsTab) cacheRoute(nextHash)
     return true
@@ -674,6 +681,7 @@ export async function openRouteHash(rawUrlOrHash: string): Promise<boolean> {
     if (location.hash !== nextHash) {
       location.hash = nextHash
     } else {
+      setMobileSidebarOpen(false)
       await handleHashChange()
     }
     return true
@@ -681,15 +689,14 @@ export async function openRouteHash(rawUrlOrHash: string): Promise<boolean> {
 
   routeApplying = true
   try {
-    await applyRoute(parsed)
+    await applyRoute(parsed, { closeSidebar: false })
     if (!authState.session && !authState.publicMode) {
+      setMobileSidebarOpen(false)
       routingState.lastAppliedHash = location.hash
       return false
     }
     const appliedHash = currentRouteHash()
-    if (appliedHash !== location.hash) {
-      window.history.replaceState(null, '', appliedHash)
-    }
+    replaceHistoryRoute(appliedHash, { consumeOverlays: true })
     routingState.lastAppliedHash = appliedHash
     if (!coreLifecycle.isSettingsOpen()) cacheRoute(appliedHash)
     return true
@@ -809,7 +816,7 @@ export function syncRouteHash() {
     routingState.lastAppliedHash = hash
     return
   }
-  window.history.replaceState(null, '', hash)
+  replaceHistoryRoute(hash)
   routingState.lastAppliedHash = hash
 }
 
@@ -833,7 +840,7 @@ export async function openDocumentReference(
     tryUuid(section) ??
     (parseTableCellReferenceSection(section) ? section : null)
   if (id === routingState.selectedId) {
-    layoutState.mobileSidebarOpen = false
+    setMobileSidebarOpen(false)
     if (blockFocus) openPageFocus(blockFocus)
     if (property !== null && property !== 'title') {
       await focusPropertyReference(property)
@@ -857,7 +864,7 @@ export async function openDocumentReference(
       routingState.focusedSectionKey = focus
       coreLifecycle.restoreFocusKey(focus)
     }
-    layoutState.mobileSidebarOpen = false
+    setMobileSidebarOpen(false)
     if (property !== null && property !== 'title') {
       await focusPropertyReference(property)
     }

@@ -24,6 +24,7 @@
   import {
     handleWindowResize,
     layoutState,
+    setMobileSidebarOpen,
   } from "@/lib/app/core/layout.svelte";
   import {
     handlePageHistoryShortcut,
@@ -74,7 +75,7 @@
     const query = window.matchMedia("(max-width: 860px)");
     const onMediaChange = (event: MediaQueryListEvent) => {
       if (!event.matches && layoutState.mobileSidebarOpen) {
-        layoutState.mobileSidebarOpen = false;
+        setMobileSidebarOpen(false);
       }
     };
     query.addEventListener("change", onMediaChange);
@@ -249,7 +250,7 @@
     }
     if (event.key === "Escape" && !event.isComposing) {
       if (layoutState.mobileSidebarOpen) {
-        layoutState.mobileSidebarOpen = false;
+        setMobileSidebarOpen(false);
         return;
       }
       if (connectionState.connectionMenuOpen) {

@@ -12,6 +12,8 @@ import {
 } from '@/lib/app/core/access.svelte'
 import { authState } from '@/lib/app/core/auth.svelte'
 import { connectionState, workspace } from '@/lib/app/core/connection.svelte'
+import { layoutState, setMobileSidebarOpen } from '@/lib/app/core/layout.svelte'
+import { handleOverlayPopState } from '@/lib/navigation/overlayHistory'
 import { routingState } from '@/lib/app/core/routing.svelte'
 import { settingsState } from '@/lib/app/workspace/settings.svelte'
 import {
@@ -197,13 +199,11 @@ describe('startApp parallel boot waterfall', () => {
       expect(authState.session?.user_id).toBe(ada.user_id)
     })
 
-    const notifSpy = vi
-      .spyOn(workspace, 'myNotifications')
-      .mockResolvedValue({
-        items: [],
-        next_cursor: null,
-        read_cursor: null,
-      })
+    const notifSpy = vi.spyOn(workspace, 'myNotifications').mockResolvedValue({
+      items: [],
+      next_cursor: null,
+      read_cursor: null,
+    })
 
     const emit = (status: SocketStatus) => {
       for (const listener of statusListeners) listener(status, '')
@@ -273,6 +273,71 @@ describe('startApp parallel boot waterfall', () => {
     settingsState.settingsOpen = false
   })
 
+  it('closes the mobile sidebar on popstate without changing route and detaches on teardown', async () => {
+    vi.mocked(initWasm).mockResolvedValue(undefined)
+    vi.spyOn(api, 'authMethods').mockResolvedValue({
+      password: true,
+      oidc: null,
+    })
+    vi.spyOn(api, 'setupStatus').mockResolvedValue({ required: false })
+    vi.mocked(graphqlMe).mockResolvedValue(ada)
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: vi.fn((query: string) => ({
+        matches: query === '(max-width: 860px)',
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(() => false),
+      })),
+    })
+
+    try {
+      stop = startApp()
+      await vi.waitFor(() => {
+        expect(authState.booting).toBe(false)
+        expect(authState.session?.user_id).toBe(ada.user_id)
+      })
+
+      routingState.initialRouteDone = true
+      routingState.lastAppliedHash = '#/settings/account'
+      settingsState.settingsOpen = true
+      window.history.replaceState(null, '', '#/settings/account')
+
+      setMobileSidebarOpen(true)
+      expect(layoutState.mobileSidebarOpen).toBe(true)
+      expect(window.history.state).toMatchObject({
+        planrsOverlays: [expect.any(Number)],
+      })
+
+      await new Promise<void>((resolve) => {
+        window.addEventListener('popstate', () => resolve(), { once: true })
+        window.history.back()
+      })
+
+      expect(layoutState.mobileSidebarOpen).toBe(false)
+      expect(settingsState.settingsOpen).toBe(true)
+      expect(window.location.hash).toBe('#/settings/account')
+
+      stop()
+      stop = null
+      setMobileSidebarOpen(true)
+      expect(window.history.state).toBeNull()
+      window.dispatchEvent(new PopStateEvent('popstate', { state: null }))
+      await Promise.resolve()
+      expect(layoutState.mobileSidebarOpen).toBe(true)
+    } finally {
+      handleOverlayPopState(new PopStateEvent('popstate', { state: null }))
+      layoutState.mobileSidebarOpen = false
+      settingsState.settingsOpen = false
+      Reflect.deleteProperty(window, 'matchMedia')
+    }
+  })
+
   it('boots immediately into cached workspace when offline or when server returns 500 or proxy 401', async () => {
     vi.mocked(initWasm).mockResolvedValue(undefined)
     cacheJson('session', ada)
@@ -301,7 +366,14 @@ describe('startApp parallel boot waterfall', () => {
     setupSpy.mockRejectedValue(new ApiError(500, 'Server crashed'))
     methodsSpy.mockRejectedValue(new ApiError(502, 'Bad Gateway'))
     vi.mocked(graphqlMe).mockRejectedValue(
-      new ApiError(401, 'Proxy login required', undefined, undefined, false, true),
+      new ApiError(
+        401,
+        'Proxy login required',
+        undefined,
+        undefined,
+        false,
+        true,
+      ),
     )
 
     stop = startApp()
