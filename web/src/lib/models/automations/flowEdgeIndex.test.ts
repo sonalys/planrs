@@ -1,6 +1,24 @@
 import { describe, expect, it } from 'vitest'
+import {
+  computeFlowLayout,
+  computeFlowLayoutStructure,
+  computeFlowLayoutWithStructure,
+} from './flowAutoLayout'
 import { getFlowEdgeIndex } from './flowEdgeIndex'
 import { cubicBezierPath } from './flowGeometry'
+import {
+  addNode,
+  createEmptyFlowGraph,
+  isStructurallySameFlowGraph,
+  setNodePosition,
+  tidyFlowLayout,
+  updateNode,
+} from './flowGraphMutations'
+import {
+  flowPositionsSignature,
+  serializeFlowGraph,
+  withFlowPositions,
+} from './flowSerialization'
 import type { FlowEdge } from './flowTypes'
 
 describe('getFlowEdgeIndex', () => {
@@ -67,5 +85,50 @@ describe('getFlowEdgeIndex', () => {
       [fromRect, toRect],
     )
     expect(excluded).toEqual(prefiltered)
+  })
+
+  it('treats position-only mutations and cloned graphs as structurally equal while detecting semantic edits', () => {
+    let graph = createEmptyFlowGraph('struct-eq')
+    const added = addNode(graph, 'condition', { afterNodeId: 'n1' })
+    if (!added) throw new Error('expected added condition')
+    graph = added.graph
+
+    const moved = setNodePosition(graph, added.nodeId, { x: 640, y: 220 })
+    expect(isStructurallySameFlowGraph(graph, moved)).toBe(true)
+
+    const clonedMoved = structuredClone(moved)
+    expect(isStructurallySameFlowGraph(graph, clonedMoved)).toBe(true)
+
+    const tidied = tidyFlowLayout(moved)
+    expect(isStructurallySameFlowGraph(graph, tidied)).toBe(true)
+
+    const renamed = updateNode(moved, added.nodeId, (n) => ({
+      ...n,
+      label: 'Updated check',
+    }))
+    expect(isStructurallySameFlowGraph(moved, renamed)).toBe(false)
+
+    const serialized = serializeFlowGraph(graph)
+    const patched = withFlowPositions(serialized, moved)
+    expect(patched?.nodes.find((n) => n.id === added.nodeId)?.pos).toEqual({
+      x: 640,
+      y: 220,
+    })
+    expect(flowPositionsSignature(graph)).not.toBe(
+      flowPositionsSignature(moved),
+    )
+
+    const structure = computeFlowLayoutStructure(graph)
+    const firstLayout = computeFlowLayoutWithStructure(structure, graph)
+    const secondLayout = computeFlowLayoutWithStructure(
+      structure,
+      moved,
+      firstLayout,
+    )
+    expect(secondLayout.nodes.n1).toBe(firstLayout.nodes.n1)
+    expect(secondLayout.nodes[added.nodeId]).not.toBe(
+      firstLayout.nodes[added.nodeId],
+    )
+    expect(secondLayout).toEqual(computeFlowLayout(moved))
   })
 })

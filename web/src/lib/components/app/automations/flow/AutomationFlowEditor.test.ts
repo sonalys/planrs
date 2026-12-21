@@ -5496,4 +5496,109 @@ describe('AutomationFlowEditor', () => {
     expect(saveBtn.textContent?.trim()).toBe('Save')
     unmount()
   })
+
+  it('skips recompiling and re-analyzing on drag, tidy, and position undo/redo while preserving dirty tracking and patched draft positions', async () => {
+    const analyzeSpy = vi.fn(analyzeDraft)
+    const onchange = vi.fn((_edited: RulesDraft | null) => {})
+    const baseDraft: RulesDraft = {
+      id: 'pos-only-perf',
+      name: 'Position Perf Flow',
+      enabled: true,
+      rules: [
+        {
+          on: 'change(property(score))',
+          if: [],
+          actions: [
+            {
+              kind: 'set',
+              target: { property: 'summary' },
+              value: '<expression>"ok"</expression>',
+            },
+          ],
+        },
+      ],
+    }
+
+    const { container, unmount } = render(AutomationFlowEditor, {
+      props: {
+        draft: baseDraft,
+        page: DOC,
+        pageTitle: 'Launch plan',
+        canEdit: true,
+        analyze: analyzeSpy,
+        context: contextFor,
+        onsave: vi.fn(() => true),
+        onchange,
+        oncancel: vi.fn(),
+      },
+    })
+
+    const surface = container.querySelector<HTMLElement>('.flow-canvas-surface')
+    const triggerCard = container.querySelector<HTMLElement>(
+      '[data-category="trigger"]',
+    )
+    const header = triggerCard?.querySelector<HTMLElement>('.flow-node-header')
+    if (!surface || !triggerCard || !header) {
+      throw new Error('expected canvas surface and trigger card header')
+    }
+    const triggerId = triggerCard.dataset.nodeId
+    if (!triggerId) throw new Error('expected trigger node id')
+
+    const initialAnalyzeCalls = analyzeSpy.mock.calls.length
+    expect(onchange).not.toHaveBeenCalled()
+
+    await fireEvent.pointerDown(header, {
+      button: 0,
+      buttons: 1,
+      pointerId: 41,
+      clientX: 100,
+      clientY: 100,
+    })
+    await fireEvent.pointerMove(surface, {
+      buttons: 1,
+      pointerId: 41,
+      clientX: 160,
+      clientY: 140,
+    })
+    await fireEvent.pointerMove(surface, {
+      buttons: 1,
+      pointerId: 41,
+      clientX: 220,
+      clientY: 180,
+    })
+
+    expect(analyzeSpy.mock.calls.length).toBe(initialAnalyzeCalls)
+    expect(onchange).not.toHaveBeenCalled()
+
+    await fireEvent.pointerUp(surface, {
+      button: 0,
+      buttons: 0,
+      pointerId: 41,
+      clientX: 220,
+      clientY: 180,
+    })
+
+    expect(analyzeSpy.mock.calls.length).toBe(initialAnalyzeCalls)
+    expect(onchange).toHaveBeenCalledTimes(1)
+    const afterDrag = onchange.mock.calls.at(-1)?.[0]
+    expect(afterDrag?.flow?.nodes.find((n) => n.id === triggerId)?.pos).toEqual(
+      { x: 160, y: 120 },
+    )
+    expect(screen.getByText('Unsaved changes')).toBeInTheDocument()
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Tidy layout' }))
+    expect(analyzeSpy.mock.calls.length).toBe(initialAnalyzeCalls)
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    await fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    expect(analyzeSpy.mock.calls.length).toBe(initialAnalyzeCalls)
+    expect(onchange.mock.calls.at(-1)?.[0]).toBeNull()
+    expect(screen.queryByText('Unsaved changes')).toBeNull()
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Redo' }))
+    expect(analyzeSpy.mock.calls.length).toBe(initialAnalyzeCalls)
+    expect(screen.getByText('Unsaved changes')).toBeInTheDocument()
+
+    unmount()
+  })
 })

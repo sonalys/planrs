@@ -15,7 +15,13 @@ export {
   operatorsForType,
   stringOpsForType,
 } from './flowOperators'
-export { deserializeFlowGraph, serializeFlowGraph } from './flowSerialization'
+export {
+  deserializeFlowGraph,
+  flowPositionsSignature,
+  serializeFlowGraph,
+  stripFlowPositions,
+  withFlowPositions,
+} from './flowSerialization'
 export {
   canOpenMapList,
   canReachControlFlow,

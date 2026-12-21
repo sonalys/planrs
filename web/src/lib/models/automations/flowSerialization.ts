@@ -195,6 +195,47 @@ export function serializeFlowGraph(
   })
 }
 
+export function withFlowPositions(
+  flow: StoredFlowGraph | undefined,
+  graph: FlowGraph,
+): StoredFlowGraph | undefined {
+  if (!flow) return flow
+  let changed = false
+  const nextNodes = flow.nodes.map((entry) => {
+    const live = graph.nodes[entry.id]
+    if (!live) return entry
+    const pos = normalizePos(live.pos)
+    if (entry.pos.x === pos.x && entry.pos.y === pos.y) return entry
+    changed = true
+    return { ...entry, pos }
+  })
+  return changed ? { ...flow, nodes: nextNodes } : flow
+}
+
+export function stripFlowPositions(
+  flow: StoredFlowGraph | undefined,
+): StoredFlowGraph | undefined {
+  if (!flow) return flow
+  return {
+    ...flow,
+    nodes: flow.nodes.map((entry) => ({
+      ...entry,
+      pos: { x: 0, y: 0 },
+    })),
+  }
+}
+
+export function flowPositionsSignature(graph: FlowGraph): string {
+  const sortedIds = Object.keys(graph.nodes).sort(compareNodeIds)
+  let sig = ''
+  for (let i = 0; i < sortedIds.length; i += 1) {
+    const id = sortedIds[i]
+    const pos = normalizePos(graph.nodes[id].pos)
+    sig += `${id}:${pos.x},${pos.y};`
+  }
+  return sig
+}
+
 function isPlainRecord(val: unknown): val is Record<string, unknown> {
   return !!val && typeof val === 'object' && !Array.isArray(val)
 }

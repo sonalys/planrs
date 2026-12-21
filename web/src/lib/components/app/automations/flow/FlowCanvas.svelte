@@ -45,6 +45,7 @@
     type PortKind,
     resolveLoopItemType,
     resolveMapListOutputType,
+    resolvePortOutputType,
     type SlotValue,
     type TransformConfig,
     type TriggerEvent,
@@ -835,16 +836,35 @@
       const key = `${side}:${portId}`;
       if (!map[key]) map[key] = message;
     };
-    for (const laid of layout.edges) {
-      if (!errorEdgeIds.has(laid.edge.id)) continue;
-      const targetId = laid.edge.toNodeId;
-      const targetProblems = problemsByNode[targetId] ?? [];
-      const msg =
-        targetProblems[0]?.message ??
-        (laid.dataType
-          ? `Incompatible connection (${laid.dataType})`
-          : "Connection issue");
-      markPort(targetId, "in", laid.toPortId, msg);
+    if (errorEdgeIds.size > 0) {
+      for (const edge of graph.edges) {
+        if (!errorEdgeIds.has(edge.id)) continue;
+        const targetId = edge.toNodeId;
+        const targetProblems = problemsByNode[targetId] ?? [];
+        let msg = targetProblems[0]?.message;
+        if (!msg) {
+          let dataType: string | undefined;
+          if (edge.kind === "bool") {
+            dataType = "bool";
+          } else {
+            const fromNode = graph.nodes[edge.fromNodeId];
+            if (fromNode) {
+              const vt = resolvePortOutputType(
+                fromNode,
+                edge.fromPortId,
+                graph,
+                values,
+                catalog,
+              );
+              if (vt) dataType = flowTypeLabel(vt);
+            }
+          }
+          msg = dataType
+            ? `Incompatible connection (${dataType})`
+            : "Connection issue";
+        }
+        markPort(targetId, "in", edge.toPortId, msg);
+      }
     }
     for (const [nodeId, probs] of Object.entries(problemsByNode)) {
       const node = graph.nodes[nodeId];
@@ -944,15 +964,41 @@
     return null;
   });
 
+  const edgeInsertableCache = $derived.by(() => {
+    void graph;
+    void values;
+    void catalog;
+    return new Map<string, boolean>();
+  });
+
+  function checkEdgeInsertable(edgeId: string): boolean {
+    const cached = edgeInsertableCache.get(edgeId);
+    if (cached !== undefined) return cached;
+    const result =
+      insertableStepsBetween(graph, edgeId, values, catalog).length > 0;
+    edgeInsertableCache.set(edgeId, result);
+    return result;
+  }
+
+  const edgeEndLabelCache = $derived.by(() => {
+    void graph;
+    void values;
+    void catalog;
+    return new Map<string, string>();
+  });
+
+  function cachedEdgeEndLabel(nodeId: string): string {
+    const cached = edgeEndLabelCache.get(nodeId);
+    if (cached !== undefined) return cached;
+    const label = edgeEndLabel(graph, values, graph.nodes[nodeId], catalog);
+    edgeEndLabelCache.set(nodeId, label);
+    return label;
+  }
+
   const renderEdges = $derived.by((): FlowEdgeRenderItem[] =>
     layout.edges.map((laid) => {
-      const fromNode = graph.nodes[laid.edge.fromNodeId];
-      const toNode = graph.nodes[laid.edge.toNodeId];
-      const steps = canEdit
-        ? insertableStepsBetween(graph, laid.edge.id, values, catalog)
-        : [];
-      const fromName = edgeEndLabel(graph, values, fromNode, catalog);
-      const toName = edgeEndLabel(graph, values, toNode, catalog);
+      const fromName = cachedEdgeEndLabel(laid.edge.fromNodeId);
+      const toName = cachedEdgeEndLabel(laid.edge.toNodeId);
       const traceState: FlowEdgeRenderItem["traceState"] = traceOverlay
         ? traceOverlay.erroredEdgeIds.has(laid.edge.id)
           ? "error"
@@ -980,7 +1026,6 @@
         error: errorEdgeIds.has(laid.edge.id),
         errorFocused: focusedErrorEdgeIds.has(laid.edge.id),
         traceState,
-        insertable: steps.length > 0,
         insertAriaLabel: `Insert step between ${fromName} and ${toName}`,
         disconnectable: true,
         disconnectAriaLabel: `Disconnect ${fromName} from ${toName}`,
@@ -2144,6 +2189,9 @@
         canEdit={canEdit && !traceOverlay}
         animateFlow={!wireMotionPaused && !prefersReducedMotion}
         mountAllActions={keyboardEdgeActions}
+        checkInsertable={canEdit && !traceOverlay
+          ? checkEdgeInsertable
+          : undefined}
         oninsert={handleEdgeInsert}
         ondisconnect={handleEdgeDisconnect}
       />

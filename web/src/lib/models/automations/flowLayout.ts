@@ -1,7 +1,10 @@
 export {
   computeFlowLayout,
+  computeFlowLayoutStructure,
+  computeFlowLayoutWithStructure,
   computeTidyPositions,
   type FlowLayout,
+  type FlowLayoutStructure,
   findFreeNodePosition,
 } from './flowAutoLayout'
 export {

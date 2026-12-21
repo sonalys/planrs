@@ -3820,3 +3820,90 @@ export function convertFormulaToRules(graph: FlowGraph): FlowGraph {
   }
   return { ...graph, mode: 'rules', nodes: nextNodes }
 }
+
+function deepEqualStructuralValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true
+  if (
+    a === null ||
+    b === null ||
+    typeof a !== 'object' ||
+    typeof b !== 'object'
+  ) {
+    return false
+  }
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false
+    for (let i = 0; i < a.length; i += 1) {
+      if (!deepEqualStructuralValue(a[i], b[i])) return false
+    }
+    return true
+  }
+  if (Array.isArray(b)) return false
+  const recA = a as Record<string, unknown>
+  const recB = b as Record<string, unknown>
+  const keysA = Object.keys(recA)
+  const keysB = Object.keys(recB)
+  if (keysA.length !== keysB.length) return false
+  for (let i = 0; i < keysA.length; i += 1) {
+    const k = keysA[i]
+    if (!Object.prototype.hasOwnProperty.call(recB, k)) return false
+    if (!deepEqualStructuralValue(recA[k], recB[k])) return false
+  }
+  return true
+}
+
+function nodeStructurallyEqual(a: FlowNode, b: FlowNode): boolean {
+  if (a === b) return true
+  if (a.id !== b.id || a.kind !== b.kind || a.category !== b.category) {
+    return false
+  }
+  const recA = a as unknown as Record<string, unknown>
+  const recB = b as unknown as Record<string, unknown>
+  const keysA = Object.keys(recA)
+  const keysB = Object.keys(recB)
+  if (keysA.length !== keysB.length) return false
+  for (let i = 0; i < keysA.length; i += 1) {
+    const k = keysA[i]
+    if (k === 'pos') continue
+    if (!Object.prototype.hasOwnProperty.call(recB, k)) return false
+    if (!deepEqualStructuralValue(recA[k], recB[k])) return false
+  }
+  return true
+}
+
+export function isStructurallySameFlowGraph(
+  a: FlowGraph,
+  b: FlowGraph,
+): boolean {
+  if (a === b) return true
+  if (a.id !== b.id || a.mode !== b.mode) return false
+  if (a.edges !== b.edges) {
+    if (a.edges.length !== b.edges.length) return false
+    for (let i = 0; i < a.edges.length; i += 1) {
+      const ea = a.edges[i]
+      const eb = b.edges[i]
+      if (ea === eb) continue
+      if (
+        ea.id !== eb.id ||
+        ea.kind !== eb.kind ||
+        ea.fromNodeId !== eb.fromNodeId ||
+        ea.fromPortId !== eb.fromPortId ||
+        ea.toNodeId !== eb.toNodeId ||
+        ea.toPortId !== eb.toPortId
+      ) {
+        return false
+      }
+    }
+  }
+  if (a.nodes === b.nodes) return true
+  const keysA = Object.keys(a.nodes)
+  const keysB = Object.keys(b.nodes)
+  if (keysA.length !== keysB.length) return false
+  for (let i = 0; i < keysA.length; i += 1) {
+    const id = keysA[i]
+    const na = a.nodes[id]
+    const nb = b.nodes[id]
+    if (!nb || !nodeStructurallyEqual(na, nb)) return false
+  }
+  return true
+}

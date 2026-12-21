@@ -51,15 +51,23 @@
     type FlowNode,
     type FlowProblem,
     type FlowTraceOverlay,
+    flowPositionsSignature,
     graphProblems,
     isIncompleteProblem,
     isLoopContainerNode,
     isNodeInScope,
+    isStructurallySameFlowGraph,
     mapAncestorIds,
     mapProblemsToNodes,
+    stripFlowPositions,
     visibleFlowProblems,
+    withFlowPositions,
   } from "@/lib/models/automations/flowGraph";
-  import { computeFlowLayout } from "@/lib/models/automations/flowLayout";
+  import {
+    computeFlowLayoutStructure,
+    computeFlowLayoutWithStructure,
+    type FlowLayout,
+  } from "@/lib/models/automations/flowLayout";
   import {
     automationFromRulesDraft,
     type RulesDraft,
@@ -261,6 +269,7 @@
   let preRestoreSnapshot: FlowGraph | null = null;
   let userMutated = $state(false);
   let isRestored = $state(untrack(() => restored));
+  let draggingNodeActive = $state(false);
   const history = createFlowUndoHistory({
     getGraph: () => graph,
     setGraph: (next) => {
@@ -270,6 +279,7 @@
     },
     canEdit: () => canEdit,
     onRestore: (restored) => {
+      draggingNodeActive = false;
       const validStack = resolveValidMapStack(
         activeMapStack,
         restored,
@@ -384,10 +394,7 @@
     const g = graph;
     if (
       cachedStructuralGraph &&
-      cachedStructuralGraph.id === g.id &&
-      cachedStructuralGraph.mode === g.mode &&
-      cachedStructuralGraph.nodes === g.nodes &&
-      cachedStructuralGraph.edges === g.edges
+      isStructurallySameFlowGraph(cachedStructuralGraph, g)
     ) {
       return cachedStructuralGraph;
     }
@@ -449,9 +456,24 @@
     };
   });
 
-  const layout = $derived(
-    computeFlowLayout(displayGraph, baseValues, catalog, activeScopeId),
+  const layoutStructure = $derived(
+    computeFlowLayoutStructure(
+      displayGraph,
+      baseValues,
+      catalog,
+      activeScopeId,
+    ),
   );
+  let cachedLayout: FlowLayout | null = null;
+  const layout = $derived.by<FlowLayout>(() => {
+    const next = computeFlowLayoutWithStructure(
+      layoutStructure,
+      graph,
+      cachedLayout,
+    );
+    cachedLayout = next;
+    return next;
+  });
 
   const graphNodeIds = $derived(new Set(Object.keys(displayGraph.nodes)));
   const traceOverlay = $derived<FlowTraceOverlay | null>(
@@ -963,8 +985,10 @@
   const selectedLoopBlock = $derived.by(() => {
     const loopId = selectedNode?.parentLoopId ?? activeScopeId;
     if (!loopId) return null;
-    const parent = graph.nodes[loopId];
-    return isLoopContainerNode(parent) ? forEachListBlock(graph, parent) : null;
+    const parent = displayGraph.nodes[loopId];
+    return isLoopContainerNode(parent)
+      ? forEachListBlock(displayGraph, parent)
+      : null;
   });
 
   const inspectorValues = $derived(
@@ -1027,23 +1051,39 @@
     untrack(() => publishFlowSelection(id, ids));
   });
 
-  function draftSignature(d: RulesDraft): string {
-    return JSON.stringify(automationFromRulesDraft(d));
+  function draftSemanticSignature(d: RulesDraft): string {
+    return JSON.stringify(
+      automationFromRulesDraft({
+        ...d,
+        flow: stripFlowPositions(d.flow),
+      }),
+    );
   }
 
-  function namedSignature(name: string, baseSig: string): string {
-    return `${JSON.stringify(name)}\u0000${baseSig}`;
+  function namedSignature(
+    name: string,
+    baseSig: string,
+    posSig: string,
+  ): string {
+    return `${JSON.stringify(name)}\u0000${baseSig}\u0000${posSig}`;
   }
 
-  const baseSignature = $derived(draftSignature(compiledBaseDraft));
+  const baseSemanticSignature = $derived(
+    draftSemanticSignature(compiledBaseDraft),
+  );
+  const posSignature = $derived(flowPositionsSignature(graph));
   let baselineSignature = $state(
     untrack(() =>
-      isRestored ? "" : namedSignature(draftName, baseSignature),
+      isRestored
+        ? ""
+        : namedSignature(draftName, baseSemanticSignature, posSignature),
     ),
   );
   let hasReportedDirty = untrack(() => isRestored);
 
-  const currentSignature = $derived(namedSignature(draftName, baseSignature));
+  const currentSignature = $derived(
+    namedSignature(draftName, baseSemanticSignature, posSignature),
+  );
   const isDirty = $derived(
     canEdit &&
       (userMutated || isRestored) &&
@@ -1051,10 +1091,10 @@
   );
   $effect(() => {
     const sig = currentSignature;
-    const held = compiledDraft;
     const mutated = userMutated;
     const restoredFlag = isRestored;
-    if (!canEdit) return;
+    const dragging = draggingNodeActive;
+    if (!canEdit || dragging) return;
     untrack(() => {
       if (!mutated && !restoredFlag) {
         baselineSignature = sig;
@@ -1068,6 +1108,10 @@
         return;
       }
       hasReportedDirty = true;
+      const held: RulesDraft = {
+        ...compiledDraft,
+        flow: withFlowPositions(compiledDraft.flow, graph),
+      };
       onchange?.(held);
     });
   });
@@ -1354,6 +1398,7 @@
   async function submit(event: SubmitEvent): Promise<void> {
     event.preventDefault();
     if (!canEdit) return;
+    draggingNodeActive = false;
     triedSave = true;
     commitDraftName();
     const graphSnapshot: FlowGraph =
@@ -1372,7 +1417,8 @@
     );
     const snapshotSig = namedSignature(
       snapshot.name,
-      draftSignature({ ...snapshot, name: analysisName }),
+      draftSemanticSignature({ ...snapshot, name: analysisName }),
+      flowPositionsSignature(graphSnapshot),
     );
     if (
       snapshot.name.trim() !== "" &&
@@ -1735,8 +1781,14 @@
       ondisconnectedge={actions.handleDisconnectEdge}
       onremovenode={actions.handleRemoveNode}
       onmovenode={actions.handleMoveNodePosition}
-      onmovenodestart={actions.handleMoveNodeStart}
-      onmovenodeend={actions.handleMoveNodeEnd}
+      onmovenodestart={() => {
+        draggingNodeActive = true;
+        actions.handleMoveNodeStart();
+      }}
+      onmovenodeend={(nodeId) => {
+        actions.handleMoveNodeEnd(nodeId);
+        draggingNodeActive = false;
+      }}
       onrenameport={actions.handleRenamePort}
       ontidy={actions.handleTidy}
       onundo={history.undo}

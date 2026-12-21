@@ -55,6 +55,7 @@
 
     animateFlow?: boolean;
     mountAllActions?: boolean;
+    checkInsertable?: (edgeId: string) => boolean;
     oninsert?: (edge: FlowEdgeRenderItem, anchor: HTMLElement) => void;
     ondisconnect?: (edge: FlowEdgeRenderItem) => void;
   }
@@ -68,6 +69,7 @@
     canEdit,
     animateFlow = true,
     mountAllActions = false,
+    checkInsertable,
     oninsert,
     ondisconnect,
   }: Props = $props();
@@ -162,12 +164,15 @@
     return () => cancelLeaveTimer();
   });
 
+  function isEdgeInsertable(edge: FlowEdgeRenderItem): boolean {
+    if (edge.insertable !== undefined) return edge.insertable;
+    return checkInsertable ? checkInsertable(edge.id) : false;
+  }
+
   function hasEdgeControls(edge: FlowEdgeRenderItem): boolean {
-    return Boolean(
-      canEdit &&
-        ((edge.insertable && oninsert) ||
-          (edge.disconnectable && ondisconnect)),
-    );
+    if (!canEdit) return false;
+    if (edge.disconnectable && ondisconnect) return true;
+    return Boolean(oninsert && isEdgeInsertable(edge));
   }
 
   function isSelectedOrFocusedNodeEdge(edge: FlowEdgeRenderItem): boolean {
@@ -555,9 +560,10 @@
 
 {#if canEdit}
   {#each edges as edge (edge.id)}
-    {@const showInsert = Boolean(edge.insertable && oninsert)}
-    {@const showDisconnect = Boolean(edge.disconnectable && ondisconnect)}
-    {#if (showInsert || showDisconnect) && shouldMountActions(edge)}
+    {#if shouldMountActions(edge)}
+      {@const showInsert = Boolean(oninsert && isEdgeInsertable(edge))}
+      {@const showDisconnect = Boolean(edge.disconnectable && ondisconnect)}
+      {#if showInsert || showDisconnect}
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div
         class="flow-edge-actions"
@@ -628,6 +634,7 @@
           </button>
         {/if}
       </div>
+      {/if}
     {/if}
   {/each}
 {/if}

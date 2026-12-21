@@ -109,7 +109,7 @@ export function createFlowUndoHistory(
   function beginDrag(): void {
     if (!options.canEdit()) return
     clearCoalesce()
-    dragOriginGraph = structuredClone($state.snapshot(options.getGraph()))
+    dragOriginGraph = options.getGraph()
   }
 
   function moveDuringDrag(next: FlowGraph): void {
@@ -144,15 +144,14 @@ export function createFlowUndoHistory(
     if (!prev) return
     clearCoalesce()
     dragOriginGraph = null
-    const current = structuredClone($state.snapshot(options.getGraph()))
+    const current = options.getGraph()
     redoStack =
       redoStack.length >= MAX_FLOW_HISTORY
         ? [...redoStack.slice(redoStack.length - MAX_FLOW_HISTORY + 1), current]
         : [...redoStack, current]
     undoStack = undoStack.slice(0, -1)
-    const restored = structuredClone(prev)
-    options.setGraph(restored)
-    options.onRestore?.(restored)
+    options.setGraph(prev)
+    options.onRestore?.(prev)
     options.onAnnounce?.('Undone')
   }
 
@@ -162,15 +161,14 @@ export function createFlowUndoHistory(
     if (!next) return
     clearCoalesce()
     dragOriginGraph = null
-    const current = structuredClone($state.snapshot(options.getGraph()))
+    const current = options.getGraph()
     undoStack =
       undoStack.length >= MAX_FLOW_HISTORY
         ? [...undoStack.slice(undoStack.length - MAX_FLOW_HISTORY + 1), current]
         : [...undoStack, current]
     redoStack = redoStack.slice(0, -1)
-    const restored = structuredClone(next)
-    options.setGraph(restored)
-    options.onRestore?.(restored)
+    options.setGraph(next)
+    options.onRestore?.(next)
     options.onAnnounce?.('Redone')
   }
 
