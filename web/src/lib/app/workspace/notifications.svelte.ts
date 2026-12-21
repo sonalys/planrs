@@ -1246,17 +1246,10 @@ function resolveLocalTaskWriters(
 }
 
 function effectiveTriggerDueAtMs(
-  task: RecurringTaskState,
+  _task: RecurringTaskState,
   evaluated: RecurringTaskEvaluation,
 ): number | null {
-  if (evaluated.dueAtMs !== null) return evaluated.dueAtMs
-  if (
-    task.scheduleMode === 'after_completion' &&
-    evaluated.lastCompletion === null
-  ) {
-    return task.createdAtMs
-  }
-  return null
+  return evaluated.dueAtMs
 }
 
 export function collectScheduledRecurringTasksFromSnapshot(

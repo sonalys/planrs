@@ -980,7 +980,7 @@ describe('notifications store', () => {
             rotationMode: 'rotate',
             assignees: [ALICE_ID],
             rotateAfter: 1,
-            createdAt: '2026-12-18T08:25:00.000Z',
+            createdAt: '2026-12-17T08:30:00.000Z',
           },
           {
             id: rotatingAllWritersTaskId,
@@ -1009,7 +1009,7 @@ describe('notifications store', () => {
       rotatingAllWritersTaskId,
     ])
     expect(collected[0]?.status).toBe('due')
-    expect(collected[0]?.dueAtMs).toBe(Date.parse('2026-12-18T08:25:00.000Z'))
+    expect(collected[0]?.dueAtMs).toBe(Date.parse('2026-12-18T08:30:00.000Z'))
     expect(collected[1]?.assigneeName).toBe('alice')
 
     const dueNotifs = collectDueRecurringNotificationsFromSnapshot(

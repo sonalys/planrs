@@ -41,6 +41,7 @@ import {
   type RecurringTaskInput,
   type RecurringTaskState,
   recurringTasksFromBlocks,
+  resolveRecurringCompletions,
 } from '@/lib/models/page/recurring'
 import type { CoreBlock } from '@/lib/models/types'
 import { sameValue } from '@/lib/utils/equality'
@@ -319,6 +320,32 @@ export async function updateRecurringTask(
       typeof existing.rotationSeed === 'number'
         ? existing.rotationSeed
         : undefined
+    const prevNextDueAt =
+      typeof existing.nextDueAt === 'string' ? existing.nextDueAt : null
+    const prevNextDueCount =
+      typeof existing.nextDueCount === 'number' &&
+      Number.isInteger(existing.nextDueCount) &&
+      existing.nextDueCount >= 1
+        ? existing.nextDueCount
+        : null
+    let nextDueAtValue: string | null = prevNextDueAt
+    let nextDueCountValue: number | null = prevNextDueCount
+    if (normalized.nextDueAt === null) {
+      nextDueAtValue = null
+      nextDueCountValue = null
+    } else if (typeof normalized.nextDueAt === 'string') {
+      const existingCompletions = resolveRecurringCompletions(
+        readBlocksInside(document, taskId),
+      )
+      const currentNextCount = (existingCompletions.at(-1)?.count ?? 0) + 1
+      nextDueAtValue = normalized.nextDueAt
+      nextDueCountValue = currentNextCount
+    }
+    const includeNextDueFields =
+      prevNextDueAt !== null ||
+      prevNextDueCount !== null ||
+      nextDueAtValue !== null ||
+      nextDueCountValue !== null
     const fields: Record<string, unknown> = {
       title: normalized.title,
       schedule: normalized.schedule,
@@ -332,6 +359,9 @@ export async function updateRecurringTask(
         : prevSeed !== undefined
           ? { rotationSeed: prevSeed }
           : {}),
+      ...(includeNextDueFields
+        ? { nextDueAt: nextDueAtValue, nextDueCount: nextDueCountValue }
+        : {}),
     }
     previousFields = {
       title: existing.title ?? '',
@@ -344,6 +374,9 @@ export async function updateRecurringTask(
         : [],
       rotateAfter: existing.rotateAfter ?? 1,
       ...(prevSeed !== undefined ? { rotationSeed: prevSeed } : {}),
+      ...(includeNextDueFields
+        ? { nextDueAt: prevNextDueAt, nextDueCount: prevNextDueCount }
+        : {}),
     }
     if (sameValue(previousFields, fields)) {
       unchanged = true

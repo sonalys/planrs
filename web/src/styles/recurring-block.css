@@ -896,6 +896,10 @@
   inline-size: 5rem;
 }
 
+.recurring-date-input {
+  inline-size: 9.75rem;
+}
+
 .recurring-time-input {
   inline-size: 8.5rem;
 }

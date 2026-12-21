@@ -60,6 +60,9 @@ pub struct RecurringTaskRecord {
     pub rotation_seed: u32,
     pub created_at: String,
     pub created_at_ms: i64,
+    pub next_due_at: Option<String>,
+    pub next_due_at_ms: Option<i64>,
+    pub next_due_count: Option<u64>,
     pub completions: Vec<RecurringCompletionRecord>,
 }
 
@@ -480,6 +483,21 @@ pub fn parse_recurring_task_block(
         .get("createdAt")
         .and_then(Value::as_str)
         .and_then(parse_rfc3339_ms)?;
+    let (next_due_at, next_due_at_ms, next_due_count) = match object
+        .get("nextDueAt")
+        .and_then(Value::as_str)
+        .and_then(parse_rfc3339_ms)
+    {
+        Some((iso, ms)) => {
+            let count = object
+                .get("nextDueCount")
+                .and_then(Value::as_u64)
+                .filter(|count| *count >= 1)
+                .unwrap_or(1);
+            (Some(iso), Some(ms), Some(count))
+        }
+        None => (None, None, None),
+    };
     let completions = resolve_completions(completion_blocks);
     Some(RecurringTaskRecord {
         id,
@@ -494,6 +512,9 @@ pub fn parse_recurring_task_block(
         rotation_seed,
         created_at,
         created_at_ms,
+        next_due_at,
+        next_due_at_ms,
+        next_due_count,
         completions,
     })
 }
@@ -662,24 +683,19 @@ pub fn evaluate_indexed_recurring_task(
             .map(String::as_str),
         writable_user_ids,
     );
-    let (status, due_at_ms) =
-        if meta.schedule_mode == "after_completion" && meta.completed_count == 0 {
-            ("due", None)
+    let ms = meta.due_at_ms.unwrap_or(fire_at_ms);
+    let status = if now_ms < ms {
+        if meta.completed_count == 0 {
+            "upcoming"
         } else {
-            let ms = meta.due_at_ms.unwrap_or(fire_at_ms);
-            let status = if now_ms < ms {
-                if meta.completed_count == 0 && meta.schedule_mode == "fixed" {
-                    "upcoming"
-                } else {
-                    "done"
-                }
-            } else if now_ms.saturating_sub(ms) >= MINUTE_MS {
-                "overdue"
-            } else {
-                "due"
-            };
-            (status, Some(ms))
-        };
+            "done"
+        }
+    } else if now_ms.saturating_sub(ms) >= MINUTE_MS {
+        "overdue"
+    } else {
+        "due"
+    };
+    let due_at_ms = Some(ms);
     let due_at = due_at_ms.map_or_default(format_utc_millis);
     RecurringTaskEvaluation {
         task_id: task_id.to_owned(),
@@ -722,63 +738,57 @@ pub fn evaluate_recurring_task(
     let last_completed_by = last_completion.map(|entry| entry.completed_by.clone());
     let last_completed_at = last_completion.map_or_default(|entry| entry.completed_at.clone());
 
-    let (status, due_at_ms, trigger_due_at_ms) = if task.schedule_mode == "after_completion" {
-        match last_completion {
-            None => ("due", None, Some(task.created_at_ms)),
-            Some(last) => {
-                let due = next_due_ms(&task.schedule, last.completed_at_ms, last.completed_at_ms);
-                match due {
-                    None => ("done", None, None),
-                    Some(ms) if now_ms < ms => ("done", Some(ms), Some(ms)),
-                    Some(ms) => {
-                        let status = if now_ms.saturating_sub(ms) >= MINUTE_MS {
-                            "overdue"
-                        } else {
-                            "due"
-                        };
-                        (status, Some(ms), Some(ms))
-                    }
-                }
-            }
-        }
+    let has_active_override = task
+        .next_due_at_ms
+        .zip(task.next_due_count)
+        .is_some_and(|(_, target_count)| target_count == next_count);
+
+    let due_at_ms = if has_active_override {
+        task.next_due_at_ms
+    } else if task.schedule_mode == "after_completion" {
+        let anchor_ms = last_completion.map_or(task.created_at_ms, |last| last.completed_at_ms);
+        next_due_ms(&task.schedule, anchor_ms, anchor_ms)
     } else {
-        let anchor_ms = task.created_at_ms;
+        let anchor_ms = task
+            .next_due_at_ms
+            .zip(task.next_due_count)
+            .filter(|(_, target_count)| *target_count <= completed_count)
+            .map_or(task.created_at_ms, |(ms, _)| ms);
         match last_completion {
-            None => {
-                let due = next_due_ms(&task.schedule, anchor_ms, anchor_ms);
-                match due {
-                    None => ("due", None, None),
-                    Some(ms) if now_ms < ms => ("upcoming", Some(ms), Some(ms)),
-                    Some(ms) => {
-                        let status = if now_ms.saturating_sub(ms) >= MINUTE_MS {
-                            "overdue"
-                        } else {
-                            "due"
-                        };
-                        (status, Some(ms), Some(ms))
-                    }
-                }
-            }
+            None => next_due_ms(&task.schedule, anchor_ms, anchor_ms),
             Some(last) => {
                 let baseline_ms = last
                     .completed_at_ms
                     .max(last.scheduled_for_ms.unwrap_or(last.completed_at_ms));
-                let due = next_due_ms(&task.schedule, anchor_ms, baseline_ms);
-                match due {
-                    None => ("done", None, None),
-                    Some(ms) if now_ms < ms => ("done", Some(ms), Some(ms)),
-                    Some(ms) => {
-                        let status = if now_ms.saturating_sub(ms) >= MINUTE_MS {
-                            "overdue"
-                        } else {
-                            "due"
-                        };
-                        (status, Some(ms), Some(ms))
-                    }
-                }
+                next_due_ms(&task.schedule, anchor_ms, baseline_ms)
             }
         }
     };
+
+    let status = match due_at_ms {
+        None => {
+            if last_completion.is_some() {
+                "done"
+            } else {
+                "due"
+            }
+        }
+        Some(ms) if now_ms < ms => {
+            if last_completion.is_some() {
+                "done"
+            } else {
+                "upcoming"
+            }
+        }
+        Some(ms) => {
+            if now_ms.saturating_sub(ms) >= MINUTE_MS {
+                "overdue"
+            } else {
+                "due"
+            }
+        }
+    };
+    let trigger_due_at_ms = due_at_ms;
 
     let due_at = due_at_ms.map_or_default(format_utc_millis);
 
@@ -1306,10 +1316,98 @@ mod tests {
             rotation_seed: 0,
             created_at: "2026-01-01T00:00:00Z".to_owned(),
             created_at_ms: i64::MIN,
+            next_due_at: None,
+            next_due_at_ms: None,
+            next_due_count: None,
             completions: vec![],
         };
         let eval3 = evaluate_recurring_task(&rec, i64::MAX, None);
         assert_eq!(eval3.status, "overdue");
+    }
+
+    #[test]
+    fn after_completion_starts_upcoming_and_custom_next_due_applies_and_reanchors() {
+        let created_ms = chrono::DateTime::parse_from_rfc3339("2026-12-01T09:00:00.000Z")
+            .unwrap()
+            .timestamp_millis();
+        let two_weeks_ms = 14 * 86_400_000_i64;
+        let after_comp_json = json!({
+            "id": "t-biweekly-ac",
+            "type": "recurring_task",
+            "title": "Replace filter",
+            "schedule": { "every_minutes": 20_160 },
+            "scheduleMode": "after_completion",
+            "rotationMode": "unassigned",
+            "assignees": [],
+            "createdAt": "2026-12-01T09:00:00.000Z"
+        });
+        let task = parse_recurring_task_block(&after_comp_json, "r-1", &[]).unwrap();
+        let on_create = evaluate_recurring_task(&task, created_ms, None);
+        assert_eq!(on_create.status, "upcoming");
+        assert_eq!(on_create.due_at_ms, Some(created_ms + two_weeks_ms));
+        assert_eq!(on_create.trigger_due_at_ms, Some(created_ms + two_weeks_ms));
+
+        let overdue =
+            evaluate_recurring_task(&task, created_ms + two_weeks_ms + 3 * 86_400_000, None);
+        assert_eq!(overdue.status, "overdue");
+        assert_eq!(overdue.due_at_ms, Some(created_ms + two_weeks_ms));
+
+        let custom_due_iso = "2026-12-05T14:00:00.000Z";
+        let custom_due_ms = chrono::DateTime::parse_from_rfc3339(custom_due_iso)
+            .unwrap()
+            .timestamp_millis();
+        let fixed_custom_json = json!({
+            "id": "t-fixed-custom",
+            "type": "recurring_task",
+            "title": "Wash sheets",
+            "schedule": { "every_minutes": 20_160 },
+            "scheduleMode": "fixed",
+            "rotationMode": "unassigned",
+            "assignees": [],
+            "createdAt": "2026-12-01T09:00:00.000Z",
+            "nextDueAt": custom_due_iso,
+            "nextDueCount": 1
+        });
+        let fixed_task = parse_recurring_task_block(&fixed_custom_json, "r-1", &[]).unwrap();
+        let before_first = evaluate_recurring_task(&fixed_task, created_ms + 86_400_000, None);
+        assert_eq!(before_first.status, "upcoming");
+        assert_eq!(before_first.due_at_ms, Some(custom_due_ms));
+
+        let comp_1 = vec![json!({
+            "id": "c-1",
+            "type": "recurring_completion",
+            "count": 1,
+            "completedBy": "alice",
+            "completedAt": "2026-12-05T14:10:00.000Z",
+            "scheduledFor": custom_due_iso
+        })];
+        let after_first_task =
+            parse_recurring_task_block(&fixed_custom_json, "r-1", &comp_1).unwrap();
+        let after_first =
+            evaluate_recurring_task(&after_first_task, custom_due_ms + 3_600_000, None);
+        assert_eq!(after_first.status, "done");
+        assert_eq!(after_first.due_at_ms, Some(custom_due_ms + two_weeks_ms));
+
+        let edited_for_second_json = json!({
+            "id": "t-fixed-custom",
+            "type": "recurring_task",
+            "title": "Wash sheets",
+            "schedule": { "every_minutes": 20_160 },
+            "scheduleMode": "after_completion",
+            "rotationMode": "unassigned",
+            "assignees": [],
+            "createdAt": "2026-12-01T09:00:00.000Z",
+            "nextDueAt": "2026-12-10T10:00:00.000Z",
+            "nextDueCount": 2
+        });
+        let edited_task =
+            parse_recurring_task_block(&edited_for_second_json, "r-1", &comp_1).unwrap();
+        let edited_due_ms = chrono::DateTime::parse_from_rfc3339("2026-12-10T10:00:00.000Z")
+            .unwrap()
+            .timestamp_millis();
+        let eval_edited = evaluate_recurring_task(&edited_task, custom_due_ms + 3_600_000, None);
+        assert_eq!(eval_edited.status, "done");
+        assert_eq!(eval_edited.due_at_ms, Some(edited_due_ms));
     }
 
     #[test]

@@ -175,7 +175,7 @@ describe('RecurringTasksBlock', () => {
 
     const litterTask = makeTask({
       title: 'Clean litterbox',
-      schedule: { every_minutes: 30 * 1440 },
+      schedule: { every_minutes: 3 * 1440 },
       scheduleMode: 'after_completion',
       rotationMode: 'unassigned',
       assignees: [],
@@ -749,5 +749,111 @@ describe('RecurringTasksBlock', () => {
       deferredWasmInit = null
       vi.useRealTimers()
     }
+  })
+
+  it('allows changing and resetting the next due date on create and edit, validates cleared inputs, and creates every N weeks as upcoming', async () => {
+    const onAddTask = vi.fn<(input: RecurringTaskInput) => void>()
+    const onUpdateTask =
+      vi.fn<(taskId: SectionId, input: RecurringTaskInput) => void>()
+    const existingTask = makeTask({
+      title: 'Wash bedding',
+      schedule: { cron: '0 9 * * 1,4', time_zone: 'UTC' },
+      scheduleMode: 'fixed',
+      nextDueAt: '2026-12-29T10:30:00.000Z',
+      nextDueAtMs: Date.parse('2026-12-29T10:30:00.000Z'),
+      nextDueCount: 1,
+    })
+    const biweeklyAfterCompletion = makeTask({
+      title: 'Replace filter',
+      schedule: { every_minutes: 2 * 10_080 },
+      scheduleMode: 'after_completion',
+      rotationMode: 'unassigned',
+      assignees: [],
+      createdAt: new Date().toISOString(),
+      createdAtMs: Date.now(),
+    })
+
+    const { container } = render(RecurringTasksBlock, {
+      tasks: [existingTask, biweeklyAfterCompletion],
+      canWrite: true,
+      currentUserId: ALICE_ID,
+      users: USERS,
+      writableUserIds: [ALICE_ID, BOB_ID],
+      onAddTask,
+      onUpdateTask,
+    })
+
+    const biweeklyRow = container.querySelector(
+      `tr[data-task-id="${biweeklyAfterCompletion.id}"]`,
+    )
+    expect(biweeklyRow?.getAttribute('data-status')).toBe('upcoming')
+    expect(biweeklyRow?.textContent).not.toContain('Due now')
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Add task' }))
+    const addForm = screen.getByRole('form', { name: 'Add recurring task' })
+    await fireEvent.input(within(addForm).getByLabelText('Task name'), {
+      target: { value: 'Descale kettle' },
+    })
+    await fireEvent.change(
+      within(addForm).getByRole('combobox', { name: 'Time zone' }),
+      { target: { value: 'UTC' } },
+    )
+    const addDateInput = within(addForm).getByLabelText('Next due')
+    const addTimeInput = within(addForm).getByLabelText('Next due time')
+    await fireEvent.input(addDateInput, { target: { value: '2026-12-30' } })
+    await fireEvent.input(addTimeInput, { target: { value: '14:15' } })
+    expect(
+      within(addForm).getByRole('button', {
+        name: 'Reset next due date to schedule',
+      }),
+    ).toBeTruthy()
+    await fireEvent.click(
+      within(addForm).getByRole('button', { name: 'Add task' }),
+    )
+    expect(onAddTask).toHaveBeenCalledTimes(1)
+    expect(onAddTask.mock.calls[0]?.[0]).toMatchObject({
+      title: 'Descale kettle',
+      nextDueAt: '2026-12-30T14:15:00.000Z',
+    })
+
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Edit Wash bedding' }),
+    )
+    const editForm = screen.getByRole('form', { name: 'Edit recurring task' })
+    const editDateInput = within(editForm).getByLabelText(
+      'Next due',
+    ) as HTMLInputElement
+    const editTimeInput = within(editForm).getByLabelText(
+      'Next due time',
+    ) as HTMLInputElement
+    expect(editDateInput.value).toBe('2026-12-29')
+    expect(editTimeInput.value).toBe('10:30')
+
+    await fireEvent.input(editDateInput, { target: { value: '' } })
+    await fireEvent.click(
+      within(editForm).getByRole('button', { name: 'Save task' }),
+    )
+    expect(within(editForm).getByRole('alert')).toHaveTextContent(
+      'Enter a valid next due date.',
+    )
+    expect(editDateInput).toHaveAttribute('aria-invalid', 'true')
+    expect(document.activeElement).toBe(editDateInput)
+    expect(onUpdateTask).not.toHaveBeenCalled()
+
+    await fireEvent.click(
+      within(editForm).getByRole('button', {
+        name: 'Reset next due date to schedule',
+      }),
+    )
+    expect(within(editForm).queryByRole('alert')).toBeNull()
+    await fireEvent.click(
+      within(editForm).getByRole('button', { name: 'Save task' }),
+    )
+    expect(onUpdateTask).toHaveBeenCalledTimes(1)
+    expect(onUpdateTask.mock.calls[0]?.[0]).toBe(existingTask.id)
+    expect(onUpdateTask.mock.calls[0]?.[1]).toMatchObject({
+      title: 'Wash bedding',
+      nextDueAt: null,
+    })
   })
 })

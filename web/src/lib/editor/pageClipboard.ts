@@ -594,6 +594,19 @@ function parseRecurringClipboard(
       raw.rotationSeed >= 0
         ? raw.rotationSeed
         : 0
+    const nextDueAt =
+      typeof raw.nextDueAt === 'string' && !Number.isNaN(Date.parse(raw.nextDueAt))
+        ? raw.nextDueAt.trim()
+        : undefined
+    const nextDueCount =
+      nextDueAt &&
+      typeof raw.nextDueCount === 'number' &&
+      Number.isInteger(raw.nextDueCount) &&
+      raw.nextDueCount >= 1
+        ? raw.nextDueCount
+        : nextDueAt
+          ? 1
+          : undefined
     tasks.push({
       title,
       schedule,
@@ -606,6 +619,7 @@ function parseRecurringClipboard(
       rotateAfter: parseRotateAfter(raw.rotateAfter),
       rotationSeed,
       createdAt,
+      ...(nextDueAt ? { nextDueAt, nextDueCount } : {}),
       completions,
     })
   }
@@ -1045,6 +1059,12 @@ export async function pageSectionsFromClipboard(
             rotateAfter: task.rotateAfter,
             rotationSeed: task.rotationSeed,
             createdAt: task.createdAt,
+            ...(task.nextDueAt
+              ? {
+                  nextDueAt: task.nextDueAt,
+                  nextDueCount: task.nextDueCount ?? 1,
+                }
+              : {}),
           },
           parent: id,
         })

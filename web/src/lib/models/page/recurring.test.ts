@@ -2,16 +2,19 @@ import { describe, expect, it } from 'vitest'
 import { newSectionId, type SectionId, userId } from '@/lib/models/ids'
 import type { CoreBlock } from '@/lib/models/types'
 import {
+  dueDateTimePartsInZone,
   evaluateRecurringTask,
   fallbackNextOccurrence,
   intervalMinutesFromParts,
   intervalPartsFromMinutes,
+  newRecurringTaskBlock,
   normalizeRecurringTask,
   normalizeRecurringTaskInput,
   RECURRING_COMPLETION_BLOCK_TYPE,
   RECURRING_TASK_BLOCK_TYPE,
   type RecurringTaskState,
   recurringScheduleSummary,
+  resolveDueDateTimeInZone,
   resolveEligibleAssignees,
   resolveRecurringCompletions,
   resolveTaskAssignee,
@@ -338,6 +341,7 @@ describe('recurring task model', () => {
       scheduleMode: 'after_completion',
       rotationMode: 'unassigned',
       assignees: [],
+      createdAtMs: now - 3 * DAY_MS,
     })
     const mineOverdue = makeTask({
       title: 'Alice overdue',
@@ -378,25 +382,30 @@ describe('recurring task model', () => {
     ])
   })
 
-  it('handles after_completion mode so leaving a task incomplete does not schedule the next occurrence', () => {
+  it('handles after_completion mode so new tasks start upcoming and leaving a task incomplete does not schedule the next occurrence', () => {
     const task = makeTask({
       title: 'Clean litterbox',
-      schedule: { every_minutes: 3 * 1440 },
+      schedule: { every_minutes: 14 * 1440 },
       scheduleMode: 'after_completion',
       rotationMode: 'unassigned',
       assignees: [],
     })
 
-    const initial = evaluateRecurringTask(
+    const onCreate = evaluateRecurringTask(task, T0, fallbackNextOccurrence)
+    expect(onCreate.status).toBe('upcoming')
+    expect(onCreate.dueAtMs).toBe(T0 + 14 * DAY_MS)
+    expect(onCreate.nextCount).toBe(1)
+
+    const initialOverdue = evaluateRecurringTask(
       task,
-      T0 + 10 * DAY_MS,
+      T0 + 20 * DAY_MS,
       fallbackNextOccurrence,
     )
-    expect(initial.status).toBe('due')
-    expect(initial.dueAtMs).toBeNull()
-    expect(initial.nextCount).toBe(1)
+    expect(initialOverdue.status).toBe('overdue')
+    expect(initialOverdue.dueAtMs).toBe(T0 + 14 * DAY_MS)
+    expect(initialOverdue.nextCount).toBe(1)
 
-    const completedAt = T0 + 10 * DAY_MS
+    const completedAt = T0 + 20 * DAY_MS
     const afterOne = evaluateRecurringTask(
       {
         ...task,
@@ -415,7 +424,7 @@ describe('recurring task model', () => {
       fallbackNextOccurrence,
     )
     expect(afterOne.status).toBe('done')
-    expect(afterOne.dueAtMs).toBe(completedAt + 3 * DAY_MS)
+    expect(afterOne.dueAtMs).toBe(completedAt + 14 * DAY_MS)
     expect(afterOne.nextCount).toBe(2)
 
     const laterOverdue = evaluateRecurringTask(
@@ -432,11 +441,123 @@ describe('recurring task model', () => {
           },
         ],
       },
-      completedAt + 14 * DAY_MS,
+      completedAt + 28 * DAY_MS,
       fallbackNextOccurrence,
     )
     expect(laterOverdue.status).toBe('overdue')
-    expect(laterOverdue.dueAtMs).toBe(completedAt + 3 * DAY_MS)
+    expect(laterOverdue.dueAtMs).toBe(completedAt + 14 * DAY_MS)
+  })
+
+  it('applies custom nextDueAt on creation and edit, expires on completion, restores on undo, and re-anchors fixed intervals', () => {
+    const customFirstMs = Date.parse('2026-12-05T14:00:00.000Z')
+    const created = newRecurringTaskBlock(
+      {
+        title: 'Wash sheets',
+        schedule: { every_minutes: 14 * 1440 },
+        scheduleMode: 'fixed',
+        rotationMode: 'unassigned',
+        assignees: [],
+        rotateAfter: 1,
+        nextDueAt: new Date(customFirstMs).toISOString(),
+      },
+      T0,
+    )
+    const parsed = normalizeRecurringTask(created.block, [])
+    expect(parsed?.nextDueAtMs).toBe(customFirstMs)
+    expect(parsed?.nextDueCount).toBe(1)
+
+    const beforeFirst = evaluateRecurringTask(
+      parsed as RecurringTaskState,
+      T0 + DAY_MS,
+      fallbackNextOccurrence,
+    )
+    expect(beforeFirst.status).toBe('upcoming')
+    expect(beforeFirst.dueAtMs).toBe(customFirstMs)
+
+    const completedAtMs = customFirstMs + 600_000
+    const afterFirst = evaluateRecurringTask(
+      {
+        ...(parsed as RecurringTaskState),
+        completions: [
+          {
+            id: newSectionId(),
+            count: 1,
+            completedBy: ALICE,
+            completedAt: new Date(completedAtMs).toISOString(),
+            completedAtMs,
+            scheduledFor: new Date(customFirstMs).toISOString(),
+            scheduledForMs: customFirstMs,
+            conflictCount: 0,
+          },
+        ],
+      },
+      completedAtMs + 60_000,
+      fallbackNextOccurrence,
+    )
+    expect(afterFirst.status).toBe('done')
+    expect(afterFirst.dueAtMs).toBe(customFirstMs + 14 * DAY_MS)
+
+    const editedSecondMs = Date.parse('2026-12-10T10:00:00.000Z')
+    const afterEdit = evaluateRecurringTask(
+      {
+        ...(parsed as RecurringTaskState),
+        scheduleMode: 'after_completion',
+        nextDueAt: new Date(editedSecondMs).toISOString(),
+        nextDueAtMs: editedSecondMs,
+        nextDueCount: 2,
+        completions: [
+          {
+            id: newSectionId(),
+            count: 1,
+            completedBy: ALICE,
+            completedAt: new Date(completedAtMs).toISOString(),
+            completedAtMs,
+            conflictCount: 0,
+          },
+        ],
+      },
+      completedAtMs + 60_000,
+      fallbackNextOccurrence,
+    )
+    expect(afterEdit.status).toBe('done')
+    expect(afterEdit.dueAtMs).toBe(editedSecondMs)
+  })
+
+  it('converts due date and time cleanly across IANA time zones and DST transitions', () => {
+    const berlinWinter = resolveDueDateTimeInZone(
+      '2026-12-24',
+      '09:30',
+      'Europe/Berlin',
+    )
+    expect(berlinWinter).toEqual({
+      iso: '2026-12-24T08:30:00.000Z',
+      ms: Date.parse('2026-12-24T08:30:00.000Z'),
+      dstShifted: false,
+    })
+    expect(dueDateTimePartsInZone(berlinWinter!.ms, 'Europe/Berlin')).toEqual({
+      date: '2026-12-24',
+      time: '09:30',
+    })
+
+    const springGap = resolveDueDateTimeInZone(
+      '2026-03-08',
+      '02:30',
+      'America/New_York',
+    )
+    expect(springGap?.iso).toBe('2026-03-08T07:30:00.000Z')
+    expect(springGap?.dstShifted).toBe(true)
+
+    const fallOverlap = resolveDueDateTimeInZone(
+      '2026-11-01',
+      '01:30',
+      'America/New_York',
+    )
+    expect(fallOverlap?.iso).toBe('2026-11-01T05:30:00.000Z')
+    expect(fallOverlap?.dstShifted).toBe(true)
+
+    expect(
+      resolveDueDateTimeInZone('2026-02-30', '09:00', 'UTC'),
+    ).toBeNull()
   })
 
   it('handles fixed schedule mode for upcoming, overdue, early, and late completions', () => {

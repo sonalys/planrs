@@ -347,6 +347,12 @@ export function createPageBlockClipboard(deps: PageBlockClipboardDeps) {
               rotateAfter: task.rotateAfter,
               rotationSeed: task.rotationSeed,
               createdAt: task.createdAt,
+              ...(task.nextDueAt
+                ? {
+                    nextDueAt: task.nextDueAt,
+                    nextDueCount: task.nextDueCount ?? 1,
+                  }
+                : {}),
               completions: task.completions.map((completion) => ({
                 count: completion.count,
                 completedBy: completion.completedBy,

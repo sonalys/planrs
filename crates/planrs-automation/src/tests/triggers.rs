@@ -713,6 +713,22 @@ fn indexed_recurring_metadata_matches_full_evaluation() {
             }),
             vec![],
         ),
+        (
+            json!({
+                "id": "t-custom-next-due",
+                "type": "recurring_task",
+                "title": "Change bedding",
+                "schedule": { "every_minutes": 20_160 },
+                "scheduleMode": "after_completion",
+                "rotationMode": "rotate",
+                "poolMode": "include",
+                "assignees": [alice, bob],
+                "createdAt": "2026-12-16T08:00:00.000Z",
+                "nextDueAt": "2026-12-16T09:00:00.000Z",
+                "nextDueCount": 1
+            }),
+            vec![],
+        ),
     ];
 
     let probe_times = [
