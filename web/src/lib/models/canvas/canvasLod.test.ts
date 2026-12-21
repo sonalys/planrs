@@ -52,6 +52,12 @@ describe('canvasLod screen-space CSS pixel LOD and hysteresis', () => {
     expect(
       resolveBlockSkeleton(false, 'table', 120, 72, 1, false),
     ).toBe(false)
+    expect(
+      resolveBlockSkeleton(false, 'table', 120, 72, 0.5, false),
+    ).toBe(true)
+    expect(
+      resolveBlockSkeleton(true, 'table', 120, 72, 1, false),
+    ).toBe(false)
 
     expect(
       resolveBlockSkeleton(false, 'table', 320, 220, 0.3, false),
@@ -64,13 +70,13 @@ describe('canvasLod screen-space CSS pixel LOD and hysteresis', () => {
     ).toBe(true)
 
     expect(
-      resolveBlockSkeleton(false, 'checklist', 320, 220, 0.38, false),
+      resolveBlockSkeleton(false, 'checklist', 320, 220, 0.35, false),
     ).toBe(false)
     expect(
-      resolveBlockSkeleton(true, 'checklist', 320, 220, 0.38, false),
+      resolveBlockSkeleton(true, 'checklist', 320, 220, 0.35, false),
     ).toBe(true)
     expect(
-      resolveBlockSkeleton(true, 'checklist', 320, 220, 0.42, false),
+      resolveBlockSkeleton(true, 'checklist', 320, 220, 0.38, false),
     ).toBe(false)
 
     expect(
