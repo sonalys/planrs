@@ -1801,6 +1801,8 @@
     <FlowInspector
       bind:this={inspectorRef}
       getWorkspace={() => workspaceEl}
+      getViewport={() => canvasRef?.getViewport() ?? null}
+      {layout}
       node={traceOverlay ? null : selectedNode}
       graph={displayGraph}
       values={inspectorValues}

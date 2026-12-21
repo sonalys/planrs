@@ -1176,9 +1176,11 @@
     void tick().then(() => {
       if (!surface || followed || draggingNode || selectedNodeId !== sel)
         return;
-      const box = surface.getBoundingClientRect();
-      if (box.width > 0 && box.height > 0) {
-        surfaceSize = { width: box.width, height: box.height };
+      if (surfaceSize.width <= 0 || surfaceSize.height <= 0) {
+        const box = surface.getBoundingClientRect();
+        if (box.width > 0 && box.height > 0) {
+          surfaceSize = { width: box.width, height: box.height };
+        }
       }
       if (surfaceSize.width <= 639 && !addedNode) return;
       const rect = layout.nodes[sel];
@@ -1241,6 +1243,10 @@
       width: Math.max(1, maxX - minX),
       height: Math.max(1, maxY - minY),
     };
+  }
+
+  export function getViewport(): Viewport {
+    return viewport;
   }
 
   export function fitToView(): void {

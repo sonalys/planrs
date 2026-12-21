@@ -18,6 +18,7 @@
     type FlowGraph,
     type FlowNode,
     flowTypeLabel,
+    getFlowEdgeIndex,
     incomingBoolEdges,
     incomingDataEdge,
     isControlFlowEdge,
@@ -44,6 +45,8 @@
     type ValueRef,
     valueSourceDisplayLabel,
   } from "@/lib/models/automations/flowGraph";
+  import type { FlowLayout } from "@/lib/models/automations/flowLayout";
+  import type { Viewport } from "@/lib/models/canvas/canvas";
   import ActionNodeForm from "./ActionNodeForm.svelte";
   import ConditionNodeForm from "./ConditionNodeForm.svelte";
   import FlowIcon, { type FlowIconName } from "./FlowIcon.svelte";
@@ -56,6 +59,8 @@
 
   interface Props {
     getWorkspace?: () => HTMLElement | null;
+    getViewport?: () => Viewport | null;
+    layout?: FlowLayout;
     node: FlowNode | null;
     graph: FlowGraph;
     values: ExpressionValues;
@@ -100,6 +105,8 @@
 
   let {
     getWorkspace,
+    getViewport,
+    layout,
     node,
     graph,
     values,
@@ -267,37 +274,55 @@
     mq.addEventListener("change", onChange);
     return () => mq.removeEventListener("change", onChange);
   });
+  const floatingOpen = $derived(Boolean(node) && !narrowViewport);
   let triggerPlace: (() => void) | null = null;
+  let resetReadyForBlur: (() => void) | null = null;
+  let updateObservedCard: ((nodeId: string | null) => void) | null = null;
 
-  const nodePositionsKey = $derived.by(() => {
-    if (!node || narrowViewport) return "";
-    let key = "";
-    for (const [id, item] of Object.entries(graph.nodes)) {
-      key += `${id}:${item.pos.x},${item.pos.y};`;
+  $effect(() => {
+    const id = node?.id ?? null;
+    void layout;
+    if (!layout && id) {
+      void graph.nodes[id]?.pos;
     }
-    return key;
+    if (!id || narrowViewport) return;
+    untrack(() => {
+      resetReadyForBlur?.();
+      updateObservedCard?.(id);
+      triggerPlace?.();
+    });
   });
 
   $effect(() => {
-    void nodePositionsKey;
-    untrack(() => triggerPlace?.());
-  });
-
-  $effect(() => {
-    const activeNodeId = node?.id ?? null;
+    const isOpen = floatingOpen;
     const el = asideEl;
-    if (!activeNodeId || !el || narrowViewport) {
+    if (!isOpen || !el) {
       floatingLeft = null;
       floatingTop = null;
       return;
     }
+    return untrack(() => {
     const workspace =
       getWorkspace?.() ?? el.closest<HTMLElement>(".flow-workspace");
     if (!workspace) return;
+    const surfaceEl = workspace.querySelector<HTMLElement>(
+      ".flow-canvas-surface",
+    );
 
     let rafId: number | null = null;
     let pendingFullScan = true;
     let cancelled = false;
+    let cachedAsideWidth = 0;
+    let cachedAsideHeight = 0;
+    let wsMetricsDirty = true;
+    let cachedWsRect = { left: 0, top: 0, width: 0, height: 0 };
+    let cachedHasWsLayout = false;
+    let cachedWsWidth = window.innerWidth || 1280;
+    let cachedWsHeight = window.innerHeight || 800;
+    let cachedSurfaceOffsetX = 0;
+    let cachedSurfaceOffsetY = 0;
+    let cachedMinTop = 8;
+    let cachedHasScopeBar = false;
 
     const overlapArea = (
       ax1: number,
@@ -314,80 +339,162 @@
       return ox * oy;
     };
 
+    const applyPosition = (left: number, top: number): void => {
+      const nextLeft = Math.round(left);
+      const nextTop = Math.round(top);
+      if (floatingLeft !== nextLeft) floatingLeft = nextLeft;
+      if (floatingTop !== nextTop) floatingTop = nextTop;
+    };
+
+    const refreshWorkspaceMetrics = (): void => {
+      wsMetricsDirty = false;
+      const wsRect = workspace.getBoundingClientRect();
+      cachedWsRect = {
+        left: wsRect.left,
+        top: wsRect.top,
+        width: wsRect.width,
+        height: wsRect.height,
+      };
+      cachedHasWsLayout = wsRect.width > 0 || wsRect.height > 0;
+      cachedWsWidth = cachedHasWsLayout
+        ? wsRect.width
+        : window.innerWidth || 1280;
+      cachedWsHeight = cachedHasWsLayout
+        ? wsRect.height
+        : window.innerHeight || 800;
+      const scopeBar = workspace.querySelector<HTMLElement>(
+        ".flow-map-scope-bar",
+      );
+      cachedHasScopeBar = Boolean(scopeBar);
+      cachedMinTop = scopeBar
+        ? Math.ceil(scopeBar.getBoundingClientRect().height) + 8
+        : 8;
+      if (surfaceEl && cachedHasWsLayout) {
+        const sRect = surfaceEl.getBoundingClientRect();
+        cachedSurfaceOffsetX = sRect.left - wsRect.left;
+        cachedSurfaceOffsetY = sRect.top - wsRect.top;
+      } else {
+        cachedSurfaceOffsetX = 0;
+        cachedSurfaceOffsetY = 0;
+      }
+    };
+
     const place = (): void => {
       rafId = null;
+      if (cancelled) return;
+      const activeNodeId = node?.id ?? null;
+      if (!activeNodeId) return;
       const includeOthers = pendingFullScan;
       pendingFullScan = false;
-      const width = el.offsetWidth || 360;
-      const height = el.offsetHeight || 320;
+
+      const hasScopeBarNow = Boolean(
+        workspace.querySelector(".flow-map-scope-bar"),
+      );
+      if (wsMetricsDirty || hasScopeBarNow !== cachedHasScopeBar) {
+        refreshWorkspaceMetrics();
+      }
+
+      if (cachedAsideWidth <= 0 || cachedAsideHeight <= 0) {
+        const ow = el.offsetWidth;
+        const oh = el.offsetHeight;
+        if (ow > 0) cachedAsideWidth = ow;
+        if (oh > 0) cachedAsideHeight = oh;
+      }
+      const width = cachedAsideWidth || 360;
+      const height = cachedAsideHeight || 320;
       const margin = 10;
       const gap = 12;
-      const wsRect = workspace.getBoundingClientRect();
-      const hasWsLayout = wsRect.width > 0 || wsRect.height > 0;
-      const wsWidth = hasWsLayout ? wsRect.width : window.innerWidth || 1280;
-      const wsHeight = hasWsLayout ? wsRect.height : window.innerHeight || 800;
+      const hasWsLayout = cachedHasWsLayout;
+      const wsWidth = cachedWsWidth;
+      const wsHeight = cachedWsHeight;
       const boundLeft = margin;
       const boundRight = Math.max(boundLeft, wsWidth - margin);
       const maxLeft = Math.max(boundLeft, boundRight - width);
-      const scopeBar = workspace.querySelector<HTMLElement>(".flow-map-scope-bar");
-      const minTop = scopeBar
-        ? Math.ceil(scopeBar.getBoundingClientRect().height) + 8
-        : 8;
+      const minTop = cachedMinTop;
       const bottomToolbarClearance = 56;
       const maxTop = Math.max(
         minTop,
         wsHeight - height - margin - bottomToolbarClearance,
       );
-      const cardEl = workspace.querySelector<HTMLElement>(
-        `[data-node-id="${CSS.escape(activeNodeId)}"]`,
-      );
-      if (cardEl) {
-        const rect = cardEl.getBoundingClientRect();
-        const hasLayout = rect.width > 0 || rect.height > 0;
-        if (hasLayout) {
-          const relLeft = hasWsLayout ? rect.left - wsRect.left : rect.left;
-          const relRight = hasWsLayout ? rect.right - wsRect.left : rect.right;
-          const relTop = hasWsLayout ? rect.top - wsRect.top : rect.top;
-          const relBottom = hasWsLayout
-            ? rect.bottom - wsRect.top
-            : rect.bottom;
-          const inView =
-            !hasWsLayout ||
-            (relBottom > 0 &&
-              relTop < wsHeight &&
-              relRight > 0 &&
-              relLeft < wsWidth);
-          if (inView) {
-            const otherRects: Array<{
-              left: number;
-              top: number;
-              right: number;
-              bottom: number;
-            }> = [];
-            const surfaceEl = workspace.querySelector<HTMLElement>(
-              ".flow-canvas-surface",
-            );
-            const isPanning = Boolean(surfaceEl?.classList.contains("panning"));
+
+      let relLeft = 0;
+      let relRight = 0;
+      let relTop = 0;
+      let relBottom = 0;
+      let hasCardBox = false;
+      const otherRects: Array<{
+        left: number;
+        top: number;
+        right: number;
+        bottom: number;
+      }> = [];
+      const isPanning = Boolean(surfaceEl?.classList.contains("panning"));
+
+      const currentLayout = layout;
+      const vp = getViewport?.() ?? null;
+      const activeLayoutRect = currentLayout?.nodes[activeNodeId];
+
+      if (currentLayout && vp && activeLayoutRect) {
+        const zoom = vp.zoom;
+        const baseX = cachedSurfaceOffsetX + vp.x;
+        const baseY = cachedSurfaceOffsetY + vp.y;
+        relLeft = baseX + activeLayoutRect.x * zoom;
+        relTop = baseY + activeLayoutRect.y * zoom;
+        relRight = relLeft + activeLayoutRect.width * zoom;
+        relBottom = relTop + activeLayoutRect.height * zoom;
+        hasCardBox = true;
+        if (!isPanning) {
+          for (const [id, oNode] of Object.entries(currentLayout.nodes)) {
+            if (id === activeNodeId) continue;
+            const oLeft = baseX + oNode.x * zoom;
+            const oRight = oLeft + oNode.width * zoom;
+            if (oRight <= 0 || oLeft >= wsWidth) continue;
+            const oTop = baseY + oNode.y * zoom;
+            const oBottom = oTop + oNode.height * zoom;
+            if (oBottom <= 0 || oTop >= wsHeight) continue;
+            otherRects.push({
+              left: oLeft,
+              top: oTop,
+              right: oRight,
+              bottom: oBottom,
+            });
+          }
+        }
+      } else {
+        const cardEl = workspace.querySelector<HTMLElement>(
+          `[data-node-id="${CSS.escape(activeNodeId)}"]`,
+        );
+        if (cardEl) {
+          const rect = cardEl.getBoundingClientRect();
+          if (rect.width > 0 || rect.height > 0) {
+            relLeft = hasWsLayout ? rect.left - cachedWsRect.left : rect.left;
+            relRight = hasWsLayout
+              ? rect.right - cachedWsRect.left
+              : rect.right;
+            relTop = hasWsLayout ? rect.top - cachedWsRect.top : rect.top;
+            relBottom = hasWsLayout
+              ? rect.bottom - cachedWsRect.top
+              : rect.bottom;
+            hasCardBox = true;
             if (!isPanning) {
-              const nodeEls = workspace.querySelectorAll<HTMLElement>(
-                "[data-node-id]",
-              );
+              const nodeEls =
+                workspace.querySelectorAll<HTMLElement>("[data-node-id]");
               if (includeOthers || nodeEls.length <= 32) {
                 for (const other of nodeEls) {
                   if (other.dataset.nodeId === activeNodeId) continue;
                   const oRect = other.getBoundingClientRect();
                   if (oRect.width <= 0 && oRect.height <= 0) continue;
                   const oLeft = hasWsLayout
-                    ? oRect.left - wsRect.left
+                    ? oRect.left - cachedWsRect.left
                     : oRect.left;
                   const oRight = hasWsLayout
-                    ? oRect.right - wsRect.left
+                    ? oRect.right - cachedWsRect.left
                     : oRect.right;
                   const oTop = hasWsLayout
-                    ? oRect.top - wsRect.top
+                    ? oRect.top - cachedWsRect.top
                     : oRect.top;
                   const oBottom = hasWsLayout
-                    ? oRect.bottom - wsRect.top
+                    ? oRect.bottom - cachedWsRect.top
                     : oRect.bottom;
                   if (
                     oRight <= 0 ||
@@ -406,103 +513,149 @@
                 }
               }
             }
+          }
+        }
+      }
 
-            const bottomRoom =
-              wsHeight - margin - bottomToolbarClearance - relTop;
-            const topRoom = relBottom - minTop;
-            const preferUp = bottomRoom < height && topRoom > bottomRoom;
-            const sideTop = Math.max(
-              minTop,
-              Math.min(preferUp ? relBottom - height : relTop, maxTop),
+      if (hasCardBox) {
+        const inView =
+          !hasWsLayout ||
+          (relBottom > 0 &&
+            relTop < wsHeight &&
+            relRight > 0 &&
+            relLeft < wsWidth);
+        if (inView) {
+          const bottomRoom =
+            wsHeight - margin - bottomToolbarClearance - relTop;
+          const topRoom = relBottom - minTop;
+          const preferUp = bottomRoom < height && topRoom > bottomRoom;
+          const sideTop = Math.max(
+            minTop,
+            Math.min(preferUp ? relBottom - height : relTop, maxTop),
+          );
+          const clampLeft = (x: number) =>
+            Math.max(boundLeft, Math.min(x, maxLeft));
+          const clampTop = (y: number) =>
+            Math.max(minTop, Math.min(y, maxTop));
+
+          const firstCandidate = {
+            left: clampLeft(relRight + gap),
+            top: sideTop,
+          };
+          const candidates: Array<{ left: number; top: number }> = [
+            firstCandidate,
+            { left: clampLeft(relLeft - gap - width), top: sideTop },
+            {
+              left: clampLeft(relLeft),
+              top: clampTop(relBottom + gap),
+            },
+            {
+              left: clampLeft(relLeft),
+              top: clampTop(relTop - gap - height),
+            },
+            { left: maxLeft, top: minTop },
+            { left: maxLeft, top: maxTop },
+          ];
+
+          let best = firstCandidate;
+          let bestScore = Number.POSITIVE_INFINITY;
+          for (const cand of candidates) {
+            const cx2 = cand.left + width;
+            const cy2 = cand.top + height;
+            const selfOverlap = overlapArea(
+              cand.left,
+              cand.top,
+              cx2,
+              cy2,
+              relLeft,
+              relTop,
+              relRight,
+              relBottom,
             );
-            const clampLeft = (x: number) =>
-              Math.max(boundLeft, Math.min(x, maxLeft));
-            const clampTop = (y: number) =>
-              Math.max(minTop, Math.min(y, maxTop));
-
-            const firstCandidate = { left: clampLeft(relRight + gap), top: sideTop };
-            const candidates: Array<{ left: number; top: number }> = [
-              firstCandidate,
-              { left: clampLeft(relLeft - gap - width), top: sideTop },
-              {
-                left: clampLeft(relLeft),
-                top: clampTop(relBottom + gap),
-              },
-              {
-                left: clampLeft(relLeft),
-                top: clampTop(relTop - gap - height),
-              },
-              { left: maxLeft, top: minTop },
-              { left: maxLeft, top: maxTop },
-            ];
-
-            let best = firstCandidate;
-            let bestScore = Number.POSITIVE_INFINITY;
-            for (const cand of candidates) {
-              const cx2 = cand.left + width;
-              const cy2 = cand.top + height;
-              const selfOverlap = overlapArea(
+            let otherOverlap = 0;
+            for (const other of otherRects) {
+              otherOverlap += overlapArea(
                 cand.left,
                 cand.top,
                 cx2,
                 cy2,
-                relLeft,
-                relTop,
-                relRight,
-                relBottom,
+                other.left,
+                other.top,
+                other.right,
+                other.bottom,
               );
-              let otherOverlap = 0;
-              for (const other of otherRects) {
-                otherOverlap += overlapArea(
-                  cand.left,
-                  cand.top,
-                  cx2,
-                  cy2,
-                  other.left,
-                  other.top,
-                  other.right,
-                  other.bottom,
-                );
-              }
-              const score = selfOverlap * 100 + otherOverlap;
-              if (score < bestScore) {
-                bestScore = score;
-                best = cand;
-                if (score === 0) break;
-              }
             }
-
-            floatingLeft = Math.round(best.left);
-            floatingTop = Math.round(best.top);
-            return;
+            const score = selfOverlap * 100 + otherOverlap;
+            if (score < bestScore) {
+              bestScore = score;
+              best = cand;
+              if (score === 0) break;
+            }
           }
+
+          applyPosition(best.left, best.top);
+          return;
         }
       }
       const fallbackLeft = Math.max(boundLeft, boundRight - width);
       const fallbackTop = Math.max(minTop, Math.min(minTop + 4, maxTop));
-      floatingLeft = Math.round(fallbackLeft);
-      floatingTop = Math.round(fallbackTop);
+      applyPosition(fallbackLeft, fallbackTop);
     };
 
     const schedulePlace = (fullScan = true): void => {
       if (cancelled) return;
       if (fullScan) pendingFullScan = true;
+      if (typeof requestAnimationFrame !== "function") {
+        place();
+        return;
+      }
       if (rafId !== null) return;
       rafId = requestAnimationFrame(place);
     };
     const scheduleFullPlace = (): void => schedulePlace(true);
+    const scheduleResizePlace = (): void => {
+      wsMetricsDirty = true;
+      schedulePlace(true);
+    };
     const scheduleWorldPlace = (): void => schedulePlace(false);
     triggerPlace = scheduleFullPlace;
 
-    place();
-    void tick().then(scheduleFullPlace);
+    schedulePlace(true);
 
     const resizeObserver =
       typeof ResizeObserver !== "undefined"
-        ? new ResizeObserver(scheduleFullPlace)
+        ? new ResizeObserver((entries) => {
+            let needsPlace = false;
+            for (const entry of entries) {
+              if (entry.target === el) {
+                const box = Array.isArray(entry.borderBoxSize)
+                  ? entry.borderBoxSize[0]
+                  : entry.borderBoxSize;
+                const nextW =
+                  box?.inlineSize || entry.contentRect.width || 0;
+                const nextH =
+                  box?.blockSize || entry.contentRect.height || 0;
+                if (
+                  nextW > 0 &&
+                  nextH > 0 &&
+                  (Math.abs(nextW - cachedAsideWidth) > 0.5 ||
+                    Math.abs(nextH - cachedAsideHeight) > 0.5)
+                ) {
+                  cachedAsideWidth = nextW;
+                  cachedAsideHeight = nextH;
+                  needsPlace = true;
+                }
+              } else {
+                wsMetricsDirty = true;
+                needsPlace = true;
+              }
+            }
+            if (needsPlace) schedulePlace(true);
+          })
         : null;
     resizeObserver?.observe(el);
     resizeObserver?.observe(workspace);
+    if (surfaceEl) resizeObserver?.observe(surfaceEl);
 
     const worldMutationObserver =
       typeof MutationObserver !== "undefined"
@@ -519,25 +672,34 @@
         attributeFilter: ["style"],
       });
     }
-    const cardEl = workspace.querySelector<HTMLElement>(
-      `[data-node-id="${CSS.escape(activeNodeId)}"]`,
-    );
-    if (cardEl) {
-      cardMutationObserver?.observe(cardEl, {
-        attributes: true,
-        attributeFilter: ["style"],
-      });
-    }
+    const observeActiveCard = (id: string | null): void => {
+      cardMutationObserver?.disconnect();
+      if (!id || layout) return;
+      const cardEl = workspace.querySelector<HTMLElement>(
+        `[data-node-id="${CSS.escape(id)}"]`,
+      );
+      if (cardEl) {
+        cardMutationObserver?.observe(cardEl, {
+          attributes: true,
+          attributeFilter: ["style"],
+        });
+      }
+    };
+    updateObservedCard = observeActiveCard;
+    observeActiveCard(untrack(() => node?.id ?? null));
 
-    window.addEventListener("resize", scheduleFullPlace);
+    window.addEventListener("resize", scheduleResizePlace);
     window.addEventListener("scroll", scheduleWorldPlace, true);
     const isOwnedTarget = (target: Node | null): boolean => {
       if (!target) return false;
       if (el.contains(target)) return true;
-      const currentCard = workspace.querySelector<HTMLElement>(
-        `[data-node-id="${CSS.escape(activeNodeId)}"]`,
-      );
-      if (currentCard?.contains(target)) return true;
+      const currentNodeId = node?.id ?? null;
+      if (currentNodeId) {
+        const currentCard = workspace.querySelector<HTMLElement>(
+          `[data-node-id="${CSS.escape(currentNodeId)}"]`,
+        );
+        if (currentCard?.contains(target)) return true;
+      }
       const targetEl =
         target instanceof Element ? target : target.parentElement;
       if (
@@ -551,9 +713,14 @@
     };
 
     let readyForBlur = false;
-    queueMicrotask(() => {
-      if (!cancelled) readyForBlur = true;
-    });
+    const armBlurGuard = (): void => {
+      readyForBlur = false;
+      queueMicrotask(() => {
+        if (!cancelled) readyForBlur = true;
+      });
+    };
+    resetReadyForBlur = armBlurGuard;
+    armBlurGuard();
 
     const onWindowPointerDown = (event: PointerEvent): void => {
       if (cancelled || !node) return;
@@ -614,16 +781,19 @@
     return () => {
       cancelled = true;
       if (triggerPlace === scheduleFullPlace) triggerPlace = null;
+      if (resetReadyForBlur === armBlurGuard) resetReadyForBlur = null;
+      if (updateObservedCard === observeActiveCard) updateObservedCard = null;
       if (rafId !== null) cancelAnimationFrame(rafId);
       resizeObserver?.disconnect();
       worldMutationObserver?.disconnect();
       cardMutationObserver?.disconnect();
-      window.removeEventListener("resize", scheduleFullPlace);
+      window.removeEventListener("resize", scheduleResizePlace);
       window.removeEventListener("scroll", scheduleWorldPlace, true);
       window.removeEventListener("pointerdown", onWindowPointerDown, true);
       document.removeEventListener("focusin", onDocumentFocusIn, true);
       el.removeEventListener("focusout", onInspectorFocusOut);
     };
+    });
   });
   const narrowModalOpen = $derived(Boolean(node) && narrowViewport);
   const activeModalEl = $derived(narrowModalOpen ? asideEl : null);
@@ -771,7 +941,9 @@
   }
 
   const pills = $derived(
-    node ? availableDataPills(graph, node.id, values, catalog) : [],
+    node?.kind === "value_source"
+      ? availableDataPills(graph, node.id, values, catalog)
+      : [],
   );
 
   const sharedBranch = $derived.by(() => {
@@ -795,17 +967,15 @@
         sharedSingleValue: false,
       };
     }
+    const idx = getFlowEdgeIndex(graph.edges);
     const downstream = new Set<string>();
     const queue = [node.id];
-    while (queue.length > 0) {
-      const cur = queue.shift();
-      if (cur === undefined) break;
-      for (const e of graph.edges) {
-        if (
-          isControlFlowEdge(graph, e) &&
-          e.fromNodeId === cur &&
-          !downstream.has(e.toNodeId)
-        ) {
+    for (let qi = 0; qi < queue.length; qi += 1) {
+      const cur = queue[qi];
+      const outEdges = idx.outByNode.get(cur);
+      if (!outEdges) continue;
+      for (const e of outEdges) {
+        if (isControlFlowEdge(graph, e) && !downstream.has(e.toNodeId)) {
           downstream.add(e.toNodeId);
           queue.push(e.toNodeId);
         }
@@ -829,9 +999,9 @@
     if (!hasPluginCall && downstream.size > 0) {
       const seenData = new Set<string>();
       const dataQueue = [...downstream];
-      while (dataQueue.length > 0) {
-        const cur = dataQueue.shift();
-        if (cur === undefined || seenData.has(cur)) continue;
+      for (let di = 0; di < dataQueue.length; di += 1) {
+        const cur = dataQueue[di];
+        if (seenData.has(cur)) continue;
         seenData.add(cur);
         const n = graph.nodes[cur];
         if (n?.kind === "transform" && n.config.kind === "plugin_query") {
@@ -843,9 +1013,12 @@
             if (!seenData.has(bid)) dataQueue.push(bid);
           }
         }
-        for (const e of graph.edges) {
-          if (e.toNodeId === cur && !seenData.has(e.fromNodeId)) {
-            dataQueue.push(e.fromNodeId);
+        const inEdges = idx.inByNode.get(cur);
+        if (inEdges) {
+          for (const e of inEdges) {
+            if (!seenData.has(e.fromNodeId)) {
+              dataQueue.push(e.fromNodeId);
+            }
           }
         }
       }
@@ -858,9 +1031,10 @@
         branchEventCount += tn.events.length;
       }
     }
-    const hasOutgoingWhen = graph.edges.some(
-      (e) => isControlFlowEdge(graph, e) && e.fromNodeId === node.id,
-    );
+    const hasOutgoingWhen =
+      idx.outByNode
+        .get(node.id)
+        ?.some((e) => isControlFlowEdge(graph, e)) ?? false;
     const canSplit = peerTriggerIds.size > 1 && hasOutgoingWhen;
     let sharedSingleValue = false;
     if (peerTriggerIds.size > 1 && downstream.size > 0) {

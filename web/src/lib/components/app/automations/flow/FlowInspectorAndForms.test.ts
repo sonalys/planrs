@@ -10,6 +10,7 @@ import {
   type TriggerNode,
   type ValueSourceNode,
 } from '@/lib/models/automations/flowGraph'
+import { computeFlowLayout } from '@/lib/models/automations/flowLayout'
 import ScheduleField from '@/lib/components/app/automations/ScheduleField.svelte'
 import FlowInspector from './FlowInspector.svelte'
 import FlowNodePalette, { buildPaletteOptions } from './FlowNodePalette.svelte'
@@ -1236,5 +1237,129 @@ describe('Wave 2A automation UI fixes', () => {
     expect(screen.getByLabelText('ratio value')).not.toHaveAttribute(
       'aria-invalid',
     )
+  })
+
+  it('positions floating FlowInspector from layout and viewport without scanning card DOM rects on switch', async () => {
+    let graph = createEmptyFlowGraph('inspector-math-place', 'rules')
+    const trigId = Object.keys(graph.nodes)[0]
+    const setRes = addNode(graph, 'set', {
+      pos: { x: 460, y: 240 },
+      values: EMPTY_VALUES,
+    })
+    if (!setRes) throw new Error('expected set node')
+    graph = setRes.graph
+    const layout = computeFlowLayout(graph, EMPTY_VALUES, null)
+
+    const workspace = document.createElement('div')
+    workspace.className = 'flow-workspace'
+    const surface = document.createElement('div')
+    surface.className = 'flow-canvas-surface'
+    const cardA = document.createElement('div')
+    cardA.dataset.nodeId = trigId
+    const cardB = document.createElement('div')
+    cardB.dataset.nodeId = setRes.nodeId
+    surface.append(cardA, cardB)
+    workspace.append(surface)
+    document.body.append(workspace)
+
+    const wsBox = {
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      right: 1280,
+      bottom: 800,
+      width: 1280,
+      height: 800,
+      toJSON: () => ({}),
+    } as DOMRect
+    const wsRectSpy = vi.spyOn(workspace, 'getBoundingClientRect').mockReturnValue(wsBox)
+    vi.spyOn(surface, 'getBoundingClientRect').mockReturnValue(wsBox)
+    const cardARectSpy = vi.spyOn(cardA, 'getBoundingClientRect')
+    const cardBRectSpy = vi.spyOn(cardB, 'getBoundingClientRect')
+    const qsaSpy = vi.spyOn(workspace, 'querySelectorAll')
+
+    const rafQueue: FrameRequestCallback[] = []
+    const origRaf = globalThis.requestAnimationFrame
+    const origCancelRaf = globalThis.cancelAnimationFrame
+    globalThis.requestAnimationFrame = vi.fn((cb: FrameRequestCallback) => {
+      rafQueue.push(cb)
+      return rafQueue.length
+    })
+    globalThis.cancelAnimationFrame = vi.fn()
+    const flushRaf = async () => {
+      while (rafQueue.length > 0) {
+        const cb = rafQueue.shift()
+        cb?.(16)
+      }
+      await Promise.resolve()
+    }
+
+    const baseProps = {
+      getWorkspace: () => workspace,
+      getViewport: () => ({ x: 20, y: 30, zoom: 1 }),
+      layout,
+      graph,
+      values: EMPTY_VALUES,
+      catalog: null,
+      problems: [],
+      canEdit: true,
+      onupdate: vi.fn(),
+      onremove: vi.fn(),
+      onmoveaction: vi.fn(),
+      onrebindvalue: vi.fn(),
+      onsetgateop: vi.fn(),
+      ondisconnectedge: vi.fn(),
+      onaddconditiontogate: vi.fn(),
+      onsplittrigger: vi.fn(),
+      onselectnode: vi.fn(),
+      onclose: vi.fn(),
+    }
+
+    try {
+      const { container, rerender, unmount } = render(FlowInspector, {
+        target: workspace,
+        props: {
+          ...baseProps,
+          node: graph.nodes[trigId],
+        },
+      })
+
+      await flushRaf()
+      const aside = container.querySelector<HTMLElement>('.flow-inspector')
+      if (!aside) throw new Error('expected flow-inspector')
+      const trigRect = layout.nodes[trigId]
+      const trigLeft = 20 + trigRect.x
+      const trigRight = trigLeft + trigRect.width
+      const trigBottom = 30 + trigRect.y + trigRect.height
+      const inspLeft = Number.parseFloat(aside.style.left)
+      const inspTop = Number.parseFloat(aside.style.top)
+      expect(inspLeft >= trigRight || inspTop >= trigBottom).toBe(true)
+      expect(inspTop).toBeGreaterThanOrEqual(trigBottom)
+      expect(cardARectSpy).not.toHaveBeenCalled()
+      expect(cardBRectSpy).not.toHaveBeenCalled()
+      expect(qsaSpy).not.toHaveBeenCalled()
+
+      wsRectSpy.mockClear()
+      await rerender({
+        ...baseProps,
+        node: graph.nodes[setRes.nodeId],
+      })
+      await flushRaf()
+
+      const setRect = layout.nodes[setRes.nodeId]
+      expect(Number.parseFloat(aside.style.left)).toBeGreaterThanOrEqual(
+        20 + setRect.x + setRect.width,
+      )
+      expect(cardARectSpy).not.toHaveBeenCalled()
+      expect(cardBRectSpy).not.toHaveBeenCalled()
+      expect(qsaSpy).not.toHaveBeenCalled()
+      expect(wsRectSpy).not.toHaveBeenCalled()
+      unmount()
+    } finally {
+      globalThis.requestAnimationFrame = origRaf
+      globalThis.cancelAnimationFrame = origCancelRaf
+      workspace.remove()
+    }
   })
 })
