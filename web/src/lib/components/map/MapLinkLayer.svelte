@@ -136,8 +136,16 @@
   let retainedLinks = new Map<string, ProjectedLink>();
   let retainedLabels = new Map<string, ProjectedLink>();
   let lastMountEpoch = 0;
+  let destroyed = false;
   let hoveredLinkId = $state<MapObjectId | null>(null);
   let focusedLinkId = $state<MapObjectId | null>(null);
+
+  $effect(() => {
+    destroyed = false;
+    return () => {
+      destroyed = true;
+    };
+  });
 
   $effect(() => {
     if (interacting || draggingPin) {
@@ -396,6 +404,12 @@
 
   function handleLinkPointerLeave(id: MapObjectId, event: PointerEvent): void {
     if (hoveredLinkId !== id) return;
+    if (
+      event.currentTarget instanceof Element &&
+      !event.currentTarget.isConnected
+    ) {
+      return;
+    }
     const related = event.relatedTarget;
     if (
       related instanceof Element &&
@@ -408,14 +422,28 @@
     hoveredLinkId = null;
   }
 
-  function handleLinkFocus(id: MapObjectId): void {
+  function handleLinkFocus(id: MapObjectId, event: FocusEvent): void {
+    if (
+      event.currentTarget instanceof Element &&
+      !event.currentTarget.isConnected
+    ) {
+      return;
+    }
     focusedLinkId = id;
   }
 
-  function handleLinkBlur(id: MapObjectId): void {
-    if (focusedLinkId === id) {
-      focusedLinkId = null;
-    }
+  function handleLinkBlur(id: MapObjectId, event: FocusEvent): void {
+    if (focusedLinkId !== id) return;
+    const blurred = event.currentTarget;
+    queueMicrotask(() => {
+      if (
+        !destroyed &&
+        focusedLinkId === id &&
+        document.activeElement !== blurred
+      ) {
+        focusedLinkId = null;
+      }
+    });
   }
 </script>
 
@@ -477,8 +505,8 @@
             onpointerenter={() => handleLinkPointerEnter(item.link.id)}
             onpointerleave={(event) =>
               handleLinkPointerLeave(item.link.id, event)}
-            onfocus={() => handleLinkFocus(item.link.id)}
-            onblur={() => handleLinkBlur(item.link.id)}
+            onfocus={(event) => handleLinkFocus(item.link.id, event)}
+            onblur={(event) => handleLinkBlur(item.link.id, event)}
           >
             {#if item.selected}
               <line
@@ -570,8 +598,8 @@
         oncontextmenu={(event) => handleLinkContextMenu(item.link.id, event)}
         onpointerenter={() => handleLinkPointerEnter(item.link.id)}
         onpointerleave={(event) => handleLinkPointerLeave(item.link.id, event)}
-        onfocus={() => handleLinkFocus(item.link.id)}
-        onblur={() => handleLinkBlur(item.link.id)}
+        onfocus={(event) => handleLinkFocus(item.link.id, event)}
+        onblur={(event) => handleLinkBlur(item.link.id, event)}
       >
         {item.link.name}
       </button>

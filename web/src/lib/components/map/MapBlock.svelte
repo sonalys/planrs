@@ -3923,6 +3923,7 @@
       pendingStepZoom = null;
       cleanupAttribution?.();
       cleanupAttribution = null;
+      focusedPinId = null;
       for (const record of markerRecords.values()) {
         clearMarkerDragGuard(record);
         record.marker.remove?.();
@@ -4743,15 +4744,17 @@
             !destroyed &&
             mapReady &&
             !cameraInteracting &&
-            activeDragCount === 0
+            activeDragCount === 0 &&
+            el.isConnected &&
+            Boolean(cardEl?.isConnected)
           ) {
             reconcileAndSync(true);
           }
         });
         el.addEventListener("focus", () => {
+          if (destroyed || !el.isConnected || !cardEl?.isConnected) return;
           focusedPinId = pinId;
           if (
-            !destroyed &&
             mapReady &&
             (currentRecord.mode === "dot" ||
               (showPinLabels &&
@@ -4764,9 +4767,17 @@
         el.addEventListener("blur", () => {
           if (focusedPinId !== pinId) return;
           focusedPinId = null;
-          if (!destroyed && mapReady && !cameraInteracting) {
-            reconcileAndSync(true);
-          }
+          queueMicrotask(() => {
+            if (
+              !destroyed &&
+              mapReady &&
+              !cameraInteracting &&
+              el.isConnected &&
+              Boolean(cardEl?.isConnected)
+            ) {
+              reconcileAndSync(true);
+            }
+          });
         });
         el.addEventListener("click", (event) => {
           event.stopPropagation();

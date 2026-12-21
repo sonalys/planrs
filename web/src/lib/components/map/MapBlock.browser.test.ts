@@ -1950,4 +1950,192 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
       host.remove()
     }
   })
+
+  it('unmounts cleanly without Svelte state_unsafe_mutation or derived_inert warnings while a pin marker or link label has focus', async () => {
+    await page.viewport(1280, 900)
+    const host = document.createElement('div')
+    host.style.width = '760px'
+    host.style.margin = '24px auto'
+    document.body.append(host)
+
+    const errors: unknown[] = []
+    const warnings: unknown[] = []
+    const origError = console.error
+    const origWarn = console.warn
+    console.error = (...args: unknown[]) => {
+      errors.push(args.map(String).join(' '))
+      origError(...args)
+    }
+    console.warn = (...args: unknown[]) => {
+      warnings.push(args.map(String).join(' '))
+      origWarn(...args)
+    }
+    const onWindowError = (event: ErrorEvent) => {
+      errors.push(event.error ?? event.message)
+    }
+    window.addEventListener('error', onWindowError)
+
+    const clusterPins: MapPinObject[] = [0, 1, 2].map((i) => ({
+      id: mapObjectId(`0190a000-0000-7000-8000-00000000710${i}`),
+      kind: 'pin',
+      coordinates: { lat: 52.37 + i * 0.01, lng: 4.89 + i * 0.01 },
+      coordinatesStatus: 'resolved',
+      name: `Cluster Pin ${i}`,
+      icon: 'pin',
+      color: 'blue',
+      links: {},
+      locked: [],
+    }))
+    const pinSolo: MapPinObject = {
+      id: mapObjectId('0190a000-0000-7000-8000-000000007199'),
+      kind: 'pin',
+      coordinates: { lat: 52.37, lng: 7.5 },
+      coordinatesStatus: 'resolved',
+      name: 'Solo Pin',
+      icon: 'star',
+      color: 'green',
+      links: {},
+      locked: [],
+    }
+    const pinFirst = must(clusterPins[0], 'first cluster pin')
+    const pinSoloWide: MapPinObject = {
+      ...pinSolo,
+      coordinates: { lat: 52.37, lng: 10.5 },
+    }
+    const linkToSolo: MapLinkObject = {
+      id: mapObjectId('0190a000-0000-7000-8000-000000007201'),
+      kind: 'link',
+      start: pinFirst.id,
+      end: pinSoloWide.id,
+      name: 'Teardown',
+      color: 'indigo',
+      stroke_style: 'solid',
+      arrow: 'end',
+      links: {},
+      locked: [],
+    }
+
+    try {
+      const pinDotA: MapPinObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000007301'),
+        kind: 'pin',
+        coordinates: { lat: 52.37, lng: 4.89 },
+        coordinatesStatus: 'resolved',
+        name: 'Dot A',
+        icon: 'pin',
+        color: 'blue',
+        links: {},
+        locked: [],
+      }
+      const pinDotB: MapPinObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000007302'),
+        kind: 'pin',
+        coordinates: { lat: 52.37, lng: 4.91 },
+        coordinatesStatus: 'resolved',
+        name: 'Dot B',
+        icon: 'star',
+        color: 'red',
+        links: {},
+        locked: [],
+      }
+      const pinDotC: MapPinObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000007303'),
+        kind: 'pin',
+        coordinates: { lat: 52.37, lng: 4.9 },
+        coordinatesStatus: 'resolved',
+        name: 'Dot C',
+        icon: 'flag',
+        color: 'teal',
+        links: {},
+        locked: [],
+      }
+      const linkDot: MapLinkObject = {
+        id: mapObjectId('0190a000-0000-7000-8000-000000007311'),
+        kind: 'link',
+        start: pinDotA.id,
+        end: pinSoloWide.id,
+        name: 'Dot Route',
+        color: 'indigo',
+        stroke_style: 'solid',
+        arrow: 'end',
+        links: {},
+        locked: [],
+      }
+      const mapSection: PageSectionEntry = {
+        id: 'map:teardown-focus' as SectionId,
+        type: 'map',
+        height: 440,
+      }
+      const renderedPin = render(PageSectionsHarness, {
+        target: host,
+        props: {
+          sections: [mapSection],
+          newSectionAfterKey: null,
+          mapObjects: [pinDotA, pinDotB, pinSoloWide, linkDot],
+          networkOnline: true,
+        },
+      })
+      const focusedPin = await waitFor(() =>
+        must(
+          renderedPin.container.querySelector<HTMLButtonElement>(
+            `[data-map-pin-id="${pinDotA.id}"]`,
+          ),
+          'dot pin marker',
+        ),
+      )
+      focusedPin.focus()
+      expect(document.activeElement).toBe(focusedPin)
+      await renderedPin.rerender({
+        sections: [mapSection],
+        newSectionAfterKey: null,
+        mapObjects: [pinDotA, pinDotB, pinDotC, pinSoloWide, linkDot],
+        networkOnline: true,
+      })
+      expect(document.activeElement).toBe(focusedPin)
+      await renderedPin.rerender({
+        sections: [],
+        newSectionAfterKey: null,
+        mapObjects: [],
+        networkOnline: true,
+      })
+      renderedPin.unmount()
+
+      const renderedLink = render(PageSectionsHarness, {
+        target: host,
+        props: {
+          sections: [mapSection],
+          newSectionAfterKey: null,
+          mapObjects: [pinFirst, pinSoloWide, linkToSolo],
+          networkOnline: true,
+        },
+      })
+      const linkLabel = await waitFor(() =>
+        must(
+          renderedLink.container.querySelector<HTMLButtonElement>(
+            `[data-map-link-label-id="${linkToSolo.id}"]`,
+          ),
+          'link label button',
+        ),
+      )
+      linkLabel.focus()
+      expect(document.activeElement).toBe(linkLabel)
+      await renderedLink.rerender({
+        sections: [],
+        newSectionAfterKey: null,
+        mapObjects: [],
+        networkOnline: true,
+      })
+      renderedLink.unmount()
+
+      expect(errors).toEqual([])
+      expect(
+        warnings.filter((w) => String(w).includes('derived_inert')),
+      ).toEqual([])
+    } finally {
+      window.removeEventListener('error', onWindowError)
+      console.error = origError
+      console.warn = origWarn
+      host.remove()
+    }
+  })
 })
