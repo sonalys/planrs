@@ -422,25 +422,25 @@
     hoveredLinkId = null;
   }
 
+  let focusToken = 0;
+
   function handleLinkFocus(id: MapObjectId, event: FocusEvent): void {
     if (
-      event.currentTarget instanceof Element &&
-      !event.currentTarget.isConnected
+      destroyed ||
+      (event.currentTarget instanceof Element &&
+        !event.currentTarget.isConnected)
     ) {
       return;
     }
+    focusToken += 1;
     focusedLinkId = id;
   }
 
-  function handleLinkBlur(id: MapObjectId, event: FocusEvent): void {
+  function handleLinkBlur(id: MapObjectId): void {
     if (focusedLinkId !== id) return;
-    const blurred = event.currentTarget;
+    const token = ++focusToken;
     queueMicrotask(() => {
-      if (
-        !destroyed &&
-        focusedLinkId === id &&
-        document.activeElement !== blurred
-      ) {
+      if (!destroyed && focusToken === token && focusedLinkId === id) {
         focusedLinkId = null;
       }
     });
@@ -506,7 +506,7 @@
             onpointerleave={(event) =>
               handleLinkPointerLeave(item.link.id, event)}
             onfocus={(event) => handleLinkFocus(item.link.id, event)}
-            onblur={(event) => handleLinkBlur(item.link.id, event)}
+            onblur={() => handleLinkBlur(item.link.id)}
           >
             {#if item.selected}
               <line
@@ -599,7 +599,7 @@
         onpointerenter={() => handleLinkPointerEnter(item.link.id)}
         onpointerleave={(event) => handleLinkPointerLeave(item.link.id, event)}
         onfocus={(event) => handleLinkFocus(item.link.id, event)}
-        onblur={(event) => handleLinkBlur(item.link.id, event)}
+        onblur={() => handleLinkBlur(item.link.id)}
       >
         {item.link.name}
       </button>

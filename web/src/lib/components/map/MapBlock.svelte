@@ -4772,6 +4772,8 @@
               !destroyed &&
               mapReady &&
               !cameraInteracting &&
+              focusedPinId !== pinId &&
+              markerRecords.get(pinId) === currentRecord &&
               el.isConnected &&
               Boolean(cardEl?.isConnected)
             ) {

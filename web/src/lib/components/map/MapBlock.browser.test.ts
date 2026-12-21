@@ -1975,32 +1975,27 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
     }
     window.addEventListener('error', onWindowError)
 
-    const clusterPins: MapPinObject[] = [0, 1, 2].map((i) => ({
-      id: mapObjectId(`0190a000-0000-7000-8000-00000000710${i}`),
+    const pinFirst: MapPinObject = {
+      id: mapObjectId('0190a000-0000-7000-8000-000000007100'),
       kind: 'pin',
-      coordinates: { lat: 52.37 + i * 0.01, lng: 4.89 + i * 0.01 },
+      coordinates: { lat: 52.37, lng: 4.89 },
       coordinatesStatus: 'resolved',
-      name: `Cluster Pin ${i}`,
+      name: 'Cluster Pin 0',
       icon: 'pin',
       color: 'blue',
       links: {},
       locked: [],
-    }))
-    const pinSolo: MapPinObject = {
+    }
+    const pinSoloWide: MapPinObject = {
       id: mapObjectId('0190a000-0000-7000-8000-000000007199'),
       kind: 'pin',
-      coordinates: { lat: 52.37, lng: 7.5 },
+      coordinates: { lat: 52.37, lng: 10.5 },
       coordinatesStatus: 'resolved',
       name: 'Solo Pin',
       icon: 'star',
       color: 'green',
       links: {},
       locked: [],
-    }
-    const pinFirst = must(clusterPins[0], 'first cluster pin')
-    const pinSoloWide: MapPinObject = {
-      ...pinSolo,
-      coordinates: { lat: 52.37, lng: 10.5 },
     }
     const linkToSolo: MapLinkObject = {
       id: mapObjectId('0190a000-0000-7000-8000-000000007201'),
@@ -2135,6 +2130,105 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
       window.removeEventListener('error', onWindowError)
       console.error = origError
       console.warn = origWarn
+      host.remove()
+    }
+  })
+
+  it('preserves a culled link label across focus handoff from link group to label button and hides it again on blur away', async () => {
+    await page.viewport(1280, 900)
+    const outside = document.createElement('button')
+    outside.type = 'button'
+    outside.textContent = 'Outside focus'
+    document.body.prepend(outside)
+    const host = document.createElement('div')
+    host.style.width = '760px'
+    host.style.margin = '24px auto'
+    document.body.append(host)
+
+    const pinShortA: MapPinObject = {
+      id: mapObjectId('0190a000-0000-7000-8000-000000007401'),
+      kind: 'pin',
+      coordinates: { lat: 52.37, lng: 4.89 },
+      coordinatesStatus: 'resolved',
+      name: 'Short A',
+      icon: 'pin',
+      color: 'blue',
+      links: {},
+      locked: [],
+    }
+    const pinShortB: MapPinObject = {
+      id: mapObjectId('0190a000-0000-7000-8000-000000007402'),
+      kind: 'pin',
+      coordinates: { lat: 52.37, lng: 5.25 },
+      coordinatesStatus: 'resolved',
+      name: 'Short B',
+      icon: 'star',
+      color: 'red',
+      links: {},
+      locked: [],
+    }
+    const shortLink: MapLinkObject = {
+      id: mapObjectId('0190a000-0000-7000-8000-000000007411'),
+      kind: 'link',
+      start: pinShortA.id,
+      end: pinShortB.id,
+      name: 'SAO-RIO',
+      color: 'indigo',
+      stroke_style: 'solid',
+      arrow: 'end',
+      links: {},
+      locked: [],
+    }
+
+    try {
+      const { container } = render(MapBlock, {
+        target: host,
+        props: {
+          sectionId: 'map-browser-link-focus-handoff',
+          objects: [pinShortA, pinShortB, shortLink],
+          height: 440,
+          canWrite: true,
+          networkOnline: true,
+        },
+      })
+
+      const linkGroup = await waitFor(() =>
+        must(
+          container.querySelector<SVGGElement>(
+            `[data-map-link-id="${shortLink.id}"]`,
+          ),
+          'short link group',
+        ),
+      )
+      expect(
+        container.querySelector(`[data-map-link-label-id="${shortLink.id}"]`),
+      ).toBeNull()
+
+      linkGroup.focus()
+      const labelBtn = await waitFor(() =>
+        must(
+          container.querySelector<HTMLButtonElement>(
+            `[data-map-link-label-id="${shortLink.id}"]`,
+          ),
+          'revealed link label button',
+        ),
+      )
+
+      labelBtn.focus()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(document.activeElement).toBe(labelBtn)
+      expect(
+        container.querySelector(`[data-map-link-label-id="${shortLink.id}"]`),
+      ).toBe(labelBtn)
+
+      outside.focus()
+      await waitFor(() => {
+        expect(
+          container.querySelector(`[data-map-link-label-id="${shortLink.id}"]`),
+        ).toBeNull()
+      })
+    } finally {
+      outside.remove()
       host.remove()
     }
   })
