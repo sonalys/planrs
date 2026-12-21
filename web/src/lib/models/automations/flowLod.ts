@@ -34,7 +34,6 @@ interface FlowLodState {
 
 interface FlowEffectiveNodeLodOptions {
   selected?: boolean
-  hovered?: boolean
   focused?: boolean
   dragging?: boolean
   wireAnchor?: boolean
@@ -277,7 +276,6 @@ export function resolveEffectiveNodeLod(
 ): FlowNodeLod {
   if (
     opts.selected ||
-    opts.hovered ||
     opts.focused ||
     opts.dragging ||
     opts.wireAnchor ||

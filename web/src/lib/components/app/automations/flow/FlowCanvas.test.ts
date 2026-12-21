@@ -3248,11 +3248,23 @@ describe('FlowCanvas', () => {
         values: VALUES,
       }),
     )
-    graph = errAct.graph
+    const tallMath = must(
+      addNode(errAct.graph, 'math', {
+        pos: { x: 1260, y: 120 },
+        values: VALUES,
+      }),
+    )
+    graph = tallMath.graph
+    const trigEdge = graph.edges.find(
+      (e) => e.fromNodeId === trigId && e.toNodeId === cond.nodeId,
+    )
     const errEdge = graph.edges.find((e) => e.toNodeId === errAct.nodeId)
     const okEdge = graph.edges.find((e) => e.toNodeId === setAct.nodeId)
-    if (!errEdge || !okEdge) throw new Error('expected ok and error edges')
+    if (!trigEdge || !errEdge || !okEdge) {
+      throw new Error('expected trigger, ok, and error edges')
+    }
 
+    const handlers = defaultHandlers()
     const layout = computeFlowLayout(graph, VALUES, CATALOG)
     const { container } = render(FlowCanvas, {
       props: {
@@ -3266,7 +3278,7 @@ describe('FlowCanvas', () => {
         collisionNodeIds: new Set<string>(),
         selectedNodeId: null,
         canEdit: true,
-        ...defaultHandlers(),
+        ...handlers,
       },
     })
 
@@ -3280,8 +3292,13 @@ describe('FlowCanvas', () => {
     const errCard = container.querySelector<HTMLElement>(
       `[data-node-id="${CSS.escape(errAct.nodeId)}"]`,
     )
-    if (!surface || !trigCard || !setCard || !errCard) {
-      throw new Error('expected surface, trigger card, set card, and error card')
+    const mathCard = container.querySelector<HTMLElement>(
+      `[data-node-id="${CSS.escape(tallMath.nodeId)}"]`,
+    )
+    if (!surface || !trigCard || !setCard || !errCard || !mathCard) {
+      throw new Error(
+        'expected surface, trigger card, set card, error card, and math card',
+      )
     }
 
     expect(surface.dataset.nodeLod).toBe('full')
@@ -3299,7 +3316,8 @@ describe('FlowCanvas', () => {
 
     expect(surface.dataset.nodeLod).toBe('compact')
     expect(surface.dataset.edgeLod).toBe('simplified')
-    expect(trigCard.dataset.lod).toBe('full')
+    expect(trigCard.dataset.lod).toBe('compact')
+    expect(trigCard.getAttribute('tabindex')).toBe('0')
     expect(setCard.dataset.lod).toBe('compact')
     expect(setCard.querySelectorAll('.flow-port')).toHaveLength(0)
     expect(setCard.querySelector('.flow-node-title')).not.toBeNull()
@@ -3315,13 +3333,18 @@ describe('FlowCanvas', () => {
 
     expect(surface.dataset.nodeLod).toBe('skeleton')
     expect(surface.dataset.edgeLod).toBe('minimal')
-    expect(trigCard.dataset.lod).toBe('full')
+    expect(trigCard.dataset.lod).toBe('skeleton')
+    expect(trigCard.getAttribute('tabindex')).toBe('0')
     expect(errCard.dataset.lod).toBe('full')
     expect(setCard.dataset.lod).toBe('skeleton')
+    expect(mathCard.dataset.lod).toBe('skeleton')
     expect(setCard.querySelector('.flow-node-skeleton-bar')).not.toBeNull()
     expect(setCard.querySelector('.flow-node-header')).not.toBeNull()
     expect(setCard.getAttribute('aria-label')).toBeTruthy()
 
+    const trigPath = container.querySelector<SVGPathElement>(
+      `path.flow-edge-path[data-edge-id="${CSS.escape(trigEdge.id)}"]`,
+    )
     const okPath = container.querySelector<SVGPathElement>(
       `path.flow-edge-path[data-edge-id="${CSS.escape(okEdge.id)}"]`,
     )
@@ -3332,9 +3355,11 @@ describe('FlowCanvas', () => {
       `path.flow-edge-path[data-edge-id="${CSS.escape(errEdge.id)}"]`,
     )
     const okGroup = okPath?.parentElement
-    if (!okPath || !okHit || !okGroup) {
-      throw new Error('expected ok edge path, hit target, and group')
+    if (!trigPath || !okPath || !okHit || !okGroup) {
+      throw new Error('expected trigger path, ok edge path, hit target, and group')
     }
+    expect(trigPath.classList.contains('highlighted')).toBe(false)
+    expect(trigPath.getAttribute('d')).toMatch(/^M [\d.-]+ [\d.-]+ L [\d.-]+ [\d.-]+$/)
     expect(okPath.getAttribute('d')).toMatch(/^M [\d.-]+ [\d.-]+ L [\d.-]+ [\d.-]+$/)
     expect(errPath?.getAttribute('d')).toContain('C ')
 
@@ -3347,12 +3372,44 @@ describe('FlowCanvas', () => {
     await fireEvent.keyDown(window, { key: 'Escape' })
     expect(okPath.getAttribute('d')).toMatch(/^M [\d.-]+ [\d.-]+ L [\d.-]+ [\d.-]+$/)
 
-    await fireEvent.mouseEnter(setCard)
-    expect(setCard.dataset.lod).toBe('full')
-    expect(setCard.querySelectorAll('.flow-port').length).toBeGreaterThan(0)
-    await fireEvent.mouseLeave(setCard)
-    expect(setCard.dataset.lod).toBe('skeleton')
-    expect(setCard.querySelectorAll('.flow-port')).toHaveLength(0)
+    await fireEvent.mouseEnter(mathCard)
+    expect(mathCard.dataset.lod).toBe('skeleton')
+    expect(mathCard.querySelectorAll('.flow-port')).toHaveLength(0)
+
+    await fireEvent.pointerDown(mathCard, {
+      button: 0,
+      buttons: 1,
+      pointerId: 91,
+      pointerType: 'mouse',
+      clientX: 200,
+      clientY: 200,
+    })
+    await fireEvent.pointerMove(surface, {
+      buttons: 1,
+      pointerId: 91,
+      pointerType: 'mouse',
+      clientX: 280,
+      clientY: 260,
+    })
+    expect(handlers.onmovenode).toHaveBeenCalled()
+    expect(handlers.onmovenode.mock.calls[0]?.[0]).toBe(tallMath.nodeId)
+    expect(mathCard.dataset.lod).toBe('full')
+    await fireEvent.pointerUp(surface, {
+      button: 0,
+      buttons: 0,
+      pointerId: 91,
+      pointerType: 'mouse',
+      clientX: 280,
+      clientY: 260,
+    })
+    await fireEvent.mouseLeave(mathCard)
+    expect(mathCard.dataset.lod).toBe('skeleton')
+
+    await fireEvent.focusIn(trigCard)
+    expect(trigCard.dataset.lod).toBe('full')
+    expect(trigCard.querySelectorAll('.flow-port').length).toBeGreaterThan(0)
+    expect(trigPath.classList.contains('highlighted')).toBe(true)
+    expect(trigPath.getAttribute('d')).toContain('C ')
 
     const trigOutPort = trigCard.querySelector<HTMLButtonElement>(
       `[data-port-node-id="${CSS.escape(trigId)}"][data-port-side="out"][data-port-id="out"]`,
@@ -3386,5 +3443,10 @@ describe('FlowCanvas', () => {
       clientY: 100,
     })
     expect(setCard.querySelectorAll('.flow-port')).toHaveLength(0)
+
+    await fireEvent.focusOut(trigCard, { relatedTarget: null })
+    expect(trigCard.dataset.lod).toBe('skeleton')
+    expect(trigPath.classList.contains('highlighted')).toBe(false)
+    expect(trigPath.getAttribute('d')).toMatch(/^M [\d.-]+ [\d.-]+ L [\d.-]+ [\d.-]+$/)
   })
 })

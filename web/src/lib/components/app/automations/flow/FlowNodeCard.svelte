@@ -169,7 +169,7 @@
   });
 
   function handleHeaderPointerDown(event: PointerEvent): void {
-    if ((event.target as HTMLElement).closest("button")) return;
+    if ((event.target as Element | null)?.closest("button")) return;
     if (canEdit && onpointerdragstart) onpointerdragstart(id, event);
   }
 
@@ -257,6 +257,7 @@
   class:flow-node-gate={variant === "gate"}
   class:flow-node-anchor={Boolean(anchor)}
   class:flow-node-map-card={isMapList}
+  class:draggable-card={lod !== "full" && canEdit && Boolean(onpointerdragstart)}
   class:selected
   class:has-error={errorCount > 0 || errorRelated}
   class:error-focused={errorFocused}
@@ -280,12 +281,16 @@
   tabindex={focused ? 0 : -1}
   aria-selected={selected ? "true" : "false"}
   aria-label={accessibleName}
+  title={lod !== "full" ? (summary || title) : undefined}
   style:left={`${x}px`}
   style:top={`${y}px`}
   style:width={`${width}px`}
   style:height={`${height}px`}
   style:--flow-port-y={`${portY}px`}
   style:view-transition-name={heroTransitionName ?? undefined}
+  onpointerdown={(event) => {
+    if (lod !== "full") handleHeaderPointerDown(event);
+  }}
   onclick={(event) => {
     event.stopPropagation();
     onselect(id);
@@ -380,20 +385,16 @@
   {/each}
 
   {#if lod === "skeleton"}
-    <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div
       class="flow-node-header flow-node-skeleton-body"
       class:draggable={canEdit && Boolean(onpointerdragstart)}
-      onpointerdown={handleHeaderPointerDown}
     >
       <span class="flow-node-skeleton-bar" aria-hidden="true"></span>
     </div>
   {:else if lod === "compact"}
-    <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div
       class="flow-node-header flow-node-compact-body"
       class:draggable={canEdit && Boolean(onpointerdragstart)}
-      onpointerdown={handleHeaderPointerDown}
     >
       <span
         class="flow-node-title"

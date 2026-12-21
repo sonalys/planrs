@@ -166,8 +166,8 @@ describe('flowLod screen-space pixel thresholds and hysteresis', () => {
   it('always promotes interacted nodes to full detail and builds exact straight simplified paths', () => {
     const base = { zoom: 0.25, rootFontSizePx: 16, devicePixelRatio: 1 }
     expect(resolveEffectiveNodeLod('skeleton', base)).toBe('skeleton')
+    expect(resolveEffectiveNodeLod('compact', base)).toBe('compact')
     expect(resolveEffectiveNodeLod('skeleton', { ...base, selected: true })).toBe('full')
-    expect(resolveEffectiveNodeLod('skeleton', { ...base, hovered: true })).toBe('full')
     expect(resolveEffectiveNodeLod('skeleton', { ...base, focused: true })).toBe('full')
     expect(resolveEffectiveNodeLod('skeleton', { ...base, dragging: true })).toBe('full')
     expect(resolveEffectiveNodeLod('skeleton', { ...base, wireAnchor: true })).toBe('full')

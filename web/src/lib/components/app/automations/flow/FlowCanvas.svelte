@@ -756,8 +756,16 @@
     return scopeNodes[0]?.id ?? null;
   });
 
+  const activeDomFocusId = $derived(
+    domFocusedNodeId &&
+      graph.nodes[domFocusedNodeId] &&
+      isNodeInScope(graph.nodes[domFocusedNodeId], activeScopeId)
+      ? domFocusedNodeId
+      : null,
+  );
+
   const highlightedNodeId = $derived(
-    hoveredNodeId ?? selectedNodeId ?? activeFocusId,
+    hoveredNodeId ?? selectedNodeId ?? activeDomFocusId,
   );
 
   const paletteOptions = $derived(
@@ -813,7 +821,9 @@
   const isConnecting = $derived(Boolean(wireDrag || pendingConnect));
   const isDraggingWire = $derived(Boolean(wireDrag?.moved));
   const isDraggingNode = $derived(Boolean(draggingNode?.moved));
-  const draggingNodeId = $derived(draggingNode?.nodeId ?? null);
+  const draggingNodeId = $derived(
+    draggingNode?.moved ? draggingNode.nodeId : null,
+  );
   const wireAnchorNodeId = $derived(
     wireDrag?.anchorNodeId ?? pendingConnect?.fromNodeId ?? null,
   );
@@ -2280,6 +2290,7 @@
             remoteSelectorsByNode.get(node.id) ?? EMPTY_REMOTE_SELECTORS}
           {@const isNodeSelected = !traceOverlay && selectedNodeId === node.id}
           {@const isNodeFocused = activeFocusId === node.id}
+          {@const isNodeDomFocused = activeDomFocusId === node.id}
           {@const isNodeTraceFocused = traceFocusedNodeId === node.id}
           {@const isNodeErrorFocused = focusedErrorNodeIds.has(node.id)}
           {@const nodeLod =
@@ -2287,8 +2298,7 @@
               ? "full"
               : resolveEffectiveNodeLod(baseNodeLod, {
                   selected: isNodeSelected,
-                  hovered: hoveredNodeId === node.id,
-                  focused: isNodeFocused,
+                  focused: isNodeDomFocused,
                   dragging: draggingNodeId === node.id,
                   wireAnchor:
                     wireAnchorNodeId === node.id ||
@@ -2381,7 +2391,7 @@
         selectedNodeId={traceOverlay ? null : selectedNodeId}
         focusedNodeId={traceOverlay
           ? null
-          : (domFocusedNodeId ?? (inMapScope ? activeFocusId : null))}
+          : (activeDomFocusId ?? (inMapScope ? activeFocusId : null))}
         {highlightedNodeId}
         canEdit={canEdit && !traceOverlay}
         animateFlow={!wireMotionPaused && !prefersReducedMotion}

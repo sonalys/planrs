@@ -111,6 +111,15 @@
   background: var(--node-accent-bg, var(--flow-card-bg));
 }
 
+.flow-node.draggable-card {
+  cursor: grab;
+}
+
+.flow-node[data-lod="compact"] .flow-node-compact-body,
+.flow-node[data-lod="skeleton"] .flow-node-skeleton-body {
+  pointer-events: none;
+}
+
 .flow-node[data-lod="compact"] .flow-node-compact-body {
   flex: 1 1 auto;
   display: flex;
