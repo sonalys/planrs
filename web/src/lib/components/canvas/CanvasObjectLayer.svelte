@@ -254,56 +254,6 @@
     };
   }
 
-  function arrowHeadHidden(
-    id: string,
-    spanWorld: number,
-    strokeWidth: number,
-    preserveDetail: boolean,
-  ): boolean {
-    const prev = readCanvasLodBit(
-      lodCache,
-      id,
-      CANVAS_LOD_BIT.arrowHeadHidden,
-    );
-    const next = resolveArrowHeadHidden(
-      prev,
-      spanWorld,
-      strokeWidth,
-      viewportZoom,
-      preserveDetail,
-    );
-    if (!preserveDetail) {
-      writeCanvasLodBit(lodCache, id, CANVAS_LOD_BIT.arrowHeadHidden, next);
-    }
-    return next;
-  }
-
-  function arrowDashHidden(
-    id: string,
-    strokeStyle: CanvasValues["stroke_style"],
-    spanWorld: number,
-    strokeWidth: number,
-    preserveDetail: boolean,
-  ): boolean {
-    const prev = readCanvasLodBit(
-      lodCache,
-      id,
-      CANVAS_LOD_BIT.arrowDashHidden,
-    );
-    const next = resolveArrowDashHidden(
-      prev,
-      strokeStyle,
-      spanWorld,
-      strokeWidth,
-      viewportZoom,
-      preserveDetail,
-    );
-    if (!preserveDetail) {
-      writeCanvasLodBit(lodCache, id, CANVAS_LOD_BIT.arrowDashHidden, next);
-    }
-    return next;
-  }
-
   function arrowBendCollapsed(
     object: CanvasObject,
     path: readonly Point[],
@@ -314,37 +264,14 @@
       path.length <= 2 ||
       object.points.length > 0
     ) {
-      if (object.arrow_style !== "elbow" || object.points.length > 0) {
-        writeCanvasLodBit(
-          lodCache,
-          object.id,
-          CANVAS_LOD_BIT.arrowBendCollapsed,
-          false,
-        );
-      }
       return false;
     }
-    const prev = readCanvasLodBit(
-      lodCache,
-      object.id,
-      CANVAS_LOD_BIT.arrowBendCollapsed,
-    );
-    const next = resolveArrowBendCollapsed(
-      prev,
+    return resolveArrowBendCollapsed(
       arrowPathMaxDeviation(path),
       false,
       viewportZoom,
       preserveDetail,
     );
-    if (!preserveDetail) {
-      writeCanvasLodBit(
-        lodCache,
-        object.id,
-        CANVAS_LOD_BIT.arrowBendCollapsed,
-        next,
-      );
-    }
-    return next;
   }
 
   function blockUsesSkeleton(
@@ -356,12 +283,25 @@
       focusedBlockId === object.id ||
       pendingBlockId === object.id ||
       (zoomPinnedBlockIds?.has(object.id) ?? false);
-    if (preserveDetail) return false;
-    if (
-      block.type !== "image" &&
-      richBlockViewportIds !== null &&
-      !richBlockViewportIds.has(object.id)
-    ) {
+    if (block.type === "image") {
+      return resolveBlockSkeleton(
+        block.type,
+        object.width,
+        object.height,
+        viewportZoom,
+        preserveDetail,
+      );
+    }
+    if (preserveDetail) {
+      writeCanvasLodBit(
+        lodCache,
+        object.id,
+        CANVAS_LOD_BIT.blockSkeleton | CANVAS_LOD_BIT.blockOffscreenSkeleton,
+        false,
+      );
+      return false;
+    }
+    if (richBlockViewportIds !== null && !richBlockViewportIds.has(object.id)) {
       writeCanvasLodBit(
         lodCache,
         object.id,
@@ -370,17 +310,12 @@
       );
       return true;
     }
-    const prevSize = readCanvasLodBit(
+    const prevSkeleton = readCanvasLodBit(
       lodCache,
       object.id,
-      CANVAS_LOD_BIT.blockSkeleton,
+      CANVAS_LOD_BIT.blockSkeleton | CANVAS_LOD_BIT.blockOffscreenSkeleton,
     );
-    const prevOffscreen = readCanvasLodBit(
-      lodCache,
-      object.id,
-      CANVAS_LOD_BIT.blockOffscreenSkeleton,
-    );
-    if ((prevSize || prevOffscreen) && zoomActive && block.type !== "image") {
+    if (prevSkeleton && zoomActive) {
       return true;
     }
     writeCanvasLodBit(
@@ -390,7 +325,6 @@
       false,
     );
     const next = resolveBlockSkeleton(
-      prevSize,
       block.type,
       object.width,
       object.height,
@@ -406,25 +340,14 @@
     fontPx: number,
   ): boolean {
     if (editing?.id === object.id) return false;
-    const preserveDetail = detailObjectIds?.has(object.id) ?? false;
-    const prev = readCanvasLodBit(
-      lodCache,
-      object.id,
-      CANVAS_LOD_BIT.textHidden,
-    );
-    const next = resolveShapeTextHidden(
-      prev,
+    return resolveShapeTextHidden(
       fontPx,
       object.width,
       object.height,
       viewportZoom,
       object.shape !== "text",
-      preserveDetail,
+      detailObjectIds?.has(object.id) ?? false,
     );
-    if (!preserveDetail) {
-      writeCanvasLodBit(lodCache, object.id, CANVAS_LOD_BIT.textHidden, next);
-    }
-    return next;
   }
 
   function blockTitle(object: CanvasObject, block: CanvasBlockValue): string {
@@ -563,17 +486,17 @@
         viewportZoom,
       )}
       {@const strokeColor = canvasPaint(object.stroke, "stroke")}
-      {@const hideHead = arrowHeadHidden(
-        object.id,
+      {@const hideHead = resolveArrowHeadHidden(
         spanWorld,
         strokeWidth,
+        viewportZoom,
         preserveArrowDetail,
       )}
-      {@const hideDash = arrowDashHidden(
-        object.id,
+      {@const hideDash = resolveArrowDashHidden(
         object.stroke_style,
         spanWorld,
         strokeWidth,
+        viewportZoom,
         preserveArrowDetail,
       )}
       {@const collapseBend = arrowBendCollapsed(

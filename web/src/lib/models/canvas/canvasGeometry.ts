@@ -1,10 +1,4 @@
-import {
-  CANVAS_LOD_BIT,
-  type CanvasLodCache,
-  readCanvasLodBit,
-  resolveArrowElbowSimplified,
-  writeCanvasLodBit,
-} from './canvasLod'
+import { resolveArrowElbowSimplified } from './canvasLod'
 import {
   CANVAS_ANCHORS,
   CANVAS_MAX_SCALE,
@@ -1293,7 +1287,6 @@ export type ArrowRouteCache = Map<string, ArrowRouteCacheEntry>
 
 interface ResolveArrowRoutesOptions {
   zoom?: number
-  lodCache?: CanvasLodCache
   detailIds?: ReadonlySet<string>
   previous?: Map<string, ArrowRoute> | null
 }
@@ -1560,11 +1553,6 @@ export function resolveCachedArrowRoutes(
       end.shape !== 'arrow'
     ) {
       const preserveDetail = options.detailIds?.has(object.id) ?? false
-      const prevSimplified = readCanvasLodBit(
-        options.lodCache,
-        object.id,
-        CANVAS_LOD_BIT.arrowElbowSimplified,
-      )
       const span = arrowEndpointSpan(
         start,
         object.start_anchor ?? null,
@@ -1572,26 +1560,10 @@ export function resolveCachedArrowRoutes(
         object.end_anchor ?? null,
       )
       simplifyElbow = resolveArrowElbowSimplified(
-        prevSimplified,
         span,
         false,
         options.zoom,
         preserveDetail,
-      )
-      if (!preserveDetail) {
-        writeCanvasLodBit(
-          options.lodCache,
-          object.id,
-          CANVAS_LOD_BIT.arrowElbowSimplified,
-          simplifyElbow,
-        )
-      }
-    } else if (options?.lodCache) {
-      writeCanvasLodBit(
-        options.lodCache,
-        object.id,
-        CANVAS_LOD_BIT.arrowElbowSimplified,
-        false,
       )
     }
     let cached = cache.get(object.id)

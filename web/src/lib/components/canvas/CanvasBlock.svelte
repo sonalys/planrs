@@ -1003,7 +1003,6 @@
   const routes = $derived.by(() => {
     const next = resolveCachedArrowRoutes(routeCache, shown, outlines, {
       zoom: viewportZoom,
-      lodCache,
       detailIds: detailObjectIds,
       previous: prevRoutes,
     });
@@ -1086,25 +1085,15 @@
         focusedEmbedId === object.id ||
         pendingFocusId === object.id ||
         editing?.id === object.id;
-      const prevSize = readCanvasLodBit(
+      const prevSkeleton = readCanvasLodBit(
         lodCache,
         object.id,
-        CANVAS_LOD_BIT.blockSkeleton,
+        CANVAS_LOD_BIT.blockSkeleton | CANVAS_LOD_BIT.blockOffscreenSkeleton,
       );
-      const prevOffscreen = readCanvasLodBit(
-        lodCache,
-        object.id,
-        CANVAS_LOD_BIT.blockOffscreenSkeleton,
-      );
-      if (
-        (prevSize || prevOffscreen) &&
-        object.block.type !== "image" &&
-        !preserveDetail
-      ) {
+      if (prevSkeleton && object.block.type !== "image" && !preserveDetail) {
         continue;
       }
       const isSkeleton = resolveBlockSkeleton(
-        prevSize,
         object.block.type,
         object.width,
         object.height,
@@ -1215,11 +1204,6 @@
           arrow.arrow_style === "elbow" &&
           points.length === 0 &&
           resolveArrowElbowSimplified(
-            readCanvasLodBit(
-              lodCache,
-              arrow.id,
-              CANVAS_LOD_BIT.arrowElbowSimplified,
-            ),
             arrowEndpointSpan(
               start,
               arrow.start_anchor,

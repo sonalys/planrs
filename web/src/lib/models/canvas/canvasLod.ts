@@ -4,44 +4,25 @@ import type { Point } from './canvasTypes'
 export const CANVAS_LOD_MAX_DETAIL_SELECTION = 4
 
 const CANVAS_LOD_THRESHOLDS = {
-  textFontHidePx: 5,
-  textFontShowPx: 6,
-  textBoxWidthHidePx: 18,
-  textBoxWidthShowPx: 22,
-  textBoxHeightHidePx: 10,
-  textBoxHeightShowPx: 12,
-  blockWidthHidePx: 104,
-  blockWidthShowPx: 120,
-  blockHeightHidePx: 58,
-  blockHeightShowPx: 72,
-  imageWidthHidePx: 24,
-  imageWidthShowPx: 32,
-  imageHeightHidePx: 16,
-  imageHeightShowPx: 22,
-  arrowHeadSpanHidePx: 24,
-  arrowHeadSpanShowPx: 30,
-  arrowHeadSizeHidePx: 2,
-  arrowHeadSizeShowPx: 2.5,
-  arrowDashSpanHidePx: 20,
-  arrowDashSpanShowPx: 26,
-  arrowDashedPeriodHidePx: 3.5,
-  arrowDashedPeriodShowPx: 4.2,
-  arrowDottedPeriodHidePx: 1.8,
-  arrowDottedPeriodShowPx: 2.2,
-  arrowElbowSpanHidePx: 24,
-  arrowElbowSpanShowPx: 32,
-  arrowElbowBendHidePx: 3,
-  arrowElbowBendShowPx: 4.5,
+  textFontPx: 3.5,
+  textBoxWidthPx: 12,
+  textBoxHeightPx: 8,
+  blockWidthPx: 72,
+  blockHeightPx: 42,
+  imageWidthPx: 16,
+  imageHeightPx: 12,
+  arrowHeadSpanPx: 16,
+  arrowHeadSizePx: 1.5,
+  arrowDashSpanPx: 14,
+  arrowDashedPeriodPx: 2.8,
+  arrowDottedPeriodPx: 1.4,
+  arrowElbowSpanPx: 16,
+  arrowElbowBendPx: 2,
 } as const
 
 export const CANVAS_LOD_BIT = {
-  textHidden: 1 << 0,
-  blockSkeleton: 1 << 1,
-  arrowHeadHidden: 1 << 2,
-  arrowDashHidden: 1 << 3,
-  arrowElbowSimplified: 1 << 4,
-  arrowBendCollapsed: 1 << 5,
-  blockOffscreenSkeleton: 1 << 6,
+  blockSkeleton: 1 << 0,
+  blockOffscreenSkeleton: 1 << 1,
 } as const
 
 export type CanvasLodCache = Map<string, number>
@@ -78,17 +59,7 @@ export function pruneCanvasLodCache(
   }
 }
 
-function resolveHysteresis(
-  prevSimplified: boolean,
-  shouldSimplify: boolean,
-  shouldRestore: boolean,
-): boolean {
-  if (prevSimplified) return !shouldRestore
-  return shouldSimplify
-}
-
 export function resolveShapeTextHidden(
-  prevHidden: boolean,
   fontPx: number,
   width: number,
   height: number,
@@ -109,21 +80,15 @@ export function resolveShapeTextHidden(
   const renderedFontPx = fontPx * zoom
   const screenW = width * zoom
   const screenH = height * zoom
-  const hide =
-    renderedFontPx < CANVAS_LOD_THRESHOLDS.textFontHidePx ||
+  return (
+    renderedFontPx < CANVAS_LOD_THRESHOLDS.textFontPx ||
     (enclosed &&
-      (screenW < CANVAS_LOD_THRESHOLDS.textBoxWidthHidePx ||
-        screenH < CANVAS_LOD_THRESHOLDS.textBoxHeightHidePx))
-  const show =
-    renderedFontPx >= CANVAS_LOD_THRESHOLDS.textFontShowPx &&
-    (!enclosed ||
-      (screenW >= CANVAS_LOD_THRESHOLDS.textBoxWidthShowPx &&
-        screenH >= CANVAS_LOD_THRESHOLDS.textBoxHeightShowPx))
-  return resolveHysteresis(prevHidden, hide, show)
+      (screenW < CANVAS_LOD_THRESHOLDS.textBoxWidthPx ||
+        screenH < CANVAS_LOD_THRESHOLDS.textBoxHeightPx))
+  )
 }
 
 export function resolveBlockSkeleton(
-  prevSkeleton: boolean,
   blockType: CanvasBlockKind,
   width: number,
   height: number,
@@ -142,25 +107,16 @@ export function resolveBlockSkeleton(
   const screenW = width * zoom
   const screenH = height * zoom
   const isImage = blockType === 'image'
-  const minHideW = isImage
-    ? CANVAS_LOD_THRESHOLDS.imageWidthHidePx
-    : CANVAS_LOD_THRESHOLDS.blockWidthHidePx
-  const minShowW = isImage
-    ? CANVAS_LOD_THRESHOLDS.imageWidthShowPx
-    : CANVAS_LOD_THRESHOLDS.blockWidthShowPx
-  const minHideH = isImage
-    ? CANVAS_LOD_THRESHOLDS.imageHeightHidePx
-    : CANVAS_LOD_THRESHOLDS.blockHeightHidePx
-  const minShowH = isImage
-    ? CANVAS_LOD_THRESHOLDS.imageHeightShowPx
-    : CANVAS_LOD_THRESHOLDS.blockHeightShowPx
-  const hide = screenW < minHideW || screenH < minHideH
-  const show = screenW >= minShowW && screenH >= minShowH
-  return resolveHysteresis(prevSkeleton, hide, show)
+  const minW = isImage
+    ? CANVAS_LOD_THRESHOLDS.imageWidthPx
+    : CANVAS_LOD_THRESHOLDS.blockWidthPx
+  const minH = isImage
+    ? CANVAS_LOD_THRESHOLDS.imageHeightPx
+    : CANVAS_LOD_THRESHOLDS.blockHeightPx
+  return screenW < minW || screenH < minH
 }
 
 export function resolveArrowHeadHidden(
-  prevHidden: boolean,
   spanWorld: number,
   strokeWidth: number,
   zoom: number,
@@ -177,17 +133,13 @@ export function resolveArrowHeadHidden(
   }
   const spanPx = spanWorld * zoom
   const headPx = (8 + strokeWidth * 2) * zoom
-  const hide =
-    spanPx < CANVAS_LOD_THRESHOLDS.arrowHeadSpanHidePx ||
-    headPx < CANVAS_LOD_THRESHOLDS.arrowHeadSizeHidePx
-  const show =
-    spanPx >= CANVAS_LOD_THRESHOLDS.arrowHeadSpanShowPx &&
-    headPx >= CANVAS_LOD_THRESHOLDS.arrowHeadSizeShowPx
-  return resolveHysteresis(prevHidden, hide, show)
+  return (
+    spanPx < CANVAS_LOD_THRESHOLDS.arrowHeadSpanPx ||
+    headPx < CANVAS_LOD_THRESHOLDS.arrowHeadSizePx
+  )
 }
 
 export function resolveArrowDashHidden(
-  prevHidden: boolean,
   strokeStyle: 'none' | 'solid' | 'dashed' | 'dotted',
   spanWorld: number,
   strokeWidth: number,
@@ -207,22 +159,15 @@ export function resolveArrowDashHidden(
   const spanPx = spanWorld * zoom
   const isDashed = strokeStyle === 'dashed'
   const periodPx = (isDashed ? 6 : 2.5) * strokeWidth * zoom
-  const hidePeriod = isDashed
-    ? CANVAS_LOD_THRESHOLDS.arrowDashedPeriodHidePx
-    : CANVAS_LOD_THRESHOLDS.arrowDottedPeriodHidePx
-  const showPeriod = isDashed
-    ? CANVAS_LOD_THRESHOLDS.arrowDashedPeriodShowPx
-    : CANVAS_LOD_THRESHOLDS.arrowDottedPeriodShowPx
-  const hide =
-    spanPx < CANVAS_LOD_THRESHOLDS.arrowDashSpanHidePx || periodPx < hidePeriod
-  const show =
-    spanPx >= CANVAS_LOD_THRESHOLDS.arrowDashSpanShowPx &&
-    periodPx >= showPeriod
-  return resolveHysteresis(prevHidden, hide, show)
+  const minPeriod = isDashed
+    ? CANVAS_LOD_THRESHOLDS.arrowDashedPeriodPx
+    : CANVAS_LOD_THRESHOLDS.arrowDottedPeriodPx
+  return (
+    spanPx < CANVAS_LOD_THRESHOLDS.arrowDashSpanPx || periodPx < minPeriod
+  )
 }
 
 export function resolveArrowElbowSimplified(
-  prevSimplified: boolean,
   spanWorld: number,
   hasWaypoints: boolean,
   zoom: number,
@@ -232,16 +177,10 @@ export function resolveArrowElbowSimplified(
   if (!Number.isFinite(spanWorld) || !Number.isFinite(zoom) || zoom <= 0) {
     return false
   }
-  const spanPx = spanWorld * zoom
-  return resolveHysteresis(
-    prevSimplified,
-    spanPx < CANVAS_LOD_THRESHOLDS.arrowElbowSpanHidePx,
-    spanPx >= CANVAS_LOD_THRESHOLDS.arrowElbowSpanShowPx,
-  )
+  return spanWorld * zoom < CANVAS_LOD_THRESHOLDS.arrowElbowSpanPx
 }
 
 export function resolveArrowBendCollapsed(
-  prevCollapsed: boolean,
   maxBendWorld: number,
   hasWaypoints: boolean,
   zoom: number,
@@ -251,12 +190,7 @@ export function resolveArrowBendCollapsed(
   if (!Number.isFinite(maxBendWorld) || !Number.isFinite(zoom) || zoom <= 0) {
     return false
   }
-  const bendPx = maxBendWorld * zoom
-  return resolveHysteresis(
-    prevCollapsed,
-    bendPx < CANVAS_LOD_THRESHOLDS.arrowElbowBendHidePx,
-    bendPx >= CANVAS_LOD_THRESHOLDS.arrowElbowBendShowPx,
-  )
+  return maxBendWorld * zoom < CANVAS_LOD_THRESHOLDS.arrowElbowBendPx
 }
 
 export function arrowPathMaxDeviation(path: readonly Point[]): number {
