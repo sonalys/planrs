@@ -4,6 +4,7 @@ import type { ExpressionValues } from './expressionValues'
 import {
   dateOpSpec,
   dslTypeOfExpressionValue,
+  EMPTY_FLOW_EDGES,
   edgeSourceSlot,
   effectiveActionTarget,
   effectivePortSlot,
@@ -11,6 +12,7 @@ import {
   type FlowNode,
   fieldTypeOnListOrRecord,
   flowTypeLabel,
+  getFlowEdgeIndex,
   incomingDataEdge,
   incomingDataEdges,
   isAppendableReferenceNode,
@@ -173,13 +175,46 @@ function collectHitRects(
   rects: readonly Rect[],
   pad: number,
 ): Rect[] {
+  if (rects.length === 0) return []
   const hits: Rect[] = []
-  for (const rect of rects) {
-    if (points.some((pt) => pointInExpandedRect(pt, rect, pad))) {
-      hits.push(rect)
+  for (let i = 0; i < rects.length; i += 1) {
+    const rect = rects[i]
+    const rx1 = rect.x - pad
+    const rx2 = rect.x + rect.width + pad
+    const ry1 = rect.y - pad
+    const ry2 = rect.y + rect.height + pad
+    for (let j = 0; j < points.length; j += 1) {
+      const pt = points[j]
+      if (pt.x >= rx1 && pt.x <= rx2 && pt.y >= ry1 && pt.y <= ry2) {
+        hits.push(rect)
+        break
+      }
     }
   }
   return hits
+}
+
+function filterRectsByAabb(
+  rects: readonly Rect[],
+  minX: number,
+  minY: number,
+  maxX: number,
+  maxY: number,
+  pad: number,
+): Rect[] {
+  const out: Rect[] = []
+  for (let i = 0; i < rects.length; i += 1) {
+    const rect = rects[i]
+    if (
+      rect.x + rect.width + pad >= minX &&
+      rect.x - pad <= maxX &&
+      rect.y + rect.height + pad >= minY &&
+      rect.y - pad <= maxY
+    ) {
+      out.push(rect)
+    }
+  }
+  return out
 }
 
 function sampleCubicPoints(
@@ -224,8 +259,13 @@ function computeTooltipPlacement(
     width: halfW * 2,
     height: 26,
   }
-  const aboveHits = obstacles.filter((o) => rectsIntersect(aboveBox, o)).length
-  const belowHits = obstacles.filter((o) => rectsIntersect(belowBox, o)).length
+  let aboveHits = 0
+  let belowHits = 0
+  for (let i = 0; i < obstacles.length; i += 1) {
+    const o = obstacles[i]
+    if (rectsIntersect(aboveBox, o)) aboveHits += 1
+    if (rectsIntersect(belowBox, o)) belowHits += 1
+  }
   if (preferred === 'below') {
     return belowHits <= aboveHits ? 'below' : 'above'
   }
@@ -313,6 +353,22 @@ function buildForwardDetourCandidate(
     d = `M ${r(from.x)} ${r(from.y)} C ${p1.x} ${p1.y}, ${p2.x} ${p2.y}, ${enterPt.x} ${enterPt.y}${midSeg} C ${q1.x} ${q1.y}, ${q2.x} ${q2.y}, ${entryPt.x} ${entryPt.y} L ${r(to.x)} ${r(to.y)}`
     mid = { x: r((enterX + exitX) / 2), y }
 
+    const roundMinX = Math.min(from.x, enterX, exitX, entryX)
+    const roundMaxX = Math.max(from.x, enterX, exitX, entryX)
+    const roundMinY = Math.min(from.y, to.y, y)
+    const roundMaxY = Math.max(from.y, to.y, y)
+    const roundCandidates = filterRectsByAabb(
+      obstacles,
+      roundMinX,
+      roundMinY,
+      roundMaxX,
+      roundMaxY,
+      OBSTACLE_HIT_PAD,
+    )
+    if (roundCandidates.length === 0) {
+      hits = 0
+      break
+    }
     const sampled = [
       ...sampleCubicPoints(from, p1, p2, enterPt, 18),
       ...(exitX > enterX
@@ -320,7 +376,11 @@ function buildForwardDetourCandidate(
         : [enterPt]),
       ...sampleCubicPoints(exitPt, q1, q2, entryPt, 18),
     ]
-    const roundHits = collectHitRects(sampled, obstacles, OBSTACLE_HIT_PAD)
+    const roundHits = collectHitRects(
+      sampled,
+      roundCandidates,
+      OBSTACLE_HIT_PAD,
+    )
     hits = roundHits.length
     if (hits === 0) break
 
@@ -347,6 +407,7 @@ export function cubicBezierPath(
   to: Point,
   obstacles?: readonly Rect[],
   usedChannels?: EdgeDetourChannel[],
+  excludeRects?: readonly [Rect, Rect],
 ): { d: string; mid: Point; tooltipPlacement: 'above' | 'below' } {
   const leadIn = 18
   const entryX = to.x - leadIn
@@ -362,22 +423,43 @@ export function cubicBezierPath(
   const defaultD = `M ${r(from.x)} ${r(from.y)} C ${r(p1.x)} ${r(p1.y)}, ${r(p2.x)} ${r(p2.y)}, ${r(p3.x)} ${r(p3.y)} L ${r(to.x)} ${r(to.y)}`
   let mid = pointOnCubic(from, p1, p2, p3, 0.5)
 
-  const relevantObstacles =
-    obstacles && obstacles.length > 0
-      ? obstacles.filter(
-          (rect) =>
-            !pointInExpandedRect(from, rect, 1) &&
-            !pointInExpandedRect(to, rect, 1),
-        )
-      : []
+  const ex0 = excludeRects?.[0]
+  const ex1 = excludeRects?.[1]
+  const relevantObstacles: Rect[] = []
+  if (obstacles && obstacles.length > 0) {
+    for (let i = 0; i < obstacles.length; i += 1) {
+      const rect = obstacles[i]
+      if (rect === ex0 || rect === ex1) continue
+      if (
+        !pointInExpandedRect(from, rect, 1) &&
+        !pointInExpandedRect(to, rect, 1)
+      ) {
+        relevantObstacles.push(rect)
+      }
+    }
+  }
 
   if (relevantObstacles.length > 0) {
-    const defaultSamples = sampleCubicPoints(from, p1, p2, p3, 48)
-    const defaultHits = collectHitRects(
-      defaultSamples,
+    const curveMinX = Math.min(from.x, p1.x, p2.x, p3.x)
+    const curveMaxX = Math.max(from.x, p1.x, p2.x, p3.x)
+    const curveMinY = Math.min(from.y, to.y)
+    const curveMaxY = Math.max(from.y, to.y)
+    const defaultCandidates = filterRectsByAabb(
       relevantObstacles,
+      curveMinX,
+      curveMinY,
+      curveMaxX,
+      curveMaxY,
       OBSTACLE_HIT_PAD,
     )
+    const defaultHits =
+      defaultCandidates.length > 0
+        ? collectHitRects(
+            sampleCubicPoints(from, p1, p2, p3, 48),
+            defaultCandidates,
+            OBSTACLE_HIT_PAD,
+          )
+        : []
 
     if (defaultHits.length > 0 && entryX > from.x + 32) {
       const below = buildForwardDetourCandidate(
@@ -424,30 +506,68 @@ export function cubicBezierPath(
         ),
       }
     }
-    const allBlocking = obstacles ?? relevantObstacles
-    const midBoxHits = allBlocking.filter((rect) =>
-      rectsIntersect(actionBoxAt(mid), rect),
-    ).length
-    const centerClearance = minClearanceFromRects(mid, relevantObstacles)
-    if (midBoxHits > 0 || centerClearance < 14) {
-      let bestPoint = mid
-      let bestHits = midBoxHits
-      let bestScore = Math.min(centerClearance, 36)
-      for (let step = 4; step <= 46; step += 1) {
-        const t = step / 50
-        const pt = pointOnCubic(from, p1, p2, p3, t)
-        const boxHits = allBlocking.filter((rect) =>
-          rectsIntersect(actionBoxAt(pt), rect),
-        ).length
-        const clearance = minClearanceFromRects(pt, relevantObstacles)
-        const score = Math.min(clearance, 36) - Math.abs(t - 0.5) * 14
-        if (boxHits < bestHits || (boxHits === bestHits && score > bestScore)) {
-          bestHits = boxHits
-          bestScore = score
-          bestPoint = pt
+    const nearPad = 40
+    const nearRelevant = filterRectsByAabb(
+      relevantObstacles,
+      curveMinX,
+      curveMinY,
+      curveMaxX,
+      curveMaxY,
+      nearPad,
+    )
+    const nearBlocking: Rect[] = []
+    if (obstacles && obstacles.length > 0) {
+      for (let i = 0; i < obstacles.length; i += 1) {
+        const rect = obstacles[i]
+        if (rect === ex0 || rect === ex1) continue
+        if (
+          rect.x + rect.width + nearPad >= curveMinX &&
+          rect.x - nearPad <= curveMaxX &&
+          rect.y + rect.height + nearPad >= curveMinY &&
+          rect.y - nearPad <= curveMaxY
+        ) {
+          nearBlocking.push(rect)
         }
       }
-      mid = bestPoint
+    }
+    if (nearBlocking.length > 0 || nearRelevant.length > 0) {
+      const midBox = actionBoxAt(mid)
+      let midBoxHits = 0
+      for (let i = 0; i < nearBlocking.length; i += 1) {
+        if (rectsIntersect(midBox, nearBlocking[i])) midBoxHits += 1
+      }
+      const centerClearance =
+        nearRelevant.length > 0
+          ? minClearanceFromRects(mid, nearRelevant)
+          : Number.POSITIVE_INFINITY
+      if (midBoxHits > 0 || centerClearance < 14) {
+        let bestPoint = mid
+        let bestHits = midBoxHits
+        let bestScore = Math.min(centerClearance, 36)
+        for (let step = 4; step <= 46; step += 1) {
+          const t = step / 50
+          const pt = pointOnCubic(from, p1, p2, p3, t)
+          const box = actionBoxAt(pt)
+          let boxHits = 0
+          for (let i = 0; i < nearBlocking.length; i += 1) {
+            if (rectsIntersect(box, nearBlocking[i])) boxHits += 1
+          }
+          const clearance =
+            nearRelevant.length > 0
+              ? minClearanceFromRects(pt, nearRelevant)
+              : Number.POSITIVE_INFINITY
+          const score = Math.min(clearance, 36) - Math.abs(t - 0.5) * 14
+          if (
+            boxHits < bestHits ||
+            (boxHits === bestHits && score > bestScore)
+          ) {
+            bestHits = boxHits
+            bestScore = score
+            bestPoint = pt
+          }
+        }
+        mid = bestPoint
+      }
     }
   }
 
@@ -497,9 +617,10 @@ export function computeNodePorts(
       ) {
         const ev = node.events[0]
         const info = resolvePluginTriggerPayload(node, catalog)
+        const trigEdgeIndex = getFlowEdgeIndex(graph.edges)
         let maxWiredArg = -1
-        for (const e of graph.edges) {
-          if (e.kind !== 'data' || e.toNodeId !== node.id) continue
+        for (const e of trigEdgeIndex.inDataByNode.get(node.id) ??
+          EMPTY_FLOW_EDGES) {
           const m = /^arg:(\d+)$/.exec(e.toPortId)
           if (m) maxWiredArg = Math.max(maxWiredArg, Number.parseInt(m[1], 10))
         }
@@ -530,10 +651,9 @@ export function computeNodePorts(
           })
         }
         const seenLegacyFields = new Set<string>(rightPorts.map((p) => p.id))
-        for (const e of graph.edges) {
+        for (const e of trigEdgeIndex.outDataByNode.get(node.id) ??
+          EMPTY_FLOW_EDGES) {
           if (
-            e.kind !== 'data' ||
-            e.fromNodeId !== node.id ||
             !e.fromPortId.startsWith('field_out:') ||
             seenLegacyFields.has(e.fromPortId)
           ) {
@@ -1178,8 +1298,9 @@ export function computeNodePorts(
           (f) => f.name === cfg.functionName && f.kind === 'query',
         )
         let maxWiredArg = -1
-        for (const e of graph.edges) {
-          if (e.kind !== 'data' || e.toNodeId !== node.id) continue
+        for (const e of getFlowEdgeIndex(graph.edges).inDataByNode.get(
+          node.id,
+        ) ?? EMPTY_FLOW_EDGES) {
           const m = /^arg:(\d+)$/.exec(e.toPortId)
           if (m) maxWiredArg = Math.max(maxWiredArg, Number.parseInt(m[1], 10))
         }
@@ -1250,10 +1371,10 @@ export function computeNodePorts(
       })
       if (cfg.kind === 'plugin_query') {
         const seenLegacyFields = new Set<string>(rightPorts.map((p) => p.id))
-        for (const e of graph.edges) {
+        for (const e of getFlowEdgeIndex(graph.edges).outDataByNode.get(
+          node.id,
+        ) ?? EMPTY_FLOW_EDGES) {
           if (
-            e.kind !== 'data' ||
-            e.fromNodeId !== node.id ||
             !e.fromPortId.startsWith('field_out:') ||
             seenLegacyFields.has(e.fromPortId)
           ) {
@@ -1405,8 +1526,8 @@ export function computeNodePorts(
       )
       const fn = plugin?.functions.find((f) => f.name === node.functionName)
       let maxWiredArg = -1
-      for (const e of graph.edges) {
-        if (e.kind !== 'data' || e.toNodeId !== node.id) continue
+      for (const e of getFlowEdgeIndex(graph.edges).inDataByNode.get(node.id) ??
+        EMPTY_FLOW_EDGES) {
         const m = /^arg:(\d+)$/.exec(e.toPortId)
         if (m) maxWiredArg = Math.max(maxWiredArg, Number.parseInt(m[1], 10))
       }
@@ -1609,8 +1730,9 @@ export function computeNodePorts(
         }
       }
       if (!values || !itemType || itemType.type === 'any') {
-        for (const e of graph.edges) {
-          if (e.kind !== 'data' || e.fromNodeId !== node.id) continue
+        for (const e of getFlowEdgeIndex(graph.edges).outDataByNode.get(
+          node.id,
+        ) ?? EMPTY_FLOW_EDGES) {
           if (seenPortIds.has(e.fromPortId)) continue
           if (e.fromPortId.startsWith('field_out:')) {
             const field = e.fromPortId.slice('field_out:'.length)

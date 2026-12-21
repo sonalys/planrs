@@ -215,10 +215,43 @@
     closeCompactMenu();
   }
 
+  let cachedClearance = 76;
+  let hasMeasuredClearance = false;
+
+  $effect(() => {
+    const el = containerEl;
+    if (!el) {
+      cachedClearance = 76;
+      hasMeasuredClearance = false;
+      return;
+    }
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const box = Array.isArray(entry.borderBoxSize)
+          ? entry.borderBoxSize[0]
+          : entry.borderBoxSize;
+        const h = box?.blockSize || entry.contentRect.height || 0;
+        if (h > 0) {
+          cachedClearance = Math.ceil(h) + 28;
+          hasMeasuredClearance = true;
+        }
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  });
+
   export function getClearance(): number {
     if (!containerEl) return 76;
+    if (hasMeasuredClearance) return cachedClearance;
     const rect = containerEl.getBoundingClientRect();
-    return rect.height > 0 ? Math.ceil(rect.height) + 28 : 76;
+    if (rect.height > 0) {
+      cachedClearance = Math.ceil(rect.height) + 28;
+      hasMeasuredClearance = true;
+      return cachedClearance;
+    }
+    return 76;
   }
 
   export function getButtonAnchor(

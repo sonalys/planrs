@@ -250,87 +250,298 @@ function edgeDisplayMeta(
   }
 }
 
-export function computeFlowLayout(
+interface FlowLayoutNodeSpec {
+  id: string
+  width: number
+  height: number
+  portY: number
+  ports: NodePort[]
+}
+
+interface FlowLayoutEdgeSpec {
+  edge: FlowEdge
+  fromPortId: string
+  toPortId: string
+  fromOffsetY: number
+  toOffsetY: number
+  label?: string
+  dataType?: string
+  valueType?: DslType | null
+}
+
+interface FlowLayoutStructure {
+  nodes: readonly FlowLayoutNodeSpec[]
+  edges: readonly FlowLayoutEdgeSpec[]
+}
+
+export function computeFlowLayoutStructure(
   graph: FlowGraph,
   values?: ExpressionValues,
   catalog?: PluginCatalog | null,
   scopeId: string | null = null,
-): FlowLayout {
-  const rects: Record<string, NodeRect> = {}
+): FlowLayoutStructure {
+  const nodes: FlowLayoutNodeSpec[] = []
+  const nodeSpecById = new Map<string, FlowLayoutNodeSpec>()
 
   for (const node of Object.values(graph.nodes)) {
     if (!isNodeInScope(node, scopeId)) continue
     const ports = computeNodePorts(node, graph, values, catalog)
     const size = computeNodeSize(node, ports)
-    rects[node.id] = {
+    const spec: FlowLayoutNodeSpec = {
       id: node.id,
-      x: r(node.pos.x),
-      y: r(node.pos.y),
       width: size.width,
       height: size.height,
       portY: primaryPortY(node, ports),
       ports,
     }
+    nodes.push(spec)
+    nodeSpecById.set(node.id, spec)
   }
-  const allNodeRects = Object.values(rects)
-  const usedDetourChannels: EdgeDetourChannel[] = []
-  const laidEdges: LaidOutEdge[] = []
+
+  const edges: FlowLayoutEdgeSpec[] = []
   for (const edge of graph.edges) {
-    const fromRect = rects[edge.fromNodeId]
-    const toRect = rects[edge.toNodeId]
-    if (!fromRect || !toRect) continue
+    const fromSpec = nodeSpecById.get(edge.fromNodeId)
+    const toSpec = nodeSpecById.get(edge.toNodeId)
+    if (!fromSpec || !toSpec) continue
 
     const fromPort =
-      fromRect.ports.find(
+      fromSpec.ports.find(
         (p) => p.side === 'out' && p.id === edge.fromPortId,
-      ) ?? fromRect.ports.find((p) => p.side === 'out')
+      ) ?? fromSpec.ports.find((p) => p.side === 'out')
     const toPort =
-      toRect.ports.find((p) => p.side === 'in' && p.id === edge.toPortId) ??
-      toRect.ports.find((p) => p.side === 'in')
-
-    const from: Point = {
-      x: r(fromRect.x + fromRect.width),
-      y: r(fromRect.y + (fromPort?.offsetY ?? fromRect.portY)),
-    }
-    const to: Point = {
-      x: r(toRect.x),
-      y: r(toRect.y + (toPort?.offsetY ?? toRect.portY)),
-    }
-    const obstacles = allNodeRects.filter(
-      (rect) => rect.id !== edge.fromNodeId && rect.id !== edge.toNodeId,
-    )
-    const { d, mid, tooltipPlacement } = cubicBezierPath(
-      from,
-      to,
-      obstacles,
-      usedDetourChannels,
-    )
+      toSpec.ports.find((p) => p.side === 'in' && p.id === edge.toPortId) ??
+      toSpec.ports.find((p) => p.side === 'in')
     const meta = edgeDisplayMeta(edge, graph, values, catalog)
-    laidEdges.push({
+    edges.push({
       edge,
       fromPortId: fromPort?.id ?? edge.fromPortId,
       toPortId: toPort?.id ?? edge.toPortId,
-      from,
-      to,
-      d,
-      mid,
-      tooltipPlacement,
+      fromOffsetY: fromPort?.offsetY ?? fromSpec.portY,
+      toOffsetY: toPort?.offsetY ?? toSpec.portY,
       ...meta,
     })
   }
-  const all = Object.values(rects)
+
+  return { nodes, edges }
+}
+
+interface CachedEdgeRoute {
+  minX: number
+  minY: number
+  maxX: number
+  maxY: number
+  channel: EdgeDetourChannel | null
+}
+
+const edgeRouteCache = new WeakMap<LaidOutEdge, CachedEdgeRoute>()
+
+function computeEdgeRouteBounds(
+  from: Point,
+  to: Point,
+  mid: Point,
+  channel: EdgeDetourChannel | null,
+): CachedEdgeRoute {
+  const entryX = to.x - 18
+  const curve = Math.max(
+    36,
+    Math.min(
+      180,
+      Math.abs(entryX - from.x) * 0.48 +
+        Math.min(72, Math.abs(to.y - from.y) * 0.16) +
+        20,
+    ),
+  )
+  const pad = 56
+  let minX = Math.min(from.x, entryX - curve, to.x, mid.x - 100)
+  let maxX = Math.max(from.x + curve, entryX, to.x, mid.x + 100)
+  let minY = Math.min(from.y, to.y, mid.y - 52)
+  let maxY = Math.max(from.y, to.y, mid.y + 52)
+  if (channel) {
+    if (channel.minX < minX) minX = channel.minX
+    if (channel.maxX > maxX) maxX = channel.maxX
+    if (channel.y < minY) minY = channel.y
+    if (channel.y > maxY) maxY = channel.y
+  }
+  return {
+    minX: minX - pad,
+    minY: minY - pad,
+    maxX: maxX + pad,
+    maxY: maxY + pad,
+    channel,
+  }
+}
+
+function routeIntersectsAnyRect(
+  route: CachedEdgeRoute,
+  rects: readonly Rect[],
+): boolean {
+  for (let i = 0; i < rects.length; i += 1) {
+    const o = rects[i]
+    if (
+      route.maxX >= o.x &&
+      route.minX <= o.x + o.width &&
+      route.maxY >= o.y &&
+      route.minY <= o.y + o.height
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+export function computeFlowLayoutWithStructure(
+  structure: FlowLayoutStructure,
+  graph: FlowGraph,
+  prevLayout?: FlowLayout | null,
+): FlowLayout {
+  const rects: Record<string, NodeRect> = {}
+  const allNodeRects: NodeRect[] = []
+  const prevNodes = prevLayout?.nodes
+  const changedRects: Rect[] = []
+  let sameNodeSet =
+    prevNodes !== undefined &&
+    Object.keys(prevNodes).length === structure.nodes.length
+
+  for (let i = 0; i < structure.nodes.length; i += 1) {
+    const spec = structure.nodes[i]
+    const liveNode = graph.nodes[spec.id]
+    const x = r(liveNode?.pos.x ?? 0)
+    const y = r(liveNode?.pos.y ?? 0)
+    const prev = prevNodes?.[spec.id]
+    if (!prev) sameNodeSet = false
+    const reused =
+      prev &&
+      prev.x === x &&
+      prev.y === y &&
+      prev.width === spec.width &&
+      prev.height === spec.height &&
+      prev.portY === spec.portY &&
+      prev.ports === spec.ports
+    const rect: NodeRect = reused
+      ? prev
+      : {
+          id: spec.id,
+          x,
+          y,
+          width: spec.width,
+          height: spec.height,
+          portY: spec.portY,
+          ports: spec.ports,
+        }
+    if (!reused) {
+      if (prev) changedRects.push(prev)
+      changedRects.push(rect)
+    }
+    rects[spec.id] = rect
+    allNodeRects.push(rect)
+  }
+
+  const prevEdges = prevLayout?.edges
+  const canSkipUnchangedRoutes =
+    sameNodeSet &&
+    prevEdges !== undefined &&
+    prevEdges.length === structure.edges.length &&
+    changedRects.length <= 8
+  const usedDetourChannels: EdgeDetourChannel[] = []
+  const laidEdges: LaidOutEdge[] = []
+  for (let i = 0; i < structure.edges.length; i += 1) {
+    const spec = structure.edges[i]
+    const fromRect = rects[spec.edge.fromNodeId]
+    const toRect = rects[spec.edge.toNodeId]
+    if (!fromRect || !toRect) continue
+
+    const from: Point = {
+      x: r(fromRect.x + fromRect.width),
+      y: r(fromRect.y + spec.fromOffsetY),
+    }
+    const to: Point = {
+      x: r(toRect.x),
+      y: r(toRect.y + spec.toOffsetY),
+    }
+    const prev = prevEdges?.[i]
+    const prevMetaMatches =
+      prev !== undefined &&
+      prev.edge === spec.edge &&
+      prev.fromPortId === spec.fromPortId &&
+      prev.toPortId === spec.toPortId &&
+      prev.from.x === from.x &&
+      prev.from.y === from.y &&
+      prev.to.x === to.x &&
+      prev.to.y === to.y &&
+      prev.label === spec.label &&
+      prev.dataType === spec.dataType &&
+      prev.valueType === spec.valueType
+
+    if (canSkipUnchangedRoutes && prevMetaMatches && prev) {
+      const cached = edgeRouteCache.get(prev)
+      if (
+        cached &&
+        (changedRects.length === 0 ||
+          (cached.channel === null &&
+            !routeIntersectsAnyRect(cached, changedRects)))
+      ) {
+        if (cached.channel) usedDetourChannels.push(cached.channel)
+        laidEdges.push(prev)
+        continue
+      }
+    }
+
+    const channelsBefore = usedDetourChannels.length
+    const { d, mid, tooltipPlacement } = cubicBezierPath(
+      from,
+      to,
+      allNodeRects,
+      usedDetourChannels,
+      [fromRect, toRect],
+    )
+    const addedChannel =
+      usedDetourChannels.length > channelsBefore
+        ? usedDetourChannels[channelsBefore]
+        : null
+    const route = computeEdgeRouteBounds(from, to, mid, addedChannel)
+
+    if (
+      prevMetaMatches &&
+      prev &&
+      prev.d === d &&
+      prev.mid.x === mid.x &&
+      prev.mid.y === mid.y &&
+      prev.tooltipPlacement === tooltipPlacement
+    ) {
+      edgeRouteCache.set(prev, route)
+      laidEdges.push(prev)
+    } else {
+      const created: LaidOutEdge = {
+        edge: spec.edge,
+        fromPortId: spec.fromPortId,
+        toPortId: spec.toPortId,
+        from,
+        to,
+        d,
+        mid,
+        tooltipPlacement,
+        label: spec.label,
+        dataType: spec.dataType,
+        valueType: spec.valueType,
+      }
+      edgeRouteCache.set(created, route)
+      laidEdges.push(created)
+    }
+  }
+
   let bounds: Rect = {
     x: 0,
     y: 0,
     width: NODE_WIDTH + TIDY_ORIGIN_X * 2,
     height: NODE_HEIGHT + TIDY_ORIGIN_Y * 2,
   }
-  if (all.length > 0) {
+  if (allNodeRects.length > 0) {
     let minX = Number.POSITIVE_INFINITY
     let minY = Number.POSITIVE_INFINITY
     let maxX = Number.NEGATIVE_INFINITY
     let maxY = Number.NEGATIVE_INFINITY
-    for (const rect of all) {
+    for (let i = 0; i < allNodeRects.length; i += 1) {
+      const rect = allNodeRects[i]
       if (rect.x < minX) minX = rect.x
       if (rect.y < minY) minY = rect.y
       if (rect.x + rect.width > maxX) maxX = rect.x + rect.width
@@ -345,6 +556,18 @@ export function computeFlowLayout(
   }
 
   return { nodes: rects, edges: laidEdges, bounds }
+}
+
+export function computeFlowLayout(
+  graph: FlowGraph,
+  values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
+  scopeId: string | null = null,
+): FlowLayout {
+  return computeFlowLayoutWithStructure(
+    computeFlowLayoutStructure(graph, values, catalog, scopeId),
+    graph,
+  )
 }
 
 function rectsOverlap(a: Rect, b: Rect, pad: number): boolean {

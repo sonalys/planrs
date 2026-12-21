@@ -963,18 +963,23 @@
 
 .flow-canvas-grid {
   position: absolute;
-  inset: 0;
+  top: 0;
+  left: 0;
+  width: calc(100% + var(--flow-grid-size, 20px));
+  height: calc(100% + var(--flow-grid-size, 20px));
   z-index: 0;
   pointer-events: none;
   background-image:
     linear-gradient(to right, var(--flow-grid-dot) 1px, transparent 1px),
     linear-gradient(to bottom, var(--flow-grid-dot) 1px, transparent 1px);
   background-size: var(--flow-grid-size, 20px) var(--flow-grid-size, 20px);
-  background-position: var(--flow-grid-x, 0px) var(--flow-grid-y, 0px);
+  will-change: transform;
 }
 
 .flow-canvas-surface.panning .flow-world,
-.flow-canvas-surface.panning .flow-world * {
+.flow-canvas-surface.panning .flow-port,
+.flow-canvas-surface.panning .flow-edge-hit,
+.flow-canvas-surface.panning .flow-edge-actions {
   pointer-events: none;
 }
 

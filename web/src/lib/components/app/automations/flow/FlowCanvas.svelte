@@ -45,6 +45,7 @@
     type PortKind,
     resolveLoopItemType,
     resolveMapListOutputType,
+    resolvePortOutputType,
     type SlotValue,
     type TransformConfig,
     type TriggerEvent,
@@ -54,10 +55,14 @@
   import {
     cubicBezierPath,
     FLOW_GRID_SIZE,
+    type FlowEdgeLod,
     type FlowLayout,
+    type FlowNodeLod,
     NODE_HEIGHT,
     NODE_PORT_Y,
     NODE_WIDTH,
+    resolveEffectiveNodeLod,
+    resolveFlowLod,
     snapToFlowGrid,
     VALUE_NODE_HEIGHT,
     VALUE_NODE_WIDTH,
@@ -278,16 +283,73 @@
     onstopfollow,
   }: Props = $props();
 
+  function readRootFontSizePx(): number {
+    if (
+      typeof document === "undefined" ||
+      typeof getComputedStyle !== "function"
+    ) {
+      return 16;
+    }
+    const parsed = Number.parseFloat(
+      getComputedStyle(document.documentElement).fontSize,
+    );
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 16;
+  }
+
+  function readDevicePixelRatio(): number {
+    if (typeof window === "undefined") return 1;
+    const dpr = window.devicePixelRatio;
+    return Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
+  }
+
   let surface = $state<HTMLDivElement | null>(null);
-  let worldEl = $state<HTMLDivElement | null>(null);
   let toolbarRef = $state<FlowToolbar | null>(null);
   let surfaceSize = $state({ width: 960, height: 560 });
+  let hasMeasuredSurfaceSize = false;
+  let rootFontSizePx = $state(readRootFontSizePx());
+  let devicePixelRatio = $state(readDevicePixelRatio());
   let viewport = $state<Viewport>({ x: 32, y: 40, zoom: 1 });
-  const inverseZoom = $derived(1 / viewport.zoom);
-  $effect(() => {
-    if (!worldEl) return;
-    worldEl.style.setProperty("--flow-inverse", String(inverseZoom));
+  const currentZoom = $derived(viewport.zoom);
+  const inverseZoom = $derived(1 / currentZoom);
+  let lastLod: { nodeLod: FlowNodeLod; edgeLod: FlowEdgeLod } | undefined ;
+  const lodState = $derived.by(() => {
+    const next = resolveFlowLod(
+      {
+        zoom: currentZoom,
+        rootFontSizePx,
+        devicePixelRatio,
+      },
+      lastLod,
+    );
+    lastLod = { nodeLod: next.nodeLod, edgeLod: next.edgeLod };
+    return next;
   });
+  const baseNodeLod = $derived(lodState.nodeLod);
+  const baseEdgeLod = $derived(lodState.edgeLod);
+  const gridStep = $derived(
+    Math.max(
+      1,
+      (currentZoom < 0.5 ? FLOW_GRID_SIZE * 5 : FLOW_GRID_SIZE) * currentZoom,
+    ),
+  );
+  const gridOffsetX = $derived(
+    Math.min(
+      0,
+      Math.max(
+        -gridStep,
+        (((viewport.x % gridStep) + gridStep) % gridStep) - gridStep,
+      ),
+    ),
+  );
+  const gridOffsetY = $derived(
+    Math.min(
+      0,
+      Math.max(
+        -gridStep,
+        (((viewport.y % gridStep) + gridStep) % gridStep) - gridStep,
+      ),
+    ),
+  );
   let hasInitialFit = false;
   let viewportAutoFitted = true;
   const scopeViewports = new Map<
@@ -694,8 +756,16 @@
     return scopeNodes[0]?.id ?? null;
   });
 
+  const activeDomFocusId = $derived(
+    domFocusedNodeId &&
+      graph.nodes[domFocusedNodeId] &&
+      isNodeInScope(graph.nodes[domFocusedNodeId], activeScopeId)
+      ? domFocusedNodeId
+      : null,
+  );
+
   const highlightedNodeId = $derived(
-    hoveredNodeId ?? selectedNodeId ?? activeFocusId,
+    hoveredNodeId ?? selectedNodeId ?? activeDomFocusId,
   );
 
   const paletteOptions = $derived(
@@ -739,12 +809,47 @@
       ? { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
       : null;
   });
+  const EMPTY_PORT_STATES: Record<string, FlowPortVisualState> = {};
+  const EMPTY_PORT_STATES_BY_NODE: Record<
+    string,
+    Record<string, FlowPortVisualState>
+  > = {};
+  const EMPTY_ERROR_PORTS: Record<string, string> = {};
+  const EMPTY_PROBLEMS: readonly FlowProblem[] = [];
+  const EMPTY_REMOTE_SELECTORS: readonly FlowRemoteSelector[] = [];
+
+  const isConnecting = $derived(Boolean(wireDrag || pendingConnect));
+  const isDraggingWire = $derived(Boolean(wireDrag?.moved));
+  const isDraggingNode = $derived(Boolean(draggingNode?.moved));
+  const draggingNodeId = $derived(
+    draggingNode?.moved ? draggingNode.nodeId : null,
+  );
+  const wireAnchorNodeId = $derived(
+    wireDrag?.anchorNodeId ?? pendingConnect?.fromNodeId ?? null,
+  );
+  const wireHoverNodeId = $derived(wireDrag?.hoverTarget?.nodeId ?? null);
+  const activeGesturePointerId = $derived(
+    draggingNode?.pointerId ?? wireDrag?.pointerId ?? null,
+  );
+  const portCompatKey = $derived(
+    wireDrag
+      ? `${wireDrag.direction}\u0000${wireDrag.anchorNodeId}\u0000${wireDrag.anchorPortId}`
+      : pendingConnect
+        ? `out\u0000${pendingConnect.fromNodeId}\u0000${pendingConnect.fromPortId}`
+        : "",
+  );
   const portStatesByNode = $derived.by(() => {
+    if (!portCompatKey) return EMPTY_PORT_STATES_BY_NODE;
+    const sep1 = portCompatKey.indexOf("\u0000");
+    const sep2 = portCompatKey.indexOf("\u0000", sep1 + 1);
+    const direction = portCompatKey.slice(0, sep1) as "in" | "out";
+    const anchorNodeId = portCompatKey.slice(sep1 + 1, sep2);
+    const anchorPortId = portCompatKey.slice(sep2 + 1);
     const byNode: Record<string, Record<string, FlowPortVisualState>> = {};
 
-    if (wireDrag?.direction === "in") {
-      byNode[wireDrag.anchorNodeId] = {
-        [`in:${wireDrag.anchorPortId}`]: "active",
+    if (direction === "in") {
+      byNode[anchorNodeId] = {
+        [`in:${anchorPortId}`]: "active",
       };
       for (const [nodeId, rect] of Object.entries(layout.nodes)) {
         for (const port of rect.ports) {
@@ -753,8 +858,8 @@
             graph,
             nodeId,
             port.id,
-            wireDrag.anchorNodeId,
-            wireDrag.anchorPortId,
+            anchorNodeId,
+            anchorPortId,
             values,
             catalog,
           );
@@ -769,28 +874,14 @@
       return byNode;
     }
 
-    const src =
-      wireDrag?.direction === "out"
-        ? {
-            fromNodeId: wireDrag.anchorNodeId,
-            fromPortId: wireDrag.anchorPortId,
-          }
-        : pendingConnect
-          ? {
-              fromNodeId: pendingConnect.fromNodeId,
-              fromPortId: pendingConnect.fromPortId,
-            }
-          : null;
-    if (!src) return byNode;
-
-    byNode[src.fromNodeId] = { [`out:${src.fromPortId}`]: "active" };
+    byNode[anchorNodeId] = { [`out:${anchorPortId}`]: "active" };
     for (const [nodeId, rect] of Object.entries(layout.nodes)) {
       for (const port of rect.ports) {
         if (port.side !== "in") continue;
         const check = canConnectPorts(
           graph,
-          src.fromNodeId,
-          src.fromPortId,
+          anchorNodeId,
+          anchorPortId,
           nodeId,
           port.id,
           values,
@@ -803,8 +894,8 @@
             values,
             catalog,
             Boolean(oninsertbridge),
-            src.fromNodeId,
-            src.fromPortId,
+            anchorNodeId,
+            anchorPortId,
             nodeId,
             port.id,
           ) !== null;
@@ -835,16 +926,35 @@
       const key = `${side}:${portId}`;
       if (!map[key]) map[key] = message;
     };
-    for (const laid of layout.edges) {
-      if (!errorEdgeIds.has(laid.edge.id)) continue;
-      const targetId = laid.edge.toNodeId;
-      const targetProblems = problemsByNode[targetId] ?? [];
-      const msg =
-        targetProblems[0]?.message ??
-        (laid.dataType
-          ? `Incompatible connection (${laid.dataType})`
-          : "Connection issue");
-      markPort(targetId, "in", laid.toPortId, msg);
+    if (errorEdgeIds.size > 0) {
+      for (const edge of graph.edges) {
+        if (!errorEdgeIds.has(edge.id)) continue;
+        const targetId = edge.toNodeId;
+        const targetProblems = problemsByNode[targetId] ?? [];
+        let msg = targetProblems[0]?.message;
+        if (!msg) {
+          let dataType: string | undefined;
+          if (edge.kind === "bool") {
+            dataType = "bool";
+          } else {
+            const fromNode = graph.nodes[edge.fromNodeId];
+            if (fromNode) {
+              const vt = resolvePortOutputType(
+                fromNode,
+                edge.fromPortId,
+                graph,
+                values,
+                catalog,
+              );
+              if (vt) dataType = flowTypeLabel(vt);
+            }
+          }
+          msg = dataType
+            ? `Incompatible connection (${dataType})`
+            : "Connection issue";
+        }
+        markPort(targetId, "in", edge.toPortId, msg);
+      }
     }
     for (const [nodeId, probs] of Object.entries(problemsByNode)) {
       const node = graph.nodes[nodeId];
@@ -944,15 +1054,54 @@
     return null;
   });
 
-  const renderEdges = $derived.by((): FlowEdgeRenderItem[] =>
-    layout.edges.map((laid) => {
-      const fromNode = graph.nodes[laid.edge.fromNodeId];
-      const toNode = graph.nodes[laid.edge.toNodeId];
-      const steps = canEdit
-        ? insertableStepsBetween(graph, laid.edge.id, values, catalog)
-        : [];
-      const fromName = edgeEndLabel(graph, values, fromNode, catalog);
-      const toName = edgeEndLabel(graph, values, toNode, catalog);
+  const edgeInsertableCache = $derived.by(() => {
+    void graph;
+    void values;
+    void catalog;
+    return new Map<string, boolean>();
+  });
+
+  function checkEdgeInsertable(edgeId: string): boolean {
+    const cached = edgeInsertableCache.get(edgeId);
+    if (cached !== undefined) return cached;
+    const result =
+      insertableStepsBetween(graph, edgeId, values, catalog).length > 0;
+    edgeInsertableCache.set(edgeId, result);
+    return result;
+  }
+
+  const edgeEndLabelCache = $derived.by(() => {
+    void graph;
+    void values;
+    void catalog;
+    return new Map<string, string>();
+  });
+
+  function cachedEdgeEndLabel(nodeId: string): string {
+    const cached = edgeEndLabelCache.get(nodeId);
+    if (cached !== undefined) return cached;
+    const label = edgeEndLabel(graph, values, graph.nodes[nodeId], catalog);
+    edgeEndLabelCache.set(nodeId, label);
+    return label;
+  }
+
+  const renderEdgeMetaCache = $derived.by(() => {
+    void graph;
+    void values;
+    void catalog;
+    void errorEdgeIds;
+    void focusedErrorEdgeIds;
+    void traceOverlay;
+    return new WeakMap<(typeof layout.edges)[number], FlowEdgeRenderItem>();
+  });
+
+  const renderEdges = $derived.by((): FlowEdgeRenderItem[] => {
+    const cache = renderEdgeMetaCache;
+    return layout.edges.map((laid) => {
+      const cached = cache.get(laid);
+      if (cached) return cached;
+      const fromName = cachedEdgeEndLabel(laid.edge.fromNodeId);
+      const toName = cachedEdgeEndLabel(laid.edge.toNodeId);
       const traceState: FlowEdgeRenderItem["traceState"] = traceOverlay
         ? traceOverlay.erroredEdgeIds.has(laid.edge.id)
           ? "error"
@@ -960,7 +1109,7 @@
             ? "taken"
             : "dimmed"
         : undefined;
-      return {
+      const item: FlowEdgeRenderItem = {
         id: laid.edge.id,
         kind: laid.edge.kind,
         fromId: laid.edge.fromNodeId,
@@ -980,24 +1129,97 @@
         error: errorEdgeIds.has(laid.edge.id),
         errorFocused: focusedErrorEdgeIds.has(laid.edge.id),
         traceState,
-        insertable: steps.length > 0,
         insertAriaLabel: `Insert step between ${fromName} and ${toName}`,
         disconnectable: true,
         disconnectAriaLabel: `Disconnect ${fromName} from ${toName}`,
       };
-    }),
-  );
+      cache.set(laid, item);
+      return item;
+    });
+  });
+
+  type LayoutNodeRect = FlowLayout["nodes"][string];
+  class NodeRectCell {
+    rect = $state.raw<LayoutNodeRect>(undefined as unknown as LayoutNodeRect);
+    constructor(initial: LayoutNodeRect) {
+      this.rect = initial;
+    }
+  }
+  const nodeRectCellMap = new Map<string, NodeRectCell>();
+
+  function fallbackNodeRect(node: FlowGraph["nodes"][string]): LayoutNodeRect {
+    return {
+      id: node.id,
+      x: node.pos.x,
+      y: node.pos.y,
+      width: NODE_WIDTH,
+      height: NODE_HEIGHT,
+      portY: NODE_PORT_Y,
+      ports: [],
+    };
+  }
+
+  function getNodeRectCell(node: FlowGraph["nodes"][string]): NodeRectCell {
+    let cell = nodeRectCellMap.get(node.id);
+    if (!cell) {
+      cell = new NodeRectCell(
+        untrack(() => layout.nodes[node.id]) ?? fallbackNodeRect(node),
+      );
+      nodeRectCellMap.set(node.id, cell);
+    }
+    return cell;
+  }
+
+  $effect.pre(() => {
+    const nodes = layout.nodes;
+    const graphNodes = graph.nodes;
+    for (const [id, nextRect] of Object.entries(nodes)) {
+      const cell = nodeRectCellMap.get(id);
+      if (!cell) {
+        nodeRectCellMap.set(id, new NodeRectCell(nextRect));
+      } else if (cell.rect !== nextRect) {
+        cell.rect = nextRect;
+      }
+    }
+    for (const id of nodeRectCellMap.keys()) {
+      if (!(id in nodes) && !(id in graphNodes)) {
+        nodeRectCellMap.delete(id);
+      }
+    }
+  });
+
+  function handleCardEdit(id: string): void {
+    if (oneditnode) oneditnode(id);
+    else onselect(id);
+  }
+
+  function handleCardOpenMap(id: string): void {
+    onopenmap?.(id);
+  }
+
+  function handleCardFocus(id: string): void {
+    focusedNodeId = id;
+  }
+
+  function handleCardHover(id: string | null): void {
+    hoveredNodeId = id;
+  }
 
   onMount(() => {
     if (!surface) return;
     const updateSize = () => {
       if (!surface) return;
       gestures.invalidatePanRect();
+      const nextRootFont = readRootFontSizePx();
+      if (nextRootFont !== rootFontSizePx) rootFontSizePx = nextRootFont;
+      const nextDpr = readDevicePixelRatio();
+      if (nextDpr !== devicePixelRatio) devicePixelRatio = nextDpr;
       const rect = surface.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
         const prevWidth = surfaceSize.width;
         const prevHeight = surfaceSize.height;
         surfaceSize = { width: rect.width, height: rect.height };
+        hasMeasuredSurfaceSize = true;
         if (!hasInitialFit) {
           hasInitialFit = true;
           if (!followed) fitToView();
@@ -1087,9 +1309,12 @@
     void tick().then(() => {
       if (!surface || followed || draggingNode || selectedNodeId !== sel)
         return;
-      const box = surface.getBoundingClientRect();
-      if (box.width > 0 && box.height > 0) {
-        surfaceSize = { width: box.width, height: box.height };
+      if (!hasMeasuredSurfaceSize) {
+        const box = surface.getBoundingClientRect();
+        if (box.width > 0 && box.height > 0) {
+          surfaceSize = { width: box.width, height: box.height };
+          hasMeasuredSurfaceSize = true;
+        }
       }
       if (surfaceSize.width <= 639 && !addedNode) return;
       const rect = layout.nodes[sel];
@@ -1114,8 +1339,8 @@
     });
   });
   $effect(() => {
-    const activePointerId = draggingNode?.pointerId ?? wireDrag?.pointerId;
-    if (activePointerId === undefined) return;
+    const activePointerId = activeGesturePointerId;
+    if (activePointerId === null) return;
     const cleanup = (ev: PointerEvent) => {
       if (ev.pointerId !== activePointerId) return;
       gestures.cancelUnmovedPointer(activePointerId);
@@ -1152,6 +1377,10 @@
       width: Math.max(1, maxX - minX),
       height: Math.max(1, maxY - minY),
     };
+  }
+
+  export function getViewport(): Viewport {
+    return viewport;
   }
 
   export function fitToView(): void {
@@ -1833,7 +2062,7 @@
   class:in-map-scope={inMapScope}
   class:scope-transitioning={scopeTransitioning}
   class:following={followed !== null}
-  class:connecting={Boolean(wireDrag || pendingConnect)}
+  class:connecting={isConnecting}
   class:trace-active={traceOverlay !== null}
   style:--flow-follow={followed?.color}
 >
@@ -1955,8 +2184,10 @@
     class="flow-canvas-surface"
     class:space-pan={spaceHeld}
     class:panning
-    class:dragging-node={Boolean(draggingNode?.moved)}
-    class:dragging-wire={Boolean(wireDrag?.moved)}
+    class:dragging-node={isDraggingNode}
+    class:dragging-wire={isDraggingWire}
+    data-node-lod={baseNodeLod}
+    data-edge-lod={baseEdgeLod}
     role="grid"
     tabindex="-1"
     aria-label={inMapScope
@@ -2022,13 +2253,11 @@
     <div
       class="flow-canvas-grid"
       aria-hidden="true"
-      style:--flow-grid-size={`${(viewport.zoom < 0.5 ? FLOW_GRID_SIZE * 5 : FLOW_GRID_SIZE) * viewport.zoom}px`}
-      style:--flow-grid-x={`${viewport.x}px`}
-      style:--flow-grid-y={`${viewport.y}px`}
+      style:--flow-grid-size={`${gridStep}px`}
+      style:transform={`translate3d(${gridOffsetX}px, ${gridOffsetY}px, 0)`}
     ></div>
     <div
       class="flow-world"
-      bind:this={worldEl}
       style:transform={`translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.zoom})`}
     >
       <div
@@ -2040,19 +2269,12 @@
             : "Automation flow blocks"}
       >
         {#each scopeNodes as node (node.id)}
-          {@const rect = layout.nodes[node.id] ?? {
-            id: node.id,
-            x: node.pos.x,
-            y: node.pos.y,
-            width: NODE_WIDTH,
-            height: NODE_HEIGHT,
-            portY: NODE_PORT_Y,
-            ports: [],
-          }}
+          {@const rectCell = getNodeRectCell(node)}
+          {@const rect = rectCell.rect}
           {@const isMapNode = isLoopContainerNode(node)}
           {@const problems = isMapNode
             ? aggregatedProblemsForScope(graph, node.id, problemsByNode)
-            : (problemsByNode[node.id] ?? [])}
+            : (problemsByNode[node.id] ?? EMPTY_PROBLEMS)}
           {@const nodeAnchor =
             node.kind === "loop_start"
               ? "start"
@@ -2064,6 +2286,31 @@
           {@const openable = isMapNode
             ? canOpenMapList(node, graph, values, catalog)
             : false}
+          {@const nodeRemoteSelectors =
+            remoteSelectorsByNode.get(node.id) ?? EMPTY_REMOTE_SELECTORS}
+          {@const isNodeSelected = !traceOverlay && selectedNodeId === node.id}
+          {@const isNodeFocused = activeFocusId === node.id}
+          {@const isNodeDomFocused = activeDomFocusId === node.id}
+          {@const isNodeTraceFocused = traceFocusedNodeId === node.id}
+          {@const isNodeErrorFocused = focusedErrorNodeIds.has(node.id)}
+          {@const nodeLod =
+            baseNodeLod === "full"
+              ? "full"
+              : resolveEffectiveNodeLod(baseNodeLod, {
+                  selected: isNodeSelected,
+                  focused: isNodeDomFocused,
+                  dragging: draggingNodeId === node.id,
+                  wireAnchor:
+                    wireAnchorNodeId === node.id ||
+                    wireHoverNodeId === node.id,
+                  traceFocused: isNodeTraceFocused,
+                  errorFocused: isNodeErrorFocused,
+                  widthPx: rect.width,
+                  heightPx: rect.height,
+                  zoom: currentZoom,
+                  rootFontSizePx,
+                  devicePixelRatio,
+                })}
           <FlowNodeCard
             id={node.id}
             category={cardCategory(graph, node, values)}
@@ -2091,23 +2338,26 @@
             height={rect.height}
             portY={rect.portY}
             ports={rect.ports}
-            portStates={portStatesByNode[node.id] ?? {}}
-            errorPorts={errorPortsByNode[node.id] ?? {}}
-            selected={!traceOverlay && selectedNodeId === node.id}
-            focused={activeFocusId === node.id}
+            portStates={portStatesByNode[node.id] ?? EMPTY_PORT_STATES}
+            errorPorts={errorPortsByNode[node.id] ?? EMPTY_ERROR_PORTS}
+            selected={isNodeSelected}
+            focused={isNodeFocused}
             {canEdit}
             errorCount={problems.length}
             errorSummary={problemSummary(problems)}
             errorRelated={errorNodeIds.has(node.id) ||
               (isMapNode && problems.length > 0)}
-            errorFocused={focusedErrorNodeIds.has(node.id)}
+            errorFocused={isNodeErrorFocused}
             collisionText={collisionNodeIds.has(node.id)
               ? "Multiple branches write this same target"
               : null}
-            remoteSelectors={remoteSelectorsByNode.get(node.id) ?? []}
+            remoteSelectors={nodeRemoteSelectors}
+            remoteSelectorScale={nodeRemoteSelectors.length > 0
+              ? inverseZoom
+              : 1}
             remoteEditingInside={isMapNode
-              ? (remoteEditingInsideByMap.get(node.id) ?? [])
-              : []}
+              ? (remoteEditingInsideByMap.get(node.id) ?? EMPTY_REMOTE_SELECTORS)
+              : EMPTY_REMOTE_SELECTORS}
             traceActive={traceOverlay !== null}
             traceVisited={traceOverlay
               ? traceOverlay.visitedNodeIds.has(node.id)
@@ -2118,16 +2368,18 @@
             traceDurationUs={traceOverlay
               ? (traceOverlay.durationByNodeId.get(node.id) ?? null)
               : null}
-            traceFocused={traceFocusedNodeId === node.id}
+            traceFocused={isNodeTraceFocused}
+            lod={nodeLod}
+            onlyCompatiblePorts={nodeLod !== "full" && isConnecting}
             {onselect}
-            onedit={(id) => (oneditnode ? oneditnode(id) : onselect(id))}
-            onopenmap={(id) => onopenmap?.(id)}
-            onfocus={(id) => (focusedNodeId = id)}
+            onedit={handleCardEdit}
+            onopenmap={handleCardOpenMap}
+            onfocus={handleCardFocus}
             {onrenameport}
             onpointerdragstart={gestures.handleNodeDragStart}
             onportpointerdown={gestures.handlePortPointerDown}
             onportclick={gestures.handlePortClick}
-            onhover={(id) => (hoveredNodeId = id)}
+            onhover={handleCardHover}
             onkeydown={handleNodeKeyDown}
           />
         {/each}
@@ -2139,11 +2391,15 @@
         selectedNodeId={traceOverlay ? null : selectedNodeId}
         focusedNodeId={traceOverlay
           ? null
-          : (domFocusedNodeId ?? (inMapScope ? activeFocusId : null))}
+          : (activeDomFocusId ?? (inMapScope ? activeFocusId : null))}
         {highlightedNodeId}
         canEdit={canEdit && !traceOverlay}
         animateFlow={!wireMotionPaused && !prefersReducedMotion}
         mountAllActions={keyboardEdgeActions}
+        edgeLod={baseEdgeLod}
+        checkInsertable={canEdit && !traceOverlay
+          ? checkEdgeInsertable
+          : undefined}
         oninsert={handleEdgeInsert}
         ondisconnect={handleEdgeDisconnect}
       />
@@ -2153,7 +2409,7 @@
           class="flow-remote-pointer"
           data-flow-pointer={pointer.name}
           aria-hidden="true"
-          style:transform={`translate(${pointer.x}px, ${pointer.y}px) scale(var(--flow-inverse, 1))`}
+          style:transform={`translate(${pointer.x}px, ${pointer.y}px) scale(${inverseZoom})`}
           style:color={pointer.color}
         >
           <Icon name="cursor" />

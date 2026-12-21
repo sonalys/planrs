@@ -1,5 +1,7 @@
 export {
   computeFlowLayout,
+  computeFlowLayoutStructure,
+  computeFlowLayoutWithStructure,
   computeTidyPositions,
   type FlowLayout,
   findFreeNodePosition,
@@ -23,3 +25,10 @@ export {
   VALUE_NODE_HEIGHT,
   VALUE_NODE_WIDTH,
 } from './flowGeometry'
+export {
+  type FlowEdgeLod,
+  type FlowNodeLod,
+  resolveEffectiveNodeLod,
+  resolveFlowLod,
+  simplifyEdgePath,
+} from './flowLod'

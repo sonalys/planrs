@@ -1,3 +1,4 @@
+export { EMPTY_FLOW_EDGES, getFlowEdgeIndex } from './flowEdgeIndex'
 export {
   aggregateOpSpec,
   aggregateOpsForType,
@@ -10,7 +11,13 @@ export {
   operatorsForType,
   stringOpsForType,
 } from './flowOperators'
-export { deserializeFlowGraph, serializeFlowGraph } from './flowSerialization'
+export {
+  deserializeFlowGraph,
+  flowPositionsSignature,
+  serializeFlowGraph,
+  stripFlowPositions,
+  withFlowPositions,
+} from './flowSerialization'
 export {
   canOpenMapList,
   canReachControlFlow,

@@ -1219,14 +1219,22 @@ describe('FlowCanvas', () => {
         'path.flow-edge-path',
       )
       expect(edgePaths.length).toBeGreaterThanOrEqual(2)
+      const gradientIds = new Set(
+        Array.from(
+          container.querySelectorAll<SVGLinearGradientElement>(
+            'svg.flow-edges-svg defs linearGradient',
+          ),
+        ).map((el) => el.id),
+      )
+      expect(gradientIds.size).toBeGreaterThan(0)
+      expect(gradientIds.size).toBeLessThanOrEqual(edgePaths.length)
       for (const pathEl of edgePaths) {
-        expect(pathEl.style.stroke).toMatch(/^url\("?#.*-edge-grad-\d+"?\)$/)
-      }
-      const staticGradients =
-        container.querySelectorAll<SVGLinearGradientElement>(
-          'svg.flow-edges-svg defs linearGradient[gradientUnits="userSpaceOnUse"]',
+        const match = pathEl.style.stroke.match(
+          /^url\("?#([^"]+edge-grad-[^"]+)"?\)$/,
         )
-      expect(staticGradients.length).toBe(edgePaths.length)
+        expect(match).not.toBeNull()
+        if (match) expect(gradientIds.has(match[1])).toBe(true)
+      }
       expect(
         container.querySelectorAll(
           'svg.flow-edges-svg defs linearGradient animateTransform',
@@ -1250,10 +1258,9 @@ describe('FlowCanvas', () => {
       ).toBe(0)
       expect(container.querySelectorAll('path.flow-edge-pulse').length).toBe(0)
       expect(
-        container.querySelectorAll(
-          'svg.flow-edges-svg defs linearGradient[gradientUnits="userSpaceOnUse"]',
-        ).length,
-      ).toBe(edgePaths.length)
+        container.querySelectorAll('svg.flow-edges-svg defs linearGradient')
+          .length,
+      ).toBe(gradientIds.size)
       const playBtn = screen.getByRole('button', {
         name: 'Play wire flow animation',
       })
@@ -1334,9 +1341,8 @@ describe('FlowCanvas', () => {
         },
       })
       expect(
-        container.querySelectorAll(
-          'svg.flow-edges-svg defs linearGradient[gradientUnits="userSpaceOnUse"]',
-        ).length,
+        container.querySelectorAll('svg.flow-edges-svg defs linearGradient')
+          .length,
       ).toBeGreaterThan(0)
       expect(
         container.querySelectorAll(
@@ -2801,8 +2807,115 @@ describe('FlowCanvas', () => {
     )
   })
 
-  it('isolates grid custom properties on .flow-canvas-grid and updates --flow-inverse only on zoom', async () => {
+  it('composites grid pan via transform and keeps --flow-inverse off .flow-world while scaling remote pointers and selectors', async () => {
     const graph = createEmptyFlowGraph('grid-layer-perf')
+    const layout = computeFlowLayout(graph, VALUES, CATALOG)
+    const { container } = render(FlowCanvas, {
+      props: {
+        graph,
+        layout,
+        values: VALUES,
+        catalog: CATALOG,
+        problemsByNode: {},
+        collisionNodeIds: new Set<string>(),
+        selectedNodeId: null,
+        canEdit: true,
+        remotePointers: [
+          {
+            clientId: 7,
+            name: 'Ada',
+            color: '#2563eb',
+            x: 120,
+            y: 80,
+          },
+        ],
+        remoteSelections: [
+          {
+            clientId: 7,
+            name: 'Ada',
+            color: '#2563eb',
+            nodeIds: ['n1'],
+          },
+        ],
+        ...defaultHandlers(),
+      },
+    })
+
+    const surface = container.querySelector<HTMLElement>('.flow-canvas-surface')
+    const grid = container.querySelector<HTMLElement>('.flow-canvas-grid')
+    const world = container.querySelector<HTMLElement>('.flow-world')
+    const remotePointer = container.querySelector<HTMLElement>(
+      '.flow-remote-pointer',
+    )
+    const remoteSelectors = container.querySelector<HTMLElement>(
+      '.flow-remote-selectors',
+    )
+    if (!surface || !grid || !world || !remotePointer || !remoteSelectors) {
+      throw new Error(
+        'expected surface, grid layer, world, remote pointer, and remote selectors',
+      )
+    }
+
+    expect(surface.style.getPropertyValue('--flow-grid-x')).toBe('')
+    expect(surface.style.getPropertyValue('--flow-grid-y')).toBe('')
+    expect(surface.style.getPropertyValue('--flow-grid-size')).toBe('')
+    expect(grid.style.getPropertyValue('--flow-grid-size')).not.toBe('')
+    expect(grid.style.transform).toContain('translate3d(')
+    expect(world.style.getPropertyValue('--flow-inverse')).toBe('')
+    expect(remoteSelectors.style.getPropertyValue('--flow-inverse')).toBe('1')
+    expect(remotePointer.style.transform).toContain('scale(1)')
+
+    const initialGridTransform = grid.style.transform
+    const initialGridSize = grid.style.getPropertyValue('--flow-grid-size')
+    await fireEvent.pointerDown(surface, {
+      button: 0,
+      buttons: 1,
+      pointerId: 31,
+      clientX: 100,
+      clientY: 100,
+    })
+    await fireEvent.pointerMove(surface, {
+      buttons: 1,
+      pointerId: 31,
+      clientX: 185,
+      clientY: 145,
+    })
+    await fireEvent.pointerUp(surface, {
+      button: 0,
+      buttons: 0,
+      pointerId: 31,
+      clientX: 185,
+      clientY: 145,
+    })
+
+    expect(grid.style.transform).not.toBe(initialGridTransform)
+    expect(grid.style.getPropertyValue('--flow-grid-size')).toBe(
+      initialGridSize,
+    )
+    expect(world.style.getPropertyValue('--flow-inverse')).toBe('')
+    expect(remoteSelectors.style.getPropertyValue('--flow-inverse')).toBe('1')
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
+    expect(world.style.getPropertyValue('--flow-inverse')).toBe('')
+    expect(remoteSelectors.style.getPropertyValue('--flow-inverse')).not.toBe(
+      '1',
+    )
+    expect(remotePointer.style.transform).not.toContain('scale(1)')
+  })
+
+  it('deduplicates SVG edge gradients by style and keeps userSpaceOnUse for horizontal edges', () => {
+    let graph = createEmptyFlowGraph('grad-dedupe')
+    const createdIds: string[] = []
+    for (let i = 0; i < 6; i += 1) {
+      const res = addNode(graph, 'condition', {
+        afterNodeId: 'n1',
+        pos: { x: 400, y: 40 + i * 140 },
+        values: VALUES,
+      })
+      if (!res) throw new Error('expected condition')
+      graph = res.graph
+      createdIds.push(res.nodeId)
+    }
     const layout = computeFlowLayout(graph, VALUES, CATALOG)
     const { container } = render(FlowCanvas, {
       props: {
@@ -2818,46 +2931,24 @@ describe('FlowCanvas', () => {
       },
     })
 
-    const surface = container.querySelector<HTMLElement>('.flow-canvas-surface')
-    const grid = container.querySelector<HTMLElement>('.flow-canvas-grid')
-    const world = container.querySelector<HTMLElement>('.flow-world')
-    if (!surface || !grid || !world) {
-      throw new Error('expected surface, grid layer, and world')
-    }
-
-    expect(surface.style.getPropertyValue('--flow-grid-x')).toBe('')
-    expect(surface.style.getPropertyValue('--flow-grid-y')).toBe('')
-    expect(surface.style.getPropertyValue('--flow-grid-size')).toBe('')
-    expect(grid.style.getPropertyValue('--flow-grid-size')).not.toBe('')
-    expect(world.style.getPropertyValue('--flow-inverse')).toBe('1')
-
-    const initialGridX = grid.style.getPropertyValue('--flow-grid-x')
-    await fireEvent.pointerDown(surface, {
-      button: 0,
-      buttons: 1,
-      pointerId: 31,
-      clientX: 100,
-      clientY: 100,
-    })
-    await fireEvent.pointerMove(surface, {
-      buttons: 1,
-      pointerId: 31,
-      clientX: 180,
-      clientY: 140,
-    })
-    await fireEvent.pointerUp(surface, {
-      button: 0,
-      buttons: 0,
-      pointerId: 31,
-      clientX: 180,
-      clientY: 140,
-    })
-
-    expect(grid.style.getPropertyValue('--flow-grid-x')).not.toBe(initialGridX)
-    expect(world.style.getPropertyValue('--flow-inverse')).toBe('1')
-
-    await fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
-    expect(world.style.getPropertyValue('--flow-inverse')).not.toBe('1')
+    const edgePaths = container.querySelectorAll<SVGPathElement>(
+      'path.flow-edge-path',
+    )
+    const gradients = container.querySelectorAll<SVGLinearGradientElement>(
+      'svg.flow-edges-svg defs linearGradient',
+    )
+    expect(edgePaths.length).toBe(6)
+    expect(gradients.length).toBeLessThan(edgePaths.length)
+    expect(
+      container.querySelectorAll(
+        'svg.flow-edges-svg defs linearGradient[gradientUnits="objectBoundingBox"]',
+      ).length,
+    ).toBeGreaterThan(0)
+    expect(
+      container.querySelectorAll(
+        'svg.flow-edges-svg defs linearGradient[gradientUnits="userSpaceOnUse"]',
+      ).length,
+    ).toBeGreaterThan(0)
   })
 
   it('shows an actionable mismatch notice when wiring a boolean value directly to a NOT gate', async () => {
@@ -3027,5 +3118,335 @@ describe('FlowCanvas', () => {
     })
     const notice = container.querySelector<HTMLElement>('.flow-wire-notice')
     expect(notice?.textContent ?? '').toContain('an integer value')
+  })
+
+  it('caches surface bounds and skips elementFromPoint during wire preview pointermoves', async () => {
+    let graph = createEmptyFlowGraph('wire-drag-perf', 'rules')
+    const trigId = Object.keys(graph.nodes)[0]
+    const setRes = must(addNode(graph, 'set', { values: VALUES }))
+    graph = setRes.graph
+    const layout = computeFlowLayout(graph, VALUES, CATALOG)
+    const handlers = {
+      ...defaultHandlers(),
+      onpointer: vi.fn(),
+    }
+
+    const { container } = render(FlowCanvas, {
+      props: {
+        graph,
+        layout,
+        values: VALUES,
+        catalog: CATALOG,
+        problemsByNode: {},
+        collisionNodeIds: new Set<string>(),
+        selectedNodeId: null,
+        canEdit: true,
+        ...handlers,
+      },
+    })
+
+    const surface = container.querySelector<HTMLElement>('.flow-canvas-surface')
+    const outPort = container.querySelector<HTMLButtonElement>(
+      `[data-port-node-id="${CSS.escape(trigId)}"][data-port-side="out"][data-port-id="out"]`,
+    )
+    const gatePort = container.querySelector<HTMLButtonElement>(
+      `[data-port-node-id="${CSS.escape(setRes.nodeId)}"][data-port-side="in"][data-port-id="gate"]`,
+    )
+    if (!surface || !outPort || !gatePort) {
+      throw new Error('expected surface, trigger out port, and set gate port')
+    }
+
+    const rectSpy = vi.spyOn(surface, 'getBoundingClientRect').mockReturnValue({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      right: 960,
+      bottom: 560,
+      width: 960,
+      height: 560,
+      toJSON: () => ({}),
+    } as DOMRect)
+    const origElementFromPoint = document.elementFromPoint
+    const efpSpy = vi.fn().mockReturnValue(null)
+    Object.defineProperty(document, 'elementFromPoint', {
+      configurable: true,
+      value: efpSpy,
+    })
+
+    try {
+      await fireEvent.pointerDown(outPort, {
+        button: 0,
+        buttons: 1,
+        pointerId: 77,
+        pointerType: 'mouse',
+        clientX: 100,
+        clientY: 100,
+      })
+      expect(gatePort).toHaveClass('port-compatible')
+
+      rectSpy.mockClear()
+      efpSpy.mockClear()
+
+      for (let i = 1; i <= 15; i += 1) {
+        await fireEvent.pointerMove(surface, {
+          buttons: 1,
+          pointerId: 77,
+          pointerType: 'mouse',
+          clientX: 100 + i * 10,
+          clientY: 100 + i * 4,
+        })
+      }
+
+      expect(rectSpy).toHaveBeenCalledTimes(0)
+      expect(efpSpy).toHaveBeenCalledTimes(0)
+      expect(container.querySelector('.flow-edge-draft')).not.toBeNull()
+
+      await fireEvent.pointerUp(gatePort, {
+        button: 0,
+        buttons: 0,
+        pointerId: 77,
+        pointerType: 'mouse',
+        clientX: 250,
+        clientY: 160,
+      })
+      expect(handlers.onconnectports).toHaveBeenCalledWith(
+        trigId,
+        'out',
+        setRes.nodeId,
+        'gate',
+      )
+    } finally {
+      Object.defineProperty(document, 'elementFromPoint', {
+        configurable: true,
+        value: origElementFromPoint,
+      })
+    }
+  })
+
+  it('applies screen-space node and edge LOD on zoom-out while preserving interacted nodes, error paths, and wire-drag compatible ports', async () => {
+    let graph = createEmptyFlowGraph('lod-canvas', 'rules')
+    const trigId = Object.keys(graph.nodes)[0]
+    const cond = must(
+      addNode(graph, 'condition', {
+        afterNodeId: trigId,
+        pos: { x: 420, y: 40 },
+        values: VALUES,
+      }),
+    )
+    const setAct = must(
+      addNode(cond.graph, 'set', {
+        afterNodeId: cond.nodeId,
+        pos: { x: 840, y: 180 },
+        values: VALUES,
+      }),
+    )
+    const errAct = must(
+      addNode(setAct.graph, 'set', {
+        afterNodeId: cond.nodeId,
+        pos: { x: 840, y: 420 },
+        values: VALUES,
+      }),
+    )
+    const tallMath = must(
+      addNode(errAct.graph, 'math', {
+        pos: { x: 1260, y: 120 },
+        values: VALUES,
+      }),
+    )
+    graph = tallMath.graph
+    const trigEdge = graph.edges.find(
+      (e) => e.fromNodeId === trigId && e.toNodeId === cond.nodeId,
+    )
+    const errEdge = graph.edges.find((e) => e.toNodeId === errAct.nodeId)
+    const okEdge = graph.edges.find((e) => e.toNodeId === setAct.nodeId)
+    if (!trigEdge || !errEdge || !okEdge) {
+      throw new Error('expected trigger, ok, and error edges')
+    }
+
+    const handlers = defaultHandlers()
+    const layout = computeFlowLayout(graph, VALUES, CATALOG)
+    const { container } = render(FlowCanvas, {
+      props: {
+        graph,
+        layout,
+        values: VALUES,
+        catalog: CATALOG,
+        problemsByNode: {},
+        errorEdgeIds: new Set([errEdge.id]),
+        focusedErrorNodeIds: new Set([errAct.nodeId]),
+        collisionNodeIds: new Set<string>(),
+        selectedNodeId: null,
+        canEdit: true,
+        ...handlers,
+      },
+    })
+
+    const surface = container.querySelector<HTMLElement>('.flow-canvas-surface')
+    const trigCard = container.querySelector<HTMLElement>(
+      `[data-node-id="${CSS.escape(trigId)}"]`,
+    )
+    const setCard = container.querySelector<HTMLElement>(
+      `[data-node-id="${CSS.escape(setAct.nodeId)}"]`,
+    )
+    const errCard = container.querySelector<HTMLElement>(
+      `[data-node-id="${CSS.escape(errAct.nodeId)}"]`,
+    )
+    const mathCard = container.querySelector<HTMLElement>(
+      `[data-node-id="${CSS.escape(tallMath.nodeId)}"]`,
+    )
+    if (!surface || !trigCard || !setCard || !errCard || !mathCard) {
+      throw new Error(
+        'expected surface, trigger card, set card, error card, and math card',
+      )
+    }
+
+    expect(surface.dataset.nodeLod).toBe('full')
+    expect(surface.dataset.edgeLod).toBe('full')
+    expect(setCard.dataset.lod).toBe('full')
+    expect(setCard.querySelectorAll('.flow-port').length).toBeGreaterThan(0)
+    expect(container.querySelectorAll('linearGradient').length).toBeGreaterThan(0)
+
+    await fireEvent.wheel(surface, {
+      deltaY: 560,
+      ctrlKey: true,
+      clientX: 400,
+      clientY: 300,
+    })
+
+    expect(surface.dataset.nodeLod).toBe('compact')
+    expect(surface.dataset.edgeLod).toBe('simplified')
+    expect(trigCard.dataset.lod).toBe('compact')
+    expect(trigCard.getAttribute('tabindex')).toBe('0')
+    expect(setCard.dataset.lod).toBe('compact')
+    expect(setCard.querySelectorAll('.flow-port')).toHaveLength(0)
+    expect(setCard.querySelector('.flow-node-title')).not.toBeNull()
+    expect(setCard.querySelector('.flow-node-header')).not.toBeNull()
+    expect(container.querySelectorAll('linearGradient')).toHaveLength(0)
+
+    await fireEvent.wheel(surface, {
+      deltaY: 420,
+      ctrlKey: true,
+      clientX: 400,
+      clientY: 300,
+    })
+
+    expect(surface.dataset.nodeLod).toBe('skeleton')
+    expect(surface.dataset.edgeLod).toBe('minimal')
+    expect(trigCard.dataset.lod).toBe('skeleton')
+    expect(trigCard.getAttribute('tabindex')).toBe('0')
+    expect(errCard.dataset.lod).toBe('full')
+    expect(setCard.dataset.lod).toBe('skeleton')
+    expect(mathCard.dataset.lod).toBe('skeleton')
+    expect(setCard.querySelector('.flow-node-skeleton-bar')).not.toBeNull()
+    expect(setCard.querySelector('.flow-node-header')).not.toBeNull()
+    expect(setCard.getAttribute('aria-label')).toBeTruthy()
+
+    const trigPath = container.querySelector<SVGPathElement>(
+      `path.flow-edge-path[data-edge-id="${CSS.escape(trigEdge.id)}"]`,
+    )
+    const okPath = container.querySelector<SVGPathElement>(
+      `path.flow-edge-path[data-edge-id="${CSS.escape(okEdge.id)}"]`,
+    )
+    const okHit = container.querySelector<SVGPathElement>(
+      `path.flow-edge-hit[data-edge-hit-id="${CSS.escape(okEdge.id)}"]`,
+    )
+    const errPath = container.querySelector<SVGPathElement>(
+      `path.flow-edge-path[data-edge-id="${CSS.escape(errEdge.id)}"]`,
+    )
+    const okGroup = okPath?.parentElement
+    if (!trigPath || !okPath || !okHit || !okGroup) {
+      throw new Error('expected trigger path, ok edge path, hit target, and group')
+    }
+    expect(trigPath.classList.contains('highlighted')).toBe(false)
+    expect(trigPath.getAttribute('d')).toMatch(/^M [\d.-]+ [\d.-]+ L [\d.-]+ [\d.-]+$/)
+    expect(okPath.getAttribute('d')).toMatch(/^M [\d.-]+ [\d.-]+ L [\d.-]+ [\d.-]+$/)
+    expect(errPath?.getAttribute('d')).toContain('C ')
+
+    await fireEvent.pointerEnter(okGroup, { pointerType: 'mouse' })
+    expect(okPath.getAttribute('d')).toMatch(/^M [\d.-]+ [\d.-]+ L [\d.-]+ [\d.-]+$/)
+
+    await fireEvent.pointerDown(okHit, { button: 0, pointerType: 'mouse' })
+    expect(okPath.getAttribute('d')).toContain('C ')
+
+    await fireEvent.keyDown(window, { key: 'Escape' })
+    expect(okPath.getAttribute('d')).toMatch(/^M [\d.-]+ [\d.-]+ L [\d.-]+ [\d.-]+$/)
+
+    await fireEvent.mouseEnter(mathCard)
+    expect(mathCard.dataset.lod).toBe('skeleton')
+    expect(mathCard.querySelectorAll('.flow-port')).toHaveLength(0)
+
+    await fireEvent.pointerDown(mathCard, {
+      button: 0,
+      buttons: 1,
+      pointerId: 91,
+      pointerType: 'mouse',
+      clientX: 200,
+      clientY: 200,
+    })
+    await fireEvent.pointerMove(surface, {
+      buttons: 1,
+      pointerId: 91,
+      pointerType: 'mouse',
+      clientX: 280,
+      clientY: 260,
+    })
+    expect(handlers.onmovenode).toHaveBeenCalled()
+    expect(handlers.onmovenode.mock.calls[0]?.[0]).toBe(tallMath.nodeId)
+    expect(mathCard.dataset.lod).toBe('full')
+    await fireEvent.pointerUp(surface, {
+      button: 0,
+      buttons: 0,
+      pointerId: 91,
+      pointerType: 'mouse',
+      clientX: 280,
+      clientY: 260,
+    })
+    await fireEvent.mouseLeave(mathCard)
+    expect(mathCard.dataset.lod).toBe('skeleton')
+
+    await fireEvent.focusIn(trigCard)
+    expect(trigCard.dataset.lod).toBe('full')
+    expect(trigCard.querySelectorAll('.flow-port').length).toBeGreaterThan(0)
+    expect(trigPath.classList.contains('highlighted')).toBe(true)
+    expect(trigPath.getAttribute('d')).toContain('C ')
+
+    const trigOutPort = trigCard.querySelector<HTMLButtonElement>(
+      `[data-port-node-id="${CSS.escape(trigId)}"][data-port-side="out"][data-port-id="out"]`,
+    )
+    if (!trigOutPort) throw new Error('expected trigger out port')
+    await fireEvent.pointerDown(trigOutPort, {
+      button: 0,
+      buttons: 1,
+      pointerId: 88,
+      pointerType: 'mouse',
+      clientX: 100,
+      clientY: 100,
+    })
+    expect(
+      setCard.querySelector(
+        `[data-port-node-id="${CSS.escape(setAct.nodeId)}"][data-port-id="gate"]`,
+      ),
+    ).not.toBeNull()
+    expect(
+      setCard.querySelector(
+        `[data-port-node-id="${CSS.escape(setAct.nodeId)}"][data-port-id="value"]`,
+      ),
+    ).toBeNull()
+
+    await fireEvent.pointerUp(surface, {
+      button: 0,
+      buttons: 0,
+      pointerId: 88,
+      pointerType: 'mouse',
+      clientX: 100,
+      clientY: 100,
+    })
+    expect(setCard.querySelectorAll('.flow-port')).toHaveLength(0)
+
+    await fireEvent.focusOut(trigCard, { relatedTarget: null })
+    expect(trigCard.dataset.lod).toBe('skeleton')
+    expect(trigPath.classList.contains('highlighted')).toBe(false)
+    expect(trigPath.getAttribute('d')).toMatch(/^M [\d.-]+ [\d.-]+ L [\d.-]+ [\d.-]+$/)
   })
 })

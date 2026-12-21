@@ -18,6 +18,7 @@ import {
   type ConditionRow,
   dateOpSpec,
   deserializeFlowGraph,
+  EMPTY_FLOW_EDGES,
   edgeSourceValueRef,
   effectiveActionTarget,
   effectiveObjectSourceSlot,
@@ -36,6 +37,7 @@ import {
   type FlowNode,
   type FlowProblem,
   flowTypeLabel,
+  getFlowEdgeIndex,
   incomingBoolEdges,
   incomingDataEdge,
   incomingDataEdges,
@@ -681,6 +683,7 @@ function collectConditionalSlotProblems(
 }
 
 function cycleNodeIds(graph: FlowGraph): Set<string> {
+  const edgeIndex = getFlowEdgeIndex(graph.edges)
   const state = new Map<string, 0 | 1 | 2>()
   const inCycle = new Set<string>()
   const stack: string[] = []
@@ -688,18 +691,20 @@ function cycleNodeIds(graph: FlowGraph): Set<string> {
   const dfs = (id: string): void => {
     state.set(id, 1)
     stack.push(id)
-    for (const edge of graph.edges) {
-      if (edge.fromNodeId !== id) continue
-      const nxt = edge.toNodeId
-      if (!graph.nodes[nxt]) continue
-      const st = state.get(nxt) ?? 0
-      if (st === 1) {
-        const idx = stack.indexOf(nxt)
-        for (let i = idx; i < stack.length; i += 1) {
-          inCycle.add(stack[i])
+    const outgoing = edgeIndex.outByNode.get(id)
+    if (outgoing) {
+      for (const edge of outgoing) {
+        const nxt = edge.toNodeId
+        if (!graph.nodes[nxt]) continue
+        const st = state.get(nxt) ?? 0
+        if (st === 1) {
+          const idx = stack.indexOf(nxt)
+          for (let i = idx; i < stack.length; i += 1) {
+            inCycle.add(stack[i])
+          }
+        } else if (st === 0) {
+          dfs(nxt)
         }
-      } else if (st === 0) {
-        dfs(nxt)
       }
     }
     stack.pop()
@@ -743,9 +748,9 @@ function activeNodeSet(
       enqueue(node.id)
     }
   }
-  while (queue.length > 0) {
-    const cur = queue.shift()
-    if (cur === undefined) break
+  const edgeIndex = getFlowEdgeIndex(graph.edges)
+  for (let head = 0; head < queue.length; head += 1) {
+    const cur = queue[head]
     const node = graph.nodes[cur]
     if (!node) continue
     if (isLoopContainerNode(node)) {
@@ -757,8 +762,9 @@ function activeNodeSet(
         enqueue(mi.id)
       }
     }
-    for (const edge of graph.edges) {
-      if (edge.toNodeId === cur) {
+    const incoming = edgeIndex.inByNode.get(cur)
+    if (incoming) {
+      for (const edge of incoming) {
         enqueue(edge.fromNodeId)
       }
     }
@@ -867,8 +873,9 @@ function directUpstreamCausalProducers(
       }
     }
 
-    for (const edge of graph.edges) {
-      if (edge.kind !== 'data' || edge.toNodeId !== curId) continue
+    const incomingData =
+      getFlowEdgeIndex(graph.edges).inDataByNode.get(curId) ?? EMPTY_FLOW_EDGES
+    for (const edge of incomingData) {
       visitSource(edge.fromNodeId, edge.id)
     }
     for (const ref of collectDirectConsumedRefs(graph, curNode)) {
@@ -888,7 +895,109 @@ function directUpstreamCausalProducers(
     }))
 }
 
+interface CachedGraphProblemsEntry {
+  mode: FlowGraph['mode']
+  nodes: FlowGraph['nodes']
+  nodeCount: number
+  edges: FlowGraph['edges']
+  edgeCount: number
+  values: ExpressionValues | undefined
+  catalog: PluginCatalog | null | undefined
+  explicitNow: number | undefined
+  computedAt: number
+  problems: readonly FlowProblem[]
+  byNode: Map<string, FlowProblem[]> | null
+}
+
+const graphProblemsCache = new WeakMap<FlowGraph, CachedGraphProblemsEntry[]>()
+
+function getCachedGraphProblemsEntry(
+  graph: FlowGraph,
+  values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
+  explicitNow?: number,
+): CachedGraphProblemsEntry {
+  const nodeCount = Object.keys(graph.nodes).length
+  const edgeCount = graph.edges.length
+  const nowMs = Date.now()
+  let entries = graphProblemsCache.get(graph)
+  if (entries) {
+    for (let i = 0; i < entries.length; i += 1) {
+      const entry = entries[i]
+      if (
+        entry.mode === graph.mode &&
+        entry.nodes === graph.nodes &&
+        entry.nodeCount === nodeCount &&
+        entry.edges === graph.edges &&
+        entry.edgeCount === edgeCount &&
+        entry.values === values &&
+        entry.catalog === catalog &&
+        entry.explicitNow === explicitNow &&
+        (explicitNow !== undefined ||
+          Math.floor(nowMs / 60_000) === Math.floor(entry.computedAt / 60_000))
+      ) {
+        return entry
+      }
+    }
+  }
+  const computed = computeGraphProblems(
+    graph,
+    values,
+    catalog,
+    explicitNow ?? nowMs,
+  )
+  const entry: CachedGraphProblemsEntry = {
+    mode: graph.mode,
+    nodes: graph.nodes,
+    nodeCount,
+    edges: graph.edges,
+    edgeCount,
+    values,
+    catalog,
+    explicitNow,
+    computedAt: nowMs,
+    problems: computed,
+    byNode: null,
+  }
+  if (!entries) {
+    entries = [entry]
+    graphProblemsCache.set(graph, entries)
+  } else {
+    if (entries.length >= 4) entries.shift()
+    entries.push(entry)
+  }
+  return entry
+}
+
+function getCachedGraphProblemsByNode(
+  graph: FlowGraph,
+  values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
+): Map<string, FlowProblem[]> {
+  const entry = getCachedGraphProblemsEntry(graph, values, catalog)
+  if (!entry.byNode) {
+    const map = new Map<string, FlowProblem[]>()
+    for (const gp of entry.problems) {
+      if (!gp.nodeId) continue
+      const list = map.get(gp.nodeId)
+      if (list) list.push(gp)
+      else map.set(gp.nodeId, [gp])
+    }
+    entry.byNode = map
+  }
+  return entry.byNode
+}
+
 export function graphProblems(
+  graph: FlowGraph,
+  values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
+  now?: number,
+): FlowProblem[] {
+  return [...getCachedGraphProblemsEntry(graph, values, catalog, now).problems]
+}
+
+function computeGraphProblems(
   graph: FlowGraph,
   values?: ExpressionValues,
   catalog?: PluginCatalog | null,
@@ -3273,10 +3382,12 @@ function findBrokenUpstreamValueTarget(
       upstream.push(edge.fromNodeId)
     }
   }
-  while (queue.length > 0) {
-    const cur = queue.shift() as string
-    for (const edge of graph.edges) {
-      if (edge.kind !== 'data' || edge.toNodeId !== cur) continue
+  const edgeIndex = getFlowEdgeIndex(graph.edges)
+  for (let head = 0; head < queue.length; head += 1) {
+    const cur = queue[head]
+    const incomingData = edgeIndex.inDataByNode.get(cur)
+    if (!incomingData) continue
+    for (const edge of incomingData) {
       if (!seen.has(edge.fromNodeId) && graph.nodes[edge.fromNodeId]) {
         seen.add(edge.fromNodeId)
         queue.push(edge.fromNodeId)
@@ -3489,10 +3600,13 @@ function resolveDownstreamActionFromGate(
   const seen = new Set<string>([gateNodeId])
   const queue: string[] = [gateNodeId]
   const reachableNodes: FlowNode[] = []
-  while (queue.length > 0) {
-    const cur = queue.shift() as string
-    for (const edge of graph.edges) {
-      if (!isControlFlowEdge(graph, edge) || edge.fromNodeId !== cur) continue
+  const edgeIndex = getFlowEdgeIndex(graph.edges)
+  for (let head = 0; head < queue.length; head += 1) {
+    const cur = queue[head]
+    const outgoingBool = edgeIndex.outBoolByNode.get(cur)
+    if (!outgoingBool) continue
+    for (const edge of outgoingBool) {
+      if (!isControlFlowEdge(graph, edge)) continue
       if (seen.has(edge.toNodeId)) continue
       const target = graph.nodes[edge.toNodeId]
       if (!target || target.parentLoopId) continue
@@ -3661,19 +3775,8 @@ export function normalizeFlowRuleProblems(
   )
   if (!graph) return [...problems]
   const fallbackRootId = firstFlowRootNodeId(graph)
-  let cachedProbsByNode: Map<string, FlowProblem[]> | null = null
-  const getGraphProbsByNode = (): Map<string, FlowProblem[]> => {
-    if (cachedProbsByNode) return cachedProbsByNode
-    const map = new Map<string, FlowProblem[]>()
-    for (const gp of graphProblems(graph, undefined, catalog)) {
-      if (!gp.nodeId) continue
-      const list = map.get(gp.nodeId)
-      if (list) list.push(gp)
-      else map.set(gp.nodeId, [gp])
-    }
-    cachedProbsByNode = map
-    return map
-  }
+  const getGraphProbsByNode = (): Map<string, FlowProblem[]> =>
+    getCachedGraphProblemsByNode(graph, undefined, catalog)
 
   return problems.map((problem) => {
     const trimmed = problem.message.trim()
@@ -3763,6 +3866,8 @@ export function mapProblemsToNodes(
   problems: readonly FlowProblem[],
   ruleMap?: readonly CompiledRuleNodeMap[],
   functionMap?: Readonly<Record<string, CompiledFunctionNodeMap>>,
+  values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
 ): {
   byNode: Record<string, FlowProblem[]>
   global: FlowProblem[]
@@ -3778,24 +3883,13 @@ export function mapProblemsToNodes(
   let resolvedRuleMap = ruleMap
   let resolvedFnMap = functionMap
   if (!resolvedRuleMap || !resolvedFnMap) {
-    const compiled = compileFlowWithMap(graph)
+    const compiled = compileFlowWithMap(graph, values, catalog)
     resolvedRuleMap = resolvedRuleMap ?? compiled.ruleNodeMap
     resolvedFnMap = resolvedFnMap ?? compiled.functionNodeMap
   }
   const graphRoot = firstFlowRootNodeId(graph)
-  let cachedProbsByNode: Map<string, FlowProblem[]> | null = null
-  const getGraphProbsByNode = (): Map<string, FlowProblem[]> => {
-    if (cachedProbsByNode) return cachedProbsByNode
-    const map = new Map<string, FlowProblem[]>()
-    for (const gp of graphProblems(graph)) {
-      if (!gp.nodeId) continue
-      const list = map.get(gp.nodeId)
-      if (list) list.push(gp)
-      else map.set(gp.nodeId, [gp])
-    }
-    cachedProbsByNode = map
-    return map
-  }
+  const getGraphProbsByNode = (): Map<string, FlowProblem[]> =>
+    getCachedGraphProblemsByNode(graph, values, catalog)
 
   for (const problem of problems) {
     if (problem.nodeId && graph.nodes[problem.nodeId]) {
@@ -3898,12 +3992,15 @@ function traceBoolPathsBetween(
   const nodeIds = new Set<string>()
   const edgeIds = new Set<string>()
   if (startIds.size === 0 || !graph.nodes[endId]) return { nodeIds, edgeIds }
+  const edgeIndex = getFlowEdgeIndex(graph.edges)
   const canReachEnd = new Set<string>([endId])
   const revQueue: string[] = [endId]
-  while (revQueue.length > 0) {
-    const cur = revQueue.shift() as string
-    for (const e of graph.edges) {
-      if (!isControlFlowEdge(graph, e) || e.toNodeId !== cur) continue
+  for (let head = 0; head < revQueue.length; head += 1) {
+    const cur = revQueue[head]
+    const incomingBool = edgeIndex.inBoolByNode.get(cur)
+    if (!incomingBool) continue
+    for (const e of incomingBool) {
+      if (!isControlFlowEdge(graph, e)) continue
       if (!canReachEnd.has(e.fromNodeId)) {
         canReachEnd.add(e.fromNodeId)
         revQueue.push(e.fromNodeId)
@@ -3918,10 +4015,12 @@ function traceBoolPathsBetween(
       fwdQueue.push(s)
     }
   }
-  while (fwdQueue.length > 0) {
-    const cur = fwdQueue.shift() as string
-    for (const e of graph.edges) {
-      if (!isControlFlowEdge(graph, e) || e.fromNodeId !== cur) continue
+  for (let head = 0; head < fwdQueue.length; head += 1) {
+    const cur = fwdQueue[head]
+    const outgoingBool = edgeIndex.outBoolByNode.get(cur)
+    if (!outgoingBool) continue
+    for (const e of outgoingBool) {
+      if (!isControlFlowEdge(graph, e)) continue
       if (!canReachEnd.has(e.toNodeId)) continue
       edgeIds.add(e.id)
       if (!nodeIds.has(e.toNodeId)) {
@@ -4058,19 +4157,8 @@ export function errorScopeForProblem(
 
   const entry = problem.rule !== undefined ? ruleMap[problem.rule] : undefined
   const graphRoot = firstFlowRootNodeId(graph)
-  let cachedProbsByNode: Map<string, FlowProblem[]> | null = null
-  const getGraphProbsByNode = (): Map<string, FlowProblem[]> => {
-    if (cachedProbsByNode) return cachedProbsByNode
-    const map = new Map<string, FlowProblem[]>()
-    for (const gp of graphProblems(graph, values, catalog)) {
-      if (!gp.nodeId) continue
-      const list = map.get(gp.nodeId)
-      if (list) list.push(gp)
-      else map.set(gp.nodeId, [gp])
-    }
-    cachedProbsByNode = map
-    return map
-  }
+  const getGraphProbsByNode = (): Map<string, FlowProblem[]> =>
+    getCachedGraphProblemsByNode(graph, values, catalog)
   let primaryId: string | undefined
   if (problem.nodeId && graph.nodes[problem.nodeId]) {
     primaryId = refineProblemTargetNodeId(
@@ -4139,8 +4227,8 @@ export function errorScopeForProblem(
       : [...(entry?.conditionIds ?? []), ...(entry?.actionIds ?? [])]
     for (const cid of candidates) {
       nodeIds.add(cid)
-      for (const e of graph.edges) {
-        if (e.kind !== 'data' || e.toNodeId !== cid) continue
+      for (const e of getFlowEdgeIndex(graph.edges).inDataByNode.get(cid) ??
+        EMPTY_FLOW_EDGES) {
         if (upstreamTriggerSpecificRefs(graph, e.fromNodeId).length > 0) {
           addDataEdgeAndSource(e)
         }
@@ -4163,8 +4251,8 @@ export function errorScopeForProblem(
       ...(primaryId ? [primaryId] : []),
     ])
     for (const nid of ruleNodes) {
-      for (const e of graph.edges) {
-        if (e.kind !== 'data' || e.toNodeId !== nid) continue
+      for (const e of getFlowEdgeIndex(graph.edges).inDataByNode.get(nid) ??
+        EMPTY_FLOW_EDGES) {
         if (isCrossPageValueRef(edgeSourceValueRef(graph, e), values)) {
           nodeIds.add(nid)
           addDataEdgeAndSource(e)
@@ -4223,8 +4311,9 @@ export function errorScopeForProblem(
     for (const sid of collidingSets) {
       nodeIds.add(sid)
       addDataEdgeAndSource(incomingDataEdge(graph, sid, 'target'))
-      for (const e of graph.edges) {
-        if (isControlFlowEdge(graph, e) && e.toNodeId === sid) {
+      for (const e of getFlowEdgeIndex(graph.edges).inBoolByNode.get(sid) ??
+        EMPTY_FLOW_EDGES) {
+        if (isControlFlowEdge(graph, e)) {
           edgeIds.add(e.id)
           nodeIds.add(e.fromNodeId)
         }
@@ -4318,8 +4407,8 @@ export function errorScopeForProblem(
     }
   }
   if (primaryId && primaryNode) {
-    for (const e of graph.edges) {
-      if (e.kind !== 'data' || e.toNodeId !== primaryId) continue
+    for (const e of getFlowEdgeIndex(graph.edges).inDataByNode.get(primaryId) ??
+      EMPTY_FLOW_EDGES) {
       if (isDataEdgeInvalid(graph, e, values, catalog)) {
         addDataEdgeAndSource(e)
       }

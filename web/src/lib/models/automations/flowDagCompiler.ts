@@ -18,6 +18,7 @@ import {
   type CompiledRuleNodeMap,
   type CompiledWriteSite,
   directPureGuardEntries,
+  EMPTY_FLOW_EDGES,
   effectiveActionTarget,
   effectivePortSlot,
   effectiveReferenceWriteSlot,
@@ -25,6 +26,7 @@ import {
   type FlowGraph,
   type FlowNode,
   type FlowProblem,
+  getFlowEdgeIndex,
   type GuardInputRef,
   isCausalOperationNode,
   isConditionBearingBoolNode,
@@ -65,6 +67,8 @@ import {
   traceMetaForNode,
   wrapCodeXml,
 } from './flowCompileCodec'
+
+const flowByteEncoder = new TextEncoder()
 
 const MAX_FLOW_JSON_BYTES = 256 * 1024
 
@@ -183,8 +187,10 @@ function compileActionNode(
       const plugin = catalog?.plugins.find((p) => p.id === id)
       const fn = plugin?.functions.find((f) => f.name === fnName)
       let maxWiredArg = -1
-      for (const e of graph.edges) {
-        if (e.kind !== 'data' || e.toNodeId !== call.id) continue
+      const callDataIn =
+        getFlowEdgeIndex(graph.edges).inDataByNode.get(call.id) ??
+        EMPTY_FLOW_EDGES
+      for (const e of callDataIn) {
         const m = /^arg:(\d+)$/.exec(e.toPortId)
         if (m) maxWiredArg = Math.max(maxWiredArg, Number.parseInt(m[1], 10))
       }
@@ -478,12 +484,11 @@ function collectPluginQueryGateGuards(
       out.push(g)
     }
   }
+  const edgeIndex = getFlowEdgeIndex(graph.edges)
   const incomingCtrlEdges = (nodeId: string) =>
-    graph.edges.filter(
+    (edgeIndex.inBoolByNode.get(nodeId) ?? EMPTY_FLOW_EDGES).filter(
       (e) =>
-        isControlFlowEdge(graph, e) &&
-        e.toNodeId === nodeId &&
-        !(nodeId === pqId && e.toPortId !== 'gate'),
+        isControlFlowEdge(graph, e) && !(nodeId === pqId && e.toPortId !== 'gate'),
     )
   const domGuardsCache = new Map<string, GuardInputRef[]>()
   const domGuardsVisiting = new Set<string>()
@@ -653,8 +658,8 @@ function collectPluginQueryGateGuards(
         collectGateGuard(inpNode)
       }
     }
-    for (const edge of graph.edges) {
-      if (!isControlFlowEdge(graph, edge) || edge.toNodeId !== gate.id) {
+    for (const edge of edgeIndex.inBoolByNode.get(gate.id) ?? EMPTY_FLOW_EDGES) {
+      if (!isControlFlowEdge(graph, edge)) {
         continue
       }
       const pred = graph.nodes[edge.fromNodeId]
@@ -670,8 +675,8 @@ function collectPluginQueryGateGuards(
     }
   }
   const walkGate = (targetId: string): void => {
-    for (const edge of graph.edges) {
-      if (!isControlFlowEdge(graph, edge) || edge.toNodeId !== targetId) {
+    for (const edge of edgeIndex.inBoolByNode.get(targetId) ?? EMPTY_FLOW_EDGES) {
+      if (!isControlFlowEdge(graph, edge)) {
         continue
       }
       if (targetId === pqId && edge.toPortId !== 'gate') continue
@@ -707,12 +712,12 @@ function collectConsumedPluginQueryGuards(
   nodeId: string,
   customConditionGateIds?: ReadonlySet<string>,
 ): { guards: GuardInputRef[]; pqIds: string[] } {
+  const edgeIndex = getFlowEdgeIndex(graph.edges)
   const visited = new Set<string>([nodeId])
   const queue = [nodeId]
   const pqIds: string[] = []
-  while (queue.length > 0) {
-    const cur = queue.shift()
-    if (cur === undefined) break
+  for (let head = 0; head < queue.length; head += 1) {
+    const cur = queue[head]
     const node = graph.nodes[cur]
     if (!node) continue
     if (cur !== nodeId && isTopLevelPluginQuery(node)) {
@@ -724,13 +729,15 @@ function collectConsumedPluginQueryGuards(
         queue.push(id)
       }
     }
-    for (const edge of graph.edges) {
-      if (
-        (edge.kind === 'data' ||
-          (edge.kind === 'bool' && node.parentLoopId !== undefined)) &&
-        edge.toNodeId === cur
-      ) {
-        enqueue(edge.fromNodeId)
+    const incoming =
+      node.parentLoopId !== undefined
+        ? edgeIndex.inByNode.get(cur)
+        : edgeIndex.inDataByNode.get(cur)
+    if (incoming) {
+      for (const edge of incoming) {
+        if (edge.kind === 'data' || edge.kind === 'bool') {
+          enqueue(edge.fromNodeId)
+        }
       }
     }
     for (const txId of collectInlineTransformIdsOfNode(node)) {
@@ -806,14 +813,15 @@ function topoSortNodeIds(
     inDeg.set(id, 0)
     nextOf.set(id, [])
   }
+  const edgeIndex = getFlowEdgeIndex(graph.edges)
   for (const fromId of nodeIds) {
     const visited = new Set<string>([fromId])
     const queue = [fromId]
-    while (queue.length > 0) {
-      const cur = queue.shift()
-      if (cur === undefined) break
-      for (const edge of graph.edges) {
-        if (edge.fromNodeId !== cur) continue
+    for (let head = 0; head < queue.length; head += 1) {
+      const cur = queue[head]
+      const outgoing = edgeIndex.outByNode.get(cur)
+      if (!outgoing) continue
+      for (const edge of outgoing) {
         if (visited.has(edge.toNodeId)) continue
         visited.add(edge.toNodeId)
         if (set.has(edge.toNodeId)) {
@@ -1317,22 +1325,25 @@ function lowerIrActions(
 }
 
 function dataCycleNodeIds(graph: FlowGraph): Set<string> {
+  const edgeIndex = getFlowEdgeIndex(graph.edges)
   const state = new Map<string, 0 | 1 | 2>()
   const inCycle = new Set<string>()
   const stack: string[] = []
   const dfs = (id: string): void => {
     state.set(id, 1)
     stack.push(id)
-    for (const edge of graph.edges) {
-      if (edge.fromNodeId !== id) continue
-      const nxt = edge.toNodeId
-      if (!graph.nodes[nxt]) continue
-      const st = state.get(nxt) ?? 0
-      if (st === 1) {
-        const idx = stack.indexOf(nxt)
-        for (let i = idx; i < stack.length; i += 1) inCycle.add(stack[i])
-      } else if (st === 0) {
-        dfs(nxt)
+    const outgoing = edgeIndex.outByNode.get(id)
+    if (outgoing) {
+      for (const edge of outgoing) {
+        const nxt = edge.toNodeId
+        if (!graph.nodes[nxt]) continue
+        const st = state.get(nxt) ?? 0
+        if (st === 1) {
+          const idx = stack.indexOf(nxt)
+          for (let i = idx; i < stack.length; i += 1) inCycle.add(stack[i])
+        } else if (st === 0) {
+          dfs(nxt)
+        }
       }
     }
     stack.pop()
@@ -1384,8 +1395,9 @@ function collectDirectDataRefList(
 ): string[] {
   const out: string[] = []
   const wiredPorts = new Set<string>()
-  for (const edge of graph.edges) {
-    if (edge.kind !== 'data' || edge.toNodeId !== node.id) continue
+  const incomingData =
+    getFlowEdgeIndex(graph.edges).inDataByNode.get(node.id) ?? EMPTY_FLOW_EDGES
+  for (const edge of incomingData) {
     if (
       (node.kind === 'set' || node.kind === 'append') &&
       edge.toPortId === 'target'
@@ -1559,19 +1571,17 @@ function directControlGateGuards(
   graph: FlowGraph,
   nodeId: string,
 ): GuardInputRef[] {
+  const edgeIndex = getFlowEdgeIndex(graph.edges)
   const out: GuardInputRef[] = []
   const seen = new Set<string>()
   const visited = new Set<string>([nodeId])
   const queue = [nodeId]
-  while (queue.length > 0) {
-    const cur = queue.shift()
-    if (cur === undefined) break
-    for (const edge of graph.edges) {
-      if (
-        edge.kind !== 'bool' ||
-        edge.toNodeId !== cur ||
-        edge.toPortId !== 'gate'
-      ) {
+  for (let head = 0; head < queue.length; head += 1) {
+    const cur = queue[head]
+    const incoming = edgeIndex.inBoolByNode.get(cur)
+    if (!incoming) continue
+    for (const edge of incoming) {
+      if (edge.toPortId !== 'gate') {
         continue
       }
       const src = graph.nodes[edge.fromNodeId]
@@ -5102,16 +5112,17 @@ function compileRulesModeDag(
           }
         }
         const reachCache = new Map<string, Set<string>>()
+        const dagEdgeIndex = getFlowEdgeIndex(graph.edges)
         const reachableFrom = (startId: string): Set<string> => {
           const cached = reachCache.get(startId)
           if (cached) return cached
           const seen = new Set<string>()
           const q = [startId]
-          while (q.length > 0) {
-            const cur = q.shift()
-            if (cur === undefined) break
-            for (const edge of graph.edges) {
-              if (edge.fromNodeId !== cur) continue
+          for (let head = 0; head < q.length; head += 1) {
+            const cur = q[head]
+            const outgoing = dagEdgeIndex.outByNode.get(cur)
+            if (!outgoing) continue
+            for (const edge of outgoing) {
               if (!seen.has(edge.toNodeId) && graph.nodes[edge.toNodeId]) {
                 seen.add(edge.toNodeId)
                 q.push(edge.toNodeId)
@@ -6081,14 +6092,16 @@ export function compileFlowWithMap(
     const reachable: string[] = []
     const causalReachable: string[] = []
     const extraActive: string[] = []
+    const formulaEdgeIndex = getFlowEdgeIndex(graph.edges)
     if (rootId) {
       const visited = new Set<string>([rootId])
       const queue = [rootId]
-      while (queue.length > 0) {
-        const cur = queue.shift()
-        if (cur === undefined) break
-        for (const edge of graph.edges) {
-          if (!isControlFlowEdge(graph, edge) || edge.fromNodeId !== cur) {
+      for (let head = 0; head < queue.length; head += 1) {
+        const cur = queue[head]
+        const outgoing = formulaEdgeIndex.outBoolByNode.get(cur)
+        if (!outgoing) continue
+        for (const edge of outgoing) {
+          if (!isControlFlowEdge(graph, edge)) {
             continue
           }
           if (visited.has(edge.toNodeId)) continue
@@ -6116,11 +6129,11 @@ export function compileFlowWithMap(
       const canReachWrite = (startId: string): boolean => {
         const seen = new Set<string>([startId])
         const q = [startId]
-        while (q.length > 0) {
-          const cur = q.shift()
-          if (cur === undefined) break
-          for (const edge of graph.edges) {
-            if (edge.fromNodeId !== cur) continue
+        for (let head = 0; head < q.length; head += 1) {
+          const cur = q[head]
+          const outgoing = formulaEdgeIndex.outByNode.get(cur)
+          if (!outgoing) continue
+          for (const edge of outgoing) {
             if (writeSet.has(edge.toNodeId)) return true
             if (!seen.has(edge.toNodeId) && graph.nodes[edge.toNodeId]) {
               seen.add(edge.toNodeId)
@@ -6240,16 +6253,18 @@ export function compileFlowWithMap(
         attachedIds.push(storedNode.id)
       }
     }
-    if (
-      attachedIds.length > 0 &&
-      new TextEncoder().encode(JSON.stringify(flow)).length +
-        flow.nodes.length * 4 >
-        MAX_FLOW_JSON_BYTES
-    ) {
-      for (const storedNode of flow.nodes) {
-        if ('trace_plan' in storedNode.data) {
-          const { trace_plan: _, ...rest } = storedNode.data
-          storedNode.data = rest
+    if (attachedIds.length > 0) {
+      const serialized = JSON.stringify(flow)
+      const maxTraceBytes = MAX_FLOW_JSON_BYTES - flow.nodes.length * 4
+      if (
+        serialized.length * 3 > maxTraceBytes &&
+        flowByteEncoder.encode(serialized).length > maxTraceBytes
+      ) {
+        for (const storedNode of flow.nodes) {
+          if ('trace_plan' in storedNode.data) {
+            const { trace_plan: _, ...rest } = storedNode.data
+            storedNode.data = rest
+          }
         }
       }
     }

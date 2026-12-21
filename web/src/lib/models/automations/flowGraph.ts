@@ -33,6 +33,7 @@ export {
   createEmptyFlowGraph,
   disconnectEdge,
   flipFilterLoopEndPort,
+  isStructurallySameFlowGraph,
   moveActionNode,
   removeMapPassInput,
   removeNode,

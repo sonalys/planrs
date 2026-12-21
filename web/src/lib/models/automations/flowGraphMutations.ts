@@ -8,6 +8,7 @@ import {
   createEmptyConditionGroup,
   createEmptyConditionRow,
   defaultTriggerEventForAttrs,
+  EMPTY_FLOW_EDGES,
   edgeSourceValueRef,
   effectiveObjectSourceSlot,
   findLoopEndNode,
@@ -18,6 +19,7 @@ import {
   type FlowGraph,
   type FlowNode,
   flowTypeLabel,
+  getFlowEdgeIndex,
   hasActiveCausalityOut,
   hasThenPort,
   hasWhenGatePort,
@@ -332,13 +334,14 @@ export function canReachNode(
   targetId: string,
 ): boolean {
   if (startId === targetId) return true
+  const edgeIndex = getFlowEdgeIndex(edges)
   const visited = new Set<string>([startId])
   const queue = [startId]
-  while (queue.length > 0) {
-    const cur = queue.shift()
-    if (cur === undefined) break
-    for (const edge of edges) {
-      if (edge.fromNodeId !== cur) continue
+  for (let head = 0; head < queue.length; head += 1) {
+    const cur = queue[head]
+    const outgoing = edgeIndex.outByNode.get(cur)
+    if (!outgoing) continue
+    for (const edge of outgoing) {
       if (edge.toNodeId === targetId) return true
       if (!visited.has(edge.toNodeId)) {
         visited.add(edge.toNodeId)
@@ -389,8 +392,9 @@ export function collectDirectConsumedRefs(
   node: FlowNode,
 ): ValueRef[] {
   const out: ValueRef[] = []
-  for (const edge of graph.edges) {
-    if (edge.kind !== 'data' || edge.toNodeId !== node.id) continue
+  const incomingData =
+    getFlowEdgeIndex(graph.edges).inDataByNode.get(node.id) ?? EMPTY_FLOW_EDGES
+  for (const edge of incomingData) {
     const ref = edgeSourceValueRef(graph, edge)
     if (ref) out.push(ref)
   }
@@ -1765,10 +1769,11 @@ export function canConnectPorts(
       }
       if (isFilterLoopEnd) {
         const otherPort = toPortId === 'keep' ? 'discard' : 'keep'
-        const otherHasUserPredicate = graph.edges.some(
+        const otherHasUserPredicate = (
+          getFlowEdgeIndex(graph.edges).inBoolByNode.get(toNodeId) ??
+          EMPTY_FLOW_EDGES
+        ).some(
           (e) =>
-            e.kind === 'bool' &&
-            e.toNodeId === toNodeId &&
             e.toPortId === otherPort &&
             !(
               graph.nodes[e.fromNodeId]?.kind === 'loop_start' &&
@@ -1846,9 +1851,9 @@ export function canConnectPorts(
       }
     }
     if (toNode.kind === 'logic_gate' && toNode.op === 'or') {
-      const existingInputs = graph.edges.filter(
-        (e) => e.kind === 'bool' && e.toNodeId === toNodeId,
-      )
+      const existingInputs =
+        getFlowEdgeIndex(graph.edges).inBoolByNode.get(toNodeId) ??
+        EMPTY_FLOW_EDGES
       for (const existing of existingInputs) {
         const other = graph.nodes[existing.fromNodeId]
         if (!other) continue
@@ -1906,17 +1911,15 @@ export function canConnectPorts(
         },
       ],
     }
+    const simEdgeIndex = getFlowEdgeIndex(simulated.edges)
     const downstream = new Set<string>([toNodeId])
     const queue = [toNodeId]
-    while (queue.length > 0) {
-      const cur = queue.shift()
-      if (cur === undefined) break
-      for (const e of simulated.edges) {
-        if (
-          isControlFlowEdge(simulated, e) &&
-          e.fromNodeId === cur &&
-          !downstream.has(e.toNodeId)
-        ) {
+    for (let head = 0; head < queue.length; head += 1) {
+      const cur = queue[head]
+      const outgoing = simEdgeIndex.outBoolByNode.get(cur)
+      if (!outgoing) continue
+      for (const e of outgoing) {
+        if (isControlFlowEdge(simulated, e) && !downstream.has(e.toNodeId)) {
           downstream.add(e.toNodeId)
           queue.push(e.toNodeId)
         }
@@ -3816,4 +3819,91 @@ export function convertFormulaToRules(graph: FlowGraph): FlowGraph {
     }
   }
   return { ...graph, mode: 'rules', nodes: nextNodes }
+}
+
+function deepEqualStructuralValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true
+  if (
+    a === null ||
+    b === null ||
+    typeof a !== 'object' ||
+    typeof b !== 'object'
+  ) {
+    return false
+  }
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false
+    for (let i = 0; i < a.length; i += 1) {
+      if (!deepEqualStructuralValue(a[i], b[i])) return false
+    }
+    return true
+  }
+  if (Array.isArray(b)) return false
+  const recA = a as Record<string, unknown>
+  const recB = b as Record<string, unknown>
+  const keysA = Object.keys(recA)
+  const keysB = Object.keys(recB)
+  if (keysA.length !== keysB.length) return false
+  for (let i = 0; i < keysA.length; i += 1) {
+    const k = keysA[i]
+    if (!Object.hasOwn(recB, k)) return false
+    if (!deepEqualStructuralValue(recA[k], recB[k])) return false
+  }
+  return true
+}
+
+function nodeStructurallyEqual(a: FlowNode, b: FlowNode): boolean {
+  if (a === b) return true
+  if (a.id !== b.id || a.kind !== b.kind || a.category !== b.category) {
+    return false
+  }
+  const recA = a as unknown as Record<string, unknown>
+  const recB = b as unknown as Record<string, unknown>
+  const keysA = Object.keys(recA)
+  const keysB = Object.keys(recB)
+  if (keysA.length !== keysB.length) return false
+  for (let i = 0; i < keysA.length; i += 1) {
+    const k = keysA[i]
+    if (k === 'pos') continue
+    if (!Object.hasOwn(recB, k)) return false
+    if (!deepEqualStructuralValue(recA[k], recB[k])) return false
+  }
+  return true
+}
+
+export function isStructurallySameFlowGraph(
+  a: FlowGraph,
+  b: FlowGraph,
+): boolean {
+  if (a === b) return true
+  if (a.id !== b.id || a.mode !== b.mode) return false
+  if (a.edges !== b.edges) {
+    if (a.edges.length !== b.edges.length) return false
+    for (let i = 0; i < a.edges.length; i += 1) {
+      const ea = a.edges[i]
+      const eb = b.edges[i]
+      if (ea === eb) continue
+      if (
+        ea.id !== eb.id ||
+        ea.kind !== eb.kind ||
+        ea.fromNodeId !== eb.fromNodeId ||
+        ea.fromPortId !== eb.fromPortId ||
+        ea.toNodeId !== eb.toNodeId ||
+        ea.toPortId !== eb.toPortId
+      ) {
+        return false
+      }
+    }
+  }
+  if (a.nodes === b.nodes) return true
+  const keysA = Object.keys(a.nodes)
+  const keysB = Object.keys(b.nodes)
+  if (keysA.length !== keysB.length) return false
+  for (let i = 0; i < keysA.length; i += 1) {
+    const id = keysA[i]
+    const na = a.nodes[id]
+    const nb = b.nodes[id]
+    if (!nb || !nodeStructurallyEqual(na, nb)) return false
+  }
+  return true
 }

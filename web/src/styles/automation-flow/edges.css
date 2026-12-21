@@ -300,7 +300,10 @@
     animation: flow-edge-pulse-march 2.2s linear infinite;
   }
 
-  .flow-edge-path,
+  .flow-edge-path {
+    transition: opacity 140ms ease;
+  }
+
   .flow-edge-actions,
   .flow-edge-insert-btn,
   .flow-edge-disconnect-btn {
@@ -311,6 +314,12 @@
       opacity 140ms ease,
       transform 140ms ease;
   }
+}
+
+.flow-edges-svg[data-edge-lod="simplified"] .flow-edge-path,
+.flow-edges-svg[data-edge-lod="minimal"] .flow-edge-path {
+  stroke-dasharray: none;
+  animation: none;
 }
 
 @media (pointer: coarse) {
