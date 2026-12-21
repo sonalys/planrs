@@ -2024,6 +2024,7 @@
         x: surfaceSize.width / 2 - (rect.x + rect.width / 2) * targetZoom,
         y: usableHeight / 2 - (rect.y + rect.height / 2) * targetZoom,
       };
+      clearZoomActivity();
       if (opts.smooth) animateViewportTo(target);
       else gestures.moveView(target, true);
       return;

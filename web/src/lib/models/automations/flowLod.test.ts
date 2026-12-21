@@ -245,4 +245,52 @@ describe('flowLod single-threshold screen-space pixel tiers and zoom burst defer
       'M 100.1 50.3 L 420 180.8',
     )
   })
+
+  it('sanitizes non-finite or non-positive inputs and promotes tall cards from skeleton to compact at single threshold', () => {
+    for (const badZoom of [0, -0.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const m = computeFlowLodMetrics({
+        zoom: badZoom,
+        rootFontSizePx: Number.NaN,
+        devicePixelRatio: Number.NEGATIVE_INFINITY,
+        nodeWidthPx: -10,
+        nodeHeightPx: Number.NaN,
+      })
+      expect(m.zoom).toBe(1)
+      expect(m.rootFontSizePx).toBe(8)
+      expect(m.devicePixelRatio).toBe(1)
+      expect(Number.isFinite(m.cardWidthPx)).toBe(true)
+      expect(Number.isFinite(m.cardHeightPx)).toBe(true)
+
+      const resolved = resolveFlowLod({ zoom: badZoom })
+      expect(resolved.nodeLod).toBe('full')
+      expect(resolved.edgeLod).toBe('full')
+    }
+
+    const baseLod = resolveFlowLod({
+      zoom: 0.16,
+      rootFontSizePx: 16,
+      devicePixelRatio: 2,
+    })
+    expect(baseLod.nodeLod).toBe('skeleton')
+
+    expect(
+      resolveEffectiveNodeLod(baseLod.nodeLod, {
+        zoom: 0.16,
+        rootFontSizePx: 16,
+        devicePixelRatio: 2,
+        widthPx: 264,
+        heightPx: 96,
+      }),
+    ).toBe('skeleton')
+
+    expect(
+      resolveEffectiveNodeLod(baseLod.nodeLod, {
+        zoom: 0.16,
+        rootFontSizePx: 16,
+        devicePixelRatio: 2,
+        widthPx: 264,
+        heightPx: 140,
+      }),
+    ).toBe('compact')
+  })
 })

@@ -690,14 +690,14 @@
   }
 
   .flow-inspector .segmented-control .segmented-btn {
-    border: 1px solid transparent;
+    border: 0;
     background-color: Canvas;
     color: CanvasText;
   }
 
   .flow-inspector .segmented-control .segmented-btn[aria-pressed="true"] {
     forced-color-adjust: none;
-    border-color: CanvasText;
+    border: 1px solid CanvasText;
     background-color: SelectedItem;
     color: SelectedItemText;
     outline: none;
@@ -705,12 +705,13 @@
 
   .flow-inspector .segmented-control .segmented-btn:disabled {
     color: GrayText;
+    opacity: 1;
   }
 
   .flow-inspector
     .segmented-control
     .segmented-btn[aria-pressed="true"]:disabled {
-    border-color: GrayText;
+    border: 2px solid GrayText;
     background-color: Canvas;
     color: GrayText;
   }

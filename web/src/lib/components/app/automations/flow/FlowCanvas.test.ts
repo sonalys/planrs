@@ -3627,6 +3627,68 @@ describe('FlowCanvas', () => {
       expect(surface.dataset.nodeLod).toBe('full')
       expect(surface.dataset.edgeLod).toBe('full')
 
+      await fireEvent.keyDown(surface, { key: '0' })
+      await fireEvent.wheel(surface, {
+        deltaY: 700,
+        ctrlKey: true,
+        clientX: 400,
+        clientY: 300,
+      })
+      expect(surface.dataset.nodeLod).toBe('compact')
+      await vi.advanceTimersByTimeAsync(150)
+
+      await fireEvent.wheel(surface, {
+        deltaY: -700,
+        ctrlKey: true,
+        clientX: 400,
+        clientY: 300,
+      })
+      expect(surface.dataset.nodeLod).toBe('compact')
+      expect(surface.dataset.edgeLod).toBe('simplified')
+
+      await fireEvent.keyDown(surface, { key: '0' })
+      expect(surface.dataset.nodeLod).toBe('full')
+      expect(surface.dataset.edgeLod).toBe('full')
+
+      await fireEvent.wheel(surface, {
+        deltaY: 700,
+        ctrlKey: true,
+        clientX: 400,
+        clientY: 300,
+      })
+      expect(surface.dataset.nodeLod).toBe('compact')
+      await vi.advanceTimersByTimeAsync(150)
+
+      await fireEvent.wheel(surface, {
+        deltaY: -700,
+        ctrlKey: true,
+        clientX: 400,
+        clientY: 300,
+      })
+      expect(surface.dataset.nodeLod).toBe('compact')
+      expect(surface.dataset.edgeLod).toBe('simplified')
+
+      const origHidden = Object.getOwnPropertyDescriptor(
+        Document.prototype,
+        'hidden',
+      )
+      Object.defineProperty(document, 'hidden', {
+        configurable: true,
+        get: () => true,
+      })
+      try {
+        document.dispatchEvent(new Event('visibilitychange'))
+        await Promise.resolve()
+        expect(surface.dataset.nodeLod).toBe('full')
+        expect(surface.dataset.edgeLod).toBe('full')
+      } finally {
+        if (origHidden) {
+          Object.defineProperty(document, 'hidden', origHidden)
+        } else {
+          delete (document as { hidden?: boolean }).hidden
+        }
+      }
+
       await fireEvent.wheel(surface, {
         deltaY: 700,
         ctrlKey: true,
