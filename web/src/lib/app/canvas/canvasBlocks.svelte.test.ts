@@ -16,6 +16,7 @@ vi.mock('./canvas.svelte', () => ({
 vi.mock('./canvasMediaObjects', () => ({
   insertCanvasImages: vi.fn(async () => undefined),
   insertCanvasLink: vi.fn(async () => undefined),
+  pickCanvasFiles: vi.fn(),
   pickCanvasImages: vi.fn(),
 }))
 vi.mock('./canvasViewObjects.svelte', () => ({
@@ -93,6 +94,15 @@ describe('inserting a block object', () => {
       undefined,
     )
   })
+  it('asks for files first when inserting a file block into a canvas', async () => {
+    await insertCanvasBlock('canvas', 'file', at)
+    expect(media.pickCanvasFiles).toHaveBeenCalledWith(
+      'canvas',
+      at,
+      expect.any(Function),
+    )
+    expect(createCanvasBlockObject).not.toHaveBeenCalled()
+  })
   it('adds a link object that asks for its address', async () => {
     await insertCanvasBlock('canvas', 'link', at)
     expect(media.insertCanvasLink).toHaveBeenCalledWith(
@@ -107,6 +117,7 @@ describe('inserting a block object', () => {
       await insertCanvasBlock('canvas', kind, at)
     }
     expect(media.pickCanvasImages).toHaveBeenCalledTimes(1)
+    expect(media.pickCanvasFiles).toHaveBeenCalledTimes(1)
     expect(media.insertCanvasLink).toHaveBeenCalledTimes(1)
     expect(createCanvasBlockObject).toHaveBeenCalledTimes(5)
   })

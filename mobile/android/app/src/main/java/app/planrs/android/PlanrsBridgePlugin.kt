@@ -10,6 +10,7 @@ import android.webkit.CookieManager
 import android.webkit.WebStorage
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.content.ContextCompat
+import com.getcapacitor.JSArray
 import com.getcapacitor.JSObject
 import com.getcapacitor.PermissionState
 import com.getcapacitor.Plugin
@@ -107,6 +108,7 @@ class PlanrsBridgePlugin : Plugin() {
                 put("widgets", true)
                 put("oidcCustomTab", true)
                 put("apkUpdater", true)
+                put("shareTarget", true)
             }
             call.resolve(result)
         }
@@ -446,6 +448,109 @@ class PlanrsBridgePlugin : Plugin() {
     }
 
     @PluginMethod
+    fun getPendingIncomingShare(call: PluginCall) {
+        withPinnedOrigin(call) {
+            scope.launch {
+                val batch = IncomingShareStore.getPending(context)
+                val payload = if (batch != null) {
+                    batchToJsObject(batch)
+                } else {
+                    synchronized(pendingLock) { pendingIncomingShare }
+                }
+                val result = JSObject().apply {
+                    if (payload != null) {
+                        put("share", payload)
+                    } else {
+                        put("share", JSONObject.NULL)
+                    }
+                }
+                call.resolve(result)
+            }
+        }
+    }
+
+    @PluginMethod
+    fun readIncomingSharePreview(call: PluginCall) {
+        withPinnedOrigin(call) {
+            val shareId = call.getString("shareId")?.trim().orEmpty()
+            val itemId = call.getString("itemId")?.trim().orEmpty()
+            val maxDimension = call.getInt("maxDimension") ?: 240
+            if (shareId.isEmpty() || itemId.isEmpty()) {
+                call.reject("Missing share item identifier.")
+                return@withPinnedOrigin
+            }
+            scope.launch {
+                val preview = IncomingShareStore.readPreview(
+                    context = context,
+                    shareId = shareId,
+                    itemId = itemId,
+                    maxDimension = maxDimension
+                )
+                val result = JSObject().apply {
+                    if (preview != null) {
+                        put("dataUrl", preview.dataUrl)
+                        put("width", preview.width)
+                        put("height", preview.height)
+                    } else {
+                        put("dataUrl", JSONObject.NULL)
+                    }
+                }
+                call.resolve(result)
+            }
+        }
+    }
+
+    @PluginMethod
+    fun readIncomingShareChunk(call: PluginCall) {
+        withPinnedOrigin(call) {
+            val shareId = call.getString("shareId")?.trim().orEmpty()
+            val itemId = call.getString("itemId")?.trim().orEmpty()
+            val offset = call.data.optLong("offset", 0L)
+            val length = call.getInt("length") ?: IncomingShareStore.DEFAULT_CHUNK_BYTES
+            if (shareId.isEmpty() || itemId.isEmpty() || offset < 0L) {
+                call.reject("Invalid chunk read request.")
+                return@withPinnedOrigin
+            }
+            scope.launch {
+                val chunk = IncomingShareStore.readChunk(
+                    context = context,
+                    shareId = shareId,
+                    itemId = itemId,
+                    offset = offset,
+                    length = length
+                )
+                if (chunk == null) {
+                    call.reject("Shared file is no longer available.")
+                    return@launch
+                }
+                val result = JSObject().apply {
+                    put("base64Data", chunk.base64Data)
+                    put("bytesRead", chunk.bytesRead)
+                    put("totalSize", chunk.totalSize)
+                    put("eof", chunk.eof)
+                }
+                call.resolve(result)
+            }
+        }
+    }
+
+    @PluginMethod
+    fun clearIncomingShare(call: PluginCall) {
+        withPinnedOrigin(call) {
+            val shareId = call.getString("shareId")?.trim()?.takeIf { it.isNotEmpty() }
+            synchronized(pendingLock) {
+                if (shareId == null || pendingIncomingShare?.optString("id") == shareId) {
+                    pendingIncomingShare = null
+                }
+            }
+            scope.launch {
+                IncomingShareStore.clearShare(context, shareId)
+                call.resolve()
+            }
+        }
+    }
+
+    @PluginMethod
     fun saveDownloadedFile(call: PluginCall) {
         withPinnedOrigin(call) {
             val filename = call.getString("filename") ?: "download"
@@ -491,6 +596,46 @@ class PlanrsBridgePlugin : Plugin() {
         private var activeInstance: PlanrsBridgePlugin? = null
         private var pendingOidcCallback: JSObject? = null
         private var pendingNotificationOpen: JSObject? = null
+        private var pendingIncomingShare: JSObject? = null
+
+        private fun batchToJsObject(batch: IncomingShareBatch): JSObject {
+            val itemsArray = JSArray()
+            for (item in batch.items) {
+                itemsArray.put(
+                    JSObject().apply {
+                        put("id", item.id)
+                        put("name", item.name)
+                        put("mimeType", item.mimeType)
+                        put("size", item.size)
+                        put("isImage", item.isImage)
+                        if (!item.error.isNullOrBlank()) put("error", item.error)
+                    }
+                )
+            }
+            return JSObject().apply {
+                put("id", batch.id)
+                put("createdAtMs", batch.createdAtMs)
+                put("items", itemsArray)
+                put("skippedCount", batch.skippedCount)
+                if (!batch.error.isNullOrBlank()) put("error", batch.error)
+            }
+        }
+
+        fun deliverIncomingShare(batch: IncomingShareBatch) {
+            val payload = batchToJsObject(batch)
+            synchronized(pendingLock) {
+                pendingIncomingShare = payload
+            }
+            val instance = activeInstance
+            val currentBridge = instance?.bridge
+            if (instance != null && currentBridge != null) {
+                currentBridge.execute {
+                    if (instance.hasListeners("incomingShare")) {
+                        instance.notifyListeners("incomingShare", payload)
+                    }
+                }
+            }
+        }
 
         fun currentNotificationPermission(context: Context): String {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return "granted"
@@ -578,6 +723,10 @@ class PlanrsBridgePlugin : Plugin() {
             NotificationHelper.dismissAll(context)
             WidgetSnapshotStore.clear(context)
             WidgetSnapshotStore.refreshAllWidgets(context)
+            synchronized(pendingLock) {
+                pendingIncomingShare = null
+            }
+            IncomingShareStore.clearAll(context)
             if (wipeCookies) {
                 try {
                     CookieManager.getInstance().removeAllCookies(null)

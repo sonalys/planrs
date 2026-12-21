@@ -451,4 +451,66 @@ describe('PageSections command menu binding', () => {
       expect.anything(),
     )
   })
+  it('renders before/after slot handles and an interactive canvas + handle in sharePlacementMode', async () => {
+    const canvasId = trySectionId(
+      '0190a000-0000-7000-8000-000000000624',
+    ) as PageSectionEntry['id']
+    const textId = trySectionId(
+      '0190a000-0000-7000-8000-000000000625',
+    ) as PageSectionEntry['id']
+    const onShareSlot = vi.fn()
+    const onShareCanvasPlace = vi.fn()
+
+    renderHarness(0, {
+      sections: [
+        heading,
+        { id: canvasId, type: 'canvas', height: 240 },
+        { id: textId, type: 'text', value: '<p>Notes</p>' },
+      ],
+      newSectionAfterKey: null,
+      pageCanWrite: true,
+      realCanvas: true,
+      sharePlacementMode: true,
+      onShareSlot,
+      onShareCanvasPlace,
+    })
+
+    const slots = [
+      ...document.querySelectorAll<HTMLButtonElement>('[data-share-slot]'),
+    ]
+    expect(slots.map((el) => el.dataset.shareSlot)).toEqual([
+      '0',
+      '1',
+      '2',
+      '3',
+    ])
+
+    const headingContent = document.querySelector<HTMLElement>(
+      `[data-page-section="${heading.id}"] > .page-block-content`,
+    )
+    const canvasContent = document.querySelector<HTMLElement>(
+      `[data-page-section="${canvasId}"] .page-block-content`,
+    )
+    const textContent = document.querySelector<HTMLElement>(
+      `[data-page-section="${textId}"] > .page-block-content`,
+    )
+    expect(headingContent?.inert).toBe(true)
+    expect(textContent?.inert).toBe(true)
+    expect(Boolean(canvasContent?.inert)).toBe(false)
+
+    await fireEvent.click(slots[1] as HTMLButtonElement)
+    expect(onShareSlot).toHaveBeenCalledWith(1)
+
+    const canvasPlus = screen.getByRole('button', {
+      name: 'Place shared items inside this canvas',
+    })
+    await fireEvent.click(canvasPlus)
+    expect(onShareCanvasPlace).toHaveBeenCalledWith(
+      canvasId,
+      expect.objectContaining({
+        x: expect.any(Number),
+        y: expect.any(Number),
+      }),
+    )
+  })
 })

@@ -40,7 +40,20 @@ class MainActivity : BridgeActivity() {
         if (origin == null) {
             needsServerSetup = true
             super.onCreate(savedInstanceState)
-            launchServerSetup(null)
+            val pendingShare = intent?.takeIf { IncomingShareStore.isShareIntent(it) }?.let { Intent(it) }
+            if (pendingShare != null) {
+                clearShareIntent(intent)
+                CoroutineScope(Dispatchers.IO).launch {
+                    IncomingShareStore.stageIntent(this@MainActivity, pendingShare)
+                    runOnUiThread {
+                        if (!isDestroyed && !isFinishing) {
+                            launchServerSetup(null)
+                        }
+                    }
+                }
+            } else {
+                launchServerSetup(null)
+            }
             return
         }
         activeServerOrigin = origin
@@ -50,6 +63,9 @@ class MainActivity : BridgeActivity() {
 
         NotificationHelper.ensureChannels(this)
         ApkUpdateManager.cleanupOldUpdates(this)
+        CoroutineScope(Dispatchers.IO).launch {
+            IncomingShareStore.cleanupStale(applicationContext)
+        }
         configureWebView(origin)
         configureInsets()
         configureBackNavigation()
@@ -220,8 +236,28 @@ class MainActivity : BridgeActivity() {
         )
     }
 
+    private fun clearShareIntent(target: Intent?) {
+        if (target == null) return
+        target.action = null
+        target.type = null
+        target.removeExtra(Intent.EXTRA_STREAM)
+        target.removeExtra(Intent.EXTRA_TEXT)
+        target.clipData = null
+    }
+
     private fun handleIncomingIntent(incoming: Intent?) {
         if (incoming == null) return
+        if (IncomingShareStore.isShareIntent(incoming)) {
+            val shareCopy = Intent(incoming)
+            clearShareIntent(incoming)
+            CoroutineScope(Dispatchers.IO).launch {
+                val staged = IncomingShareStore.stageIntent(this@MainActivity, shareCopy)
+                if (staged != null) {
+                    PlanrsBridgePlugin.deliverIncomingShare(staged)
+                }
+            }
+            return
+        }
         val data = incoming.data
         if (data != null && "planrs".equals(data.scheme, ignoreCase = true) && "auth".equals(data.host, ignoreCase = true)) {
             val code = data.getQueryParameter("code")

@@ -25,6 +25,7 @@
     index: number
     pageCanWrite: boolean
     pageReorderMode: boolean
+    sharePlacementMode?: boolean
     arrangeActiveSection: string | null
     arrangeSelection: string[]
     pageSectionDragKeys: string[]
@@ -80,6 +81,7 @@
     index,
     pageCanWrite,
     pageReorderMode,
+    sharePlacementMode = false,
     arrangeActiveSection,
     arrangeSelection,
     pageSectionDragKeys,
@@ -115,6 +117,8 @@
     scheduleSectionSave,
     setHeadingLevel,
   }: Props = $props()
+
+  const blockInert = $derived(pageReorderMode || sharePlacementMode)
 </script>
 
 {#snippet arrangeChrome(key: string)}
@@ -163,7 +167,7 @@
     ondragover={(event) => dragOverPageSectionBody(event, index)}
     ondrop={(event) => dropPageSectionBody(event, index)}
   >
-    <div class="page-block-content" inert={pageReorderMode}>
+    <div class="page-block-content" inert={blockInert}>
       <div class="heading-editor" data-focus-key={section.id}>
         <div
           class={`heading-field level-${headingLevel}`}
@@ -296,7 +300,7 @@
     ondragover={(event) => dragOverPageSectionBody(event, index)}
     ondrop={(event) => dropPageSectionBody(event, index)}
   >
-    <div class="page-block-content" inert={pageReorderMode}>
+    <div class="page-block-content" inert={blockInert}>
       <div
         class="section-editor"
         data-focus-key={section.id}
@@ -322,7 +326,7 @@
               ? collabSection.doc
               : null}
             collaboration={null}
-            readOnly={!pageCanWrite}
+            readOnly={!pageCanWrite || sharePlacementMode}
             placeholder="Type / for commands, or start writing…"
             ariaLabel="Text section"
             referenceOptions={linkOptions}

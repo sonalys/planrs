@@ -30,6 +30,8 @@ const fake = vi.hoisted(() => ({
 
   gate: null as Promise<void> | null,
   picked: null as ((files: File[]) => void) | null,
+  pickedFiles: null as ((files: File[]) => void) | null,
+  fileUploadCalls: [] as Array<{ files: File[]; page: string }>,
 }))
 
 vi.mock('@/lib/app/core/access.svelte', () => ({
@@ -75,6 +77,37 @@ vi.mock('@/lib/editor/imageFiles', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/editor/imageFiles')>()),
   pickImageFiles: (onFiles: (files: File[]) => void) => {
     fake.picked = onFiles
+  },
+  pickAnyFiles: (onFiles: (files: File[]) => void) => {
+    fake.pickedFiles = onFiles
+  },
+}))
+vi.mock('@/lib/app/page/fileUpload.svelte', () => ({
+  uploadFileEntries: async (files: readonly File[], page: string) => {
+    fake.fileUploadCalls.push({ files: [...files], page })
+    if (fake.leaveDuringUpload !== null)
+      fake.selectedId = fake.leaveDuringUpload
+    return {
+      uploaded: files.map((file) => {
+        const entry = fake.uploads[file.name] ?? { blob: BLOB_A }
+        return {
+          file,
+          blob: entry.blob,
+          queued: Boolean(entry.queued),
+          block: {
+            id: 'file-sec',
+            type: 'file' as const,
+            file: {
+              blob: entry.blob,
+              name: file.name,
+              mediaType: file.type || 'application/octet-stream',
+              size: file.size,
+            },
+          },
+        }
+      }),
+      errors: [],
+    }
   },
 }))
 vi.mock('@/lib/app/page/imageUpload.svelte', async () => {
@@ -125,8 +158,10 @@ const {
   canvasLinkAwaitingPreview,
   canvasLinkLoading,
   cascadeRect,
+  insertCanvasFiles,
   insertCanvasImages,
   insertCanvasLink,
+  pickCanvasFiles,
   pickCanvasImages,
   requestCanvasLinkPreview,
   setCanvasImageFit,
@@ -158,6 +193,8 @@ beforeEach(() => {
   fake.selectedId = PAGE
   fake.online = true
   fake.unsynced = new Set()
+  fake.pickedFiles = null
+  fake.fileUploadCalls = []
   fake.uploads = {}
   fake.uploadCalls = []
   fake.leaveDuringUpload = null
@@ -561,5 +598,58 @@ describe('the fit of an image object', () => {
     fake.writable = false
     await setCanvasImageFit(OBJECT, 'fill')
     expect(fake.saves).toEqual([])
+  })
+})
+
+describe('inserting file objects into a canvas', () => {
+  it('uploads and inserts cascaded file blocks at the target coordinates', async () => {
+    const { create, calls } = creator()
+    fake.uploads = {
+      'report.pdf': { blob: BLOB_A },
+      'notes.txt': { blob: BLOB_B, queued: true },
+    }
+    const files = [
+      new File(['pdf'], 'report.pdf', { type: 'application/pdf' }),
+      new File(['txt'], 'notes.txt', { type: 'text/plain' }),
+    ]
+
+    await insertCanvasFiles('canvas', files, { x: 400, y: 300 }, create)
+
+    expect(fake.fileUploadCalls).toEqual([{ files, page: PAGE }])
+    expect(calls).toHaveLength(2)
+    expect(calls[0].value).toEqual({
+      type: 'file',
+      file: {
+        blob: BLOB_A,
+        name: 'report.pdf',
+        mediaType: 'application/pdf',
+        size: 3,
+      },
+    })
+    expect(calls[1].value).toEqual({
+      type: 'file',
+      file: {
+        blob: BLOB_B,
+        name: 'notes.txt',
+        mediaType: 'text/plain',
+        size: 3,
+      },
+    })
+    expect(fake.flushes).toBe(1)
+  })
+
+  it('opens the file picker and inserts picked files into the canvas', async () => {
+    const { create, calls } = creator()
+    pickCanvasFiles('canvas', { x: 200, y: 150 }, create)
+    expect(fake.pickedFiles).not.toBeNull()
+    fake.pickedFiles?.([
+      new File(['abc'], 'spec.pdf', { type: 'application/pdf' }),
+    ])
+    await settle()
+    expect(calls).toHaveLength(1)
+    expect(calls[0].value).toMatchObject({
+      type: 'file',
+      file: { name: 'spec.pdf' },
+    })
   })
 })

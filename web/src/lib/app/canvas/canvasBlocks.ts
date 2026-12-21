@@ -10,6 +10,7 @@ import { createCanvasBlockObject } from './canvas.svelte'
 import {
   insertCanvasImages,
   insertCanvasLink,
+  pickCanvasFiles,
   pickCanvasImages,
 } from './canvasMediaObjects'
 import {
@@ -32,6 +33,9 @@ export async function insertCanvasBlock(
   switch (kind) {
     case 'image':
       pickCanvasImages(sectionId, at, create)
+      return
+    case 'file':
+      pickCanvasFiles(sectionId, at, create)
       return
     case 'link':
       await insertCanvasLink(sectionId, null, at, create)

@@ -2,6 +2,7 @@
   import { lazyShareDialog } from './lazyRoutes'
   import AppContextMenu from './AppContextMenu.svelte'
   import BlobPickerHost from './BlobPickerHost.svelte'
+  import IncomingShareHost from './IncomingShareHost.svelte'
   import ConfirmDialog from '@/lib/components/common/ConfirmDialog.svelte'
   import { modalDialog } from '@/lib/components/common/modalDialog'
   import GlobalSearchDialog from '@/lib/components/navigation/GlobalSearchDialog.svelte'
@@ -263,6 +264,7 @@
 {/if}
 
 <BlobPickerHost />
+<IncomingShareHost />
 
 {#if globalSearchState.open}
   <GlobalSearchDialog

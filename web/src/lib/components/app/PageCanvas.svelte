@@ -64,6 +64,11 @@
   import { focusAdjacentPageSection } from "@/lib/app/page/pageSections.svelte";
   import { pageUndoTimeline } from "@/lib/editor/undoTimeline";
   import { focusBlockEnd } from "@/lib/navigation/focusNavigation";
+  import {
+    incomingShareState,
+    isIncomingShareSlotPickingOnPage,
+    placeIncomingShareInCanvas,
+  } from "@/lib/app/workspace/incomingShare.svelte";
 
   let { section }: { section: PageSectionEntry } = $props();
 
@@ -87,6 +92,7 @@
   const CanvasBlock = $derived(lazyCanvasBlock.get());
   const objects = $derived(canvasObjects(section));
   const canvasHeight = $derived(section.height ?? CANVAS_DEFAULT_HEIGHT);
+  const sharePlacementActive = $derived(isIncomingShareSlotPickingOnPage());
 </script>
 
 {#snippet linkForm()}
@@ -215,6 +221,9 @@
     {canRedo}
     onundo={() => void pageUndoTimeline.step("undo")}
     onredo={() => void pageUndoTimeline.step("redo")}
+    {sharePlacementActive}
+    sharePlacementBusy={incomingShareState.placing}
+    onshareplace={(at) => void placeIncomingShareInCanvas(section.id, at)}
   />
 {:else}
   <div

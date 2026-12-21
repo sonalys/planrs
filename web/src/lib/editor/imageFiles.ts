@@ -66,3 +66,29 @@ export function pickImageFiles(onFiles: (files: File[]) => void): void {
   pickerInput = input
   input.click()
 }
+
+export function pickAnyFiles(onFiles: (files: File[]) => void): void {
+  pickerInput?.remove()
+  const input = document.createElement('input')
+  input.type = 'file'
+  input.multiple = true
+  input.hidden = true
+  input.dataset.filePicker = ''
+  const finish = (): void => {
+    input.remove()
+    if (pickerInput === input) pickerInput = null
+  }
+  input.addEventListener(
+    'change',
+    () => {
+      const files = Array.from(input.files ?? [])
+      finish()
+      if (files.length > 0) onFiles(files)
+    },
+    { once: true },
+  )
+  input.addEventListener('cancel', finish, { once: true })
+  document.body.append(input)
+  pickerInput = input
+  input.click()
+}

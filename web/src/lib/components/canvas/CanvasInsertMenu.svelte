@@ -4,6 +4,7 @@
 
   export const BLOCK_ICONS: Record<CanvasBlockKind, IconName> = {
     image: "image",
+    file: "file",
     link: "link",
     table: "table",
     checklist: "checklist",

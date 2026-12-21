@@ -95,6 +95,7 @@
     restoreTrashedPage,
     trashCurrentPage,
   } from '@/lib/app/workspace/trash.svelte'
+  import { isIncomingShareSlotPickingOnPage } from '@/lib/app/workspace/incomingShare.svelte'
   import { workspaceIndexState } from '@/lib/app/workspace/workspaceIndex.svelte'
   import { flattenFolders } from '@/lib/models/workspace/folders'
   import { isCollectionNode } from '@/lib/models/workspace/indexTree'
@@ -168,6 +169,7 @@
   class="page"
   data-width={pagePropertiesState.documentWidth}
   class:reordering={arrangeState.pageReorderMode}
+  class:share-placing={isIncomingShareSlotPickingOnPage(pageId)}
   onpointerdown={handleArrangePointerDown}
   onpointerup={handleArrangePointerUp}
   onfocusin={(event) => noteArrangeTarget(event.target)}

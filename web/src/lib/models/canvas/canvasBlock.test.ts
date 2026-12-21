@@ -34,6 +34,15 @@ const EVERY_KIND: CanvasBlockValue[] = [
     fit: 'fill',
   },
   {
+    type: 'file',
+    file: {
+      blob,
+      name: 'spec.pdf',
+      mediaType: 'application/pdf',
+      size: 2048,
+    },
+  },
+  {
     type: 'link',
     link: { href: 'https://example.com', title: 'Example', layout: 'side' },
   } as CanvasBlockValue,
@@ -110,6 +119,8 @@ describe('reading a block value', () => {
     ['a canvas-typed property value', { type: 'string', value: 'image' }],
     ['an image without a blob', { type: 'image', image: { alt: 'x' } }],
     ['an image that is not an object', { type: 'image', image: blob }],
+    ['a file without a blob', { type: 'file', file: { name: 'a.pdf' } }],
+    ['a file that is not an object', { type: 'file', file: blob }],
     ['a link without an address', { type: 'link', link: { title: 'x' } }],
     ['a view without a block', { type: 'view', view: { $ref: page } }],
   ])('reads %s as no block value', (_label, raw) => {

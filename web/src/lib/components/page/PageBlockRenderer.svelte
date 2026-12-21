@@ -90,6 +90,7 @@
     index: number;
     pageCanWrite: boolean;
     pageReorderMode: boolean;
+    sharePlacementMode?: boolean;
     arrangeActiveSection: string | null;
     arrangeSelection: string[];
     pageSectionDragKeys: string[];
@@ -390,6 +391,7 @@
     index,
     pageCanWrite,
     pageReorderMode,
+    sharePlacementMode = false,
     arrangeActiveSection,
     arrangeSelection,
     pageSectionDragKeys,
@@ -550,6 +552,9 @@
     viewTarget?.status === "ready" &&
       (viewTarget.block.type === "text" || viewTarget.block.type === "heading"),
   );
+  const blockInert = $derived(
+    pageReorderMode || (sharePlacementMode && section.type !== "canvas"),
+  );
 </script>
 
 {#snippet pageSectionArrangeChrome(key: PageSectionKey)}
@@ -636,7 +641,7 @@
   <div
     class="page-block-content"
     data-focus-key={entry.id}
-    inert={pageReorderMode}
+    inert={blockInert}
     use:opaqueBlockSelection
   >
     <BlockPlaceholder
@@ -700,7 +705,7 @@
         class="page-block-content"
         data-focus-key={section.id}
         tabindex={readOnlyView ? -1 : undefined}
-        inert={pageReorderMode}
+        inert={blockInert}
         use:opaqueBlockSelection
       >
         {#if readOnlyView}
@@ -813,7 +818,7 @@
         class="page-block-content"
         data-focus-key={section.id}
         tabindex="-1"
-        inert={pageReorderMode}
+        inert={blockInert}
         use:opaqueBlockSelection={!showsTextView}
       >
         {@render viewSourceBanner(section, viewTarget)}
@@ -922,7 +927,7 @@
       <div
         class="page-block-content"
         data-focus-key={section.id}
-        inert={pageReorderMode}
+        inert={blockInert}
         use:opaqueBlockSelection
       >
         {@render canvasBlock?.(section)}
@@ -961,7 +966,7 @@
       <div
         class="page-block-content"
         data-focus-key={section.id}
-        inert={pageReorderMode}
+        inert={blockInert}
         onmousedown={(event) => pressImageBlock(event, section.id)}
         onclick={(event) => clickImageBlock(event, section.id)}
         onfocusin={(event) => {
@@ -1028,7 +1033,7 @@
       <div
         class="page-block-content"
         data-focus-key={section.id}
-        inert={pageReorderMode}
+        inert={blockInert}
         use:opaqueBlockSelection
       >
         {#if LinkBlockComp}
@@ -1104,7 +1109,7 @@
       <div
         class="page-block-content"
         data-focus-key={section.id}
-        inert={pageReorderMode}
+        inert={blockInert}
         use:opaqueBlockSelection
         onpointerdowncapture={() => activateTableSection(section.id)}
         onfocusincapture={() => activateTableSection(section.id)}
@@ -1176,7 +1181,7 @@
       <div
         class="page-block-content"
         data-focus-key={section.id}
-        inert={pageReorderMode}
+        inert={blockInert}
         use:opaqueBlockSelection
       >
         {#if PollBlockComp}
@@ -1244,7 +1249,7 @@
       <div
         class="page-block-content"
         data-focus-key={section.id}
-        inert={pageReorderMode}
+        inert={blockInert}
         use:opaqueBlockSelection
       >
         {@render mapBlock?.(section)}
@@ -1281,7 +1286,7 @@
       <div
         class="page-block-content"
         data-focus-key={section.id}
-        inert={pageReorderMode}
+        inert={blockInert}
         use:opaqueBlockSelection
       >
         {#if FileBlockComp}
@@ -1335,7 +1340,7 @@
       <div
         class="page-block-content"
         data-focus-key={section.id}
-        inert={pageReorderMode}
+        inert={blockInert}
         use:opaqueBlockSelection
       >
         {#if MathBlockComp}
@@ -1382,7 +1387,7 @@
       <div
         class="page-block-content"
         data-focus-key={section.id}
-        inert={pageReorderMode}
+        inert={blockInert}
         use:opaqueBlockSelection
       >
         {#if EmbedBlockComp}
@@ -1430,7 +1435,7 @@
       <div
         class="page-block-content"
         data-focus-key={section.id}
-        inert={pageReorderMode}
+        inert={blockInert}
         use:opaqueBlockSelection
       >
         {#if CommentsBlockComp}
@@ -1520,7 +1525,7 @@
       <div
         class="page-block-content"
         data-focus-key={section.id}
-        inert={pageReorderMode}
+        inert={blockInert}
         use:opaqueBlockSelection
       >
         {#if RecurringTasksBlockComp}

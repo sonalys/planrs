@@ -124,6 +124,8 @@
     discardViewDraft: (sectionId: string) => void;
     pageCanWrite: boolean;
     pageReorderMode: boolean;
+    sharePlacementMode?: boolean;
+    shareSlot?: Snippet<[number]>;
     arrangeActiveSection: string | null;
     arrangeActiveEntry: PageSectionEntry | null;
     arrangeSelection: string[];
@@ -533,6 +535,8 @@
     discardViewDraft,
     pageCanWrite,
     pageReorderMode,
+    sharePlacementMode = false,
+    shareSlot,
     arrangeActiveSection,
     arrangeSelection,
     checklistItemsFor,
@@ -698,7 +702,7 @@
   let selectionBridgeElement = $state<HTMLDivElement | null>(null);
   let selectionBridgeActive = $state(false);
   const flowSelectionHandles = new Map<string, RichTextSelectionHandle>();
-  const usePageRoot = $derived(!pageReorderMode);
+  const usePageRoot = $derived(!pageReorderMode && !sharePlacementMode);
   const pageBodyCollaboration = $derived(collaborationFor(PAGE_BODY_ROOT));
 
   function hasBlockCarets(section: PageSectionEntry | undefined): boolean {
@@ -1168,6 +1172,7 @@
     {index}
     {pageCanWrite}
     {pageReorderMode}
+    {sharePlacementMode}
     {arrangeActiveSection}
     {arrangeSelection}
     {pageSectionDragKeys}
@@ -1452,9 +1457,15 @@
     {:else}
       {@render flowEditor("page-root", pageFlowInputs)}
     {/if}
+  {:else if sharePlacementMode && shareSlot && pageSections.length === 0}
+    {@render shareSlot(0)}
   {:else}
     {#each pageSections as section, index (section.id)}
-      {@render dropzone(index)}
+      {#if sharePlacementMode && shareSlot}
+        {@render shareSlot(index)}
+      {:else}
+        {@render dropzone(index)}
+      {/if}
       {#if isOpaqueSection(section)}
         {@render renderedSection(section, index)}
       {:else}
@@ -1463,6 +1474,7 @@
           {index}
           {pageCanWrite}
           {pageReorderMode}
+          {sharePlacementMode}
           {arrangeActiveSection}
           {arrangeSelection}
           {pageSectionDragKeys}
@@ -1499,8 +1511,11 @@
           {setHeadingLevel}
         />
       {/if}
-      {#if !pageReorderMode}{@render sectionDraft(section.id)}{/if}
+      {#if !pageReorderMode && !sharePlacementMode}{@render sectionDraft(section.id)}{/if}
     {/each}
+    {#if sharePlacementMode && shareSlot && pageSections.length > 0}
+      {@render shareSlot(pageSections.length)}
+    {/if}
   {/if}
 </div>
 {#if imageUploads + fileUploads > 0}
@@ -1527,4 +1542,4 @@
 {/if}
 {@render tableColumnEditor()}
 {@render viewSourceEditor()}
-{@render dropzone(pageSections.length)}
+{#if !sharePlacementMode}{@render dropzone(pageSections.length)}{/if}

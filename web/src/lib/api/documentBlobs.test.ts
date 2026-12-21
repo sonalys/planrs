@@ -23,6 +23,7 @@ describe('snapshotBlobIds', () => {
     const urlDictBlob = documentId('0190a000-0000-7000-8000-00000000e005')
     const tableCellBlob = documentId('0190a000-0000-7000-8000-00000000e006')
     const canvasImgBlob = documentId('0190a000-0000-7000-8000-00000000e007')
+    const canvasFileBlob = documentId('0190a000-0000-7000-8000-00000000e010')
     const canvasLinkBlob = documentId('0190a000-0000-7000-8000-00000000e008')
 
     const pageSnapshot = emptySnapshot({
@@ -126,6 +127,19 @@ describe('snapshotBlobIds', () => {
             },
           },
           {
+            id: 'obj-file',
+            type: 'canvas_object',
+            [CANVAS_BLOCK_PROPERTY]: {
+              type: 'file',
+              file: {
+                blob: canvasFileBlob,
+                name: 'notes.pdf',
+                mediaType: 'application/pdf',
+                size: 512,
+              },
+            },
+          },
+          {
             id: 'obj-link',
             type: 'canvas_object',
             [CANVAS_BLOCK_PROPERTY]: {
@@ -147,6 +161,7 @@ describe('snapshotBlobIds', () => {
       urlListBlob,
       urlDictBlob,
       canvasImgBlob,
+      canvasFileBlob,
       canvasLinkBlob,
       tableCellBlob,
     ])

@@ -1,7 +1,11 @@
 import { SvelteMap, SvelteSet } from 'svelte/reactivity'
 import { dropQueuedUpload } from '@/lib/api/blobQueue'
 import { isUnsyncedDocument } from '@/lib/api/offline'
-import { imageFilesOf, pickImageFiles } from '@/lib/editor/imageFiles'
+import {
+  imageFilesOf,
+  pickAnyFiles,
+  pickImageFiles,
+} from '@/lib/editor/imageFiles'
 import { type Point, roundCanvas } from '@/lib/models/canvas/canvas'
 import {
   CANVAS_BLOCK_BAR_HEIGHT,
@@ -23,6 +27,10 @@ import {
 import { accessState, requirePageWrite } from '@/lib/app/core/access.svelte'
 import { canvasBlockObjects, saveCanvasBlock } from './canvas.svelte'
 import { connectionState, workspace } from '@/lib/app/core/connection.svelte'
+import {
+  type UploadedFileBlock,
+  uploadFileEntries,
+} from '@/lib/app/page/fileUpload.svelte'
 import {
   imagesNotAddedError,
   type UploadedImageFile,
@@ -91,6 +99,84 @@ export function pickCanvasImages(
   pickImageFiles((files) => {
     void insertCanvasImages(sectionId, files, at, create)
   })
+}
+
+export function pickCanvasFiles(
+  sectionId: string,
+  at: Point,
+  create: CreateCanvasBlock,
+): void {
+  if (!requirePageWrite()) return
+  pickAnyFiles((files) => {
+    void insertCanvasFiles(sectionId, files, at, create)
+  })
+}
+
+async function dropUnshownFiles(
+  entries: readonly UploadedFileBlock[],
+): Promise<void> {
+  await Promise.all(
+    entries
+      .filter((entry) => entry.queued)
+      .map((entry) => dropQueuedUpload(entry.blob).catch(() => undefined)),
+  )
+}
+
+export async function insertCanvasFiles(
+  _sectionId: string,
+  files: File[],
+  at: Point,
+  create: CreateCanvasBlock,
+): Promise<void> {
+  if (files.length === 0) return
+  if (!requirePageWrite()) return
+  const page = routingState.selectedId
+  if (!page) return
+  const { uploaded, errors } = await uploadFileEntries(files, page)
+  if (uploaded.length > 0) {
+    let added: UploadedFileBlock[] = []
+    if (routingState.selectedId !== page) {
+      errors.push(
+        uploaded.length === 1
+          ? `“${uploaded[0].file.name}” was not added: you left the page before it finished uploading.`
+          : 'Files were not added: you left the page before they finished uploading.',
+      )
+      await dropUnshownFiles(uploaded)
+    } else {
+      const refused: UploadedFileBlock[] = []
+      for (const [index, entry] of uploaded.entries()) {
+        const config = entry.block.type === 'file' ? entry.block.file : null
+        if (!config) {
+          refused.push(entry)
+          continue
+        }
+        const rect = cascadeRect(
+          at,
+          CANVAS_BLOCK_DEFAULT_SIZE.file,
+          index,
+          uploaded.length,
+        )
+        const id = await create({ type: 'file', file: config }, rect).catch(
+          () => null,
+        )
+        if (id) added.push(entry)
+        else refused.push(entry)
+      }
+      if (refused.length > 0) {
+        errors.push(
+          refused.length === 1
+            ? `“${refused[0].file.name}” was not added to the canvas.`
+            : 'Some files were not added to the canvas.',
+        )
+        await dropUnshownFiles(refused)
+      }
+    }
+    added = added.filter((entry) => entry.queued)
+    if (added.length > 0 && !offline()) {
+      void workspace.flushDocumentMutations()
+    }
+  }
+  if (errors.length > 0) showError(errors.join(' '))
 }
 
 async function dropUnshown(
