@@ -25,7 +25,6 @@
   import BlockResizeHandle from "@/lib/components/common/BlockResizeHandle.svelte";
   import HistoryControls from "@/lib/components/common/HistoryControls.svelte";
   import Icon from "@/lib/components/common/Icon.svelte";
-  import MemberAvatar from "@/lib/components/common/MemberAvatar.svelte";
   import PresenceAvatars from "@/lib/components/common/PresenceAvatars.svelte";
   import ZoomControl from "@/lib/components/common/ZoomControl.svelte";
   import PropertyValueEditor from "@/lib/components/properties/PropertyValueEditor.svelte";
@@ -67,6 +66,7 @@
     type CanvasStyle,
     type CanvasValues,
     canvasBlockNamedApart,
+    canvasPlainText,
     canvasViewportRect,
     fitTextBox,
     followViewport,
@@ -92,12 +92,13 @@
     stepZoom,
     toCanvasPoint,
     viewOf,
-    visibleCanvasObjects,
     withGroups,
+    writeCanvasLodBit,
     zoomAt,
   } from "@/lib/models/canvas/canvas";
   import {
     type CanvasBlockKind,
+    type CanvasBlockValue,
     type CanvasEmbedContext,
     type CanvasImageFit,
     type CanvasLinkConfig,
@@ -114,17 +115,20 @@
   } from "@/lib/editor/pageClipboard";
   import { loneLink } from "@/lib/models/page/link";
   import { propertyEntry } from "@/lib/models/page/properties";
-  import CanvasArrowLayer from "./CanvasArrowLayer.svelte";
-  import CanvasObjectLayer, {
+  import CanvasDomPortalLayer, {
     type CanvasEditingState,
     type CanvasValueContext,
-    type DrawingPreview,
-  } from "./CanvasObjectLayer.svelte";
+  } from "./CanvasDomPortalLayer.svelte";
   import CanvasPropertyPopover, {
     type CanvasMenuState,
     type PanelTab,
   } from "./CanvasPropertyPopover.svelte";
   import CanvasToolbar from "./CanvasToolbar.svelte";
+  import type {
+    CanvasHoveredControl,
+    CanvasRemoteFrame,
+    DrawingPreview,
+  } from "./canvasDraw";
   import {
     type Attachment,
     createCanvasGestureController,
@@ -138,6 +142,7 @@
     type Tool,
   } from "./canvasGestures";
   import { createCanvasKeyboardController } from "./canvasKeyboard";
+  import { CanvasBlockRenderEngine } from "./canvasRenderEngine";
 
   type Style = CanvasStyle;
 
@@ -296,31 +301,38 @@
   }: Props = $props();
 
   const uid = $props.id();
-  const GRID = 20;
 
   let surface = $state<HTMLDivElement | null>(null);
+  let canvasEl = $state<HTMLCanvasElement | null>(null);
+  let worldEl = $state<HTMLDivElement | null>(null);
   let slot = $state<HTMLDivElement | null>(null);
   let root = $state<HTMLDivElement | null>(null);
   let toolbarRef = $state<CanvasToolbar | null>(null);
   let popoverRef = $state<CanvasPropertyPopover | null>(null);
+  let engine = $state.raw<CanvasBlockRenderEngine | null>(null);
+  let cvSkipped = false;
+  let docHidden =
+    typeof document !== "undefined" ? Boolean(document.hidden) : false;
 
   const EMPTY_OBJECT_IDS: readonly CanvasObjectId[] = [];
   let tool = $state<Tool>("select");
   let selection = $state.raw<CanvasObjectId[]>([]);
+  let liveViewport: Viewport = { x: 0, y: 0, zoom: 1 };
   let viewport = $state.raw<Viewport>({ x: 0, y: 0, zoom: 1 });
   let viewportZoom = $state(1);
+  let liveGesture: Gesture | null = null;
   let gesture = $state.raw<Gesture | null>(null);
   let drafts = $state.raw<Record<string, Draft>>({});
+  let liveMoveOffset: { dx: number; dy: number } | null = null;
   let moveOffset = $state.raw<{ dx: number; dy: number } | null>(null);
-  let marqueeRect = $state.raw<Rect | null>(null);
-  let drawPreview = $state.raw<DrawingPreview | null>(null);
-  let snapGuides = $state.raw<CanvasSnapGuide[]>([]);
-  const xSnapGuide = $derived(
-    snapGuides.find((guide) => guide.axis === "x") ?? null,
-  );
-  const ySnapGuide = $derived(
-    snapGuides.find((guide) => guide.axis === "y") ?? null,
-  );
+  let liveMarqueeRect: Rect | null = null;
+  let liveDrawPreview: DrawingPreview | null = null;
+  let hasDrawPreview = $state(false);
+  let liveSnapGuides: CanvasSnapGuide[] = [];
+  let liveHover: { at: Point; target: Attachment | null } | null = null;
+  let liveHoveredControl: CanvasHoveredControl | null = null;
+  let appliedCursor = "";
+  let appliedTitle = "";
   let zoomActive = $state(false);
   let zoomPinnedBlockIds = $state.raw<ReadonlySet<string>>(EMPTY_IDS);
   let zoomSettleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -413,7 +425,6 @@
     event.stopPropagation();
     stepCanvasHeight(event.key === "ArrowDown" ? 1 : -1);
   }
-  let hover = $state.raw<{ at: Point; target: Attachment | null } | null>(null);
   let ownStyle = $state<Style>(readCanvasStyle(null));
   const style = $derived(nextStyle ?? ownStyle);
   let ghostKey = 0;
@@ -566,7 +577,7 @@
     const toolbar = root?.querySelector<HTMLElement>(".canvas-toolbar");
     const covered = toolbar ? toolbar.offsetTop + toolbar.offsetHeight : 0;
     if (bounds) {
-      moveView(revealViewport(viewport, bounds, viewSize, 32, covered));
+      moveView(revealViewport(liveViewport, bounds, viewSize, 32, covered));
     }
   }
 
@@ -599,8 +610,161 @@
 
   $effect.pre(() => {
     const saved = viewports.get(sectionId) ?? { x: 0, y: 0, zoom: 1 };
+    liveViewport = saved;
     viewport = saved;
     if (saved.zoom !== viewportZoom) viewportZoom = saved.zoom;
+    untrack(() => engine?.setViewport(saved));
+  });
+
+  function syncEnginePause(): void {
+    engine?.setPaused(cvSkipped || surfaceHidden || docHidden);
+  }
+
+  function applyHoverCursor(control: CanvasHoveredControl | null): void {
+    if (!surface) return;
+    let next = "";
+    let nextTitle = "";
+    if (control) {
+      if (control.kind === "handle") {
+        if (control.handle === "nw" || control.handle === "se") {
+          next = "nwse-resize";
+        } else if (control.handle === "ne" || control.handle === "sw") {
+          next = "nesw-resize";
+        } else if (control.handle === "n" || control.handle === "s") {
+          next = "ns-resize";
+        } else {
+          next = "ew-resize";
+        }
+      } else if (control.kind === "connector") {
+        next = "crosshair";
+      } else if (control.kind === "end") {
+        next = "crosshair";
+        nextTitle = "Drag to attach this end elsewhere";
+      } else if (control.kind === "point") {
+        next = "move";
+        nextTitle = "Drag to move · Double-click to remove";
+      } else if (control.kind === "midpoint") {
+        next = "copy";
+        nextTitle = "Drag to add a waypoint";
+      }
+    }
+    if (next !== appliedCursor) {
+      appliedCursor = next;
+      surface.style.cursor = next;
+    }
+    if (nextTitle !== appliedTitle) {
+      appliedTitle = nextTitle;
+      if (nextTitle) surface.title = nextTitle;
+      else surface.removeAttribute("title");
+    }
+  }
+
+  $effect(() => {
+    const canvas = canvasEl;
+    const hostSurface = surface;
+    if (!canvas || !hostSurface) {
+      untrack(() => {
+        if (engine) {
+          engine.destroy();
+          engine = null;
+        }
+        if (hostSurface && appliedCursor !== "") {
+          appliedCursor = "";
+          hostSurface.style.cursor = "";
+        }
+      });
+      return;
+    }
+
+    const inst = untrack(() => {
+      const created = new CanvasBlockRenderEngine(
+        canvas,
+        root ?? hostSurface,
+      );
+      const dpr =
+        typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
+      created.setSize(
+        hostSurface.clientWidth || viewSize.width || 640,
+        hostSurface.clientHeight || viewSize.height || 420,
+        dpr,
+      );
+      created.setViewport(liveViewport);
+      engine = created;
+      cvSkipped = false;
+      created.setPaused(cvSkipped || surfaceHidden || docHidden);
+      return created;
+    });
+
+    const onCvState = (event: Event) => {
+      const skipped = (event as Event & { skipped?: boolean }).skipped;
+      cvSkipped = Boolean(skipped);
+      syncEnginePause();
+    };
+    canvas.addEventListener("contentvisibilityautostatechange", onCvState);
+
+    const onVisibility = () => {
+      docHidden =
+        typeof document !== "undefined" ? Boolean(document.hidden) : false;
+      syncEnginePause();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+
+    const media = window.matchMedia?.("(prefers-color-scheme: dark)");
+    const onSchemeChange = () => inst.refreshTheme();
+    media?.addEventListener?.("change", onSchemeChange);
+
+    let rootObserver: MutationObserver | null = null;
+    let headObserver: MutationObserver | null = null;
+    if (typeof MutationObserver === "function") {
+      rootObserver = new MutationObserver(() => inst.refreshTheme());
+      rootObserver.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ["style", "class", "data-theme"],
+      });
+      if (document.head) {
+        headObserver = new MutationObserver((records) => {
+          for (const rec of records) {
+            if (
+              rec.target instanceof HTMLMetaElement &&
+              rec.target.name === "color-scheme"
+            ) {
+              inst.refreshTheme();
+              return;
+            }
+            for (const node of [...rec.addedNodes, ...rec.removedNodes]) {
+              if (
+                node instanceof HTMLMetaElement &&
+                node.name === "color-scheme"
+              ) {
+                inst.refreshTheme();
+                return;
+              }
+            }
+          }
+        });
+        headObserver.observe(document.head, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ["content"],
+        });
+      }
+    }
+
+    return () => {
+      canvas.removeEventListener(
+        "contentvisibilityautostatechange",
+        onCvState,
+      );
+      document.removeEventListener("visibilitychange", onVisibility);
+      media?.removeEventListener?.("change", onSchemeChange);
+      rootObserver?.disconnect();
+      headObserver?.disconnect();
+      inst.destroy();
+      untrack(() => {
+        if (engine === inst) engine = null;
+      });
+    };
   });
 
   $effect(() => {
@@ -613,6 +777,15 @@
     if (!node) return;
     let size = { width: node.clientWidth, height: node.clientHeight };
     viewSize = size;
+    if (size.width > 0 && size.height > 0) {
+      untrack(() =>
+        engine?.setSize(
+          size.width,
+          size.height,
+          typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1,
+        ),
+      );
+    }
     const onScrollOrResize = () => {
       gestures.invalidateSurfaceRect();
     };
@@ -631,9 +804,14 @@
         const from = size;
         size = next;
         viewSize = next;
+        engine?.setSize(
+          next.width,
+          next.height,
+          typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1,
+        );
         if (from.width === 0 || from.height === 0) return;
-        if (gesture?.kind === "height") return;
-        setViewport(recenter(viewport, from, next));
+        if (liveGesture?.kind === "height") return;
+        setViewport(recenter(liveViewport, from, next));
       });
       observer.observe(node);
     }
@@ -683,21 +861,181 @@
     });
   });
 
+  function shouldSyncPortalViewport(next: Viewport): boolean {
+    if (next.zoom !== viewport.zoom) return true;
+    if (editing !== null || menu !== null || editingValue !== null) return true;
+    const blocks = shownIndex.blocks;
+    const portals = shownIndex.portalCandidates;
+    if (blocks.length === 0 && portals.length === 0) return false;
+    if (surfaceHidden) return false;
+    const visible = canvasViewportRect(next, viewSize, 0);
+    if (
+      shouldRefreshCullRect(
+        cachedCullRect,
+        visible,
+        next.zoom,
+        cachedCullZoom,
+      )
+    ) {
+      return true;
+    }
+    if (blocks.length === 0 || !visible) return false;
+    const mountRect = canvasViewportRect(next, viewSize, 24);
+    const keepRect = canvasViewportRect(next, viewSize, 96);
+    if (!mountRect || !keepRect) return true;
+    for (let i = 0; i < blocks.length; i += 1) {
+      const b = blocks[i];
+      if (!b) continue;
+      const wasIn = prevInViewportIds?.has(b.id) ?? false;
+      const nowIn = rectsIntersect(b, visible);
+      if (wasIn !== nowIn) return true;
+      const wasRich = prevRichBlockViewportIds?.has(b.id) ?? false;
+      const nowRich = rectsIntersect(b, wasRich ? keepRect : mountRect);
+      if (wasRich !== nowRich) return true;
+    }
+    return false;
+  }
+
   function setViewport(next: Viewport): void {
-    viewport = next;
-    if (next.zoom !== viewportZoom) viewportZoom = next.zoom;
+    liveViewport = next;
     viewports.set(sectionId, next);
+    engine?.setViewport(next);
+    if (worldEl) {
+      worldEl.style.transform = `translate(${next.x}px, ${next.y}px) scale(${next.zoom})`;
+    }
+    if (next.zoom !== viewportZoom) viewportZoom = next.zoom;
+    if (shouldSyncPortalViewport(next)) {
+      viewport = next;
+    }
+    if (onview && viewSize.width > 0 && viewSize.height > 0) {
+      publishView(viewOf(next, viewSize));
+    }
   }
 
   function moveView(next: Viewport): void {
-    following = null;
-    menu = null;
-    nextPanelCollapsed = true;
+    if (following !== null) following = null;
+    if (menu !== null) menu = null;
+    if (!nextPanelCollapsed) nextPanelCollapsed = true;
     setViewport(next);
   }
 
   function panBy(dx: number, dy: number): void {
-    moveView({ ...viewport, x: viewport.x + dx, y: viewport.y + dy });
+    moveView({ ...liveViewport, x: liveViewport.x + dx, y: liveViewport.y + dy });
+  }
+
+  export function getViewport(): Viewport {
+    return liveViewport;
+  }
+
+  export function flushCanvas(): void {
+    engine?.flushSync();
+  }
+
+  export function refreshTheme(): void {
+    engine?.refreshTheme();
+  }
+
+  function pushSelectionToEngine(
+    ids: readonly CanvasObjectId[],
+    flush = false,
+  ): void {
+    if (!engine) return;
+    const nextSet = new Set<string>(ids);
+    const nextSelected: CanvasObject[] = [];
+    const nextShapes: CanvasObject[] = [];
+    const seen = new Set<string>();
+    for (let i = 0; i < ids.length; i += 1) {
+      const id = ids[i];
+      if (!id || seen.has(id)) continue;
+      const obj = shownIndex.byId.get(id);
+      if (!obj) continue;
+      seen.add(id);
+      nextSelected.push(obj);
+      if (obj.shape !== "arrow") nextShapes.push(obj);
+    }
+    const nextBounds = boundsOf(nextShapes);
+    const nextGroup =
+      nextSelected.length > 1 &&
+      nextSelected[0]?.group != null &&
+      nextSelected.every((obj) => obj.group === nextSelected[0]?.group);
+    const nextSingle =
+      nextSelected.length === 1 ? (nextSelected[0] ?? null) : null;
+    const nextEditedArrow =
+      canWrite && nextSingle?.shape === "arrow" ? nextSingle : null;
+    const hasSmall =
+      liveGesture?.kind !== "marquee" &&
+      ids.length > 0 &&
+      ids.length <= CANVAS_LOD_MAX_DETAIL_SELECTION;
+    let nextDetail: ReadonlySet<string> = EMPTY_IDS;
+    if (
+      hasSmall ||
+      editing ||
+      nextEditedArrow ||
+      focusedEmbedId ||
+      pendingFocusId
+    ) {
+      const d = new Set<string>();
+      if (hasSmall) {
+        for (const id of ids) d.add(id);
+      }
+      if (editing) d.add(editing.id);
+      if (nextEditedArrow) d.add(nextEditedArrow.id);
+      if (focusedEmbedId) d.add(focusedEmbedId);
+      if (pendingFocusId) d.add(pendingFocusId);
+      nextDetail = d;
+    }
+    engine.setSelectionFast(
+      nextSet,
+      nextShapes,
+      nextBounds,
+      nextGroup,
+      nextEditedArrow,
+      nextDetail,
+    );
+    if (flush) engine.flushSync();
+  }
+
+  export function getCanvasDebugState() {
+    const overlay = engine?.getOverlayState() ?? {
+      hoverConnector: null,
+      anchorView: null,
+      arrowPreview: null,
+    };
+    return {
+      viewport: liveViewport,
+      selection,
+      shown,
+      visibleShown: engine ? engine.queryVisibleObjects() : shown,
+      selectionBounds,
+      selectedGroup,
+      draggingSelfIds,
+      draggingRemoteIds,
+      moveOffset: liveMoveOffset,
+      snapGuides: liveSnapGuides,
+      marqueeRect: liveMarqueeRect,
+      drawPreview: liveDrawPreview,
+      ghosts,
+      hover: liveHover,
+      hoveredControl: liveHoveredControl,
+      hoverConnector: overlay.hoverConnector,
+      anchorView: overlay.anchorView,
+      arrowPreview: overlay.arrowPreview,
+      editedArrow,
+      routes,
+      boundaryRoutes: computeBoundaryRoutes(liveMoveOffset),
+      rigidArrowIds: moveTopology?.rigidArrows,
+      boundaryArrowIds: moveTopology?.boundaryArrowIds,
+      movingShapeIds: moveTopology?.shapeIds,
+      liveBlockIds,
+      pinnedIds,
+      detailObjectIds,
+      translateSelectionBox: Boolean(
+        moveTopology?.allShapesMoving && liveMoveOffset,
+      ),
+      remoteFrames,
+      remotePointers: pointers,
+      theme: engine?.getTheme() ?? null,
+    };
   }
 
   function isPresetTool(candidate: Tool): boolean {
@@ -905,7 +1243,7 @@
   $effect(() => {
     const size = viewSize;
     if (size.width === 0 || size.height === 0) return;
-    const view = viewOf(viewport, size);
+    const view = viewOf(liveViewport, size);
     untrack(() => publishView(view));
   });
 
@@ -958,20 +1296,100 @@
       return draft ? { ...object, ...draft } : object;
     });
   });
-  const selectionSet = $derived(new Set(selection));
-  const selected = $derived(
-    shown.filter((object) => selectionSet.has(object.id)),
-  );
-  const outlines = $derived.by(() => {
-    const map = new Map<string, CanvasObject>();
-    for (const object of shown) {
-      if (object.shape !== "arrow") map.set(object.id, object);
+
+  const shownIndex = $derived.by(() => {
+    const byId = new Map<string, CanvasObject>();
+    const outlinesMap = new Map<string, CanvasObject>();
+    const groups = new Map<string, CanvasObjectId[]>();
+    const arrows: CanvasObject[] = [];
+    const arrowsByEndpoint = new Map<string, CanvasObject[]>();
+    const blocks: CanvasObject[] = [];
+    const portalCandidates: CanvasObject[] = [];
+    for (let i = 0; i < shown.length; i += 1) {
+      const object = shown[i];
+      if (!object) continue;
+      byId.set(object.id, object);
+      if (object.group !== null) {
+        const list = groups.get(object.group);
+        if (list) list.push(object.id);
+        else groups.set(object.group, [object.id]);
+      }
+      if (object.shape === "arrow") {
+        arrows.push(object);
+        if (object.start) {
+          const list = arrowsByEndpoint.get(object.start);
+          if (list) list.push(object);
+          else arrowsByEndpoint.set(object.start, [object]);
+        }
+        if (object.end && object.end !== object.start) {
+          const list = arrowsByEndpoint.get(object.end);
+          if (list) list.push(object);
+          else arrowsByEndpoint.set(object.end, [object]);
+        }
+      } else {
+        outlinesMap.set(object.id, object);
+        if (object.shape === "block" && object.block) {
+          blocks.push(object);
+        } else if (
+          object.textValue !== undefined ||
+          Boolean(object.links.text)
+        ) {
+          portalCandidates.push(object);
+        }
+      }
     }
-    return map;
+    let minElbowSpan = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < arrows.length; i += 1) {
+      const arrow = arrows[i];
+      if (!arrow || arrow.arrow_style !== "elbow" || arrow.points.length > 0) {
+        continue;
+      }
+      const start = arrow.start ? outlinesMap.get(arrow.start) : undefined;
+      const end = arrow.end ? outlinesMap.get(arrow.end) : undefined;
+      if (!start || !end) continue;
+      const span = arrowEndpointSpan(
+        start,
+        arrow.start_anchor,
+        end,
+        arrow.end_anchor,
+      );
+      if (span < minElbowSpan) minElbowSpan = span;
+    }
+    return {
+      byId,
+      outlines: outlinesMap,
+      groups,
+      arrows,
+      arrowsByEndpoint,
+      blocks,
+      portalCandidates,
+      minElbowSpan,
+    };
   });
+
+  const selectionSet = $derived(new Set(selection));
+  const selected = $derived.by(() => {
+    if (selection.length === 0) return [] as CanvasObject[];
+    const result: CanvasObject[] = [];
+    const seen = new Set<string>();
+    for (let i = 0; i < selection.length; i += 1) {
+      const id = selection[i];
+      if (!id || seen.has(id)) continue;
+      const obj = shownIndex.byId.get(id);
+      if (obj) {
+        seen.add(id);
+        result.push(obj);
+      }
+    }
+    return result;
+  });
+  const outlines = $derived(shownIndex.outlines);
   const routeCache: ArrowRouteCache = new Map();
   const lodCache: CanvasLodCache = new Map();
   let prevRoutes: Map<string, ArrowRoute> | null = null;
+  let prevRouteArrowsRef: CanvasObject[] | null = null;
+  let prevRouteOutlinesRef: ReadonlyMap<string, CanvasObject> | null = null;
+  let prevHasSimplifiedArrows = false;
   const single = $derived(selected.length === 1 ? (selected[0] ?? null) : null);
   const editedArrow = $derived(
     canWrite && single?.shape === "arrow" ? single : null,
@@ -1001,12 +1419,28 @@
     return ids;
   });
   const routes = $derived.by(() => {
-    const next = resolveCachedArrowRoutes(routeCache, shown, outlines, {
-      zoom: viewportZoom,
+    const arrows = shownIndex.arrows;
+    const currentOutlines = outlines;
+    const currentZoom = viewportZoom;
+    const maybeSimplified = shownIndex.minElbowSpan * currentZoom < 16;
+    if (
+      prevRoutes !== null &&
+      prevRouteArrowsRef === arrows &&
+      prevRouteOutlinesRef === currentOutlines &&
+      !prevHasSimplifiedArrows &&
+      !maybeSimplified
+    ) {
+      return prevRoutes;
+    }
+    const next = resolveCachedArrowRoutes(routeCache, arrows, currentOutlines, {
+      zoom: currentZoom,
       detailIds: detailObjectIds,
       previous: prevRoutes,
     });
     prevRoutes = next;
+    prevRouteArrowsRef = arrows;
+    prevRouteOutlinesRef = currentOutlines;
+    prevHasSimplifiedArrows = maybeSimplified;
     return next;
   });
   const selectedShapes = $derived(
@@ -1071,7 +1505,7 @@
     if (destroyed || surfaceHidden) return;
     if (!zoomActive) zoomActive = true;
     let nextBlocks: Set<string> | null = null;
-    for (const object of prevVisibleShown) {
+    for (const object of visibleBlocks) {
       if (object.shape !== "block" || !object.block) continue;
       if (zoomPinnedBlockIds.has(object.id)) continue;
       if (
@@ -1115,7 +1549,11 @@
   }
 
   $effect(() => {
-    if (surfaceHidden) untrack(() => clearZoomActivity());
+    void surfaceHidden;
+    untrack(() => {
+      syncEnginePause();
+      if (surfaceHidden) clearZoomActivity();
+    });
   });
 
   const moveTopology = $derived.by(() => {
@@ -1133,8 +1571,10 @@
     const rigidArrows = new Set<string>();
     const boundaryArrows: CanvasObject[] = [];
     const boundaryArrowIds = new Set<string>();
-    for (const object of shown) {
-      if (object.shape !== "arrow") continue;
+    const visitedArrows = new Set<string>();
+    const inspectArrow = (object: CanvasObject) => {
+      if (visitedArrows.has(object.id)) return;
+      visitedArrows.add(object.id);
       const startMoves = object.start !== null && shapeIds.has(object.start);
       const endMoves = object.end !== null && shapeIds.has(object.end);
       const pointsMove = object.points.length === 0 || arrowIds.has(object.id);
@@ -1148,6 +1588,18 @@
         boundaryArrows.push(object);
         boundaryArrowIds.add(object.id);
       }
+    };
+    for (const shapeId of shapeIds) {
+      const incident = shownIndex.arrowsByEndpoint.get(shapeId);
+      if (!incident) continue;
+      for (let i = 0; i < incident.length; i += 1) {
+        const a = incident[i];
+        if (a) inspectArrow(a);
+      }
+    }
+    for (const arrowId of arrowIds) {
+      const a = shownIndex.byId.get(arrowId);
+      if (a && a.shape === "arrow") inspectArrow(a);
     }
     const allShapesMoving =
       selectedShapes.length > 0 &&
@@ -1162,87 +1614,86 @@
     };
   });
 
-  const boundaryRoutes = $derived.by<ReadonlyMap<string, ArrowRoute> | null>(
-    () => {
-      if (!moveTopology || !moveOffset) return null;
-      if (moveTopology.boundaryArrows.length === 0) return null;
-      const { dx, dy } = moveOffset;
-      const map = new Map<string, ArrowRoute>();
-      for (const arrow of moveTopology.boundaryArrows) {
-        const baseStart = arrow.start ? outlines.get(arrow.start) : undefined;
-        const baseEnd = arrow.end ? outlines.get(arrow.end) : undefined;
-        if (
-          !baseStart ||
-          !baseEnd ||
-          baseStart.shape === "arrow" ||
-          baseEnd.shape === "arrow"
-        ) {
-          continue;
-        }
-        const start = moveTopology.shapeIds.has(baseStart.id)
-          ? {
-              ...baseStart,
-              x: roundCanvas(baseStart.x + dx),
-              y: roundCanvas(baseStart.y + dy),
-            }
-          : baseStart;
-        const end = moveTopology.shapeIds.has(baseEnd.id)
-          ? {
-              ...baseEnd,
-              x: roundCanvas(baseEnd.x + dx),
-              y: roundCanvas(baseEnd.y + dy),
-            }
-          : baseEnd;
-        const points =
-          arrow.points.length > 0 && moveTopology.arrowIds.has(arrow.id)
-            ? arrow.points.map((entry) => ({
-                x: roundCanvas(entry.x + dx),
-                y: roundCanvas(entry.y + dy),
-              }))
-            : arrow.points;
-        const simplifyBoundary =
-          arrow.arrow_style === "elbow" &&
-          points.length === 0 &&
-          resolveArrowElbowSimplified(
-            arrowEndpointSpan(
+  function computeBoundaryRoutes(
+    offset: { dx: number; dy: number } | null,
+  ): ReadonlyMap<string, ArrowRoute> | null {
+    if (!moveTopology || !offset) return null;
+    if (moveTopology.boundaryArrows.length === 0) return null;
+    const { dx, dy } = offset;
+    const map = new Map<string, ArrowRoute>();
+    for (const arrow of moveTopology.boundaryArrows) {
+      const baseStart = arrow.start ? outlines.get(arrow.start) : undefined;
+      const baseEnd = arrow.end ? outlines.get(arrow.end) : undefined;
+      if (
+        !baseStart ||
+        !baseEnd ||
+        baseStart.shape === "arrow" ||
+        baseEnd.shape === "arrow"
+      ) {
+        continue;
+      }
+      const start = moveTopology.shapeIds.has(baseStart.id)
+        ? {
+            ...baseStart,
+            x: roundCanvas(baseStart.x + dx),
+            y: roundCanvas(baseStart.y + dy),
+          }
+        : baseStart;
+      const end = moveTopology.shapeIds.has(baseEnd.id)
+        ? {
+            ...baseEnd,
+            x: roundCanvas(baseEnd.x + dx),
+            y: roundCanvas(baseEnd.y + dy),
+          }
+        : baseEnd;
+      const points =
+        arrow.points.length > 0 && moveTopology.arrowIds.has(arrow.id)
+          ? arrow.points.map((entry) => ({
+              x: roundCanvas(entry.x + dx),
+              y: roundCanvas(entry.y + dy),
+            }))
+          : arrow.points;
+      const simplifyBoundary =
+        arrow.arrow_style === "elbow" &&
+        points.length === 0 &&
+        resolveArrowElbowSimplified(
+          arrowEndpointSpan(
+            start,
+            arrow.start_anchor,
+            end,
+            arrow.end_anchor,
+          ),
+          false,
+          viewportZoom,
+          detailObjectIds.has(arrow.id),
+        );
+      map.set(
+        arrow.id,
+        simplifyBoundary
+          ? routeSimplifiedElbowArrow(
               start,
               arrow.start_anchor,
               end,
               arrow.end_anchor,
+            )
+          : routeArrow(
+              { object: start, anchor: arrow.start_anchor },
+              points,
+              { object: end, anchor: arrow.end_anchor },
+              arrow.arrow_style,
             ),
-            false,
-            viewportZoom,
-            detailObjectIds.has(arrow.id),
-          );
-        map.set(
-          arrow.id,
-          simplifyBoundary
-            ? routeSimplifiedElbowArrow(
-                start,
-                arrow.start_anchor,
-                end,
-                arrow.end_anchor,
-              )
-            : routeArrow(
-                { object: start, anchor: arrow.start_anchor },
-                points,
-                { object: end, anchor: arrow.end_anchor },
-                arrow.arrow_style,
-              ),
-        );
-      }
-      return map;
-    },
-  );
+      );
+    }
+    return map;
+  }
 
-  const translateSelectionBox = $derived(
-    Boolean(moveTopology?.allShapesMoving && moveOffset),
-  );
-  const effectiveSelectionBounds = $derived.by(() => {
-    if (!moveTopology || !moveOffset || moveTopology.allShapesMoving) {
+  function computeEffectiveSelectionBounds(
+    offset: { dx: number; dy: number } | null,
+  ): Rect | null {
+    if (!moveTopology || !offset || moveTopology.allShapesMoving) {
       return selectionBounds;
     }
-    const { dx, dy } = moveOffset;
+    const { dx, dy } = offset;
     return boundsOf(
       selectedShapes.map((object) =>
         moveTopology.shapeIds.has(object.id)
@@ -1254,7 +1705,11 @@
           : object,
       ),
     );
-  });
+  }
+
+  const boundaryRoutes = $derived.by<ReadonlyMap<string, ArrowRoute> | null>(
+    () => computeBoundaryRoutes(moveOffset),
+  );
 
   const localDragIds = $derived.by<readonly CanvasObjectId[]>(() => {
     if (!gesture) return EMPTY_OBJECT_IDS;
@@ -1288,20 +1743,6 @@
   });
   const draggingMany = $derived(
     draggingSelfIds.size + draggingRemoteIds.size > 12,
-  );
-  const canvasInverse = $derived(1 / viewportZoom);
-  const gridStep = $derived(
-    (viewportZoom < 0.5 ? GRID * 5 : GRID) * viewportZoom,
-  );
-  const gridOffsetX = $derived(
-    gridStep > 0
-      ? (((viewport.x % gridStep) + gridStep) % gridStep) - gridStep
-      : 0,
-  );
-  const gridOffsetY = $derived(
-    gridStep > 0
-      ? (((viewport.y % gridStep) + gridStep) % gridStep) - gridStep
-      : 0,
   );
   const pinnedIds = $derived.by<ReadonlySet<string>>(() => {
     const hasGestureTargets =
@@ -1377,22 +1818,53 @@
     }
     return cachedCullRect;
   });
-  let prevVisibleShown: CanvasObject[] = [];
-  const visibleShown = $derived.by(() => {
-    const next = surfaceHidden
-      ? pinnedIds.size === 0
-        ? []
-        : shown.filter((object) => pinnedIds.has(object.id))
-      : visibleCanvasObjects(shown, routes, cullRect, pinnedIds);
-    if (sameObjectList(prevVisibleShown, next)) return prevVisibleShown;
-    prevVisibleShown = next;
-    return next;
+  const visibleBlocks = $derived.by(() => {
+    const blocks = shownIndex.blocks;
+    if (blocks.length === 0) return [] as CanvasObject[];
+    if (surfaceHidden) {
+      return pinnedIds.size === 0
+        ? ([] as CanvasObject[])
+        : blocks.filter((object) => pinnedIds.has(object.id));
+    }
+    if (!cullRect) return blocks;
+    const out: CanvasObject[] = [];
+    for (let i = 0; i < blocks.length; i += 1) {
+      const object = blocks[i];
+      if (!object) continue;
+      if (pinnedIds.has(object.id) || rectsIntersect(object, cullRect)) {
+        out.push(object);
+      }
+    }
+    return out;
   });
-  const visibleBlocks = $derived(
-    visibleShown.filter((object) => object.shape === "block" && object.block),
+  const portalShapes = $derived.by(() => {
+    const candidates = shownIndex.portalCandidates;
+    if (candidates.length === 0) return [] as CanvasObject[];
+    if (surfaceHidden) {
+      return pinnedIds.size === 0
+        ? ([] as CanvasObject[])
+        : candidates.filter((object) => pinnedIds.has(object.id));
+    }
+    if (!cullRect) return candidates;
+    const out: CanvasObject[] = [];
+    for (let i = 0; i < candidates.length; i += 1) {
+      const object = candidates[i];
+      if (!object) continue;
+      if (pinnedIds.has(object.id) || rectsIntersect(object, cullRect)) {
+        out.push(object);
+      }
+    }
+    return out;
+  });
+  const editingObject = $derived(
+    editing ? (shownIndex.byId.get(editing.id) ?? null) : null,
   );
   let prevInViewportIds: ReadonlySet<string> | null = EMPTY_IDS;
   const inViewportIds = $derived.by<ReadonlySet<string> | null>(() => {
+    if (shownIndex.blocks.length === 0) {
+      prevInViewportIds = EMPTY_IDS;
+      return EMPTY_IDS;
+    }
     if (!surfaceOnScreen) {
       prevInViewportIds = EMPTY_IDS;
       return EMPTY_IDS;
@@ -1409,6 +1881,10 @@
   });
   let prevRichBlockViewportIds: ReadonlySet<string> | null = EMPTY_IDS;
   const richBlockViewportIds = $derived.by<ReadonlySet<string> | null>(() => {
+    if (shownIndex.blocks.length === 0) {
+      prevRichBlockViewportIds = EMPTY_IDS;
+      return EMPTY_IDS;
+    }
     if (surfaceHidden) {
       prevRichBlockViewportIds = EMPTY_IDS;
       return EMPTY_IDS;
@@ -1434,6 +1910,236 @@
     }
     prevRichBlockViewportIds = resolved;
     return resolved;
+  });
+
+  function blockUsesSkeleton(
+    object: CanvasObject,
+    block: CanvasBlockValue,
+  ): boolean {
+    const preserveDetail =
+      editing?.id === object.id ||
+      focusedEmbedId === object.id ||
+      pendingFocusId === object.id ||
+      zoomPinnedBlockIds.has(object.id);
+    if (block.type === "image") {
+      return resolveBlockSkeleton(
+        block.type,
+        object.width,
+        object.height,
+        viewportZoom,
+        preserveDetail,
+      );
+    }
+    if (preserveDetail) {
+      writeCanvasLodBit(
+        lodCache,
+        object.id,
+        CANVAS_LOD_BIT.blockSkeleton | CANVAS_LOD_BIT.blockOffscreenSkeleton,
+        false,
+      );
+      return false;
+    }
+    if (richBlockViewportIds !== null && !richBlockViewportIds.has(object.id)) {
+      writeCanvasLodBit(
+        lodCache,
+        object.id,
+        CANVAS_LOD_BIT.blockOffscreenSkeleton,
+        true,
+      );
+      return true;
+    }
+    const prevSkeleton = readCanvasLodBit(
+      lodCache,
+      object.id,
+      CANVAS_LOD_BIT.blockSkeleton | CANVAS_LOD_BIT.blockOffscreenSkeleton,
+    );
+    if (prevSkeleton && zoomActive) {
+      return true;
+    }
+    writeCanvasLodBit(
+      lodCache,
+      object.id,
+      CANVAS_LOD_BIT.blockOffscreenSkeleton,
+      false,
+    );
+    const next = resolveBlockSkeleton(
+      block.type,
+      object.width,
+      object.height,
+      viewportZoom,
+      false,
+    );
+    writeCanvasLodBit(lodCache, object.id, CANVAS_LOD_BIT.blockSkeleton, next);
+    return next;
+  }
+
+  let prevLiveBlockState: {
+    list: CanvasObject[];
+    ids: ReadonlySet<string>;
+  } = { list: [], ids: EMPTY_IDS };
+  const liveBlockState = $derived.by(() => {
+    if (visibleBlocks.length === 0) {
+      if (prevLiveBlockState.list.length === 0) return prevLiveBlockState;
+      prevLiveBlockState = { list: [], ids: EMPTY_IDS };
+      return prevLiveBlockState;
+    }
+    const list: CanvasObject[] = [];
+    const ids = new Set<string>();
+    for (let i = 0; i < visibleBlocks.length; i += 1) {
+      const object = visibleBlocks[i];
+      if (!object || !object.block) continue;
+      if (blockUsesSkeleton(object, object.block)) continue;
+      list.push(object);
+      ids.add(object.id);
+    }
+    const nextIds: ReadonlySet<string> = ids.size === 0 ? EMPTY_IDS : ids;
+    if (
+      sameObjectList(prevLiveBlockState.list, list) &&
+      sameStringSet(prevLiveBlockState.ids, nextIds)
+    ) {
+      return prevLiveBlockState;
+    }
+    prevLiveBlockState = { list, ids: nextIds };
+    return prevLiveBlockState;
+  });
+  const liveBlocks = $derived(liveBlockState.list);
+  const liveBlockIds = $derived(liveBlockState.ids);
+  const hasDomPortals = $derived(
+    liveBlocks.length > 0 ||
+      portalShapes.length > 0 ||
+      (editing !== null &&
+        editingObject !== null &&
+        !(editingObject.shape === "block" && editingObject.block)),
+  );
+  const remoteFrames = $derived.by<CanvasRemoteFrame[]>(() => {
+    if (selections.length === 0) return [];
+    const rings = new Map<string, number>();
+    const frames: CanvasRemoteFrame[] = [];
+    for (const person of selections) {
+      let named = false;
+      for (const id of person.ids) {
+        const object = shownIndex.byId.get(id);
+        if (!object) continue;
+        const box =
+          object.shape === "arrow"
+            ? ((boundaryRoutes?.get(object.id) ?? routes.get(object.id))
+                ?.bounds ?? null)
+            : object;
+        if (!box) continue;
+        const ring = rings.get(object.id) ?? 0;
+        rings.set(object.id, ring + 1);
+        frames.push({
+          key: `${person.clientId}:${object.id}`,
+          objectId: object.id,
+          x: box.x,
+          y: box.y,
+          width: box.width,
+          height: box.height,
+          color: person.color,
+          ring,
+          name: named ? null : person.name,
+        });
+        named = true;
+      }
+    }
+    return frames;
+  });
+
+  const selectionAnnouncement = $derived.by(() => {
+    if (selection.length === 0) return "";
+    if (selection.length === 1 && single) {
+      if (single.shape === "arrow") return "Arrow selected";
+      const label =
+        single.textValue !== undefined
+          ? canvasPlainText(single.textValue)
+          : single.text;
+      return `${label.trim() || single.shape} selected`;
+    }
+    return `${selection.length} objects selected`;
+  });
+  let announcedSelection = $state("");
+  let announceTimer: ReturnType<typeof setTimeout> | null = null;
+  $effect(() => {
+    const next = selectionAnnouncement;
+    if (announceTimer !== null) {
+      clearTimeout(announceTimer);
+      announceTimer = null;
+    }
+    if (next === announcedSelection) return;
+    announceTimer = setTimeout(() => {
+      announceTimer = null;
+      if (!destroyed) announcedSelection = next;
+    }, 120);
+    return () => {
+      if (announceTimer !== null) {
+        clearTimeout(announceTimer);
+        announceTimer = null;
+      }
+    };
+  });
+
+  $effect(() => {
+    if (
+      (editing !== null || menu !== null || editingValue !== null) &&
+      viewport !== liveViewport
+    ) {
+      viewport = liveViewport;
+    }
+  });
+
+  $effect(() => {
+    const el = worldEl;
+    if (el) {
+      const vp = liveViewport;
+      el.style.transform = `translate(${vp.x}px, ${vp.y}px) scale(${vp.zoom})`;
+    }
+  });
+
+  $effect(() => {
+    const inst = engine;
+    if (!inst) return;
+    void gesture;
+    inst.updateScene({
+      shown,
+      outlines,
+      routes,
+      selectionSet,
+      selectedShapes,
+      selectionBounds: computeEffectiveSelectionBounds(liveMoveOffset),
+      selectedGroup,
+      draggingSelfIds,
+      draggingRemoteIds,
+      draggingMany,
+      detailObjectIds,
+      movingShapeIds: moveTopology?.shapeIds,
+      rigidArrowIds: moveTopology?.rigidArrows,
+      boundaryArrowIds: moveTopology?.boundaryArrowIds,
+      boundaryRoutes: computeBoundaryRoutes(liveMoveOffset),
+      moveOffset: liveMoveOffset,
+      translateSelectionBox: Boolean(
+        moveTopology?.allShapesMoving && liveMoveOffset,
+      ),
+      hiddenArrowId:
+        liveGesture?.kind === "end" && liveGesture.moved ? liveGesture.id : null,
+      editingId: editing?.id ?? null,
+      editedArrow,
+      gesture: liveGesture,
+      tool,
+      hover: liveHover,
+      hoveredControl: liveHoveredControl,
+      style,
+      canWrite,
+      coarse,
+      barHeight,
+      ghosts,
+      drawPreview: liveDrawPreview,
+      snapGuides: liveSnapGuides,
+      marqueeRect: liveMarqueeRect,
+      remoteFrames,
+      remotePointers: pointers,
+      liveBlockIds,
+      linkLabel,
+    });
   });
   const shapeTool = $derived(
     tool !== "hand" && tool !== "select" && tool !== "arrow",
@@ -1517,25 +2223,43 @@
     getShapeTool: () => shapeTool,
     getPanning: () => panning,
     getSpaceHeld: () => spaceHeld,
-    getViewport: () => viewport,
+    getViewport: () => liveViewport,
     moveView,
     getBarHeight: () => barHeight,
     getStyle: () => style,
     getShown: () => shown,
-    getVisibleShown: () => visibleShown,
+    getVisibleShown: () => (engine ? engine.queryVisibleObjects() : shown),
     getRoutes: () => routes,
     getSelection: () => selection,
     setSelection: (next) => {
       selection = next;
+      pushSelectionToEngine(next, false);
     },
     getSelectedShapes: () => selectedShapes,
     getSelectionBounds: () => selectionBounds,
     getSingle: () => single,
     getEditedArrow: () => editedArrow,
-    getGesture: () => gesture,
+    getGesture: () => liveGesture,
     setGesture: (next) => {
-      if (next?.kind !== "marquee" && marqueeRect !== null) marqueeRect = null;
-      if (next?.kind !== "draw" && drawPreview !== null) drawPreview = null;
+      if (next?.kind !== "marquee") {
+        liveMarqueeRect = null;
+      }
+      if (next?.kind !== "draw") {
+        liveDrawPreview = null;
+        if (hasDrawPreview) hasDrawPreview = false;
+      }
+      const prev = liveGesture;
+      liveGesture = next;
+      if (
+        prev !== null &&
+        next !== null &&
+        ((prev.kind === "arrow" && next.kind === "arrow") ||
+          (prev.kind === "end" && next.kind === "end")) &&
+        prev.moved === next.moved
+      ) {
+        engine?.setArrowGestureFast(next);
+        return;
+      }
       gesture = next;
     },
     getDrafts: () => drafts,
@@ -1543,21 +2267,111 @@
       drafts = next;
     },
     setMoveOffset: (next) => {
-      moveOffset = next;
+      liveMoveOffset = next;
+      const bRoutes = computeBoundaryRoutes(next);
+      const effBounds = computeEffectiveSelectionBounds(next);
+      const translateBox = Boolean(moveTopology?.allShapesMoving && next);
+      engine?.setMoveOffsetFast(
+        next,
+        liveSnapGuides,
+        bRoutes,
+        effBounds,
+        translateBox,
+      );
+      const movingIds = moveTopology?.shapeIds;
+      let hasMovingDomPortal = false;
+      if (next !== null && movingIds && movingIds.size > 0) {
+        for (let i = 0; i < liveBlocks.length; i += 1) {
+          const lb = liveBlocks[i];
+          if (lb && movingIds.has(lb.id)) {
+            hasMovingDomPortal = true;
+            break;
+          }
+        }
+        if (!hasMovingDomPortal) {
+          for (let i = 0; i < portalShapes.length; i += 1) {
+            const ps = portalShapes[i];
+            if (ps && movingIds.has(ps.id)) {
+              hasMovingDomPortal = true;
+              break;
+            }
+          }
+        }
+      }
+      if (hasMovingDomPortal || (next === null && moveOffset !== null)) {
+        if (moveOffset !== next) moveOffset = next;
+      }
     },
     setSnapGuides: (next) => {
-      snapGuides = next;
+      liveSnapGuides = next;
+      engine?.setMoveOffsetFast(
+        liveMoveOffset,
+        next,
+        computeBoundaryRoutes(liveMoveOffset),
+        computeEffectiveSelectionBounds(liveMoveOffset),
+        Boolean(moveTopology?.allShapesMoving && liveMoveOffset),
+      );
     },
     setMarqueeRect: (next) => {
-      if (marqueeRect !== next) marqueeRect = next;
+      liveMarqueeRect = next;
+      engine?.setMarqueeFast(next);
     },
     setDrawPreview: (next) => {
-      if (drawPreview !== next) drawPreview = next;
+      liveDrawPreview = next;
+      engine?.setDrawPreviewFast(next);
+      const active = next !== null;
+      if (objects.length === 0 && hasDrawPreview !== active) {
+        hasDrawPreview = active;
+      }
     },
     onZoomActivity: markZoomActivity,
-    getHover: () => hover,
+    getHover: () => liveHover,
     setHover: (next) => {
-      hover = next;
+      liveHover = next;
+      engine?.setHoverFast(next, liveHoveredControl);
+    },
+    hitTestControl: (screen) => engine?.hitTestControl(screen) ?? null,
+    onHoverControl: (control) => {
+      liveHoveredControl = control;
+      applyHoverCursor(control);
+      engine?.setHoveredControlFast(control);
+    },
+    getHoverConnector: () => {
+      if (
+        !canWrite ||
+        tool !== "select" ||
+        liveGesture ||
+        !liveHover?.target?.anchor
+      ) {
+        return null;
+      }
+      const object = outlines.get(liveHover.target.id);
+      if (!object || selectionSet.has(object.id)) return null;
+      return { objectId: object.id, anchor: liveHover.target.anchor };
+    },
+    objectAtSpatial: (point, reach) =>
+      engine ? engine.objectAt(point, reach) : null,
+    shapeAtSpatial: (point) => (engine ? engine.shapeAt(point) : null),
+    nearestAnchorSpatial: (point, reach, exclude) =>
+      engine ? engine.nearestAnchor(point, reach, exclude) : null,
+    nearestBorderHoverSpatial: (point, reach, exclude) =>
+      engine ? engine.nearestBorderHover(point, reach, exclude) : null,
+    marqueePickSpatial: (box, add) =>
+      engine ? engine.marqueePick(box, add) : [...add],
+    querySnapTargetsSpatial: (movingIds) => {
+      if (!engine) return null;
+      const worldRect =
+        canvasViewportRect(liveViewport, viewSize, CANVAS_VIRTUAL_OVERSCAN_PX) ?? {
+          x: -1e6,
+          y: -1e6,
+          width: 2e6,
+          height: 2e6,
+        };
+      return engine.querySnapTargets(worldRect, movingIds);
+    },
+    groupedIds: grouped,
+    onFrameFlush: () => {
+      engine?.flushSync();
     },
     getHeightDraft: () => heightDraft,
     setHeightDraft: (next) => {
@@ -1620,13 +2434,14 @@
     setSpaceHeld: (held) => {
       spaceHeld = held;
     },
-    getViewport: () => viewport,
+    getViewport: () => liveViewport,
     getObjects: () => objects,
     getShown: () => shown,
     getSelected: () => selected,
     getSelection: () => selection,
     setSelection: (next) => {
       selection = next;
+      pushSelectionToEngine(next, false);
     },
     getSingle: () => single,
     getRoutes: () => routes,
@@ -1634,7 +2449,7 @@
     setDrafts: (next) => {
       drafts = next;
     },
-    hasGesture: () => gesture !== null,
+    hasGesture: () => liveGesture !== null,
     hasMenu: () => menu !== null,
     closeMenu: () => {
       menu = null;
@@ -1757,7 +2572,7 @@
           return false;
         }
         if (gestures.isRecentMiddleClick()) return true;
-        const at = toCanvasPoint(viewport, gestures.viewCenter());
+        const at = toCanvasPoint(liveViewport, gestures.viewCenter());
         const files = transferImageFiles(event?.clipboardData ?? null);
         const rawPlain = data.getData("text/plain") ?? "";
         const rawHtml = data.getData("text/html") ?? "";
@@ -1786,7 +2601,7 @@
               rawCanvas === lastPastedPayload ? pasteCascade + 1 : 1;
             lastPastedPayload = rawCanvas;
             pasteCascade = step;
-            const viewportRect = canvasViewportRect(viewport, viewSize, 0);
+            const viewportRect = canvasViewportRect(liveViewport, viewSize, 0);
             void pasteCopiedObjects(parsed, { at, viewportRect, step });
             return true;
           }
@@ -1872,6 +2687,18 @@
   }
 
   function grouped(ids: readonly CanvasObjectId[]): CanvasObjectId[] {
+    if (ids.length === 0) return [];
+    if (shownIndex.groups.size === 0) {
+      const out: CanvasObjectId[] = [];
+      const seen = new Set<string>();
+      for (let i = 0; i < ids.length; i += 1) {
+        const id = ids[i];
+        if (!id || seen.has(id) || !shownIndex.byId.has(id)) continue;
+        seen.add(id);
+        out.push(id);
+      }
+      return out;
+    }
     return withGroups(shown, ids);
   }
 
@@ -1884,7 +2711,10 @@
     editingValue = null;
     const wasSame = tool === next;
     tool = next;
-    hover = null;
+    liveHover = null;
+    liveHoveredControl = null;
+    applyHoverCursor(null);
+    engine?.setHoverFast(null, null);
     if (next !== "select") selection = [];
     if (isPresetTool(next)) {
       nextPanelCollapsed = wasSame ? !nextPanelCollapsed : true;
@@ -1947,8 +2777,8 @@
   function finishDraw(shape: CanvasShape, start: Point, end: Point): void {
     const dragged = rectFromPoints(start, end);
     const tiny =
-      dragged.width * viewport.zoom < DRAG_THRESHOLD * 2 &&
-      dragged.height * viewport.zoom < DRAG_THRESHOLD * 2;
+      dragged.width * liveViewport.zoom < DRAG_THRESHOLD * 2 &&
+      dragged.height * liveViewport.zoom < DRAG_THRESHOLD * 2;
     if (shape === "text") {
       const box = fitTextBox(
         { ...start, width: 0, height: 0 },
@@ -2060,14 +2890,14 @@
     let yBottom: number | undefined;
     if (bounds && width > 0 && height > 0 && selectionBounds) {
       const gap = 16;
-      let selLeft = selectionBounds.x * viewport.zoom + viewport.x;
+      let selLeft = selectionBounds.x * liveViewport.zoom + liveViewport.x;
       let selRight =
-        (selectionBounds.x + selectionBounds.width) * viewport.zoom +
-        viewport.x;
-      let selTop = selectionBounds.y * viewport.zoom + viewport.y;
+        (selectionBounds.x + selectionBounds.width) * liveViewport.zoom +
+        liveViewport.x;
+      let selTop = selectionBounds.y * liveViewport.zoom + liveViewport.y;
       let selBottom =
-        (selectionBounds.y + selectionBounds.height) * viewport.zoom +
-        viewport.y;
+        (selectionBounds.y + selectionBounds.height) * liveViewport.zoom +
+        liveViewport.y;
       let panX = 0;
       const margin = 16;
       if (selLeft < margin) {
@@ -2102,18 +2932,18 @@
 
       if (Math.abs(panX) > 2 || Math.abs(panY) > 2) {
         setViewport({
-          ...viewport,
-          x: Math.round(viewport.x + panX),
-          y: Math.round(viewport.y + panY),
+          ...liveViewport,
+          x: Math.round(liveViewport.x + panX),
+          y: Math.round(liveViewport.y + panY),
         });
-        selLeft = selectionBounds.x * viewport.zoom + viewport.x;
+        selLeft = selectionBounds.x * liveViewport.zoom + liveViewport.x;
         selRight =
-          (selectionBounds.x + selectionBounds.width) * viewport.zoom +
-          viewport.x;
-        selTop = selectionBounds.y * viewport.zoom + viewport.y;
+          (selectionBounds.x + selectionBounds.width) * liveViewport.zoom +
+          liveViewport.x;
+        selTop = selectionBounds.y * liveViewport.zoom + liveViewport.y;
         selBottom =
-          (selectionBounds.y + selectionBounds.height) * viewport.zoom +
-          viewport.y;
+          (selectionBounds.y + selectionBounds.height) * liveViewport.zoom +
+          liveViewport.y;
       }
 
       const rightX = selRight + gap;
@@ -2221,8 +3051,8 @@
 
   function valueEditorPlace(object: CanvasObject): Point {
     const bounds = surface?.getBoundingClientRect();
-    const x = object.x * viewport.zoom + viewport.x;
-    const y = (object.y + object.height) * viewport.zoom + viewport.y + 8;
+    const x = object.x * liveViewport.zoom + liveViewport.x;
+    const y = (object.y + object.height) * liveViewport.zoom + liveViewport.y + 8;
     const editorHeight =
       propertyEntry(object.textValue).type === "color" ? 330 : 120;
     return {
@@ -2365,16 +3195,16 @@
     entered = true;
     moveView(
       zoomAt(
-        viewport,
+        liveViewport,
         gestures.viewCenter(),
-        stepZoom(viewport.zoom, direction),
+        stepZoom(liveViewport.zoom, direction),
       ),
     );
   }
 
   function resetZoom(): void {
     entered = true;
-    moveView(zoomAt(viewport, gestures.viewCenter(), 1));
+    moveView(zoomAt(liveViewport, gestures.viewCenter(), 1));
   }
 
   function computeFitViewport(bounds: Rect): Viewport {
@@ -2468,7 +3298,7 @@
   function addFromPage(): void {
     nextPanelCollapsed = true;
     const rect = surface?.getBoundingClientRect();
-    const center = toCanvasPoint(viewport, {
+    const center = toCanvasPoint(liveViewport, {
       x: (rect?.width ?? 0) / 2,
       y: (rect?.height ?? 0) / 2,
     });
@@ -2577,143 +3407,52 @@
         ? ""
         : undefined}
     >
-      <div
-        class="canvas-grid"
+      <canvas
+        bind:this={canvasEl}
+        class="canvas-render-layer"
         aria-hidden="true"
-        style:background-size={`${gridStep}px ${gridStep}px`}
-        style:transform={`translate3d(${gridOffsetX}px, ${gridOffsetY}px, 0px)`}
-      ></div>
-      <div
-        class="canvas-world"
-        style:transform={`translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.zoom})`}
-      >
-        <CanvasObjectLayer
-          {sectionId}
-          shown={visibleShown}
-          {routes}
-          {inViewportIds}
-          {selectionSet}
-          {selections}
-          {draggingSelfIds}
-          {draggingRemoteIds}
-          {lodCache}
-          {detailObjectIds}
-          {zoomPinnedBlockIds}
-          {zoomActive}
-          {richBlockViewportIds}
-          focusedBlockId={focusedEmbedId}
-          pendingBlockId={pendingFocusId}
-          {moveOffset}
-          movingShapeIds={moveTopology?.shapeIds}
-          rigidArrowIds={moveTopology?.rigidArrows}
-          boundaryArrowIds={moveTopology?.boundaryArrowIds}
-          {boundaryRoutes}
-          {translateSelectionBox}
-          hiddenArrowId={gesture?.kind === "end" && gesture.moved
-            ? gesture.id
-            : null}
-          {canWrite}
-          {inView}
-          {viewportZoom}
-          {barHeight}
-          {editing}
-          {values}
-          {linkLabel}
-          {blockContent}
-          {ghosts}
-          drawing={drawPreview}
-          {style}
-          selectionBounds={effectiveSelectionBounds}
-          {selectedGroup}
-          {selectedShapes}
-          onEditInput={(value) => {
-            if (editing) editing.value = value;
-          }}
-          onEditorKeydown={keyboard.handleEditorKeydown}
-          onTitleKeydown={keyboard.handleTitleKeydown}
-          onCommitEditing={() => commitEditing()}
-          onCollapseExpanded={() => {
-            if (expanded) expanded = false;
-          }}
-        />
-
-        <CanvasArrowLayer
-          {shown}
-          {outlines}
-          {routes}
-          {selectionSet}
-          {canWrite}
-          {gesture}
-          {tool}
-          {hover}
-          {style}
-          {editedArrow}
-          zoom={viewportZoom}
-        />
-
-        {#if gesture?.kind === "move"}
-          <div
-            class="canvas-snap-guide vertical"
-            data-canvas-guide={xSnapGuide ? "x" : undefined}
-            data-guide-at={xSnapGuide ? xSnapGuide.at : undefined}
-            aria-hidden="true"
-            style:--canvas-inverse={canvasInverse}
-            style:display={xSnapGuide ? undefined : "none"}
-            style:left={xSnapGuide ? `${xSnapGuide.at}px` : undefined}
-            style:top={xSnapGuide ? `${xSnapGuide.from}px` : undefined}
-            style:height={xSnapGuide
-              ? `${Math.max(1, xSnapGuide.to - xSnapGuide.from)}px`
-              : undefined}
-          ></div>
-          <div
-            class="canvas-snap-guide horizontal"
-            data-canvas-guide={ySnapGuide ? "y" : undefined}
-            data-guide-at={ySnapGuide ? ySnapGuide.at : undefined}
-            aria-hidden="true"
-            style:--canvas-inverse={canvasInverse}
-            style:display={ySnapGuide ? undefined : "none"}
-            style:left={ySnapGuide ? `${ySnapGuide.from}px` : undefined}
-            style:top={ySnapGuide ? `${ySnapGuide.at}px` : undefined}
-            style:width={ySnapGuide
-              ? `${Math.max(1, ySnapGuide.to - ySnapGuide.from)}px`
-              : undefined}
-          ></div>
-        {/if}
-
-        {#if marqueeRect}
-          <div
-            class="canvas-marquee"
-            style:--canvas-inverse={canvasInverse}
-            style:left={`${marqueeRect.x}px`}
-            style:top={`${marqueeRect.y}px`}
-            style:width={`${marqueeRect.width}px`}
-            style:height={`${marqueeRect.height}px`}
-          ></div>
-        {/if}
-
-        {#each pointers as pointer (pointer.clientId)}
-          <div
-            class="canvas-pointer"
-            data-canvas-pointer={pointer.name}
-            style:--canvas-inverse={canvasInverse}
-            style:left={`${pointer.x}px`}
-            style:top={`${pointer.y}px`}
-            style:color={pointer.color}
-          >
-            <Icon name="cursor" />
-                        <span class="canvas-pointer-name" style:background={pointer.color}>
-              <span class="canvas-pointer-avatar" aria-hidden="true">
-                <MemberAvatar name={pointer.name} avatarUrl={pointer.avatar} />
-              </span>
-              <span class="canvas-pointer-label">{pointer.name}</span>
-            </span>
-          </div>
-        {/each}
-      </div>
+      ></canvas>
+      {#if hasDomPortals}
+        <div bind:this={worldEl} class="canvas-world">
+          <CanvasDomPortalLayer
+            {sectionId}
+            {liveBlocks}
+            {portalShapes}
+            {editingObject}
+            {inViewportIds}
+            {selectionSet}
+            {draggingSelfIds}
+            {draggingRemoteIds}
+            {detailObjectIds}
+            {moveOffset}
+            movingShapeIds={moveTopology?.shapeIds}
+            {canWrite}
+            {inView}
+            {viewportZoom}
+            {barHeight}
+            {editing}
+            {values}
+            {linkLabel}
+            {blockContent}
+            onEditInput={(value) => {
+              if (editing) editing.value = value;
+            }}
+            onEditorKeydown={keyboard.handleEditorKeydown}
+            onTitleKeydown={keyboard.handleTitleKeydown}
+            onCommitEditing={() => commitEditing()}
+            onCollapseExpanded={() => {
+              if (expanded) expanded = false;
+            }}
+          />
+        </div>
+      {/if}
+      <span class="visually-hidden" aria-live="polite">
+        {announcedSelection}
+      </span>
 
       {#if loading && objects.length === 0}
         <p class="canvas-hint">Loading canvas…</p>
-      {:else if objects.length === 0 && ghosts.length === 0 && !drawPreview}
+      {:else if objects.length === 0 && ghosts.length === 0 && !hasDrawPreview}
         <p class="canvas-hint">
           {canWrite
             ? "Pick a shape and drag to draw. Double-click to add text. Right-click an object for its properties."
@@ -2738,7 +3477,7 @@
       onChooseTool={chooseTool}
       onAddFromPage={addFromPage}
       onInsert={(kind) =>
-        oninsert?.(kind, toCanvasPoint(viewport, gestures.viewCenter()))}
+        oninsert?.(kind, toCanvasPoint(liveViewport, gestures.viewCenter()))}
       onOpenInsertMenu={() => {
         nextPanelCollapsed = true;
       }}

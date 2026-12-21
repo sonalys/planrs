@@ -1972,20 +1972,6 @@ export function pathBounds(path: readonly Point[]): Rect | null {
   return { x: left, y: top, width: right - left, height: bottom - top }
 }
 
-export function diamondCorners(rect: Rect, inset = 0): Point[] {
-  const a = rect.width / 2
-  const b = rect.height / 2
-  const side = Math.hypot(a, b)
-  const x = a > 0 && b > 0 ? Math.min(a, (inset * side) / b) : 0
-  const y = a > 0 && b > 0 ? Math.min(b, (inset * side) / a) : 0
-  return [
-    { x: rect.x + a, y: rect.y + y },
-    { x: rect.x + rect.width - x, y: rect.y + b },
-    { x: rect.x + a, y: rect.y + rect.height - y },
-    { x: rect.x + x, y: rect.y + b },
-  ]
-}
-
 export function diamondClipPaths(
   width: number,
   height: number,

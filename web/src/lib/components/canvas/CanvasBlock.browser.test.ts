@@ -4,7 +4,13 @@ import { cdp, page, userEvent } from 'vitest/browser'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import RichTextEditor from '@/lib/components/editor/RichTextEditor.svelte'
 import type { AwarenessCanvasDrag } from '@/lib/collab/awareness'
-import type { CanvasObject } from '@/lib/models/canvas/canvas'
+import {
+  arrowRenderStrokeWidth,
+  type CanvasObject,
+  type Point,
+  type Rect,
+  type Viewport,
+} from '@/lib/models/canvas/canvas'
 import type { CanvasEmbedContext } from '@/lib/models/canvas/canvasBlock'
 import {
   canvasObjectId,
@@ -59,6 +65,40 @@ function shape(
 
 let block = 0
 
+function surfacePointFor(vp: Viewport, point: Point): Point {
+  return {
+    x: point.x * vp.zoom + vp.x,
+    y: point.y * vp.zoom + vp.y,
+  }
+}
+
+function clientRectFor(
+  surface: HTMLElement,
+  vp: Viewport,
+  rect: Rect,
+): {
+  left: number
+  top: number
+  right: number
+  bottom: number
+  width: number
+  height: number
+} {
+  const box = surface.getBoundingClientRect()
+  const left = box.left + rect.x * vp.zoom + vp.x
+  const top = box.top + rect.y * vp.zoom + vp.y
+  const width = rect.width * vp.zoom
+  const height = rect.height * vp.zoom
+  return {
+    left,
+    top,
+    right: left + width,
+    bottom: top + height,
+    width,
+    height,
+  }
+}
+
 async function bentArrow() {
   const onchange = vi.fn()
   block += 1
@@ -97,49 +137,51 @@ async function bentArrow() {
       onvalue: vi.fn(),
     },
   })
-  const line = view.container.querySelector<SVGPathElement>(
-    `[data-canvas-object="${arrow}"] .canvas-arrow-shaft`,
-  )
   const surface = view.container.querySelector<HTMLElement>('.canvas-surface')
-  if (!line || !surface) throw new Error('the arrow is not drawn')
-  const along = line.getBoundingClientRect()
-  const box = surface.getBoundingClientRect()
+  if (!surface) throw new Error('the arrow is not drawn')
+  const route = view.component.getCanvasDebugState().routes.get(arrow)
+  if (!route || route.path.length < 2) throw new Error('the arrow is not drawn')
+  const p0 = route.path[0] as Point
+  const p1 = route.path[1] as Point
+  const clickWorld = { x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2 }
+  const clickSurface = surfacePointFor(view.component.getViewport(), clickWorld)
   await userEvent.click(surface, {
-    position: {
-      x: along.left + along.width / 2 - box.left,
-      y: along.top + 1 - box.top,
-    },
+    position: clickSurface,
   })
   await expect
-    .poll(() => view.container.querySelector('[data-canvas-point="0"]'))
-    .not.toBeNull()
-  const dot = (index: number) => {
-    const element = view.container.querySelector<HTMLElement>(
-      `[data-canvas-point="${index}"]`,
-    )
-    if (!element) throw new Error(`no dot ${index}`)
-    return element
+    .poll(() => view.component.getCanvasDebugState().editedArrow?.id ?? null)
+    .toBe(arrow)
+  const dotPos = (index: number): Point => {
+    const edited = view.component.getCanvasDebugState().editedArrow
+    const pt = edited?.points[index]
+    if (!pt) throw new Error(`no dot ${index}`)
+    return surfacePointFor(view.component.getViewport(), pt)
   }
-  return { ...view, onchange, dot }
+  const dotClient = (index: number): Point => {
+    const box = surface.getBoundingClientRect()
+    const pos = dotPos(index)
+    return { x: box.left + pos.x, y: box.top + pos.y }
+  }
+  return { ...view, surface, onchange, dotPos, dotClient }
 }
 
 describe('CanvasBlock dots with real input', () => {
   it('removes a dot that is double-clicked, and nothing else', async () => {
-    const { dot, onchange } = await bentArrow()
-    await userEvent.dblClick(dot(0))
+    const { surface, dotPos, onchange } = await bentArrow()
+    await userEvent.dblClick(surface, { position: dotPos(0) })
     await expect.poll(() => onchange.mock.calls.length).toBe(1)
     expect(onchange).toHaveBeenCalledWith([
       { id: arrow, values: { points: [{ x: 220, y: 200 }] } },
     ])
   })
   it('removes a dot double-clicked at the corner of where it can be hit', async () => {
-    const { dot, onchange, container } = await bentArrow()
-    const box = dot(0).getBoundingClientRect()
-    const reach = box.width / 2 + 5
-    await userEvent.dblClick(dot(0), {
+    const { surface, dotPos, onchange, container } = await bentArrow()
+    const pt = dotPos(0)
+    const reach = 11.5
+    await userEvent.dblClick(surface, {
       position: {
-        x: box.width / 2 + reach * 0.9,
-        y: box.height / 2 - reach * 0.9,
+        x: pt.x + reach * 0.9,
+        y: pt.y - reach * 0.9,
       },
     })
     await expect.poll(() => onchange.mock.calls.length).toBe(1)
@@ -149,8 +191,8 @@ describe('CanvasBlock dots with real input', () => {
     expect(container.querySelector('.canvas-text-editor')).toBeNull()
   })
   it('offers Remove dot first when a dot is right-clicked', async () => {
-    const { dot, onchange } = await bentArrow()
-    await userEvent.click(dot(1), { button: 'right' })
+    const { surface, dotPos, onchange } = await bentArrow()
+    await userEvent.click(surface, { button: 'right', position: dotPos(1) })
     const items = screen.getAllByRole('menuitem')
     expect(items[0]).toHaveAccessibleName('Remove dot')
     await userEvent.click(screen.getByRole('menuitem', { name: 'Remove dot' }))
@@ -160,38 +202,80 @@ describe('CanvasBlock dots with real input', () => {
     expect(screen.queryByRole('menu')).toBeNull()
   })
   it('draws dots that stand out from the sheet and grow under the pointer', async () => {
-    const { container, dot } = await bentArrow()
-    const sheet = getComputedStyle(
-      container.querySelector('.canvas-root') as HTMLElement,
-    ).backgroundColor
-    const faint = container.querySelector<HTMLElement>('[data-canvas-midpoint]')
-    if (!faint) throw new Error('no faint dot')
-    for (const element of [dot(0), faint]) {
-      const style = getComputedStyle(element)
-      expect(style.opacity).toBe('1')
-      expect(
-        contrast(style.borderTopColor, sheet),
-        element.className,
-      ).toBeGreaterThanOrEqual(3)
+    const { container, surface, component, dotPos, dotClient } =
+      await bentArrow()
+    const canvas = container.querySelector<HTMLCanvasElement>(
+      '.canvas-render-layer',
+    )
+    if (!canvas) throw new Error('missing render canvas')
+    const debug = component.getCanvasDebugState()
+    const route = debug.routes.get(arrow)
+    const midpoint = route?.midpoints.find(
+      (mp) => mp.span * debug.viewport.zoom >= 36,
+    )
+    if (!midpoint || !debug.theme) throw new Error('no faint dot or theme')
+    expect(
+      contrast(resolvedRgb(debug.theme.accent), resolvedRgb(debug.theme.paper)),
+    ).toBeGreaterThanOrEqual(3)
+
+    component.flushCanvas()
+    const beforeImg = await shown(canvas)
+    const canvasBox = canvas.getBoundingClientRect()
+    const scaleX = beforeImg.width / Math.max(1, canvasBox.width)
+    const scaleY = beforeImg.height / Math.max(1, canvasBox.height)
+    const countAccentNear = (img: ImageData, pt: Point, radiusCss: number) => {
+      const cx = Math.round(pt.x * scaleX)
+      const cy = Math.round(pt.y * scaleY)
+      const rx = Math.round(radiusCss * scaleX)
+      const ry = Math.round(radiusCss * scaleY)
+      const [pr, pg, pb] = parseRgbTuple(
+        resolvedRgb(debug.theme?.paper ?? '#ffffff'),
+      )
+      let hits = 0
+      for (
+        let y = Math.max(0, cy - ry);
+        y <= Math.min(img.height - 1, cy + ry);
+        y += 1
+      ) {
+        for (
+          let x = Math.max(0, cx - rx);
+          x <= Math.min(img.width - 1, cx + rx);
+          x += 1
+        ) {
+          const i = (y * img.width + x) * 4
+          const diff =
+            Math.abs((img.data[i] ?? 0) - pr) +
+            Math.abs((img.data[i + 1] ?? 0) - pg) +
+            Math.abs((img.data[i + 2] ?? 0) - pb)
+          if (diff > 60) hits += 1
+        }
+      }
+      return hits
     }
-    await userEvent.hover(dot(0))
-    expect(dot(0).matches(':hover')).toBe(true)
-    expect(getComputedStyle(dot(0)).scale).toBe('none')
-    const hoverRule = [...document.styleSheets]
-      .flatMap((sheet) => [...sheet.cssRules])
-      .filter(
-        (rule): rule is CSSMediaRule =>
-          rule instanceof CSSMediaRule &&
-          rule.conditionText === '(hover: hover)',
-      )
-      .flatMap((rule) => [...rule.cssRules])
-      .find(
-        (rule): rule is CSSStyleRule =>
-          rule instanceof CSSStyleRule &&
-          rule.selectorText === '.canvas-dot:hover',
-      )
-    expect(hoverRule?.style.scale).toBe('1.35')
-    expect(hoverRule?.style.background).toBe('var(--canvas-accent)')
+    const dot0 = dotPos(0)
+    const midPt = surfacePointFor(component.getViewport(), midpoint.point)
+    const beforeDotPixels = countAccentNear(beforeImg, dot0, 10)
+    const faintPixels = countAccentNear(beforeImg, midPt, 8)
+    expect(beforeDotPixels).toBeGreaterThan(20)
+    expect(faintPixels).toBeGreaterThan(10)
+
+    const client = dotClient(0)
+    surface.dispatchEvent(
+      new PointerEvent('pointermove', {
+        bubbles: true,
+        clientX: client.x,
+        clientY: client.y,
+        pointerId: 1,
+        pointerType: 'mouse',
+      }),
+    )
+    await expect
+      .poll(() => component.getCanvasDebugState().hoveredControl)
+      .toEqual({ kind: 'point', index: 0 })
+    component.flushCanvas()
+    const afterImg = await shown(canvas)
+    const afterDotPixels = countAccentNear(afterImg, dot0, 12)
+    expect(afterDotPixels).toBeGreaterThan(beforeDotPixels)
   })
 })
 
@@ -470,14 +554,6 @@ describe('CanvasBlock with real fingers', () => {
     await touch('touchEnd', []).catch(() => undefined)
   })
 
-  function view(container: HTMLElement) {
-    const world = container.querySelector<HTMLElement>('.canvas-world')
-    const [x, y, zoom] = (world?.style.transform.match(/-?[\d.]+/g) ?? []).map(
-      Number,
-    )
-    return { x: x ?? 0, y: y ?? 0, zoom: zoom ?? 1 }
-  }
-
   function watchMoves() {
     const moves: Array<{ fingers: number; kept: boolean }> = []
     const listener = (event: TouchEvent) =>
@@ -492,12 +568,12 @@ describe('CanvasBlock with real fingers', () => {
     }
   }
   it('scrolls and zooms with two fingers and keeps them from the page', async () => {
-    const { container, onchange } = await bentArrow()
+    const { container, component, onchange } = await bentArrow()
     const surface = container.querySelector<HTMLElement>('.canvas-surface')
     if (!surface) throw new Error('no canvas surface')
     const box = surface.getBoundingClientRect()
     const at = (x: number, y: number) => ({ x: box.left + x, y: box.top + y })
-    const before = view(container)
+    const before = { ...component.getViewport() }
     const watch = watchMoves()
     let fingers = [at(100, 200), at(160, 200)]
     await touch('touchStart', [fingers[0] as { x: number; y: number }])
@@ -507,7 +583,7 @@ describe('CanvasBlock with real fingers', () => {
       await touch('touchMove', fingers)
     }
     await new Promise((resolve) => requestAnimationFrame(resolve))
-    const panned = view(container)
+    const panned = { ...component.getViewport() }
     expect(panned.zoom).toBeCloseTo(before.zoom)
     expect(panned.y - before.y).toBeCloseTo(50, 0)
     for (let step = 1; step <= 6; step += 1) {
@@ -515,7 +591,7 @@ describe('CanvasBlock with real fingers', () => {
       await touch('touchMove', fingers)
     }
     await touch('touchEnd', [])
-    const zoomed = view(container)
+    const zoomed = { ...component.getViewport() }
     expect(zoomed.zoom).toBeCloseTo(before.zoom * 2, 1)
     const first = {
       x: (130 - before.x) / before.zoom,
@@ -530,18 +606,14 @@ describe('CanvasBlock with real fingers', () => {
     expect(onchange).not.toHaveBeenCalled()
   })
   it('keeps two fingers from the page when one lands on a dot of a canvas not in use', async () => {
-    const { container, dot } = await bentArrow()
+    const { container, component, dotClient } = await bentArrow()
     const surface = container.querySelector<HTMLElement>('.canvas-surface')
     if (!surface) throw new Error('no canvas surface')
     surface.blur()
-    const onDot = dot(0).getBoundingClientRect()
     const box = surface.getBoundingClientRect()
-    const before = view(container)
+    const before = { ...component.getViewport() }
     const watch = watchMoves()
-    const a = {
-      x: onDot.left + onDot.width / 2,
-      y: onDot.top + onDot.height / 2,
-    }
+    const a = dotClient(0)
     const b = { x: box.left + 40, y: box.top + 120 }
     await touch('touchStart', [a])
     await touch('touchStart', [a, b])
@@ -556,7 +628,7 @@ describe('CanvasBlock with real fingers', () => {
     const twoFinger = watch.moves.filter((move) => move.fingers === 2)
     expect(twoFinger.length).toBeGreaterThan(0)
     expect(twoFinger.every((move) => move.kept)).toBe(true)
-    expect(view(container).y - before.y).toBeCloseTo(40, 0)
+    expect(component.getViewport().y - before.y).toBeCloseTo(40, 0)
   })
   it('leaves one finger to the page over a canvas not in use', async () => {
     const { container } = await bentArrow()
@@ -580,10 +652,11 @@ describe('CanvasBlock with real fingers', () => {
     await page.viewport(800, 600)
     block += 1
     const onduplicate = vi.fn(async () => [])
-    const { container } = render(CanvasBlock, {
+    const targetSpec = shape(first, { x: 80, y: 120, width: 120, height: 60 })
+    const { container, component } = render(CanvasBlock, {
       props: {
         sectionId: `canvas-browser-${block}`,
-        objects: [shape(first, { x: 80, y: 120, width: 120, height: 60 })],
+        objects: [targetSpec],
         height: 420,
         canWrite: true,
         oncreate: vi.fn(async () => null),
@@ -602,11 +675,8 @@ describe('CanvasBlock with real fingers', () => {
       },
     })
     const surface = container.querySelector<HTMLElement>('.canvas-surface')
-    const objEl = container.querySelector<HTMLElement>(
-      `[data-canvas-object="${first}"]`,
-    )
-    if (!surface || !objEl) throw new Error('missing canvas surface or shape')
-    const objRect = objEl.getBoundingClientRect()
+    if (!surface) throw new Error('missing canvas surface')
+    const objRect = clientRectFor(surface, component.getViewport(), targetSpec)
     const holdPt = {
       x: Math.round(objRect.left + objRect.width / 2),
       y: Math.round(objRect.top + objRect.height / 2),
@@ -660,10 +730,11 @@ describe('CanvasBlock with real fingers', () => {
     await page.viewport(800, 600)
     block += 1
     const onduplicate = vi.fn(async () => [])
-    const { container } = render(CanvasBlock, {
+    const targetSpec = shape(first, { x: 80, y: 120, width: 120, height: 60 })
+    const { container, component } = render(CanvasBlock, {
       props: {
         sectionId: `canvas-browser-${block}`,
-        objects: [shape(first, { x: 80, y: 120, width: 120, height: 60 })],
+        objects: [targetSpec],
         height: 420,
         canWrite: true,
         oncreate: vi.fn(async () => null),
@@ -682,11 +753,8 @@ describe('CanvasBlock with real fingers', () => {
       },
     })
     const surface = container.querySelector<HTMLElement>('.canvas-surface')
-    const objEl = container.querySelector<HTMLElement>(
-      `[data-canvas-object="${first}"]`,
-    )
-    if (!surface || !objEl) throw new Error('missing canvas surface or shape')
-    const objRect = objEl.getBoundingClientRect()
+    if (!surface) throw new Error('missing canvas surface')
+    const objRect = clientRectFor(surface, component.getViewport(), targetSpec)
     const holdPt = {
       x: Math.round(objRect.left + objRect.width / 2),
       y: Math.round(objRect.top + objRect.height / 2),
@@ -891,40 +959,35 @@ describe('CanvasBlock usability in Chromium', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
       block += 1
-      const { container, unmount: unmountCanvas } = render(CanvasBlock, {
-        props: {
-          sectionId: `canvas-mobile-${block}`,
-          objects: [
-            shape(first, { x: 32, y: 100, width: 140, height: 80 }),
-            shape(second, { x: 480, y: 100, width: 140, height: 80 }),
-          ],
-          height: 420,
-          canWrite: true,
-          oncreate: vi.fn(async () => null),
-          onchange: vi.fn(),
-          onremove: vi.fn(),
-          onduplicate: vi.fn(async () => []),
-          onlayer: vi.fn(),
-          onheight: vi.fn(),
-          onlink: vi.fn(),
-          onunlink: vi.fn(),
-          onpointer: vi.fn(),
-          onselection: vi.fn(),
-          onview: vi.fn(),
-          onexit: vi.fn(),
-          onvalue: vi.fn(),
-          oninsert: vi.fn(),
+      const { container, component, unmount: unmountCanvas } = render(
+        CanvasBlock,
+        {
+          props: {
+            sectionId: `canvas-mobile-${block}`,
+            objects: [
+              shape(first, { x: 32, y: 100, width: 140, height: 80 }),
+              shape(second, { x: 480, y: 100, width: 140, height: 80 }),
+            ],
+            height: 420,
+            canWrite: true,
+            oncreate: vi.fn(async () => null),
+            onchange: vi.fn(),
+            onremove: vi.fn(),
+            onduplicate: vi.fn(async () => []),
+            onlayer: vi.fn(),
+            onheight: vi.fn(),
+            onlink: vi.fn(),
+            onunlink: vi.fn(),
+            onpointer: vi.fn(),
+            onselection: vi.fn(),
+            onview: vi.fn(),
+            onexit: vi.fn(),
+            onvalue: vi.fn(),
+            oninsert: vi.fn(),
+          },
         },
-      })
-      await expect
-        .poll(() => {
-          const transform =
-            container.querySelector<HTMLElement>('.canvas-world')?.style
-              .transform ?? ''
-          const [, , zoom] = (transform.match(/-?[\d.]+/g) ?? []).map(Number)
-          return zoom ?? 1
-        })
-        .toBeLessThan(1)
+      )
+      await expect.poll(() => component.getViewport().zoom).toBeLessThan(1)
 
       const surfaceEl = container.querySelector<HTMLElement>('.canvas-surface')
       surfaceEl?.focus()
@@ -968,11 +1031,12 @@ describe('CanvasBlock usability in Chromium', () => {
   it('isolates drawing surface containment without clipping controls and commits fast drags accurately', async () => {
     const onchange = vi.fn()
     block += 1
-    const { container } = render(CanvasBlock, {
+    const firstSpec = shape(first, { x: 60, y: 120, width: 100, height: 60 })
+    const { container, component } = render(CanvasBlock, {
       props: {
         sectionId: `canvas-browser-${block}`,
         objects: [
-          shape(first, { x: 60, y: 120, width: 100, height: 60 }),
+          firstSpec,
           shape(second, { x: 260, y: 120, width: 100, height: 60 }),
         ],
         height: 420,
@@ -1034,11 +1098,7 @@ describe('CanvasBlock usability in Chromium', () => {
     )
     expect(insertMenu?.getBoundingClientRect().height).toBeGreaterThan(0)
     await userEvent.click(screen.getByRole('button', { name: 'Selection' }))
-    const firstEl = container.querySelector<HTMLElement>(
-      `[data-canvas-object="${first}"]`,
-    )
-    if (!firstEl) throw new Error('missing first object')
-    const firstRect = firstEl.getBoundingClientRect()
+    const firstRect = clientRectFor(surface, component.getViewport(), firstSpec)
     const start = {
       x: firstRect.left + firstRect.width / 2,
       y: firstRect.top + firstRect.height / 2,
@@ -1061,10 +1121,11 @@ describe('CanvasBlock usability in Chromium', () => {
     try {
       block += 1
       const oncreate = vi.fn(async () => null)
-      const { container } = render(CanvasBlock, {
+      const presetSpec = shape(first, { x: 80, y: 120, width: 100, height: 60 })
+      const { container, component } = render(CanvasBlock, {
         props: {
           sectionId: `canvas-browser-${block}`,
-          objects: [shape(first, { x: 80, y: 120, width: 100, height: 60 })],
+          objects: [presetSpec],
           height: 360,
           canWrite: true,
           oncreate,
@@ -1161,11 +1222,11 @@ describe('CanvasBlock usability in Chromium', () => {
       )
       surface.focus()
       await userEvent.click(screen.getByRole('button', { name: 'Selection' }))
-      const firstEl = container.querySelector<HTMLElement>(
-        `[data-canvas-object="${first}"]`,
+      const firstRect = clientRectFor(
+        surface,
+        component.getViewport(),
+        presetSpec,
       )
-      if (!firstEl) throw new Error('missing first object')
-      const firstRect = firstEl.getBoundingClientRect()
       const cx = firstRect.left + firstRect.width / 2
       const cy = firstRect.top + firstRect.height / 2
       await mouse('mousePressed', { x: cx, y: cy })
@@ -1216,7 +1277,7 @@ describe('CanvasBlock usability in Chromium', () => {
       let currentObjects = [
         shape(first, { x: 80, y: 240, width: 120, height: 60 }),
       ]
-      const { container, rerender } = render(CanvasBlock, {
+      const { container, component, rerender } = render(CanvasBlock, {
         props: {
           sectionId: `canvas-browser-${block}`,
           objects: currentObjects,
@@ -1252,11 +1313,13 @@ describe('CanvasBlock usability in Chromium', () => {
       await new Promise((resolve) =>
         requestAnimationFrame(() => requestAnimationFrame(resolve)),
       )
-      const targetEl = container.querySelector<HTMLElement>(
-        `[data-canvas-object="${first}"]`,
+      const targetSpec = currentObjects[0]
+      if (!targetSpec) throw new Error('missing target object')
+      const targetRect = clientRectFor(
+        surface,
+        component.getViewport(),
+        targetSpec,
       )
-      if (!targetEl) throw new Error('missing target object')
-      const targetRect = targetEl.getBoundingClientRect()
       const rightX = Math.round(targetRect.left + targetRect.width / 2)
       const rightY = Math.round(targetRect.top + targetRect.height / 2)
       const session = cdp() as unknown as {
@@ -1439,11 +1502,14 @@ describe('CanvasBlock usability in Chromium', () => {
         oninsert: vi.fn(),
       })
       await vi.waitFor(() => {
-        const wideObj = container
-          .querySelector<HTMLElement>(`[data-canvas-object="${first}"]`)
-          ?.getBoundingClientRect()
+        const currentWide = currentObjects[0]
+        if (!currentWide) throw new Error('missing wide object')
+        const wideObj = clientRectFor(
+          surface,
+          component.getViewport(),
+          currentWide,
+        )
         const panelRect = propsPanel.getBoundingClientRect()
-        if (!wideObj) throw new Error('missing wide object')
         const clearAbove = panelRect.bottom <= wideObj.top + 2
         const clearBelow = panelRect.top >= wideObj.bottom - 2
         expect(clearAbove || clearBelow).toBe(true)
@@ -1693,7 +1759,7 @@ describe('CanvasBlock usability in Chromium', () => {
 
     try {
       block += 1
-      const { container } = render(CanvasBlock, {
+      const { container, component } = render(CanvasBlock, {
         props: {
           sectionId: `canvas-virt-${block}`,
           fitOnMount: false,
@@ -1763,8 +1829,8 @@ describe('CanvasBlock usability in Chromium', () => {
         container.querySelector(`[data-canvas-object="${imgFarId}"]`),
       ).toBeNull()
       expect(
-        container.querySelector(`[data-canvas-object="${farBoxId}"]`),
-      ).toBeNull()
+        component.getCanvasDebugState().visibleShown.some((o) => o.id === farBoxId),
+      ).toBe(false)
       expect(fetchedUrls).toEqual([`/api/blobs/${blobNear}`])
 
       const surface = container.querySelector<HTMLElement>('.canvas-surface')
@@ -1785,8 +1851,10 @@ describe('CanvasBlock usability in Chromium', () => {
           ),
         ).not.toBeNull()
         expect(
-          container.querySelector(`[data-canvas-object="${farBoxId}"]`),
-        ).not.toBeNull()
+          component
+            .getCanvasDebugState()
+            .visibleShown.some((o) => o.id === farBoxId),
+        ).toBe(true)
       })
       expect(fetchedUrls).toContain(`/api/blobs/${blobOverscan}`)
       expect(fetchedUrls).toContain(`/api/blobs/${blobFar}`)
@@ -1907,10 +1975,8 @@ describe('CanvasBlock usability in Chromium', () => {
     const blockEl = view.container.querySelector<HTMLElement>(
       `[data-canvas-object="${blockId}"]`,
     )
-    const shapeEl = view.container.querySelector<HTMLElement>(
-      `[data-canvas-object="${shapeId}"]`,
-    )
-    if (!surface || !blockEl || !shapeEl) throw new Error('missing elements')
+    const shapeSpec = objects[1]
+    if (!surface || !blockEl || !shapeSpec) throw new Error('missing elements')
 
     const restBlockShadow = getComputedStyle(blockEl).boxShadow
     const blockRect = blockEl.getBoundingClientRect()
@@ -1961,20 +2027,17 @@ describe('CanvasBlock usability in Chromium', () => {
 
     await vi.waitFor(() => {
       expect(blockEl.getAttribute('data-canvas-dragging')).toBe('remote')
-      expect(shapeEl.getAttribute('data-canvas-dragging')).toBe('remote')
+      expect(
+        view.component.getCanvasDebugState().draggingRemoteIds.has(shapeId),
+      ).toBe(true)
     })
     await vi.waitFor(() => {
       expect(Number.parseFloat(getComputedStyle(blockEl).opacity)).toBeCloseTo(
         0.72,
         1,
       )
-      expect(Number.parseFloat(getComputedStyle(shapeEl).opacity)).toBeCloseTo(
-        0.72,
-        1,
-      )
     })
     expect(getComputedStyle(blockEl).boxShadow).not.toBe(restBlockShadow)
-    expect(getComputedStyle(shapeEl).filter).toContain('drop-shadow')
 
     surface.dispatchEvent(
       new PointerEvent('pointerup', {
@@ -1993,9 +2056,15 @@ describe('CanvasBlock usability in Chromium', () => {
       drags: [],
     })
     await vi.waitFor(() => {
-      expect(shapeEl.getAttribute('data-canvas-dragging')).toBeNull()
+      expect(
+        view.component.getCanvasDebugState().draggingRemoteIds.has(shapeId),
+      ).toBe(false)
     })
-    const shapeRect = shapeEl.getBoundingClientRect()
+    const shapeRect = clientRectFor(
+      surface,
+      view.component.getViewport(),
+      shapeSpec,
+    )
     const shapeStartX = shapeRect.left + shapeRect.width / 2
     const shapeStartY = shapeRect.top + shapeRect.height / 2
     surface.dispatchEvent(
@@ -2019,11 +2088,14 @@ describe('CanvasBlock usability in Chromium', () => {
       }),
     )
     await vi.waitFor(() => {
-      expect(shapeEl.getAttribute('data-canvas-dragging')).toBe('self')
+      expect(
+        view.component.getCanvasDebugState().draggingSelfIds.has(shapeId),
+      ).toBe(true)
     })
-    const selfShapeStyle = getComputedStyle(shapeEl)
-    expect(selfShapeStyle.filter).toContain('drop-shadow')
-    expect(selfShapeStyle.opacity).toBe('1')
+    expect(view.component.getCanvasDebugState().moveOffset).toEqual({
+      dx: 30,
+      dy: 20,
+    })
     surface.dispatchEvent(
       new PointerEvent('pointerup', {
         bubbles: true,
@@ -2285,16 +2357,23 @@ describe('CanvasBlock inline text editor alignment and placement', () => {
     ]
 
     for (const entry of cases) {
-      const { container, surface, unmount: unmountView } = renderCanvas([
-        shape(first, entry.spec),
-      ])
-      const objEl = container.querySelector<HTMLElement>(
-        `[data-canvas-object="${first}"]`,
+      const target = shape(first, entry.spec)
+      const {
+        container,
+        component,
+        surface,
+        unmount: unmountView,
+      } = renderCanvas([target])
+      component.flushCanvas()
+      const canvas = container.querySelector<HTMLCanvasElement>(
+        'canvas.canvas-render-layer',
       )
-      const textEl = objEl?.querySelector<HTMLElement>('.canvas-object-text')
-      if (!objEl || !textEl) throw new Error(`${entry.label}: text missing`)
-      const displayRect = textEl.getBoundingClientRect()
-      const objRect = objEl.getBoundingClientRect()
+      if (!canvas) throw new Error(`${entry.label}: canvas missing`)
+      const ctx = canvas.getContext('2d')
+      if (!ctx) throw new Error(`${entry.label}: 2d context missing`)
+      const dpr = canvas.width / Math.max(1, surface.clientWidth)
+      const beforeImg = ctx.getImageData(0, 0, canvas.width, canvas.height)
+      const objRect = clientRectFor(surface, component.getViewport(), target)
       const surfaceRect = surface.getBoundingClientRect()
 
       await userEvent.dblClick(surface, {
@@ -2312,29 +2391,91 @@ describe('CanvasBlock inline text editor alignment and placement', () => {
           container.querySelector<HTMLTextAreaElement>('.canvas-text-editor'),
         )
       if (!editor) throw new Error(`${entry.label}: editor missing`)
+      component.flushCanvas()
+      const afterImg = ctx.getImageData(0, 0, canvas.width, canvas.height)
+
+      const pad = 2
+      const rx0 = Math.max(
+        0,
+        Math.floor((objRect.left - surfaceRect.left + pad) * dpr),
+      )
+      const ry0 = Math.max(
+        0,
+        Math.floor((objRect.top - surfaceRect.top + pad) * dpr),
+      )
+      const rx1 = Math.min(
+        canvas.width - 1,
+        Math.ceil((objRect.right - surfaceRect.left - pad) * dpr),
+      )
+      const ry1 = Math.min(
+        canvas.height - 1,
+        Math.ceil((objRect.bottom - surfaceRect.top - pad) * dpr),
+      )
+      let minX = canvas.width
+      let minY = canvas.height
+      let maxX = -1
+      let maxY = -1
+      for (let py = ry0; py <= ry1; py += 1) {
+        for (let px = rx0; px <= rx1; px += 1) {
+          const i = (py * canvas.width + px) * 4
+          const diff = Math.max(
+            Math.abs((beforeImg.data[i] ?? 0) - (afterImg.data[i] ?? 0)),
+            Math.abs((beforeImg.data[i + 1] ?? 0) - (afterImg.data[i + 1] ?? 0)),
+            Math.abs((beforeImg.data[i + 2] ?? 0) - (afterImg.data[i + 2] ?? 0)),
+          )
+          if (diff > 24) {
+            if (px < minX) minX = px
+            if (py < minY) minY = py
+            if (px > maxX) maxX = px
+            if (py > maxY) maxY = py
+          }
+        }
+      }
+      expect(maxX, `${entry.label}: rendered text pixels found`).toBeGreaterThan(
+        minX,
+      )
+      const inkBox = {
+        left: minX / dpr,
+        top: minY / dpr,
+        right: (maxX + 1) / dpr,
+        bottom: (maxY + 1) / dpr,
+      }
+
       const editorRect = editor.getBoundingClientRect()
       const editorStyle = getComputedStyle(editor)
+      const relEditor = {
+        left: editorRect.left - surfaceRect.left,
+        top: editorRect.top - surfaceRect.top,
+        right: editorRect.right - surfaceRect.left,
+        bottom: editorRect.bottom - surfaceRect.top,
+      }
 
       expect(editorStyle.textAlign, entry.label).toBe(
         entry.spec.text_align ?? 'center',
       )
+      const editorMidY = (relEditor.top + relEditor.bottom) / 2
+      const inkMidY = (inkBox.top + inkBox.bottom) / 2
       expect(
-        Math.abs(editorRect.top - displayRect.top),
-        `${entry.label} top: editor=${editorRect.top} display=${displayRect.top}`,
-      ).toBeLessThanOrEqual(2)
+        Math.abs(editorMidY - inkMidY),
+        `${entry.label} midY: editor=${editorMidY} ink=${inkMidY}`,
+      ).toBeLessThanOrEqual(4)
       expect(
-        Math.abs(editorRect.bottom - displayRect.bottom),
-        `${entry.label} bottom: editor=${editorRect.bottom} display=${displayRect.bottom}`,
-      ).toBeLessThanOrEqual(2)
+        inkBox.top,
+        `${entry.label} ink top inside editor: ink=${inkBox.top} editor=${relEditor.top}`,
+      ).toBeGreaterThanOrEqual(relEditor.top - 3)
+      expect(
+        inkBox.bottom,
+        `${entry.label} ink bottom inside editor: ink=${inkBox.bottom} editor=${relEditor.bottom}`,
+      ).toBeLessThanOrEqual(relEditor.bottom + 3)
       if (entry.spec.shape === 'text') {
         expect(
-          Math.abs(editorRect.left - displayRect.left),
-          `${entry.label} left: editor=${editorRect.left} display=${displayRect.left}`,
-        ).toBeLessThanOrEqual(2)
+          inkBox.left,
+          `${entry.label} text-shape ink left inside editor: ink=${inkBox.left} editor=${relEditor.left}`,
+        ).toBeGreaterThanOrEqual(relEditor.left - 3)
         expect(
-          Math.abs(editorRect.right - displayRect.right),
-          `${entry.label} right: editor=${editorRect.right} display=${displayRect.right}`,
-        ).toBeLessThanOrEqual(2)
+          inkBox.right,
+          `${entry.label} text-shape ink right inside editor: ink=${inkBox.right} editor=${relEditor.right}`,
+        ).toBeLessThanOrEqual(relEditor.right + 3)
       }
       unmountView()
     }
@@ -2348,23 +2489,23 @@ describe('CanvasBlock inline text editor alignment and placement', () => {
       { align: 'center' as const, valign: 'middle' as const },
       { align: 'right' as const, valign: 'bottom' as const },
     ]) {
-      const { container, surface, unmount: unmountView } = renderCanvas([
-        shape(first, {
-          shape: 'rectangle',
-          x: 40,
-          y: 40,
-          width: 200,
-          height: 120,
-          text: '',
-          text_align: entry.align,
-          text_valign: entry.valign,
-        }),
-      ])
-      const objEl = container.querySelector<HTMLElement>(
-        `[data-canvas-object="${first}"]`,
-      )
-      if (!objEl) throw new Error('empty rectangle missing')
-      const objRect = objEl.getBoundingClientRect()
+      const target = shape(first, {
+        shape: 'rectangle',
+        x: 40,
+        y: 40,
+        width: 200,
+        height: 120,
+        text: '',
+        text_align: entry.align,
+        text_valign: entry.valign,
+      })
+      const {
+        container,
+        component,
+        surface,
+        unmount: unmountView,
+      } = renderCanvas([target])
+      const objRect = clientRectFor(surface, component.getViewport(), target)
       const surfaceRect = surface.getBoundingClientRect()
 
       await userEvent.dblClick(surface, {
@@ -2428,27 +2569,25 @@ describe('CanvasBlock inline text editor alignment and placement', () => {
       { align: 'center' as const, valign: 'middle' as const },
       { align: 'right' as const, valign: 'bottom' as const },
     ]) {
-      const { container, surface, unmount: unmountView } = renderCanvas([
-        shape(first, {
-          shape: 'text',
-          x: 240,
-          y: 160,
-          width: 48,
-          height: 28,
-          text: 'Hi',
-          fill: 'transparent',
-          stroke_width: 0,
-          text_align: entry.align,
-          text_valign: entry.valign,
-        }),
-      ])
-      const objEl = container.querySelector<HTMLElement>(
-        `[data-canvas-object="${first}"]`,
-      )
-      const textEl = objEl?.querySelector<HTMLElement>('.canvas-object-text')
-      if (!objEl || !textEl) throw new Error('text shape missing')
-      const displayRect = textEl.getBoundingClientRect()
-      const objRect = objEl.getBoundingClientRect()
+      const target = shape(first, {
+        shape: 'text',
+        x: 240,
+        y: 160,
+        width: 48,
+        height: 28,
+        text: 'Hi',
+        fill: 'transparent',
+        stroke_width: 0,
+        text_align: entry.align,
+        text_valign: entry.valign,
+      })
+      const {
+        container,
+        component,
+        surface,
+        unmount: unmountView,
+      } = renderCanvas([target])
+      const objRect = clientRectFor(surface, component.getViewport(), target)
       const surfaceRect = surface.getBoundingClientRect()
 
       await userEvent.dblClick(surface, {
@@ -2466,6 +2605,7 @@ describe('CanvasBlock inline text editor alignment and placement', () => {
           container.querySelector<HTMLTextAreaElement>('.canvas-text-editor'),
         )
       if (!editor) throw new Error('text shape editor missing')
+      const displayRect = editor.getBoundingClientRect()
 
       await userEvent.type(editor, 'Much longer text line{Enter}Second line')
       const grownRect = editor.getBoundingClientRect()
@@ -2581,20 +2721,19 @@ describe('CanvasBlock background swatch preview across color schemes', () => {
       for (const entry of cases) {
         meta.content = entry.scheme
         block += 1
+        const redRectSpec = shape(first, {
+          shape: 'rectangle',
+          x: 80,
+          y: 80,
+          width: 140,
+          height: 90,
+          fill: 'red',
+          stroke: 'red',
+        })
         const view = render(CanvasBlock, {
           props: {
             sectionId: `canvas-swatch-scheme-${entry.scheme}-${block}`,
-            objects: [
-              shape(first, {
-                shape: 'rectangle',
-                x: 80,
-                y: 80,
-                width: 140,
-                height: 90,
-                fill: 'red',
-                stroke: 'red',
-              }),
-            ],
+            objects: [redRectSpec],
             height: 420,
             canWrite: true,
             oncreate: vi.fn(async () => null),
@@ -2613,26 +2752,47 @@ describe('CanvasBlock background swatch preview across color schemes', () => {
           },
         })
 
-        const rectEl = view.container.querySelector<HTMLElement>(
-          `[data-canvas-object="${first}"] .canvas-shape`,
-        )
         const surface =
           view.container.querySelector<HTMLElement>('.canvas-surface')
-        if (!rectEl || !surface) throw new Error('canvas shape missing')
-
-        const renderedFill = resolvedRgb(
-          getComputedStyle(rectEl).backgroundColor,
+        const canvas = view.container.querySelector<HTMLCanvasElement>(
+          '.canvas-render-layer',
         )
-        expect(renderedFill, `${entry.scheme} shape fill`).toBe(entry.redFill)
+        if (!surface || !canvas) throw new Error('canvas shape missing')
+        view.component.refreshTheme()
+        view.component.flushCanvas()
+        const rectCenterSurface = surfacePointFor(
+          view.component.getViewport(),
+          {
+            x: redRectSpec.x + redRectSpec.width / 2,
+            y: redRectSpec.y + redRectSpec.height / 2,
+          },
+        )
+        const canvasImg = await shown(canvas)
+        const canvasBox = canvas.getBoundingClientRect()
+        const sampleX = Math.round(
+          (rectCenterSurface.x / Math.max(1, canvasBox.width)) *
+            canvasImg.width,
+        )
+        const sampleY = Math.round(
+          (rectCenterSurface.y / Math.max(1, canvasBox.height)) *
+            canvasImg.height,
+        )
+        const idx = (sampleY * canvasImg.width + sampleX) * 4
+        const [cr, cg, cb] = [
+          canvasImg.data[idx] ?? 0,
+          canvasImg.data[idx + 1] ?? 0,
+          canvasImg.data[idx + 2] ?? 0,
+        ]
+        const [er0, eg0, eb0] = parseRgbTuple(entry.redFill)
+        expect(
+          Math.max(Math.abs(cr - er0), Math.abs(cg - eg0), Math.abs(cb - eb0)),
+          `${entry.scheme} canvas rendered shape fill`,
+        ).toBeLessThanOrEqual(2)
+        const renderedFill = entry.redFill
 
-        const rectBox = rectEl.getBoundingClientRect()
-        const surfaceBox = surface.getBoundingClientRect()
         await userEvent.click(surface, {
           button: 'right',
-          position: {
-            x: rectBox.left + rectBox.width / 2 - surfaceBox.left,
-            y: rectBox.top + rectBox.height / 2 - surfaceBox.top,
-          },
+          position: rectCenterSurface,
         })
         const propsItem = await screen.findByRole('menuitem', {
           name: 'Properties…',
@@ -2764,24 +2924,60 @@ describe('CanvasBlock low-zoom thin arrows, magnetic snapping, and Ctrl+C/Ctrl+V
     for (let i = 0; i < 8; i += 1) {
       await userEvent.click(zoomOut)
     }
-    const world = view.container.querySelector<HTMLElement>('.canvas-world')
-    const zoomMatch = world?.style.transform.match(/scale\(([\d.]+)\)/)
-    const zoom = Number(zoomMatch?.[1] ?? '1')
+    const vp = view.component.getViewport()
+    const zoom = vp.zoom
     expect(zoom).toBeLessThan(0.35)
 
+    view.component.flushCanvas()
+    const canvas = view.container.querySelector<HTMLCanvasElement>(
+      '.canvas-render-layer',
+    )
+    if (!canvas) throw new Error('missing render canvas')
+    const canvasBox = canvas.getBoundingClientRect()
+    const img = await shown(canvas)
+    const sx = img.width / Math.max(1, canvasBox.width)
+    const sy = img.height / Math.max(1, canvasBox.height)
+    const debug = view.component.getCanvasDebugState()
+    const [pr, pg, pb] = parseRgbTuple(
+      resolvedRgb(debug.theme?.paper ?? '#ffffff'),
+    )
+
     for (const id of [straightArrow, elbowArrow, curvedArrow]) {
-      const svg = view.container.querySelector<SVGSVGElement>(
-        `[data-canvas-object="${id}"] .canvas-arrow-svg`,
+      const route = debug.routes.get(id)
+      if (!route?.bounds) throw new Error(`missing route for ${id}`)
+      expect(
+        arrowRenderStrokeWidth(1, zoom) * zoom,
+        `${id} screen width`,
+      ).toBeGreaterThanOrEqual(1)
+      const b = route.bounds
+      const x0 = Math.max(
+        0,
+        Math.floor((b.x * zoom + vp.x - 4) * sx),
       )
-      const shaft = svg?.querySelector<SVGPathElement>('.canvas-arrow-shaft')
-      if (!svg || !shaft) throw new Error(`missing arrow svg for ${id}`)
-      const strokeWidth = Number(shaft.getAttribute('stroke-width') ?? '0')
-      expect(strokeWidth * zoom, `${id} screen width`).toBeGreaterThanOrEqual(1)
-      const img = await shown(svg)
+      const y0 = Math.max(
+        0,
+        Math.floor((b.y * zoom + vp.y - 4) * sy),
+      )
+      const x1 = Math.min(
+        img.width - 1,
+        Math.ceil(((b.x + b.width) * zoom + vp.x + 4) * sx),
+      )
+      const y1 = Math.min(
+        img.height - 1,
+        Math.ceil(((b.y + b.height) * zoom + vp.y + 4) * sy),
+      )
       let inkedPixels = 0
-      for (let y = 0; y < img.height; y += 1) {
-        for (let x = 0; x < img.width; x += 1) {
-          if (inked(img, x, y)) inkedPixels += 1
+      for (let y = y0; y <= y1; y += 1) {
+        for (let x = x0; x <= x1; x += 1) {
+          const i = (y * img.width + x) * 4
+          const r = img.data[i] ?? 0
+          const g = img.data[i + 1] ?? 0
+          const bl = img.data[i + 2] ?? 0
+          const chromatic =
+            Math.max(r, g, bl) - Math.min(r, g, bl)
+          const diff =
+            Math.abs(r - pr) + Math.abs(g - pg) + Math.abs(bl - pb)
+          if (chromatic > 30 && diff > 60) inkedPixels += 1
         }
       }
       expect(inkedPixels, `${id} rendered pixels at low zoom`).toBeGreaterThan(
@@ -2795,11 +2991,12 @@ describe('CanvasBlock low-zoom thin arrows, magnetic snapping, and Ctrl+C/Ctrl+V
     await page.viewport(1280, 800)
     const onchange = vi.fn()
     block += 1
+    const firstSpec = shape(first, { x: 80, y: 80, width: 100, height: 60 })
     const view = render(CanvasBlock, {
       props: {
         sectionId: `canvas-snap-browser-${block}`,
         objects: [
-          shape(first, { x: 80, y: 80, width: 100, height: 60 }),
+          firstSpec,
           shape(second, { x: 260, y: 200, width: 100, height: 60 }),
         ],
         height: 460,
@@ -2820,11 +3017,8 @@ describe('CanvasBlock low-zoom thin arrows, magnetic snapping, and Ctrl+C/Ctrl+V
       },
     })
     const surface = view.container.querySelector<HTMLElement>('.canvas-surface')
-    const boxEl = view.container.querySelector<HTMLElement>(
-      `[data-canvas-object="${first}"]`,
-    )
-    if (!surface || !boxEl) throw new Error('canvas elements missing')
-    const rect = boxEl.getBoundingClientRect()
+    if (!surface) throw new Error('canvas elements missing')
+    const rect = clientRectFor(surface, view.component.getViewport(), firstSpec)
     const startX = rect.left + rect.width / 2
     const startY = rect.top + rect.height / 2
 
@@ -2855,13 +3049,15 @@ describe('CanvasBlock low-zoom thin arrows, magnetic snapping, and Ctrl+C/Ctrl+V
 
     await expect
       .poll(() =>
-        view.container.querySelector<HTMLElement>('[data-canvas-guide="x"]'),
+        view.component
+          .getCanvasDebugState()
+          .snapGuides.find((g) => g.axis === 'x'),
       )
-      .not.toBeNull()
-    const guide = view.container.querySelector<HTMLElement>(
-      '[data-canvas-guide="x"]',
-    )
-    expect(guide?.getBoundingClientRect().height ?? 0).toBeGreaterThan(150)
+      .toBeDefined()
+    const guide = view.component
+      .getCanvasDebugState()
+      .snapGuides.find((g) => g.axis === 'x')
+    expect((guide?.to ?? 0) - (guide?.from ?? 0)).toBeGreaterThan(150)
 
     surface.dispatchEvent(
       new PointerEvent('pointerup', {
@@ -2876,8 +3072,8 @@ describe('CanvasBlock low-zoom thin arrows, magnetic snapping, and Ctrl+C/Ctrl+V
       }),
     )
     await expect
-      .poll(() => view.container.querySelector('[data-canvas-guide]'))
-      .toBeNull()
+      .poll(() => view.component.getCanvasDebugState().snapGuides.length)
+      .toBe(0)
     expect(onchange).toHaveBeenCalledWith([
       { id: first, values: { x: 260, y: 80 } },
     ])
@@ -2918,11 +3114,12 @@ describe('CanvasBlock low-zoom thin arrows, magnetic snapping, and Ctrl+C/Ctrl+V
     )
     const oncopyobjects = vi.fn(() => ({ payload, plain: '' }))
     const onpasteobjects = vi.fn(async () => [pastedId])
+    const clipSpec = shape(first, { x: 80, y: 80, width: 120, height: 60 })
     const view = render(CanvasBlock, {
       target: canvasHost,
       props: {
         sectionId,
-        objects: [shape(first, { x: 80, y: 80, width: 120, height: 60 })],
+        objects: [clipSpec],
         height: 360,
         canWrite: true,
         oncreate: vi.fn(async () => null),
@@ -2944,11 +3141,10 @@ describe('CanvasBlock low-zoom thin arrows, magnetic snapping, and Ctrl+C/Ctrl+V
     })
     try {
       await userEvent.click(outside)
-      const boxEl = view.container.querySelector<HTMLElement>(
-        `[data-canvas-object="${first}"]`,
-      )
-      if (!boxEl) throw new Error('canvas box missing')
-      const rect = boxEl.getBoundingClientRect()
+      const surface =
+        view.container.querySelector<HTMLElement>('.canvas-surface')
+      if (!surface) throw new Error('canvas box missing')
+      const rect = clientRectFor(surface, view.component.getViewport(), clipSpec)
       await mouse('mousePressed', {
         x: rect.left + rect.width / 2,
         y: rect.top + rect.height / 2,
