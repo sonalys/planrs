@@ -348,11 +348,12 @@
     return sorted;
   });
 
-  const editingTask = $derived(
+  const editingRow = $derived(
     editingTaskId
-      ? (tasks.find((task) => task.id === editingTaskId) ?? null)
+      ? (evaluatedRows.find((row) => row.task.id === editingTaskId) ?? null)
       : null,
   );
+  const editingTask = $derived(editingRow?.task ?? null);
 
   const columnCount = $derived(canWrite ? 5 : 4);
 
@@ -582,6 +583,7 @@
       submitBusy = false;
     }
     addingTask = false;
+    now = Date.now();
     announcement = `Added recurring task ${input.title}.`;
     await tick();
     addBtnEl?.focus();
@@ -603,6 +605,7 @@
       submitBusy = false;
     }
     editingTaskId = null;
+    now = Date.now();
     announcement = `Updated recurring task ${input.title}.`;
     await tick();
     focusTaskRow(taskId);
@@ -1175,6 +1178,7 @@
       {users}
       {writableUserIds}
       busy={submitBusy}
+      nextOccurrence={cachedNextOccurrence}
       {previewSchedule}
       onsubmit={(input) => void handleAddSubmit(input)}
       oncancel={() => void closeForm()}
@@ -1184,9 +1188,11 @@
     {#key editingTask.id}
       <RecurringTaskForm
         initial={editingTask}
+        initialDueAtMs={editingRow?.evaluation.dueAtMs ?? null}
         {users}
         {writableUserIds}
         busy={submitBusy}
+        nextOccurrence={cachedNextOccurrence}
         {previewSchedule}
         onsubmit={(input) => void handleEditSubmit(editingTask.id, input)}
         oncancel={() => void closeForm()}

@@ -1261,6 +1261,8 @@ describe('DR-0099 rich opaque blocks in page clipboard', () => {
             rotateAfter: 1,
             rotationSeed: 7,
             createdAt: '2026-12-01T08:00:00.000Z',
+            nextDueAt: '2026-12-20T09:00:00.000Z',
+            nextDueCount: 1,
             completions: [],
           },
         ],
@@ -1290,6 +1292,10 @@ describe('DR-0099 rich opaque blocks in page clipboard', () => {
         (item.block as CoreBlock).type === 'recurring_task',
     )
     expect(taskBlocks).toHaveLength(2)
+    expect(taskBlocks[1]?.block).toMatchObject({
+      nextDueAt: '2026-12-20T09:00:00.000Z',
+      nextDueCount: 1,
+    })
     const firstTaskId =
       (taskBlocks[0]?.block as CoreBlock | undefined)?.id ?? ''
     const completionBlocks = inside.filter(

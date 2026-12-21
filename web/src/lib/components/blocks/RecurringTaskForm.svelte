@@ -95,6 +95,9 @@
   import type { UserId } from "@/lib/models/ids";
   import {
     defaultTimeZone,
+    dueDateTimePartsInZone,
+    evaluateRecurringTask,
+    fallbackNextOccurrence,
     intervalMinutesFromParts,
     intervalPartsFromMinutes,
     MAX_RECURRING_TASK_TITLE_LENGTH,
@@ -105,6 +108,8 @@
     type RecurringScheduleMode,
     type RecurringTaskInput,
     type RecurringTaskState,
+    resolveDueDateTimeInZone,
+    type ScheduleNextOccurrenceFn,
   } from "@/lib/models/page/recurring";
   import type { UserDirectoryEntry } from "@/lib/models/types";
   import { memberDisplayName } from "@/lib/models/workspace/users";
@@ -132,9 +137,11 @@
 
   interface Props {
     initial?: RecurringTaskState | null;
+    initialDueAtMs?: number | null;
     users?: readonly UserDirectoryEntry[];
     writableUserIds?: readonly UserId[] | null;
     busy?: boolean;
+    nextOccurrence?: ScheduleNextOccurrenceFn;
     previewSchedule?: (
       trigger: ScheduleTrigger,
     ) => SchedulePreview | Promise<SchedulePreview>;
@@ -144,9 +151,11 @@
 
   let {
     initial = null,
+    initialDueAtMs = null,
     users = [],
     writableUserIds = null,
     busy = false,
+    nextOccurrence = fallbackNextOccurrence,
     previewSchedule,
     onsubmit,
     oncancel,
@@ -255,7 +264,34 @@
     };
   }
 
+  function activeCustomDueMs(source: RecurringTaskState | null): number | null {
+    if (!source || source.nextDueAtMs == null) return null;
+    const nextCount = (source.completions.at(-1)?.count ?? 0) + 1;
+    const targetCount = source.nextDueCount ?? 1;
+    return targetCount === nextCount ? source.nextDueAtMs : null;
+  }
+
+  const formNowMs = Date.now();
   const init = untrack(() => buildInitialDraft(initial));
+  const initialCustomDueAtMs = untrack(() => activeCustomDueMs(initial));
+  const initialHasCustomNextDue = initialCustomDueAtMs !== null;
+  const initialNextDueZone =
+    init.preset === "interval"
+      ? defaultTimeZone()
+      : init.timeZone.trim() || "UTC";
+  const initialSeedDueMs = untrack(() => {
+    if (initialCustomDueAtMs !== null) return initialCustomDueAtMs;
+    if (initialDueAtMs !== null) return initialDueAtMs;
+    const seedSchedule: RecurringSchedule =
+      init.preset === "interval"
+        ? { every_minutes: intervalMinutesFromParts(init.every, init.unit) || 10_080 }
+        : { cron: init.cron, time_zone: init.timeZone.trim() || "UTC" };
+    return nextOccurrence(seedSchedule, formNowMs, formNowMs);
+  });
+  const initNextDue =
+    initialSeedDueMs !== null
+      ? dueDateTimePartsInZone(initialSeedDueMs, initialNextDueZone)
+      : { date: "", time: "" };
   let title = $state(init.title);
   let preset = $state<RecurringSchedulePreset>(init.preset);
   let every = $state(init.every);
@@ -266,6 +302,11 @@
   let cron = $state(init.cron);
   let timeZone = $state(init.timeZone);
   let scheduleMode = $state<RecurringScheduleMode>(init.scheduleMode);
+  let nextDueDate = $state(initNextDue.date);
+  let nextDueTime = $state(initNextDue.time);
+  let customNextDue = $state(initialHasCustomNextDue);
+  let nextDueEditedInSession = $state(false);
+  let clearedNextDue = $state(false);
   let rotationMode = $state<RecurringRotationMode>(init.rotationMode);
   let poolMode = $state<RecurringPoolMode>(init.poolMode);
   let assignees = $state<UserId[]>(init.assignees);
@@ -277,6 +318,8 @@
     | "days"
     | "cron"
     | "time"
+    | "nextDueDate"
+    | "nextDueTime"
     | "rotateAfter"
     | null;
 
@@ -287,6 +330,8 @@
   let everyInputEl = $state<HTMLInputElement | null>(null);
   let cronInputEl = $state<HTMLInputElement | null>(null);
   let timeInputEl = $state<HTMLInputElement | null>(null);
+  let nextDueDateInputEl = $state<HTMLInputElement | null>(null);
+  let nextDueTimeInputEl = $state<HTMLInputElement | null>(null);
   let daysGroupEl = $state<HTMLDivElement | null>(null);
   let rotateAfterInputEl = $state<HTMLInputElement | null>(null);
   let interacted = false;
@@ -604,6 +649,107 @@
       : null,
   );
 
+  const effectiveNextDueZone = $derived(
+    preset === "interval" ? defaultTimeZone() : timeZone.trim() || "UTC",
+  );
+
+  const autoDueAtMs = $derived.by<number | null>(() => {
+    void recurringWasmVersion();
+    if (!builtSchedule) return null;
+    if (initial) {
+      const evaluated = evaluateRecurringTask(
+        {
+          ...initial,
+          schedule: builtSchedule,
+          scheduleMode,
+          ...(initialHasCustomNextDue
+            ? { nextDueAt: undefined, nextDueAtMs: null, nextDueCount: null }
+            : {}),
+        },
+        formNowMs,
+        nextOccurrence,
+      );
+      if (evaluated.dueAtMs !== null) return evaluated.dueAtMs;
+    } else {
+      const computed = nextOccurrence(builtSchedule, formNowMs, formNowMs);
+      if (computed !== null) return computed;
+    }
+    if (
+      previewAnswer?.result &&
+      "next" in previewAnswer.result &&
+      previewAnswer.result.next.length > 0
+    ) {
+      const parsed = Date.parse(previewAnswer.result.next[0] ?? "");
+      if (Number.isFinite(parsed)) return parsed;
+    }
+    return null;
+  });
+
+  $effect(() => {
+    const zone = effectiveNextDueZone;
+    if (!customNextDue) {
+      if (autoDueAtMs !== null) {
+        const parts = dueDateTimePartsInZone(autoDueAtMs, zone);
+        nextDueDate = parts.date;
+        nextDueTime = parts.time;
+      }
+      return;
+    }
+    if (!nextDueEditedInSession && initialCustomDueAtMs !== null) {
+      const parts = dueDateTimePartsInZone(initialCustomDueAtMs, zone);
+      nextDueDate = parts.date;
+      nextDueTime = parts.time;
+    }
+  });
+
+  function markNextDueDateChanged(): void {
+    interacted = true;
+    customNextDue = true;
+    nextDueEditedInSession = true;
+    clearedNextDue = false;
+    if (nextDueDate.trim() !== "" && nextDueTime.trim() === "") {
+      nextDueTime =
+        preset !== "interval" && preset !== "cron"
+          ? normalizeTimeValue(time) || "09:00"
+          : "09:00";
+    }
+    if (
+      formErrorField === "nextDueDate" ||
+      formErrorField === "nextDueTime"
+    ) {
+      formError = "";
+      formErrorField = null;
+    }
+  }
+
+  function markNextDueTimeChanged(): void {
+    interacted = true;
+    customNextDue = true;
+    nextDueEditedInSession = true;
+    clearedNextDue = false;
+    if (
+      formErrorField === "nextDueDate" ||
+      formErrorField === "nextDueTime"
+    ) {
+      formError = "";
+      formErrorField = null;
+    }
+  }
+
+  function resetNextDueToSchedule(): void {
+    interacted = true;
+    customNextDue = false;
+    nextDueEditedInSession = false;
+    clearedNextDue = initialHasCustomNextDue;
+    if (
+      formErrorField === "nextDueDate" ||
+      formErrorField === "nextDueTime"
+    ) {
+      formError = "";
+      formErrorField = null;
+    }
+  }
+
   function shouldIgnoreUntouchedEmptySubmit(): boolean {
     return !isEditing && title.trim() === "" && !interacted;
   }
@@ -738,6 +884,37 @@
       rotateAfterInputEl?.focus();
       return;
     }
+    let nextDueAt: string | null | undefined;
+    if (customNextDue && nextDueEditedInSession) {
+      const trimmedDate = nextDueDate.trim();
+      const normalizedNextTime = normalizeTimeValue(nextDueTime);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmedDate)) {
+        formError = "Enter a valid next due date.";
+        formErrorField = "nextDueDate";
+        nextDueDateInputEl?.focus();
+        return;
+      }
+      if (!/^([01]\d|2[0-3]):([0-5]\d)$/.test(normalizedNextTime)) {
+        formError = "Enter a valid next due time.";
+        formErrorField = "nextDueTime";
+        nextDueTimeInputEl?.focus();
+        return;
+      }
+      const resolved = resolveDueDateTimeInZone(
+        trimmedDate,
+        normalizedNextTime,
+        effectiveNextDueZone,
+      );
+      if (!resolved) {
+        formError = "Enter a valid next due date.";
+        formErrorField = "nextDueDate";
+        nextDueDateInputEl?.focus();
+        return;
+      }
+      nextDueAt = resolved.iso;
+    } else if (clearedNextDue) {
+      nextDueAt = null;
+    }
     formError = "";
     formErrorField = null;
     onsubmit({
@@ -748,6 +925,7 @@
       poolMode: rotationMode === "unassigned" ? "include" : poolMode,
       assignees: rotationMode === "unassigned" ? [] : [...assignees],
       rotateAfter: rotationMode === "unassigned" ? 1 : parsedRotateAfter,
+      ...(nextDueAt !== undefined ? { nextDueAt } : {}),
     });
   }
 
@@ -1038,9 +1216,54 @@
         </span>
       </div>
 
+      <label class="recurring-form-label" for={`${uid}-next-due-date`}>
+        Next due
+      </label>
+      <div class="recurring-form-control recurring-form-inline">
+        <input
+          bind:this={nextDueDateInputEl}
+          id={`${uid}-next-due-date`}
+          name="nextDueDate"
+          class="recurring-date-input"
+          type="date"
+          aria-invalid={formErrorField === "nextDueDate" ? "true" : "false"}
+          aria-describedby={formErrorField === "nextDueDate"
+            ? `${uid}-error`
+            : undefined}
+          bind:value={nextDueDate}
+          oninput={markNextDueDateChanged}
+          onchange={markNextDueDateChanged}
+        />
+        <input
+          bind:this={nextDueTimeInputEl}
+          id={`${uid}-next-due-time`}
+          name="nextDueTime"
+          class="recurring-time-input"
+          type="time"
+          aria-label="Next due time"
+          aria-invalid={formErrorField === "nextDueTime" ? "true" : "false"}
+          aria-describedby={formErrorField === "nextDueTime"
+            ? `${uid}-error`
+            : undefined}
+          bind:value={nextDueTime}
+          oninput={markNextDueTimeChanged}
+          onchange={markNextDueTimeChanged}
+        />
+        {#if customNextDue}
+          <button
+            type="button"
+            class="secondary small"
+            aria-label="Reset next due date to schedule"
+            onclick={resetNextDueToSchedule}
+          >
+            Reset
+          </button>
+        {/if}
+      </div>
+
       {#if previewSchedule}
         <span class="recurring-form-label" aria-hidden="true">
-          {scheduleMode === "after_completion" ? "If done now" : "Next due"}
+          {scheduleMode === "after_completion" ? "If done now" : "Upcoming"}
         </span>
         <div
           class="recurring-form-control recurring-preview-control"

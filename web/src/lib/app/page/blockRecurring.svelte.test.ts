@@ -287,4 +287,103 @@ describe('blockRecurring', () => {
       conflictCount: 1,
     })
   })
+
+  it('persists custom nextDueAt on create/edit, resets to schedule, and supports undo/redo and completion expiry', async () => {
+    makeRecurringPage()
+    const customFirst = '2026-12-28T10:00:00.000Z'
+    const taskId = (await addRecurringTask(sectionId, {
+      title: 'Change water filter',
+      schedule: { every_minutes: 2 * 10_080 },
+      scheduleMode: 'after_completion',
+      rotationMode: 'rotate',
+      assignees: [ALICE, BOB],
+      rotateAfter: 1,
+      nextDueAt: customFirst,
+    })) as SectionId
+    expect(taskId).not.toBeNull()
+
+    const created = blockRecurringTasks(sectionId)[0]
+    expect(created?.nextDueAt).toBe(customFirst)
+    expect(created?.nextDueCount).toBe(1)
+
+    const evalCreated = evaluateRecurringTask(
+      created!,
+      Date.parse('2026-12-21T10:00:00.000Z'),
+      nextRecurringOccurrence,
+      [ALICE, BOB],
+    )
+    expect(evalCreated.status).toBe('upcoming')
+    expect(evalCreated.dueAtMs).toBe(Date.parse(customFirst))
+
+    const completionId = (await completeRecurringTask(sectionId, taskId, {
+      nowMs: Date.parse('2026-12-28T10:15:00.000Z'),
+    })) as SectionId
+    const afterComplete = blockRecurringTasks(sectionId)[0]!
+    const evalAfterComplete = evaluateRecurringTask(
+      afterComplete,
+      Date.parse('2026-12-29T10:00:00.000Z'),
+      nextRecurringOccurrence,
+      [ALICE, BOB],
+    )
+    expect(evalAfterComplete.status).toBe('done')
+    expect(evalAfterComplete.dueAtMs).toBe(
+      Date.parse('2026-12-28T10:15:00.000Z') + 14 * 86_400_000,
+    )
+
+    const customSecond = '2027-01-05T15:30:00.000Z'
+    expect(
+      await updateRecurringTask(sectionId, taskId, {
+        title: 'Change water filter',
+        schedule: { every_minutes: 2 * 10_080 },
+        scheduleMode: 'after_completion',
+        rotationMode: 'rotate',
+        assignees: [ALICE, BOB],
+        rotateAfter: 1,
+        nextDueAt: customSecond,
+      }),
+    ).toBe(true)
+    expect(blockRecurringTasks(sectionId)[0]).toMatchObject({
+      nextDueAt: customSecond,
+      nextDueCount: 2,
+    })
+
+    expect(
+      await updateRecurringTask(sectionId, taskId, {
+        title: 'Change water filter',
+        schedule: { every_minutes: 2 * 10_080 },
+        scheduleMode: 'after_completion',
+        rotationMode: 'rotate',
+        assignees: [ALICE, BOB],
+        rotateAfter: 1,
+        nextDueAt: null,
+      }),
+    ).toBe(true)
+    expect(blockRecurringTasks(sectionId)[0]?.nextDueAt).toBeUndefined()
+    expect(blockRecurringTasks(sectionId)[0]?.nextDueCount).toBeNull()
+
+    await stepPageHistory('undo')
+    expect(blockRecurringTasks(sectionId)[0]).toMatchObject({
+      nextDueAt: customSecond,
+      nextDueCount: 2,
+    })
+
+    await stepPageHistory('undo')
+    expect(blockRecurringTasks(sectionId)[0]).toMatchObject({
+      nextDueAt: customFirst,
+      nextDueCount: 1,
+    })
+
+    expect(await undoRecurringCompletion(sectionId, taskId, completionId)).toBe(
+      true,
+    )
+    const afterUndoCompletion = blockRecurringTasks(sectionId)[0]!
+    expect(
+      evaluateRecurringTask(
+        afterUndoCompletion,
+        Date.parse('2026-12-21T10:00:00.000Z'),
+        nextRecurringOccurrence,
+        [ALICE, BOB],
+      ).dueAtMs,
+    ).toBe(Date.parse(customFirst))
+  })
 })

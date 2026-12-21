@@ -80,6 +80,9 @@ export interface RecurringTaskState {
   rotationSeed: number
   createdAt: string
   createdAtMs: number
+  nextDueAt?: string
+  nextDueAtMs?: number | null
+  nextDueCount?: number | null
   completions: RecurringCompletionState[]
 }
 
@@ -92,6 +95,7 @@ export interface RecurringTaskInput {
   assignees: UserId[]
   rotateAfter: number
   rotationSeed?: number
+  nextDueAt?: string | null
 }
 
 export interface RecurringClipboardCompletion {
@@ -111,6 +115,8 @@ export interface RecurringClipboardTask {
   rotateAfter: number
   rotationSeed: number
   createdAt: string
+  nextDueAt?: string
+  nextDueCount?: number
   completions: RecurringClipboardCompletion[]
 }
 
@@ -280,6 +286,13 @@ export function parseRotateAfter(raw: unknown): number {
   return 1
 }
 
+function parseNextDueCount(raw: unknown): number | null {
+  if (typeof raw === 'number' && Number.isInteger(raw) && raw >= 1) {
+    return raw
+  }
+  return null
+}
+
 export function normalizeRecurringTaskInput(
   raw: RecurringTaskInput,
 ): RecurringTaskInput | null {
@@ -302,6 +315,14 @@ export function normalizeRecurringTaskInput(
     raw.rotationSeed >= 0
       ? raw.rotationSeed
       : undefined
+  let nextDueAt: string | null | undefined
+  if (raw.nextDueAt === null) {
+    nextDueAt = null
+  } else if (raw.nextDueAt !== undefined) {
+    const parsed = parseTimestampMs(raw.nextDueAt)
+    if (!parsed) return null
+    nextDueAt = new Date(parsed.ms).toISOString()
+  }
   return {
     title,
     schedule,
@@ -311,6 +332,7 @@ export function normalizeRecurringTaskInput(
     assignees,
     rotateAfter,
     ...(rotationSeed !== undefined ? { rotationSeed } : {}),
+    ...(nextDueAt !== undefined ? { nextDueAt } : {}),
   }
 }
 
@@ -413,6 +435,10 @@ export function normalizeRecurringTask(
     iso: new Date(0).toISOString(),
     ms: 0,
   }
+  const nextDue = parseTimestampMs(block.nextDueAt)
+  const nextDueCount = nextDue
+    ? (parseNextDueCount(block.nextDueCount) ?? 1)
+    : null
   const completions = resolveRecurringCompletions(completionBlocks)
   return {
     id,
@@ -426,6 +452,9 @@ export function normalizeRecurringTask(
     rotationSeed,
     createdAt: created.iso,
     createdAtMs: created.ms,
+    ...(nextDue ? { nextDueAt: nextDue.iso } : {}),
+    nextDueAtMs: nextDue ? nextDue.ms : null,
+    nextDueCount,
     completions,
   }
 }
@@ -601,97 +630,49 @@ export function evaluateRecurringTask(
   const nextCount = completedCount + 1
   const assignee = resolveTaskAssignee(task, completedCount, writableUserIds)
 
-  if (task.scheduleMode === 'after_completion') {
+  const hasActiveOverride =
+    task.nextDueAtMs != null && (task.nextDueCount ?? 1) === nextCount
+
+  let dueAtMs: number | null
+  if (hasActiveOverride) {
+    dueAtMs = task.nextDueAtMs ?? null
+  } else if (task.scheduleMode === 'after_completion') {
+    const anchorMs = lastCompletion
+      ? lastCompletion.completedAtMs
+      : task.createdAtMs
+    dueAtMs = nextOccurrence(task.schedule, anchorMs, anchorMs)
+  } else {
+    const anchorMs =
+      task.nextDueAtMs != null && (task.nextDueCount ?? 1) <= completedCount
+        ? task.nextDueAtMs
+        : task.createdAtMs
     if (!lastCompletion) {
-      return {
-        ...assignee,
-        completedCount,
-        nextCount,
-        lastCompletion: null,
-        dueAtMs: null,
-        status: 'due',
-      }
-    }
-    const dueAtMs = nextOccurrence(
-      task.schedule,
-      lastCompletion.completedAtMs,
-      lastCompletion.completedAtMs,
-    )
-    if (dueAtMs === null || nowMs < dueAtMs) {
-      return {
-        ...assignee,
-        completedCount,
-        nextCount,
-        lastCompletion,
-        dueAtMs,
-        status: 'done',
-      }
-    }
-    return {
-      ...assignee,
-      completedCount,
-      nextCount,
-      lastCompletion,
-      dueAtMs,
-      status: nowMs - dueAtMs >= MINUTE_MS ? 'overdue' : 'due',
+      dueAtMs = nextOccurrence(task.schedule, anchorMs, anchorMs)
+    } else {
+      const baselineMs = Math.max(
+        lastCompletion.completedAtMs,
+        lastCompletion.scheduledForMs ?? lastCompletion.completedAtMs,
+      )
+      dueAtMs = nextOccurrence(task.schedule, anchorMs, baselineMs)
     }
   }
 
-  const anchorMs = task.createdAtMs
-  if (!lastCompletion) {
-    const dueAtMs = nextOccurrence(task.schedule, anchorMs, anchorMs)
-    if (dueAtMs === null) {
-      return {
-        ...assignee,
-        completedCount,
-        nextCount,
-        lastCompletion: null,
-        dueAtMs: null,
-        status: 'due',
-      }
-    }
-    if (nowMs < dueAtMs) {
-      return {
-        ...assignee,
-        completedCount,
-        nextCount,
-        lastCompletion: null,
-        dueAtMs,
-        status: 'upcoming',
-      }
-    }
-    return {
-      ...assignee,
-      completedCount,
-      nextCount,
-      lastCompletion: null,
-      dueAtMs,
-      status: nowMs - dueAtMs >= MINUTE_MS ? 'overdue' : 'due',
-    }
+  let status: RecurringTaskStatus
+  if (dueAtMs === null) {
+    status = lastCompletion ? 'done' : 'due'
+  } else if (nowMs < dueAtMs) {
+    status = lastCompletion ? 'done' : 'upcoming'
+  } else {
+    status = nowMs - dueAtMs >= MINUTE_MS ? 'overdue' : 'due'
   }
 
-  const baselineMs = Math.max(
-    lastCompletion.completedAtMs,
-    lastCompletion.scheduledForMs ?? lastCompletion.completedAtMs,
-  )
-  const dueAtMs = nextOccurrence(task.schedule, anchorMs, baselineMs)
-  if (dueAtMs === null || nowMs < dueAtMs) {
-    return {
-      ...assignee,
-      completedCount,
-      nextCount,
-      lastCompletion,
-      dueAtMs,
-      status: 'done',
-    }
-  }
   return {
     ...assignee,
     completedCount,
     nextCount,
     lastCompletion,
     dueAtMs,
-    status: nowMs - dueAtMs >= MINUTE_MS ? 'overdue' : 'due',
+    status,
   }
 }
 
@@ -969,6 +950,272 @@ export function newRecurringTaskBlock(
       rotateAfter: input.rotateAfter,
       rotationSeed,
       createdAt: new Date(nowMs).toISOString(),
+      ...(typeof input.nextDueAt === 'string'
+        ? { nextDueAt: input.nextDueAt, nextDueCount: 1 }
+        : {}),
     },
+  }
+}
+
+interface TemporalPlainDateLike {
+  toString(): string
+  toPlainDateTime(time: TemporalPlainTimeLike): TemporalPlainDateTimeLike
+}
+
+interface TemporalPlainTimeLike {
+  toString(options?: { smallestUnit?: 'minute' | 'second' }): string
+}
+
+interface TemporalPlainDateTimeLike {
+  toString(): string
+}
+
+interface TemporalZonedDateTimeLike {
+  epochMilliseconds: number
+  toPlainDate(): TemporalPlainDateLike
+  toPlainTime(): TemporalPlainTimeLike
+}
+
+interface TemporalNamespaceLike {
+  Instant: {
+    fromEpochMilliseconds(epochMs: number): {
+      toZonedDateTimeISO(timeZone: string): TemporalZonedDateTimeLike
+    }
+  }
+  PlainDate: {
+    from(item: string): TemporalPlainDateLike
+  }
+  PlainTime: {
+    from(item: string): TemporalPlainTimeLike
+  }
+  ZonedDateTime: {
+    from(
+      item: string,
+      options?: { disambiguation?: 'compatible' | 'earlier' | 'later' | 'reject' },
+    ): TemporalZonedDateTimeLike
+  }
+}
+
+const DATE_INPUT_RE = /^(\d{4})-(\d{2})-(\d{2})$/
+const TIME_INPUT_RE = /^([01]\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?$/
+
+function globalTemporal(): TemporalNamespaceLike | null {
+  const candidate = (globalThis as { Temporal?: unknown }).Temporal
+  if (!isRecord(candidate)) return null
+  if (
+    !isRecord(candidate.Instant) ||
+    !isRecord(candidate.PlainDate) ||
+    !isRecord(candidate.PlainTime) ||
+    !isRecord(candidate.ZonedDateTime)
+  ) {
+    return null
+  }
+  return candidate as unknown as TemporalNamespaceLike
+}
+
+function pad2(value: number): string {
+  return String(value).padStart(2, '0')
+}
+
+function daysInCalendarMonth(year: number, month: number): number {
+  if (month === 2) {
+    return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0 ? 29 : 28
+  }
+  if (month === 4 || month === 6 || month === 9 || month === 11) return 30
+  return 31
+}
+
+function zonedPartsFromIntl(
+  epochMs: number,
+  zone: string,
+): {
+  year: number
+  month: number
+  day: number
+  hour: number
+  minute: number
+  second: number
+} | null {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: zone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(new Date(epochMs))
+    const read = (type: Intl.DateTimeFormatPartTypes): number | null => {
+      const value = parts.find((part) => part.type === type)?.value
+      if (!value) return null
+      const parsed = Number.parseInt(value, 10)
+      return Number.isFinite(parsed) ? parsed : null
+    }
+    const year = read('year')
+    const month = read('month')
+    const day = read('day')
+    const rawHour = read('hour')
+    const minute = read('minute')
+    const second = read('second')
+    if (
+      year === null ||
+      month === null ||
+      day === null ||
+      rawHour === null ||
+      minute === null ||
+      second === null
+    ) {
+      return null
+    }
+    return {
+      year,
+      month,
+      day,
+      hour: rawHour === 24 ? 0 : rawHour,
+      minute,
+      second,
+    }
+  } catch {
+    return null
+  }
+}
+
+function localMinuteIsoFromIntl(epochMs: number, zone: string): string | null {
+  const parts = zonedPartsFromIntl(epochMs, zone)
+  if (!parts) return null
+  return `${String(parts.year).padStart(4, '0')}-${pad2(parts.month)}-${pad2(parts.day)}T${pad2(parts.hour)}:${pad2(parts.minute)}`
+}
+
+function zoneOffsetMs(epochMs: number, zone: string): number | null {
+  const parts = zonedPartsFromIntl(epochMs, zone)
+  if (!parts) return null
+  const asUtc = Date.UTC(
+    parts.year,
+    parts.month - 1,
+    parts.day,
+    parts.hour,
+    parts.minute,
+    parts.second,
+  )
+  return asUtc - Math.trunc(epochMs / 1000) * 1000
+}
+
+export function dueDateTimePartsInZone(
+  ms: number,
+  timeZone?: string,
+): { date: string; time: string } {
+  if (!Number.isFinite(ms)) return { date: '', time: '' }
+  const zone = timeZone?.trim() || defaultTimeZone()
+  const temporal = globalTemporal()
+  if (temporal) {
+    try {
+      const zdt = temporal.Instant.fromEpochMilliseconds(
+        Math.trunc(ms),
+      ).toZonedDateTimeISO(zone)
+      return {
+        date: zdt.toPlainDate().toString(),
+        time: zdt.toPlainTime().toString({ smallestUnit: 'minute' }),
+      }
+    } catch {}
+  }
+  const parts = zonedPartsFromIntl(ms, zone)
+  if (parts) {
+    return {
+      date: `${String(parts.year).padStart(4, '0')}-${pad2(parts.month)}-${pad2(parts.day)}`,
+      time: `${pad2(parts.hour)}:${pad2(parts.minute)}`,
+    }
+  }
+  const fallback = new Date(ms)
+  if (Number.isNaN(fallback.getTime())) return { date: '', time: '' }
+  return {
+    date: `${String(fallback.getFullYear()).padStart(4, '0')}-${pad2(fallback.getMonth() + 1)}-${pad2(fallback.getDate())}`,
+    time: `${pad2(fallback.getHours())}:${pad2(fallback.getMinutes())}`,
+  }
+}
+
+export function resolveDueDateTimeInZone(
+  dateRaw: string,
+  timeRaw: string,
+  timeZone?: string,
+): { iso: string; ms: number; dstShifted: boolean } | null {
+  const dateMatch = DATE_INPUT_RE.exec(dateRaw.trim())
+  const timeMatch = TIME_INPUT_RE.exec(timeRaw.trim())
+  if (!dateMatch || !timeMatch) return null
+  const year = Number(dateMatch[1])
+  const month = Number(dateMatch[2])
+  const day = Number(dateMatch[3])
+  const hour = Number(timeMatch[1])
+  const minute = Number(timeMatch[2])
+  if (
+    year < 1 ||
+    year > 9999 ||
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > daysInCalendarMonth(year, month)
+  ) {
+    return null
+  }
+  const date = `${String(year).padStart(4, '0')}-${pad2(month)}-${pad2(day)}`
+  const normalizedTime = `${pad2(hour)}:${pad2(minute)}`
+  const zone = timeZone?.trim() || defaultTimeZone()
+  const temporal = globalTemporal()
+  if (temporal) {
+    try {
+      const plainDate = temporal.PlainDate.from(date)
+      const plainTime = temporal.PlainTime.from(normalizedTime)
+      const zonedInput = `${plainDate.toPlainDateTime(plainTime).toString()}[${zone}]`
+      let dstShifted = false
+      try {
+        temporal.ZonedDateTime.from(zonedInput, { disambiguation: 'reject' })
+      } catch (err) {
+        if (err instanceof RangeError) dstShifted = true
+        else throw err
+      }
+      const resolved = temporal.ZonedDateTime.from(zonedInput, {
+        disambiguation: 'compatible',
+      })
+      const ms = resolved.epochMilliseconds
+      if (!Number.isFinite(ms)) return null
+      return { ms, iso: new Date(ms).toISOString(), dstShifted }
+    } catch {}
+  }
+  const utcGuess = Date.UTC(year, month - 1, day, hour, minute)
+  const requested = `${date}T${normalizedTime}`
+  const offBefore = zoneOffsetMs(utcGuess - 86_400_000, zone)
+  const offAfter = zoneOffsetMs(utcGuess + 86_400_000, zone)
+  if (offBefore === null || offAfter === null) return null
+  const candBefore = utcGuess - offBefore
+  const candAfter = utcGuess - offAfter
+  const matchesBefore = localMinuteIsoFromIntl(candBefore, zone) === requested
+  const matchesAfter = localMinuteIsoFromIntl(candAfter, zone) === requested
+  if (matchesBefore && matchesAfter) {
+    const ms = Math.min(candBefore, candAfter)
+    return {
+      ms,
+      iso: new Date(ms).toISOString(),
+      dstShifted: candBefore !== candAfter,
+    }
+  }
+  if (matchesBefore) {
+    return {
+      ms: candBefore,
+      iso: new Date(candBefore).toISOString(),
+      dstShifted: false,
+    }
+  }
+  if (matchesAfter) {
+    return {
+      ms: candAfter,
+      iso: new Date(candAfter).toISOString(),
+      dstShifted: false,
+    }
+  }
+  return {
+    ms: candBefore,
+    iso: new Date(candBefore).toISOString(),
+    dstShifted: true,
   }
 }

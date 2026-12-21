@@ -62,6 +62,9 @@ function sampleTasks(): RecurringTaskState[] {
       rotationSeed: 22,
       createdAt: new Date(now - 10 * 86_400_000).toISOString(),
       createdAtMs: now - 10 * 86_400_000,
+      nextDueAt: new Date(now).toISOString(),
+      nextDueAtMs: now,
+      nextDueCount: 1,
       completions: [],
     },
     {
@@ -76,6 +79,9 @@ function sampleTasks(): RecurringTaskState[] {
       rotationSeed: 33,
       createdAt: new Date(now - 10 * 86_400_000).toISOString(),
       createdAtMs: now - 10 * 86_400_000,
+      nextDueAt: new Date(now).toISOString(),
+      nextDueAtMs: now,
+      nextDueCount: 1,
       completions: [],
     },
   ]
@@ -592,6 +598,8 @@ describe('RecurringTasksBlock (browser)', () => {
         'input[name="taskTitle"]',
         'button[aria-label="Cancel task form"]',
         'select[aria-label="Repeats"]',
+        'input[name="nextDueDate"]',
+        'input[name="nextDueTime"]',
         'button[type="submit"]',
       ]) {
         const el = form.querySelector(selector) as HTMLElement
