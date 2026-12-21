@@ -276,6 +276,29 @@
     linear-gradient(to bottom, var(--canvas-grid-line) 1px, transparent 1px);
 }
 
+.canvas-render-layer {
+  position: absolute;
+  inset: 0;
+  display: block;
+  pointer-events: none;
+  content-visibility: auto;
+  contain-intrinsic-size: 640px 420px;
+}
+
+.canvas-root .visually-hidden {
+  position: fixed;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  contain: strict;
+}
+
+.canvas-portal-shape,
+.canvas-portal-editor {
+  background: transparent;
+}
+
 .canvas-surface.dragging .canvas-grid {
   will-change: transform;
 }
@@ -2019,6 +2042,12 @@
   align-items: flex-start;
   gap: 6px;
   pointer-events: none;
+  contain: layout style;
+}
+
+.canvas-bottom-controls .zoom-control-value {
+  inline-size: 46px;
+  contain: layout style;
 }
 
 .canvas-root:not(.expanded):not([data-canvas-entered]):not(:focus-within)

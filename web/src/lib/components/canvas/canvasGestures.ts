@@ -42,6 +42,7 @@ import {
   inCanvasBlockContent,
 } from '@/lib/models/canvas/canvasBlock'
 import type { CanvasObjectId } from '@/lib/models/ids'
+import type { CanvasHoveredControl } from './canvasDraw'
 
 export type Tool = 'hand' | 'select' | Exclude<CanvasShape, 'block'>
 
@@ -121,8 +122,9 @@ interface PointerMoveSample {
   altKey: boolean
 }
 
-export const DRAG_THRESHOLD = 3
-const DOT_REACH = 10
+const DRAG_THRESHOLD_EXPORT = 3
+export const DRAG_THRESHOLD = DRAG_THRESHOLD_EXPORT
+const DOT_REACH = 12
 const MIDDLE_PASTE_MS = 1000
 const BORDER_HOVER_REACH = 24
 
@@ -253,6 +255,33 @@ export interface CanvasGestureContext {
   checkDragConflict?: (ids: readonly CanvasObjectId[]) => string | null
   getOnPointer: () => ((point: Point | null) => void) | undefined
   getOnPasteFiles: () => ((files: File[], at: Point) => void) | undefined
+  hitTestControl?: (screen: Point) => CanvasHoveredControl | null
+  onHoverControl?: (control: CanvasHoveredControl | null) => void
+  getHoverConnector?: () => {
+    objectId: CanvasObjectId
+    anchor: CanvasAnchor
+  } | null
+  objectAtSpatial?: (point: Point, reach: number) => CanvasObject | null
+  shapeAtSpatial?: (point: Point) => CanvasObject | null
+  nearestAnchorSpatial?: (
+    point: Point,
+    reach: number,
+    exclude: CanvasObjectId | null,
+  ) => { object: CanvasObject; anchor: CanvasAnchor } | null
+  nearestBorderHoverSpatial?: (
+    point: Point,
+    reach: number,
+    exclude: ReadonlySet<string>,
+  ) => { object: CanvasObject; anchor: CanvasAnchor } | null
+  marqueePickSpatial?: (
+    box: Rect,
+    add: readonly CanvasObjectId[],
+  ) => CanvasObjectId[]
+  querySnapTargetsSpatial?: (
+    movingIds: ReadonlySet<string>,
+  ) => CanvasObject[] | null
+  groupedIds?: (ids: readonly CanvasObjectId[]) => CanvasObjectId[]
+  onFrameFlush?: () => void
 }
 
 export function createCanvasGestureController(ctx: CanvasGestureContext) {
@@ -380,14 +409,14 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
   }
 
   function objectAt(point: Point): CanvasObject | null {
-    return canvasObjectAt(
-      ctx.getShown(),
-      point,
-      ctx.getRoutes(),
-      6 / ctx.getViewport().zoom,
-    )
+    const reach = 6 / ctx.getViewport().zoom
+    if (ctx.objectAtSpatial) {
+      return ctx.objectAtSpatial(point, reach)
+    }
+    return canvasObjectAt(ctx.getShown(), point, ctx.getRoutes(), reach)
   }
   function grouped(ids: readonly CanvasObjectId[]): CanvasObjectId[] {
+    if (ctx.groupedIds) return ctx.groupedIds(ids)
     return withGroups(ctx.getShown(), ids)
   }
 
@@ -441,13 +470,15 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
     point: Point,
     exclude: CanvasObjectId | null,
   ): Attachment | null {
+    const reach = CANVAS_ANCHOR_REACH / ctx.getViewport().zoom
+    if (ctx.nearestAnchorSpatial && ctx.shapeAtSpatial) {
+      const near = ctx.nearestAnchorSpatial(point, reach, exclude)
+      if (near) return { id: near.object.id, anchor: near.anchor }
+      const over = ctx.shapeAtSpatial(point)
+      return over && over.id !== exclude ? { id: over.id, anchor: null } : null
+    }
     const shown = ctx.getShown()
-    const near = nearestAnchor(
-      shown,
-      point,
-      CANVAS_ANCHOR_REACH / ctx.getViewport().zoom,
-      exclude,
-    )
+    const near = nearestAnchor(shown, point, reach, exclude)
     if (near) return { id: near.object.id, anchor: near.anchor }
     const over = canvasObjectAt(shown, point)
     return over && over.id !== exclude ? { id: over.id, anchor: null } : null
@@ -489,15 +520,16 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
     const at = screenPoint(event)
     const viewport = ctx.getViewport()
     let nearest: number | null = null
-    let best = DOT_REACH
+    let best = Number.POSITIVE_INFINITY
     editedArrow.points.forEach((point, index) => {
-      const distance = Math.hypot(
-        point.x * viewport.zoom + viewport.x - at.x,
-        point.y * viewport.zoom + viewport.y - at.y,
-      )
-      if (distance <= best) {
-        best = distance
-        nearest = index
+      const dx = Math.abs(point.x * viewport.zoom + viewport.x - at.x)
+      const dy = Math.abs(point.y * viewport.zoom + viewport.y - at.y)
+      if (dx <= DOT_REACH && dy <= DOT_REACH) {
+        const distance = Math.hypot(dx, dy)
+        if (distance <= best) {
+          best = distance
+          nearest = index
+        }
       }
     })
     return nearest
@@ -654,6 +686,7 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
     if (pointerTimer) clearTimeout(pointerTimer)
     pointerTimer = null
     ctx.setHover(null)
+    ctx.onHoverControl?.(null)
     ctx.getOnPointer()?.(null)
   }
 
@@ -741,34 +774,32 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
     if (!active && ctx.getCanWrite()) {
       const tool = ctx.getTool()
       if (tool === 'arrow') {
+        ctx.onHoverControl?.(null)
         ctx.setHover({ at: point, target: attachAt(point, null) })
         return
       }
       if (tool === 'select' && !ctx.getPanning() && !ctx.hasEditing()) {
         const selectedIds = new Set(ctx.getSelection())
-        const near = nearestBorderHover(
-          ctx.getShown(),
-          point,
-          BORDER_HOVER_REACH / viewport.zoom,
-          selectedIds,
-        )
+        const reach = BORDER_HOVER_REACH / viewport.zoom
+        const near = ctx.nearestBorderHoverSpatial
+          ? ctx.nearestBorderHoverSpatial(point, reach, selectedIds)
+          : nearestBorderHover(ctx.getShown(), point, reach, selectedIds)
         const prev = ctx.getHover()
         if (!near) {
           if (prev !== null) ctx.setHover(null)
-          return
-        }
-        if (
-          prev?.target?.id === near.object.id &&
-          prev.target.anchor === near.anchor
+        } else if (
+          prev?.target?.id !== near.object.id ||
+          prev.target.anchor !== near.anchor
         ) {
-          return
+          ctx.setHover({
+            at: point,
+            target: { id: near.object.id, anchor: near.anchor },
+          })
         }
-        ctx.setHover({
-          at: point,
-          target: { id: near.object.id, anchor: near.anchor },
-        })
+        ctx.onHoverControl?.(ctx.hitTestControl?.(screen) ?? null)
         return
       }
+      ctx.onHoverControl?.(null)
       if (ctx.getHover() !== null) ctx.setHover(null)
       return
     }
@@ -849,20 +880,24 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
     if (active.kind === 'marquee') {
       const box = rectFromPoints(active.start, point)
       ctx.setMarqueeRect(box)
-      const routes = ctx.getRoutes()
-      const existing =
-        active.add.length > 0 ? new Set<string>(active.add) : null
-      const picked: CanvasObjectId[] =
-        active.add.length > 0 ? [...active.add] : []
-      for (const object of ctx.getShown()) {
-        if (existing?.has(object.id)) continue
-        if (object.shape !== 'arrow') {
-          if (rectContains(box, object)) picked.push(object.id)
-          continue
-        }
-        const bounds = routes.get(object.id)?.bounds ?? null
-        if (bounds !== null && rectContains(box, bounds)) {
-          picked.push(object.id)
+      let picked: CanvasObjectId[]
+      if (ctx.marqueePickSpatial) {
+        picked = ctx.marqueePickSpatial(box, active.add)
+      } else {
+        const routes = ctx.getRoutes()
+        const existing =
+          active.add.length > 0 ? new Set<string>(active.add) : null
+        picked = active.add.length > 0 ? [...active.add] : []
+        for (const object of ctx.getShown()) {
+          if (existing?.has(object.id)) continue
+          if (object.shape !== 'arrow') {
+            if (rectContains(box, object)) picked.push(object.id)
+            continue
+          }
+          const bounds = routes.get(object.id)?.bounds ?? null
+          if (bounds !== null && rectContains(box, bounds)) {
+            picked.push(object.id)
+          }
         }
       }
       const nextSelected = grouped(picked)
@@ -898,15 +933,22 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
       let snappedDy = dy
       let guides: CanvasSnapGuide[] = []
       if (active.bounds && !sample.altKey) {
-        const visible = ctx.getVisibleShown()
-        if (moveSnapTargets === null || moveSnapSource !== visible) {
-          const movingIds = new Set<string>(
-            active.origins.map((entry) => entry.id),
-          )
-          moveSnapTargets = visible.filter(
-            (object) => object.shape !== 'arrow' && !movingIds.has(object.id),
-          )
-          moveSnapSource = visible
+        const movingIds = new Set<string>(
+          active.origins.map((entry) => entry.id),
+        )
+        const spatialTargets = ctx.querySnapTargetsSpatial?.(movingIds) ?? null
+        let targets: CanvasObject[]
+        if (spatialTargets !== null) {
+          targets = spatialTargets
+        } else {
+          const visible = ctx.getVisibleShown()
+          if (moveSnapTargets === null || moveSnapSource !== visible) {
+            moveSnapTargets = visible.filter(
+              (object) => object.shape !== 'arrow' && !movingIds.has(object.id),
+            )
+            moveSnapSource = visible
+          }
+          targets = moveSnapTargets
         }
         const rawBounds: Rect = {
           x: active.bounds.x + dx,
@@ -916,7 +958,7 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
         }
         const snap = snapRectToTargets(
           rawBounds,
-          moveSnapTargets,
+          targets,
           CANVAS_SNAP_TOLERANCE_PX / Math.max(viewport.zoom, 0.01),
         )
         snappedDx = dx + snap.dx
@@ -1105,15 +1147,22 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
       return
     }
     const editedArrow = ctx.getEditedArrow()
+    const controlHit = ctx.hitTestControl?.(screen) ?? null
     const endHandle = target?.closest<HTMLElement>('[data-canvas-end]')
-    if (endHandle && editedArrow) {
-      const end = endHandle.dataset.canvasEnd === 'start' ? 'start' : 'end'
-      const fixed = end === 'start' ? editedArrow.end : editedArrow.start
+    const endKind: 'start' | 'end' | null = endHandle
+      ? endHandle.dataset.canvasEnd === 'start'
+        ? 'start'
+        : 'end'
+      : controlHit?.kind === 'end' && controlHit.end
+        ? controlHit.end
+        : null
+    if (endKind && editedArrow) {
+      const fixed = endKind === 'start' ? editedArrow.end : editedArrow.start
       if (!fixed) return
       ctx.setGesture({
         kind: 'end',
         id: editedArrow.id,
-        end,
+        end: endKind,
         fixed,
         start: point,
         current: point,
@@ -1126,12 +1175,25 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
     const dot = target?.closest<HTMLElement>(
       '[data-canvas-point], [data-canvas-midpoint]',
     )
-    if (dot && editedArrow) {
+    if (
+      editedArrow &&
+      (dot ||
+        controlHit?.kind === 'point' ||
+        controlHit?.kind === 'midpoint')
+    ) {
       const points = editedArrow.points.map((entry) => ({ ...entry }))
-      let index = Number(dot.dataset.canvasPoint)
-      if (dot.dataset.canvasMidpoint !== undefined) {
-        index = Number(dot.dataset.canvasMidpoint)
+      let index = 0
+      if (dot) {
+        index = Number(dot.dataset.canvasPoint)
+        if (dot.dataset.canvasMidpoint !== undefined) {
+          index = Number(dot.dataset.canvasMidpoint)
+          points.splice(index, 0, { x: point.x, y: point.y })
+        }
+      } else if (controlHit?.kind === 'midpoint' && controlHit.leg !== undefined) {
+        index = controlHit.leg
         points.splice(index, 0, { x: point.x, y: point.y })
+      } else if (controlHit?.kind === 'point' && controlHit.index !== undefined) {
+        index = controlHit.index
       }
       ctx.setGesture({
         kind: 'point',
@@ -1162,14 +1224,22 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
       return
     }
     const connector = target?.closest<HTMLElement>('[data-canvas-connector]')
-    if (connector && canWrite) {
-      const anchor = connector.dataset.canvasConnector as CanvasAnchor
+    if (canWrite && (connector || controlHit?.kind === 'connector')) {
+      const fallbackConn = !connector ? ctx.getHoverConnector?.() : null
+      const anchor = (
+        connector
+          ? connector.dataset.canvasConnector
+          : fallbackConn?.anchor
+      ) as CanvasAnchor | undefined
       const fromId =
-        (connector.dataset.canvasConnectorObject as
-          | CanvasObjectId
-          | undefined) ?? ctx.getSingle()?.id
-      if (fromId) {
+        (connector
+          ? (connector.dataset.canvasConnectorObject as
+              | CanvasObjectId
+              | undefined) ?? ctx.getSingle()?.id
+          : fallbackConn?.objectId) ?? undefined
+      if (fromId && anchor) {
         ctx.setHover(null)
+        ctx.onHoverControl?.(null)
         ctx.setGesture({
           kind: 'arrow',
           from: fromId,
@@ -1185,7 +1255,14 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
     }
     const selectionBounds = ctx.getSelectionBounds()
     const handle = target?.closest<HTMLElement>('[data-canvas-handle]')
-    if (handle && canWrite && selectionBounds) {
+    const resizeHandle = (
+      handle
+        ? handle.dataset.canvasHandle
+        : controlHit?.kind === 'handle'
+          ? controlHit.handle
+          : undefined
+    ) as CanvasHandle | undefined
+    if (resizeHandle && canWrite && selectionBounds) {
       const origins = ctx.getSelectedShapes().map((object) => ({
         id: object.id,
         block: object.shape === 'block',
@@ -1207,7 +1284,7 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
       }
       ctx.setGesture({
         kind: 'resize',
-        handle: handle.dataset.canvasHandle as CanvasHandle,
+        handle: resizeHandle,
         start: point,
         bounds: selectionBounds,
         origins,
@@ -1307,6 +1384,7 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
         return
       }
       flushPointerMove()
+      ctx.onFrameFlush?.()
     })
   }
 
