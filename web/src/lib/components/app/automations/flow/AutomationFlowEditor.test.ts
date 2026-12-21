@@ -128,8 +128,8 @@ import type { PluginCatalog } from '@/lib/api/plugins'
 import { analyzeAutomation, initWasm } from '@/lib/api/wasm'
 import { pageExpressionValues } from '@/lib/app/automations/automationValues'
 import { pageDocumentState } from '@/lib/app/page/pageDocument.svelte'
-import { pluginCatalogState } from '@/lib/app/plugins/pluginCatalog.svelte'
 import { presenceState } from '@/lib/app/page/presence'
+import { pluginCatalogState } from '@/lib/app/plugins/pluginCatalog.svelte'
 import {
   FLOW_POINTER_FIELD,
   FLOW_SELECTION_FIELD,
@@ -152,7 +152,6 @@ import {
   findLoopStartNode,
   updateNode,
 } from '@/lib/models/automations/flowGraph'
-import type { UserId } from '@/lib/models/ids'
 import {
   automationFromRulesDraft,
   newRulesDraft,
@@ -160,6 +159,25 @@ import {
   untargeted,
   withTargetsOnly,
 } from '@/lib/models/automations/rulesDraft'
+import type { UserId } from '@/lib/models/ids'
+import {
+  canvasEdges,
+  canvasErrorNodes,
+  canvasFocusedErrorNodes,
+  canvasMapNodes,
+  canvasNode,
+  canvasNodes,
+  canvasNodesByCategory,
+  clickCanvasEdge,
+  clickCanvasMapOpen,
+  clickCanvasNode,
+  clickCanvasPort,
+  getFlowSurface,
+  hoverCanvasEdge,
+  nodeCenterClient,
+  requireCanvasNode,
+  worldToClient,
+} from '@/test/flowCanvasTestHelpers'
 import AutomationFlowEditor from './AutomationFlowEditor.svelte'
 
 beforeAll(async () => {
@@ -266,11 +284,9 @@ describe('AutomationFlowEditor', () => {
     expect(offlinePill).not.toBeNull()
     expect(offlinePill?.getAttribute('title')).toMatch(/device/i)
     expect(container.querySelector('.flow-inspector')).toBeNull()
-    const actionCell = container.querySelector<HTMLElement>(
-      '[data-category="action"]',
-    )
-    if (!actionCell) throw new Error('expected Set #Summary cell')
-    await fireEvent.click(actionCell)
+    const actionNode = canvasNodesByCategory(container, 'action')[0]
+    if (!actionNode) throw new Error('expected Set #Summary cell')
+    await clickCanvasNode(container, actionNode.id)
     const inspector = screen.getByRole('complementary', {
       name: /Inspector: Set #Summary/,
     })
@@ -356,12 +372,12 @@ describe('AutomationFlowEditor', () => {
     expect(container.querySelector('.flow-name-error')).toHaveTextContent(
       'Give it a name',
     )
-    expect(container.querySelector('[data-category="trigger"]')).toHaveClass(
-      'has-error',
-    )
+    const trigNode = canvasNodesByCategory(container, 'trigger')[0]
+    expect(trigNode).toBeDefined()
     expect(
-      container.querySelector('[data-category="trigger"]'),
-    ).toHaveAttribute('aria-selected', 'true')
+      trigNode.errorCount > 0 || trigNode.errorRelated || trigNode.collision,
+    ).toBe(true)
+    expect(trigNode.selected).toBe(true)
     expect(
       screen.queryByRole('button', { name: /Rhai & Diagnostics/ }),
     ).toBeNull()
@@ -533,20 +549,13 @@ describe('AutomationFlowEditor', () => {
     await fireEvent.click(
       within(palette2).getByRole('option', { name: /Slack\.post/ }),
     )
-    const callCard = container.querySelector<HTMLElement>(
-      '[data-category="plugin"]',
-    )
-    const trigOut = container.querySelector<HTMLButtonElement>(
-      '[data-category="trigger"] .flow-port-out[data-port-id="out"]',
-    )
-    const callGate = callCard?.querySelector<HTMLButtonElement>(
-      '.flow-port-in[data-port-id="gate"]',
-    )
-    if (!trigOut || !callGate)
+    const callNode = canvasNodesByCategory(container, 'plugin')[0]
+    const trigNode = canvasNodesByCategory(container, 'trigger')[0]
+    if (!trigNode || !callNode)
       throw new Error('expected trigger out and call gate ports')
-    await fireEvent.click(trigOut)
-    await fireEvent.click(callGate)
-    if (callCard) await fireEvent.click(callCard)
+    await clickCanvasPort(container, trigNode.id, 'out', 'out')
+    await clickCanvasPort(container, callNode.id, 'in', 'gate')
+    await clickCanvasNode(container, callNode.id)
 
     const callInspector = screen.getByRole('complementary', {
       name: /Inspector: Plugin Call/,
@@ -614,11 +623,9 @@ describe('AutomationFlowEditor', () => {
         oncancel: vi.fn(),
       },
     })
-    const trigCard = container.querySelector<HTMLElement>(
-      '[data-category="trigger"]',
-    )
-    if (!trigCard) throw new Error('expected trigger card')
-    await fireEvent.click(trigCard)
+    const trigNode = canvasNodesByCategory(container, 'trigger')[0]
+    if (!trigNode) throw new Error('expected trigger card')
+    await clickCanvasNode(container, trigNode.id)
 
     expect(
       screen.getByRole('combobox', { name: 'When 1: repeats' }),
@@ -670,15 +677,13 @@ describe('AutomationFlowEditor', () => {
         oncancel: vi.fn(),
       },
     })
-    const actions = [
-      ...container.querySelectorAll<HTMLElement>('[data-category="action"]'),
-    ]
+    const actions = canvasNodesByCategory(container, 'action')
     const firstAction = actions[0]
     if (!firstAction) throw new Error('expected first Set Value cell')
-    expect(firstAction.textContent).toContain('#Summary')
-    expect(firstAction.textContent).not.toContain('= "First"')
-    const firstId = firstAction.dataset.nodeId
-    await fireEvent.click(firstAction)
+    expect(firstAction.displayTitle).toContain('#Summary')
+    expect(firstAction.displayTitle).not.toContain('= "First"')
+    const firstId = firstAction.id
+    await clickCanvasNode(container, firstId)
     const inspector = screen.getByRole('complementary', {
       name: /Inspector: Set #Summary/,
     })
@@ -692,9 +697,7 @@ describe('AutomationFlowEditor', () => {
     expect(
       within(inspector).getByRole('button', { name: /^"?First"? string/ }),
     ).toBeInTheDocument()
-    expect(
-      container.querySelector(`[data-node-id="${firstId}"]`),
-    ).toHaveAttribute('aria-selected', 'true')
+    expect(requireCanvasNode(container, firstId).selected).toBe(true)
     await fireEvent.click(
       within(inspector).getByRole('button', { name: /^"?First"? string/ }),
     )
@@ -811,11 +814,8 @@ describe('AutomationFlowEditor', () => {
           oncancel: vi.fn(),
         },
       })
-      const trigNode = container.querySelector<HTMLElement>(
-        '[data-node-id="n1"]',
-      )
-      if (!trigNode) throw new Error('expected trigger card n1')
-      await fireEvent.click(trigNode)
+      requireCanvasNode(container, 'n1')
+      await clickCanvasNode(container, 'n1')
       expect(localState[FLOW_SELECTION_FIELD]).toEqual({
         automation: 'flow-aware',
         nodeIds: ['n1'],
@@ -827,15 +827,12 @@ describe('AutomationFlowEditor', () => {
       expect(
         container.querySelector('[data-flow-pointer="Alice"]'),
       ).toBeInTheDocument()
-      const actNode = container.querySelector<HTMLElement>(
-        '[data-node-id="n2"]',
-      )
-      expect(actNode).toHaveClass('remote-selected')
+      const actNode = requireCanvasNode(container, 'n2')
+      expect(actNode.remoteSelectors.some((s) => s.name === 'Alice')).toBe(true)
       expect(
-        actNode?.querySelector('[data-flow-remote-selection="Alice"]'),
+        container.querySelector('[data-flow-remote-selection="Alice"]'),
       ).toBeInTheDocument()
-      if (!actNode) throw new Error('expected n2 action node')
-      await fireEvent.click(actNode)
+      await clickCanvasNode(container, 'n2')
       expect(localState[FLOW_SELECTION_FIELD]).toEqual({
         automation: 'flow-aware',
         nodeIds: ['n2'],
@@ -976,11 +973,9 @@ describe('AutomationFlowEditor', () => {
       },
     })
     mockedValues.mockClear()
-    const projSet = first.container.querySelector<HTMLElement>(
-      '[data-category="action"]',
-    )
+    const projSet = canvasNodesByCategory(first.container, 'action')[0]
     if (!projSet) throw new Error('expected root Set action')
-    await fireEvent.click(projSet)
+    await clickCanvasNode(first.container, projSet.id)
     expect(mockedValues).not.toHaveBeenCalledWith(TABLE_EXPENSES)
     first.unmount()
 
@@ -1020,11 +1015,9 @@ describe('AutomationFlowEditor', () => {
       },
     })
     mockedValues.mockClear()
-    const mapCard = second.container.querySelector<HTMLElement>(
-      '.flow-node-map-card',
-    )
-    if (!mapCard) throw new Error('expected hydrated Map List card')
-    await fireEvent.click(within(mapCard).getByRole('button', { name: /Open/ }))
+    const mapNode = canvasMapNodes(second.container)[0]
+    if (!mapNode) throw new Error('expected hydrated Map List card')
+    await clickCanvasMapOpen(second.container, mapNode.id)
     expect(mockedValues).toHaveBeenCalledWith(TABLE_EXPENSES)
     second.unmount()
   })
@@ -1063,11 +1056,9 @@ describe('AutomationFlowEditor', () => {
       },
     })
     await fireEvent.click(screen.getByRole('button', { name: 'Add Condition' }))
-    const condCard = container.querySelector<HTMLElement>(
-      '[data-category="condition"]',
-    )
-    expect(condCard).toBeInTheDocument()
-    const condId = condCard?.dataset.nodeId
+    const condCard = canvasNodesByCategory(container, 'condition')[0]
+    expect(condCard).toBeDefined()
+    const condId = condCard.id
     expect(
       screen.getByRole('complementary', { name: /Inspector: Condition/ }),
     ).toBeInTheDocument()
@@ -1075,9 +1066,7 @@ describe('AutomationFlowEditor', () => {
       screen.getByRole('button', { name: 'Close inspector' }),
     )
     expect(screen.queryByRole('complementary')).toBeNull()
-    expect(
-      container.querySelector(`[data-node-id="${condId}"]`),
-    ).toBeInTheDocument()
+    expect(canvasNode(container, condId)).toBeDefined()
     await fireEvent.click(screen.getByRole('button', { name: 'Add Transform' }))
     await fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
@@ -1085,29 +1074,19 @@ describe('AutomationFlowEditor', () => {
         { name: /Column Aggregate/ },
       ),
     )
-    const txCard = container.querySelector<HTMLElement>(
-      '[data-category="transform"]',
-    )
-    expect(txCard).toBeInTheDocument()
-    const txId = txCard?.dataset.nodeId
+    const txCard = canvasNodesByCategory(container, 'transform')[0]
+    expect(txCard).toBeDefined()
+    const txId = txCard.id
     await fireEvent.click(
       screen.getByRole('button', { name: 'Close inspector' }),
     )
-    expect(
-      container.querySelector(`[data-node-id="${condId}"]`),
-    ).toBeInTheDocument()
-    expect(
-      container.querySelector(`[data-node-id="${txId}"]`),
-    ).toBeInTheDocument()
-    const triggerCell = container.querySelector<HTMLElement>(
-      '[data-category="trigger"]',
-    )
-    const actionCell = container.querySelector<HTMLElement>(
-      '[data-category="action"]',
-    )
+    expect(canvasNode(container, condId)).toBeDefined()
+    expect(canvasNode(container, txId)).toBeDefined()
+    const triggerCell = canvasNodesByCategory(container, 'trigger')[0]
+    const actionCell = canvasNodesByCategory(container, 'action')[0]
     if (!triggerCell || !actionCell) throw new Error('expected trigger and set')
-    await fireEvent.click(triggerCell)
-    await fireEvent.click(actionCell)
+    await clickCanvasNode(container, triggerCell.id)
+    await clickCanvasNode(container, actionCell.id)
     await rerender({
       draft: {
         ...initial,
@@ -1124,12 +1103,8 @@ describe('AutomationFlowEditor', () => {
     })
     await fireEvent.click(screen.getByRole('button', { name: 'Tidy layout' }))
 
-    expect(
-      container.querySelector(`[data-node-id="${condId}"]`),
-    ).toBeInTheDocument()
-    expect(
-      container.querySelector(`[data-node-id="${txId}"]`),
-    ).toBeInTheDocument()
+    expect(canvasNode(container, condId)).toBeDefined()
+    expect(canvasNode(container, txId)).toBeDefined()
   })
   it('opens brand-new automation calmly with Trigger inspector open and zero error badges until Save', async () => {
     const empty = newRulesDraft('brand-new-calm')
@@ -1151,19 +1126,19 @@ describe('AutomationFlowEditor', () => {
     expect(
       screen.getByRole('complementary', { name: /Inspector: Trigger/ }),
     ).toBeInTheDocument()
-    expect(container.querySelectorAll('.has-error').length).toBe(0)
+    expect(canvasErrorNodes(container).length).toBe(0)
     expect(container.querySelectorAll('.flow-status-badge.error').length).toBe(
       0,
     )
-    expect(container.textContent).toContain('Pick a trigger to start')
+    expect(
+      canvasNodesByCategory(container, 'trigger')[0]?.displayTitle,
+    ).toContain('Pick a trigger to start')
     const saveBtn = screen.getByRole('button', { name: 'Save automation' })
     await fireEvent.click(saveBtn)
     expect(onsave).not.toHaveBeenCalled()
     expect(saveBtn).toHaveClass('save-error')
     expect(screen.queryByRole('alert')).toBeNull()
-    expect(
-      container.querySelectorAll('.has-error').length,
-    ).toBeGreaterThanOrEqual(1)
+    expect(canvasErrorNodes(container).length).toBeGreaterThanOrEqual(1)
   })
   it('supports Value Source rebinding, atomic Conditions + Logic Gate switching, string_op wire splice, clamp transform, and shared-trigger gating', async () => {
     const initial: RulesDraft = {
@@ -1198,36 +1173,28 @@ describe('AutomationFlowEditor', () => {
         oncancel: vi.fn(),
       },
     })
-    const setNode = container.querySelector<HTMLElement>(
-      '[data-category="action"]',
-    )
+    const setNode = canvasNodesByCategory(container, 'action')[0]
     if (!setNode) throw new Error('expected Set Value card')
-    const setId = setNode.dataset.nodeId ?? ''
-    await fireEvent.click(setNode)
+    const setId = setNode.id
+    await clickCanvasNode(container, setId)
     const setInspector = screen.getByRole('complementary', {
       name: /Inspector: Set #Summary/,
     })
     expect(within(setInspector).queryByText('Available Data')).toBeNull()
-    const setValuePort = setNode.querySelector<HTMLButtonElement>(
-      '.flow-port-in[data-port-id="set"]',
-    )
-    if (!setValuePort) throw new Error('expected Set Value input port')
-    await fireEvent.click(setValuePort)
+    await clickCanvasPort(container, setId, 'in', 'set')
     const valuePicker = screen.getByRole('dialog', { name: 'Connect a value' })
     expect(
       within(valuePicker).getByRole('option', { name: /old\(#Status\)/ }),
     ).toBeInTheDocument()
     await fireEvent.keyDown(document, { key: 'Escape' })
-    const valueCard = [
-      ...container.querySelectorAll<HTMLElement>(
-        '[data-category="value_source"]',
-      ),
-    ].find((el) => el.textContent?.includes('#Status'))
+    const valueCard = canvasNodesByCategory(container, 'value_source').find(
+      (n) => n.displayTitle.includes('#Status'),
+    )
     if (!valueCard) throw new Error('expected #Status Value Source card')
-    const valId = valueCard.dataset.nodeId ?? ''
-    const valLeftBefore = valueCard.style.left
-    const valTopBefore = valueCard.style.top
-    await fireEvent.click(valueCard)
+    const valId = valueCard.id
+    const valXBefore = valueCard.x
+    const valYBefore = valueCard.y
+    await clickCanvasNode(container, valId)
     const valInspector = screen.getByRole('complementary', {
       name: /Inspector: #Status/,
     })
@@ -1241,12 +1208,9 @@ describe('AutomationFlowEditor', () => {
     if (!oldOpt)
       throw new Error('expected old(#Status) option in special picker')
     await fireEvent.change(specialSelect, { target: { value: oldOpt.value } })
-    const reboundCard = container.querySelector<HTMLElement>(
-      `[data-node-id="${valId}"]`,
-    )
-    expect(reboundCard).not.toBeNull()
-    expect(reboundCard?.style.left).toBe(valLeftBefore)
-    expect(reboundCard?.style.top).toBe(valTopBefore)
+    const reboundCard = requireCanvasNode(container, valId)
+    expect(reboundCard.x).toBe(valXBefore)
+    expect(reboundCard.y).toBe(valYBefore)
     const statusSpecialOpt = [
       ...(
         within(screen.getByRole('complementary')).getByLabelText(
@@ -1283,11 +1247,9 @@ describe('AutomationFlowEditor', () => {
     await fireEvent.click(
       within(blockBar).getByRole('button', { name: 'Add Condition' }),
     )
-    const cond1Card = container.querySelector<HTMLElement>(
-      '[data-category="condition"]',
-    )
-    if (!cond1Card?.dataset.nodeId) throw new Error('expected condition 1')
-    const cond1Id = cond1Card.dataset.nodeId
+    const cond1Card = canvasNodesByCategory(container, 'condition')[0]
+    if (!cond1Card) throw new Error('expected condition 1')
+    const cond1Id = cond1Card.id
     const condInspector = screen.getByRole('complementary', {
       name: /Inspector: Condition/,
     })
@@ -1324,11 +1286,8 @@ describe('AutomationFlowEditor', () => {
     await fireEvent.click(
       within(blockBar).getByRole('button', { name: 'Add Condition' }),
     )
-    const condCards = [
-      ...container.querySelectorAll<HTMLElement>('[data-category="condition"]'),
-    ]
-    const cond2Id =
-      condCards.find((c) => c.dataset.nodeId !== cond1Id)?.dataset.nodeId ?? ''
+    const condCards = canvasNodesByCategory(container, 'condition')
+    const cond2Id = condCards.find((c) => c.id !== cond1Id)?.id ?? ''
     const cond2Inspector = screen.getByRole('complementary', {
       name: /Inspector: Condition/,
     })
@@ -1349,33 +1308,24 @@ describe('AutomationFlowEditor', () => {
         name: 'Add Logic Gate (AND / OR)',
       }),
     )
-    const gateCard = container.querySelector<HTMLElement>(
-      '[data-category="logic_gate"]',
-    )
-    if (!gateCard?.dataset.nodeId) throw new Error('expected Logic Gate card')
-    const gateId = gateCard.dataset.nodeId
+    const gateCard = canvasNodesByCategory(container, 'logic_gate')[0]
+    if (!gateCard) throw new Error('expected Logic Gate card')
+    const gateId = gateCard.id
 
-    const trimCard = container.querySelector<HTMLElement>(
-      '[data-category="transform"]',
-    )
-    if (!trimCard?.dataset.nodeId)
-      throw new Error('expected Trim transform card')
-    const trimId = trimCard.dataset.nodeId
+    const trimCard = canvasNodesByCategory(container, 'transform')[0]
+    if (!trimCard) throw new Error('expected Trim transform card')
+    const trimId = trimCard.id
 
     const clickPort = async (nid: string, side: 'in' | 'out', pid: string) => {
-      const btn = container.querySelector<HTMLButtonElement>(
-        `[data-port-node-id="${nid}"][data-port-side="${side}"][data-port-id="${pid}"]`,
-      )
-      if (!btn) throw new Error(`missing port ${nid}:${side}:${pid}`)
-      await fireEvent.click(btn)
+      await clickCanvasPort(container, nid, side, pid)
     }
-    const trimToSetHit = container.querySelector<SVGPathElement>(
-      `[data-edge-hit-id*="bool:${trimId}:then->${setId}:gate"]`,
+    const trimToSetEdge = canvasEdges(container).find((e) =>
+      e.id.includes(`bool:${trimId}:then->${setId}:gate`),
     )
-    if (!trimToSetHit) {
+    if (!trimToSetEdge) {
       throw new Error('expected hit path for Trim -> Set wire')
     }
-    await fireEvent.pointerDown(trimToSetHit, { button: 0, pointerType: 'mouse' })
+    await clickCanvasEdge(container, trimToSetEdge.id)
     const trimToSetDisconnect = container.querySelector<HTMLButtonElement>(
       `[data-disconnect-edge-id*="bool:${trimId}:then->${setId}:gate"]`,
     )
@@ -1394,7 +1344,7 @@ describe('AutomationFlowEditor', () => {
     await clickPort(gateId, 'out', 'out')
     await clickPort(setId, 'in', 'gate')
 
-    await fireEvent.click(gateCard)
+    await clickCanvasNode(container, gateId)
     const gateInspector = screen.getByRole('complementary', {
       name: /Inspector: Match All \(AND\)/,
     })
@@ -1421,12 +1371,10 @@ describe('AutomationFlowEditor', () => {
       expect(flattenConditionExprToXml(branchAction.condition)).toContain('||')
       expect(branchAction.actions[0]?.kind).toBe('set')
     }
-    const triggerCard = container.querySelector<HTMLElement>(
-      '[data-category="trigger"]',
-    )
-    if (!triggerCard?.dataset.nodeId) throw new Error('expected trigger card')
-    const firstTrigId = triggerCard.dataset.nodeId
-    await fireEvent.click(triggerCard)
+    const triggerCard = canvasNodesByCategory(container, 'trigger')[0]
+    if (!triggerCard) throw new Error('expected trigger card')
+    const firstTrigId = triggerCard.id
+    await clickCanvasNode(container, firstTrigId)
     expect(
       screen.queryByRole('button', { name: /Add converging trigger/i }),
     ).toBeNull()
@@ -1439,18 +1387,14 @@ describe('AutomationFlowEditor', () => {
         { name: /Schedule/i },
       ),
     )
-    const allTriggers = [
-      ...container.querySelectorAll<HTMLElement>('[data-category="trigger"]'),
-    ]
-    const trig2Id =
-      allTriggers.find((el) => el.dataset.nodeId !== firstTrigId)?.dataset
-        .nodeId ?? ''
+    const allTriggers = canvasNodesByCategory(container, 'trigger')
+    const trig2Id = allTriggers.find((n) => n.id !== firstTrigId)?.id ?? ''
     if (!trig2Id) throw new Error('expected 2nd trigger card')
     await clickPort(trig2Id, 'out', 'out')
     await clickPort(trimId, 'in', 'gate')
-    await fireEvent.click(triggerCard)
+    await clickCanvasNode(container, firstTrigId)
     expect(screen.getByText(/Shared trigger branch:/i)).toBeInTheDocument()
-    await fireEvent.click(setNode)
+    await clickCanvasNode(container, setId)
     const sharedSetInspector = screen.getByRole('complementary', {
       name: /Inspector: Set #Summary/,
     })
@@ -1485,8 +1429,9 @@ describe('AutomationFlowEditor', () => {
         name: /Connect a value to Max/i,
       }),
     ).toBeInTheDocument()
-    const valueCountBefore = container.querySelectorAll(
-      '[data-category="value_source"]',
+    const valueCountBefore = canvasNodesByCategory(
+      container,
+      'value_source',
     ).length
     await fireEvent.click(
       within(blockBar).getByRole('button', { name: 'Add Value' }),
@@ -1506,9 +1451,9 @@ describe('AutomationFlowEditor', () => {
         { name: /Page Value/ },
       ),
     )
-    expect(
-      container.querySelectorAll('[data-category="value_source"]').length,
-    ).toBe(valueCountBefore + 2)
+    expect(canvasNodesByCategory(container, 'value_source').length).toBe(
+      valueCountBefore + 2,
+    )
   })
   it('builds a first-class Plugin Query with record field extraction and wires it into a scheduled flow', async () => {
     const weatherId = '0190f5c2-0000-7000-8000-000000000302'
@@ -1620,43 +1565,21 @@ describe('AutomationFlowEditor', () => {
           { name: /Unpack Fields/ },
         ),
       )
-      const pqCard = container.querySelector<HTMLElement>(
-        '[data-category="plugin"]',
-      )
-      const unpackCard = container.querySelector<HTMLElement>(
-        '[data-category="transform"]',
-      )
-      const setCard = container.querySelector<HTMLElement>(
-        '[data-category="action"]',
-      )
-      if (
-        !pqCard?.dataset.nodeId ||
-        !unpackCard?.dataset.nodeId ||
-        !setCard?.dataset.nodeId
-      ) {
+      const pqCard = canvasNodesByCategory(container, 'plugin')[0]
+      const unpackCard = canvasNodesByCategory(container, 'transform')[0]
+      const setCard = canvasNodesByCategory(container, 'action')[0]
+      if (!pqCard || !unpackCard || !setCard) {
         throw new Error('expected plugin query, unpack, and set cards')
       }
-      const pqOut = container.querySelector<HTMLButtonElement>(
-        `[data-port-node-id="${pqCard.dataset.nodeId}"][data-port-side="out"][data-port-id="out"]`,
+      await clickCanvasPort(container, pqCard.id, 'out', 'out')
+      await clickCanvasPort(container, unpackCard.id, 'in', 'source')
+      await clickCanvasPort(
+        container,
+        unpackCard.id,
+        'out',
+        'field_out:summary',
       )
-      const unpackIn = container.querySelector<HTMLButtonElement>(
-        `[data-port-node-id="${unpackCard.dataset.nodeId}"][data-port-side="in"][data-port-id="source"]`,
-      )
-      if (!pqOut || !unpackIn)
-        throw new Error('expected pq out and unpack source ports')
-      await fireEvent.click(pqOut)
-      await fireEvent.click(unpackIn)
-
-      const summaryOut = container.querySelector<HTMLButtonElement>(
-        `[data-port-node-id="${unpackCard.dataset.nodeId}"][data-port-side="out"][data-port-id="field_out:summary"]`,
-      )
-      const setVal = container.querySelector<HTMLButtonElement>(
-        `[data-port-node-id="${setCard.dataset.nodeId}"][data-port-side="in"][data-port-id="set"]`,
-      )
-      if (!summaryOut || !setVal)
-        throw new Error('expected unpack summary out and set value ports')
-      await fireEvent.click(summaryOut)
-      await fireEvent.click(setVal)
+      await clickCanvasPort(container, setCard.id, 'in', 'set')
       const latest = onchange.mock.calls.at(-1)?.[0]
       expect(JSON.stringify(latest?.rules[0]?.actions ?? [])).toContain(
         `<plugin id=\\"${weatherId}\\"/>.current(`,
@@ -1701,25 +1624,21 @@ describe('AutomationFlowEditor', () => {
         oncancel: vi.fn(),
       },
     })
-    const setCard = container.querySelector<HTMLElement>(
-      '[data-category="action"]',
-    )
+    const setCard = canvasNodesByCategory(container, 'action')[0]
     if (!setCard) throw new Error('expected Set Value card')
-    await fireEvent.click(setCard)
+    await clickCanvasNode(container, setCard.id)
     expect(container.querySelectorAll('.flow-edge-type-tooltip')).toHaveLength(
       0,
     )
-    const dataHit = container.querySelector<SVGPathElement>(
-      'path.flow-edge-hit[data-edge-hit-id^="data:"]',
+    const dataEdge = canvasEdges(container).find((e) =>
+      e.id.startsWith('data:'),
     )
-    if (!dataHit?.parentElement) throw new Error('expected data edge group')
-    await fireEvent.pointerEnter(dataHit.parentElement, {
-      pointerType: 'mouse',
-    })
+    if (!dataEdge) throw new Error('expected data edge')
+    await hoverCanvasEdge(container, dataEdge.id)
     expect(
       container.querySelectorAll('.flow-edge-type-tooltip').length,
     ).toBeGreaterThan(0)
-    await fireEvent.pointerLeave(dataHit.parentElement, {
+    await fireEvent.pointerLeave(getFlowSurface(container), {
       pointerType: 'mouse',
     })
     const saveBtn = screen.getByRole('button', { name: 'Save automation' })
@@ -1765,10 +1684,10 @@ describe('AutomationFlowEditor', () => {
       },
     })
     expect(
-      errContainer.querySelectorAll('path.flow-edge-path.has-error').length,
+      canvasEdges(errContainer).filter((e) => e.error).length,
     ).toBeGreaterThan(0)
     expect(
-      errContainer.querySelectorAll('.flow-port.port-error').length,
+      canvasNodes(errContainer).filter((n) => n.hasPortErrors).length,
     ).toBeGreaterThan(0)
     await fireEvent.click(
       screen.getByRole('button', { name: 'Save automation' }),
@@ -1787,11 +1706,9 @@ describe('AutomationFlowEditor', () => {
       errInspector.querySelector<HTMLButtonElement>('.flow-validation-item-btn')
     if (!diagBtn) throw new Error('expected contextual error button')
     await fireEvent.pointerEnter(diagBtn)
+    expect(canvasFocusedErrorNodes(errContainer).length).toBeGreaterThan(0)
     expect(
-      errContainer.querySelectorAll('.flow-node.error-focused').length,
-    ).toBeGreaterThan(0)
-    expect(
-      errContainer.querySelectorAll('path.flow-edge-path.error-focused').length,
+      canvasEdges(errContainer).filter((e) => e.errorFocused).length,
     ).toBeGreaterThan(0)
   })
 
@@ -1882,41 +1799,34 @@ describe('AutomationFlowEditor', () => {
           oncancel: vi.fn(),
         },
       })
-      const chips = container.querySelectorAll<HTMLElement>(
-        '.flow-ref-chip[data-ref-kind="checklist"]',
+      const checklistRefNodes = canvasNodes(container).filter(
+        (n) =>
+          n.displayTitle.includes('#Checklist: Checklist 1') &&
+          n.refSegments.some(
+            (seg) => seg.kind === 'ref' && seg.name.includes('Checklist 1'),
+          ),
       )
-      expect(chips.length).toBeGreaterThanOrEqual(2)
-      expect(
-        [...chips].every((c) => c.textContent?.includes('Checklist 1')),
-      ).toBe(true)
+      expect(checklistRefNodes.length).toBeGreaterThanOrEqual(2)
 
-      const badges = [
-        ...container.querySelectorAll<HTMLElement>(
-          '.flow-node .flow-type-badge, .flow-node .flow-port-type',
-        ),
-      ]
-      expect(badges.some((b) => b.textContent?.trim() === 'checklist')).toBe(
-        true,
-      )
-      expect(badges.some((b) => b.textContent?.includes('[]{ checked:'))).toBe(
-        false,
-      )
-      const gateEls = [
-        ...container.querySelectorAll<HTMLElement>(
-          '.flow-node .flow-port, .flow-node .flow-port-type',
-        ),
-      ]
-      expect(gateEls.length).toBeGreaterThan(0)
-      expect(gateEls.every((el) => el.getAttribute('title') === null)).toBe(
-        true,
-      )
-      const checklistCard = [
-        ...container.querySelectorAll<HTMLElement>(
-          '.flow-node[data-category="value_source"]',
-        ),
-      ].find((el) => el.textContent?.includes('Checklist 1'))
+      const badges = canvasNodes(container).flatMap((n) => [
+        ...(n.outputTypeLabel ? [n.outputTypeLabel] : []),
+        ...Object.values(n.portTypeLabels),
+      ])
+      expect(badges.some((b) => b.trim() === 'checklist')).toBe(true)
+      expect(badges.some((b) => b.includes('[]{ checked:'))).toBe(false)
+      expect(
+        canvasNodes(container).flatMap((n) => n.ports).length,
+      ).toBeGreaterThan(0)
+      expect(
+        container.querySelectorAll('.flow-port[title], .flow-port-type[title]')
+          .length,
+      ).toBe(0)
+      const checklistCard = canvasNodesByCategory(
+        container,
+        'value_source',
+      ).find((n) => n.displayTitle.includes('Checklist 1'))
       if (!checklistCard) throw new Error('expected checklist value card')
-      await fireEvent.click(checklistCard)
+      await clickCanvasNode(container, checklistCard.id)
       const valInspector = screen.getByRole('complementary', {
         name: /Inspector: #Checklist: Checklist 1/,
       })
@@ -2078,16 +1988,12 @@ describe('AutomationFlowEditor', () => {
     expect(
       within(nestedGroup).getByLabelText('region value'),
     ).toBeInTheDocument()
-    const objCard = container.querySelector<HTMLElement>(
-      '.flow-node[data-category="value_source"]',
-    )
+    const objCard = canvasNodesByCategory(container, 'value_source')[0]
     if (!objCard) throw new Error('expected Object Value card')
-    expect(
-      objCard.querySelector('.flow-node-header .flow-type-badge'),
-    ).toBeNull()
-    expect(objCard.querySelector('[data-port-id="field:host"]')).not.toBeNull()
-    expect(objCard.querySelector('[data-port-id="field:port"]')).not.toBeNull()
-    expect(objCard.querySelector('[data-port-id="field:meta"]')).not.toBeNull()
+    expect(objCard.outputTypeLabel).toBeNull()
+    expect(objCard.ports.some((p) => p.id === 'field:host')).toBe(true)
+    expect(objCard.ports.some((p) => p.id === 'field:port')).toBe(true)
+    expect(objCard.ports.some((p) => p.id === 'field:meta')).toBe(true)
   })
   it('FR-AUTO-250: preserves one Save button element and updates explicit measured width across state transitions', async () => {
     const validDraft: RulesDraft = {
@@ -2220,12 +2126,15 @@ describe('AutomationFlowEditor', () => {
     expect(container.textContent).not.toContain(
       'keep this automation from being saved',
     )
-    const actionCard = container.querySelector<HTMLElement>(
-      '[data-category="action"]',
-    )
-    expect(actionCard).toHaveAttribute('aria-selected', 'true')
-    expect(actionCard).toHaveClass('has-error')
-    expect(actionCard?.querySelector('.flow-port.port-error')).not.toBeNull()
+    const actionCard = canvasNodesByCategory(container, 'action')[0]
+    expect(actionCard).toBeDefined()
+    expect(actionCard.selected).toBe(true)
+    expect(
+      actionCard.errorCount > 0 ||
+        actionCard.errorRelated ||
+        actionCard.collision,
+    ).toBe(true)
+    expect(actionCard.hasPortErrors).toBe(true)
     const inspector = screen.getByRole('complementary', {
       name: /Inspector: Set #/,
     })
@@ -2237,7 +2146,7 @@ describe('AutomationFlowEditor', () => {
     )
     expect(container.querySelector('.flow-inspector')).toBeNull()
     await fireEvent.click(saveBtn)
-    expect(actionCard).toHaveAttribute('aria-selected', 'true')
+    expect(requireCanvasNode(container, actionCard.id).selected).toBe(true)
     expect(
       screen.getByRole('complementary', { name: /Inspector: Set #/ }),
     ).toBeInTheDocument()
@@ -2336,7 +2245,7 @@ describe('AutomationFlowEditor', () => {
     expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Redo' })).toBeNull()
 
-    const countNodes = () => container.querySelectorAll('.flow-node').length
+    const countNodes = () => canvasNodes(container).length
     const initialCount = countNodes()
     await fireEvent.click(screen.getByRole('button', { name: 'Add Condition' }))
     expect(countNodes()).toBe(initialCount + 1)
@@ -2373,58 +2282,56 @@ describe('AutomationFlowEditor', () => {
     nameInput.focus()
     await fireEvent.keyDown(nameInput, { key: 'z', ctrlKey: true })
     expect(countNodes()).toBe(initialCount + 1)
-    const actionCard = container.querySelector<HTMLElement>(
-      '[data-category="action"]',
-    )
-    const actionHeader =
-      actionCard?.querySelector<HTMLElement>('.flow-node-header')
-    const surface = screen.getByRole('grid', { name: 'Automation flow canvas' })
-    if (!actionCard || !actionHeader) throw new Error('expected action card')
-    const startLeft = actionCard.style.left
-    const startTop = actionCard.style.top
+    const actionCard = canvasNodesByCategory(container, 'action')[0]
+    const surface = getFlowSurface(container)
+    if (!actionCard) throw new Error('expected action card')
+    const actionId = actionCard.id
+    const startX = actionCard.x
+    const startY = actionCard.y
+    const startPt = nodeCenterClient(container, actionId)
 
-    await fireEvent.pointerDown(actionHeader, {
+    await fireEvent.pointerDown(surface, {
       button: 0,
       buttons: 1,
       pointerId: 31,
       pointerType: 'mouse',
-      clientX: 200,
-      clientY: 200,
+      clientX: startPt.x,
+      clientY: startPt.y,
     })
     await fireEvent.pointerMove(surface, {
       buttons: 1,
       pointerId: 31,
       pointerType: 'mouse',
-      clientX: 240,
-      clientY: 220,
+      clientX: startPt.x + 40,
+      clientY: startPt.y + 20,
     })
     await fireEvent.pointerMove(surface, {
       buttons: 1,
       pointerId: 31,
       pointerType: 'mouse',
-      clientX: 280,
-      clientY: 260,
+      clientX: startPt.x + 80,
+      clientY: startPt.y + 60,
     })
     await fireEvent.pointerMove(surface, {
       buttons: 1,
       pointerId: 31,
       pointerType: 'mouse',
-      clientX: 320,
-      clientY: 300,
+      clientX: startPt.x + 120,
+      clientY: startPt.y + 100,
     })
     await fireEvent.pointerUp(surface, {
       button: 0,
       buttons: 0,
       pointerId: 31,
       pointerType: 'mouse',
-      clientX: 320,
-      clientY: 300,
+      clientX: startPt.x + 120,
+      clientY: startPt.y + 100,
     })
 
-    expect(actionCard.style.left).not.toBe(startLeft)
+    expect(requireCanvasNode(container, actionId).x).not.toBe(startX)
     await fireEvent.click(undoBtn)
-    expect(actionCard.style.left).toBe(startLeft)
-    expect(actionCard.style.top).toBe(startTop)
+    expect(requireCanvasNode(container, actionId).x).toBe(startX)
+    expect(requireCanvasNode(container, actionId).y).toBe(startY)
     expect(countNodes()).toBe(initialCount + 1)
   })
   it('FR-AUTO-253, FR-AUTO-254: renders non-deletable Loop Start/End inside For Each and Map List with Map Start/End, + splice, and inspector editing', async () => {
@@ -2508,39 +2415,28 @@ describe('AutomationFlowEditor', () => {
         },
       })
       expect(container.querySelector('.flow-loop-container')).toBeNull()
-      const hydratedMapEl = container.querySelector<HTMLElement>(
-        '.flow-node-map-card',
-      )
-      if (!hydratedMapEl?.dataset.nodeId)
-        throw new Error('expected hydrated Map List card')
-      const hydratedMapId = hydratedMapEl.dataset.nodeId
-      await fireEvent.click(
-        within(hydratedMapEl).getByRole('button', { name: /Open/ }),
-      )
+      const hydratedMap = canvasMapNodes(container)[0]
+      if (!hydratedMap) throw new Error('expected hydrated Map List card')
+      const hydratedMapId = hydratedMap.id
+      await clickCanvasMapOpen(container, hydratedMapId)
       const nav1 = screen.getByRole('navigation', { name: 'Map scope' })
       expect(nav1.querySelector('[aria-current="page"]')).not.toBeNull()
 
-      const loopStartCard = container.querySelector<HTMLElement>(
-        '.flow-node-anchor[data-anchor="start"]',
+      const loopStartCard = canvasNodes(container).find(
+        (n) => n.anchor === 'start',
       )
-      const loopEndCard = container.querySelector<HTMLElement>(
-        '.flow-node-anchor[data-anchor="end"]',
-      )
+      const loopEndCard = canvasNodes(container).find((n) => n.anchor === 'end')
       if (!loopStartCard || !loopEndCard) {
         throw new Error('expected Each item and Mapped item anchor cards')
       }
-      expect(loopStartCard.textContent).toContain('Each row')
-      expect(loopEndCard.textContent).toContain('Mapped item')
+      expect(loopStartCard.displayTitle).toContain('Each row')
+      expect(loopEndCard.displayTitle).toContain('Mapped item')
       expect(
-        loopStartCard.querySelector(
-          `[data-port-side="out"][data-port-id="col_out:${COL_AMOUNT}"]`,
+        loopStartCard.ports.some(
+          (p) => p.side === 'out' && p.id === `col_out:${COL_AMOUNT}`,
         ),
-      ).not.toBeNull()
-      expect(
-        loopStartCard.querySelector('.flow-node-floating-delete'),
-      ).toBeNull()
-      expect(loopEndCard.querySelector('.flow-node-floating-delete')).toBeNull()
-      await fireEvent.click(loopStartCard)
+      ).toBe(true)
+      await clickCanvasNode(container, loopStartCard.id)
       const startInspector = screen.getByRole('complementary', {
         name: /Inspector: Each item/,
       })
@@ -2548,10 +2444,10 @@ describe('AutomationFlowEditor', () => {
         within(startInspector).queryByRole('button', { name: /Delete/ }),
       ).toBeNull()
       expect(startInspector.textContent).toContain('Amount')
-      await fireEvent.keyDown(loopStartCard, { key: 'Delete' })
+      await fireEvent.keyDown(getFlowSurface(container), { key: 'Delete' })
       expect(
-        container.querySelector('.flow-node-anchor[data-anchor="start"]'),
-      ).not.toBeNull()
+        canvasNodes(container).find((n) => n.anchor === 'start'),
+      ).toBeDefined()
       await fireEvent.click(
         within(startInspector).getByRole('button', {
           name: 'Back to Map List',
@@ -2566,21 +2462,19 @@ describe('AutomationFlowEditor', () => {
         within(palette).getByRole('button', { name: /Map List/ }),
       )
 
-      const mapCards = [
-        ...container.querySelectorAll<HTMLElement>('.flow-node-map-card'),
-      ]
-      const mapEl = mapCards.find((el) => el.dataset.nodeId !== hydratedMapId)
-      if (!mapEl?.dataset.nodeId) throw new Error('expected new Map List card')
-      const mapId = mapEl.dataset.nodeId
-      expect(mapEl).toHaveAttribute('data-category', 'transform')
-      expect(mapEl.textContent).toContain('Connect a list first')
-      expect(
-        within(mapEl).getByRole('button', { name: /Open/ }),
-      ).toHaveAttribute('aria-disabled', 'true')
+      const mapCards = canvasMapNodes(container)
+      const mapEl = mapCards.find((n) => n.id !== hydratedMapId)
+      if (!mapEl) throw new Error('expected new Map List card')
+      const mapId = mapEl.id
+      expect(mapEl.category).toBe('transform')
+      expect(mapEl.canOpenMap).toBe(false)
 
       const mapInspector = screen.getByRole('complementary', {
         name: /Inspector: Map List/,
       })
+      expect(
+        within(mapInspector).getByRole('button', { name: /Open/ }),
+      ).toHaveAttribute('title', 'Connect a list first')
       await fireEvent.click(
         within(mapInspector).getByRole('button', { name: /Connect a value/ }),
       )
@@ -2595,23 +2489,23 @@ describe('AutomationFlowEditor', () => {
       const itemNameInput =
         within(mapInspector).getByLabelText('Item variable name')
       await fireEvent.input(itemNameInput, { target: { value: 'tag' } })
-      const openBtn = within(mapEl).getByRole('button', { name: /Open/ })
-      expect(openBtn).not.toHaveAttribute('aria-disabled', 'true')
-      await fireEvent.click(openBtn)
+      expect(requireCanvasNode(container, mapId).canOpenMap).toBe(true)
+      await clickCanvasMapOpen(container, mapId)
 
-      const mapStart = container.querySelector<HTMLElement>(
-        '.flow-node-anchor[data-anchor="start"]',
-      )
-      const mapEnd = container.querySelector<HTMLElement>(
-        '.flow-node-anchor[data-anchor="end"]',
-      )
+      const mapStart = canvasNodes(container).find((n) => n.anchor === 'start')
+      const mapEnd = canvasNodes(container).find((n) => n.anchor === 'end')
       if (!mapStart || !mapEnd) {
         throw new Error('expected Each item and Mapped item cards')
       }
-      expect(mapStart.textContent).toContain('tag')
-      expect(mapStart.querySelector('[data-port-id="run"]')).toBeNull()
-      expect(mapStart.querySelector('.flow-node-floating-delete')).toBeNull()
-      expect(mapEnd.querySelector('.flow-node-floating-delete')).toBeNull()
+      expect(mapStart.displayTitle).toContain('tag')
+      expect(mapStart.ports.some((p) => p.id === 'run')).toBe(false)
+      const mapEdge = canvasEdges(container).find(
+        (e) => e.fromId === mapStart.id && e.toId === mapEnd.id,
+      )
+      if (!mapEdge) {
+        throw new Error('expected wire between Each item and Mapped item')
+      }
+      await hoverCanvasEdge(container, mapEdge.id)
       const spliceBtn = [
         ...container.querySelectorAll<HTMLButtonElement>(
           'button.flow-edge-insert-btn',
@@ -2633,7 +2527,7 @@ describe('AutomationFlowEditor', () => {
       await fireEvent.click(
         within(splicePalette).getByRole('button', { name: /Uppercase/ }),
       )
-      await fireEvent.click(mapEnd)
+      await clickCanvasNode(container, mapEnd.id)
       const endInspector = screen.getByRole('complementary', {
         name: /Inspector: Mapped item/,
       })
@@ -2647,9 +2541,7 @@ describe('AutomationFlowEditor', () => {
       ).toBeInTheDocument()
       await fireEvent.keyDown(document, { key: 'Escape' })
       expect(screen.queryByRole('navigation', { name: 'Map scope' })).toBeNull()
-      expect(
-        container.querySelector(`[data-node-id="${mapId}"]`),
-      ).toHaveAttribute('aria-selected', 'true')
+      expect(requireCanvasNode(container, mapId).selected).toBe(true)
     } finally {
       vi.mocked(pageExpressionValues).mockReturnValue(baseValues)
     }
@@ -2715,29 +2607,16 @@ describe('AutomationFlowEditor', () => {
       await fireEvent.click(
         within(valueMenu).getByRole('button', { name: /Weather\.current/ }),
       )
-      const pqCard = container.querySelector<HTMLElement>(
-        '[data-category="plugin"]',
-      )
+      const pqCard = canvasNodesByCategory(container, 'plugin')[0]
       if (!pqCard) throw new Error('expected Plugin Query card')
-      const pqId = pqCard.dataset.nodeId
-      const trigCard = container.querySelector<HTMLElement>(
-        '[data-category="trigger"]',
-      )
-      const trigId = trigCard?.dataset.nodeId
+      const pqId = pqCard.id
+      const trigCard = canvasNodesByCategory(container, 'trigger')[0]
+      const trigId = trigCard?.id
       if (!pqId || !trigId) throw new Error('expected pqId and trigId')
 
-      const trigOut = container.querySelector<HTMLButtonElement>(
-        `[data-port-node-id="${trigId}"][data-port-side="out"][data-port-id="out"]`,
-      )
-      const pqGate = container.querySelector<HTMLButtonElement>(
-        `[data-port-node-id="${pqId}"][data-port-side="in"][data-port-id="gate"]`,
-      )
-      if (!trigOut || !pqGate)
-        throw new Error('expected Trigger out and PQ gate')
-
-      await fireEvent.click(trigOut)
-      await fireEvent.click(pqGate)
-      await fireEvent.click(pqCard)
+      await clickCanvasPort(container, trigId, 'out', 'out')
+      await clickCanvasPort(container, pqId, 'in', 'gate')
+      await clickCanvasNode(container, pqId)
       const pqInspector = screen.getByRole('complementary', {
         name: /Inspector:/,
       })
@@ -2746,14 +2625,12 @@ describe('AutomationFlowEditor', () => {
           name: 'When triggers and conditions',
         }),
       ).toBeInTheDocument()
-      const tplCard = [
-        ...container.querySelectorAll<HTMLElement>(
-          '[data-category="value_source"]',
-        ),
-      ].find((el) => el.textContent?.includes('Hello'))
-      const tplId = tplCard?.dataset.nodeId
+      const tplCard = canvasNodesByCategory(container, 'value_source').find(
+        (n) => n.displayTitle.includes('Hello'),
+      )
+      const tplId = tplCard?.id
       if (!tplCard || !tplId) throw new Error('expected Template card')
-      await fireEvent.click(tplCard)
+      await clickCanvasNode(container, tplId)
       const tplInspector = screen.getByRole('complementary', {
         name: /Inspector:/,
       })
@@ -2771,43 +2648,53 @@ describe('AutomationFlowEditor', () => {
         within(tplInspector).getByRole('button', { name: 'Remove #status' }),
       ).toBeInTheDocument()
 
-      const inlinePortName = within(tplCard).getByLabelText(
-        /Input name for status/i,
+      const tplAfterConnect = requireCanvasNode(container, tplId)
+      const statusInPort = tplAfterConnect.inPorts.find(
+        (p) => p.editable && p.label === 'status',
       )
+      if (!statusInPort) throw new Error('expected editable status input port')
+      const editPt = worldToClient(
+        container,
+        tplAfterConnect.x + 40,
+        tplAfterConnect.y + statusInPort.offsetY,
+      )
+      const surface = getFlowSurface(container)
+      await fireEvent.pointerDown(surface, {
+        pointerId: 91,
+        pointerType: 'mouse',
+        button: 0,
+        buttons: 1,
+        clientX: editPt.x,
+        clientY: editPt.y,
+      })
+      await fireEvent.pointerUp(surface, {
+        pointerId: 91,
+        pointerType: 'mouse',
+        button: 0,
+        buttons: 0,
+        clientX: editPt.x,
+        clientY: editPt.y,
+      })
+      const inlinePortName = screen.getByLabelText(/Input name for status/i)
       await fireEvent.input(inlinePortName, { target: { value: 'stage' } })
+      await fireEvent.keyDown(inlinePortName, { key: 'Enter' })
       expect(
         within(tplInspector).getByRole('button', { name: 'Remove #stage' }),
       ).toBeInTheDocument()
-      const statusNode = [
-        ...container.querySelectorAll<HTMLElement>(
-          '[data-category="value_source"]',
-        ),
-      ].find(
-        (el) =>
-          el.dataset.nodeId !== tplId && el.textContent?.includes('Status'),
+      const statusNode = canvasNodesByCategory(container, 'value_source').find(
+        (n) => n.id !== tplId && n.displayTitle.includes('Status'),
       )
-      const statusId = statusNode?.dataset.nodeId
+      const statusId = statusNode?.id
       if (!statusId) throw new Error('expected spawned #Status value block')
-      const statusOut = container.querySelector<HTMLButtonElement>(
-        `[data-port-node-id="${statusId}"][data-port-side="out"][data-port-id="out"]`,
-      )
-      const tplAdd = container.querySelector<HTMLButtonElement>(
-        `[data-port-node-id="${tplId}"][data-port-side="in"][data-port-id="input:__add__"]`,
-      )
-      if (!statusOut || !tplAdd) throw new Error('expected statusOut & tplAdd')
 
-      const edgeCountBefore = container.querySelectorAll(
-        'path.flow-edge-path',
-      ).length
+      const edgeCountBefore = canvasEdges(container).length
       const undoBtn = screen.getByRole('button', { name: /^Undo/ })
       const wasUndoDisabled = undoBtn.hasAttribute('disabled')
 
-      await fireEvent.click(statusOut)
-      await fireEvent.click(tplAdd)
+      await clickCanvasPort(container, statusId, 'out', 'out')
+      await clickCanvasPort(container, tplId, 'in', 'input:__add__')
 
-      expect(container.querySelectorAll('path.flow-edge-path')).toHaveLength(
-        edgeCountBefore,
-      )
+      expect(canvasEdges(container)).toHaveLength(edgeCountBefore)
       expect(container.querySelector('.flow-wire-notice')).toBeNull()
       expect(undoBtn.hasAttribute('disabled')).toBe(wasUndoDisabled)
       await fireEvent.click(undoBtn)
@@ -3011,19 +2898,12 @@ describe('AutomationFlowEditor', () => {
       expect(onbreadcrumbtrail).toHaveBeenLastCalledWith('Checklist deep map', [
         { id: mapId, label: 'Map Local checklist' },
       ])
-      const valueCards = [
-        ...container.querySelectorAll<HTMLElement>(
-          '[data-category="value_source"]',
-        ),
-      ]
+      const valueCards = canvasNodesByCategory(container, 'value_source')
       expect(
-        valueCards.some((card) => card.textContent?.includes('true')),
+        valueCards.some((card) => card.displayTitle.includes('true')),
       ).toBe(true)
-      const updateCard = container.querySelector<HTMLElement>(
-        '[data-node-id="n8"]',
-      )
-      if (!updateCard) throw new Error('expected Update Object card n8')
-      await fireEvent.click(updateCard)
+      requireCanvasNode(container, 'n8')
+      await clickCanvasNode(container, 'n8')
       const updateInspector = screen.getByRole('complementary', {
         name: /Inspector:/,
       })
@@ -3142,27 +3022,19 @@ describe('AutomationFlowEditor', () => {
     expect(ifInspector.textContent ?? '').toContain(
       'Wire a Condition or Logic Gate into the Condition port',
     )
-    const setCard = container.querySelector<HTMLElement>(
-      '[data-category="action"]',
-    )
-    const trigCard = container.querySelector<HTMLElement>(
-      '[data-category="trigger"]',
-    )
-    if (!setCard?.dataset.nodeId || !trigCard?.dataset.nodeId) {
+    const setCard = canvasNodesByCategory(container, 'action')[0]
+    const trigCard = canvasNodesByCategory(container, 'trigger')[0]
+    if (!setCard || !trigCard) {
       throw new Error('expected trigger and set cards')
     }
-    const boolPath = container.querySelector<SVGPathElement>(
-      `path.flow-edge-path[data-edge-kind="bool"][data-to-node="${setCard.dataset.nodeId}"][data-to-port="gate"]`,
+    const boolEdge = canvasEdges(container).find(
+      (e) =>
+        e.kind === 'bool' && e.toId === setCard.id && e.toPortId === 'gate',
     )
-    const boolHit = boolPath?.dataset.edgeId
-      ? container.querySelector<SVGPathElement>(
-          `[data-edge-hit-id="${CSS.escape(boolPath.dataset.edgeId)}"]`,
-        )
-      : null
-    if (!boolHit) throw new Error('expected bool wire into Set')
-    await fireEvent.pointerDown(boolHit, { button: 0, pointerType: 'mouse' })
+    if (!boolEdge) throw new Error('expected bool wire into Set')
+    await clickCanvasEdge(container, boolEdge.id)
     const plusBtn = container.querySelector<HTMLButtonElement>(
-      `.flow-edge-insert-btn[data-edge-kind="bool"][data-to-node="${setCard.dataset.nodeId}"][data-to-port="gate"]`,
+      `.flow-edge-insert-btn[data-edge-kind="bool"][data-to-node="${setCard.id}"][data-to-port="gate"]`,
     )
     if (!plusBtn) throw new Error('expected bool + button into Set')
     await fireEvent.click(plusBtn)
@@ -3177,17 +3049,15 @@ describe('AutomationFlowEditor', () => {
     await fireEvent.click(
       within(gateInspector).getByRole('button', { name: /Add new condition/i }),
     )
-    const condCards = [
-      ...container.querySelectorAll<HTMLElement>('[data-category="condition"]'),
-    ]
+    const condCards = canvasNodesByCategory(container, 'condition')
     expect(condCards).toHaveLength(2)
     for (const cc of condCards) {
       expect(
-        container.querySelector(
-          `[data-edge-id*="bool:${trigCard.dataset.nodeId}:out->${cc.dataset.nodeId}:gate"]`,
+        canvasEdges(container).some((e) =>
+          e.id.includes(`bool:${trigCard.id}:out->${cc.id}:gate`),
         ),
-        `expected Trigger -> ${cc.dataset.nodeId}:gate`,
-      ).not.toBeNull()
+        `expected Trigger -> ${cc.id}:gate`,
+      ).toBe(true)
     }
   })
   it('supports keyboard-only node editing: Enter moves focus into FlowInspector and Escape returns focus to the canvas card (FR-AUTO-270)', async () => {
@@ -3223,33 +3093,34 @@ describe('AutomationFlowEditor', () => {
       },
     })
 
-    const trigCard = container.querySelector<HTMLElement>(
-      '[data-category="trigger"]',
-    )
-    const actionCard = container.querySelector<HTMLElement>(
-      '[data-category="action"]',
-    )
+    const trigCard = canvasNodesByCategory(container, 'trigger')[0]
+    const actionCard = canvasNodesByCategory(container, 'action')[0]
     if (!trigCard || !actionCard)
       throw new Error('expected trigger and action cards')
-    actionCard.focus()
-    expect(document.activeElement).toBe(actionCard)
-    await fireEvent.keyDown(actionCard, { key: 'Enter' })
+    const surface = getFlowSurface(container)
+    surface.focus()
+    expect(document.activeElement).toBe(surface)
+    await fireEvent.keyDown(surface, { key: 'ArrowRight' })
+    expect(requireCanvasNode(container, actionCard.id).focused).toBe(true)
+    await fireEvent.keyDown(surface, { key: 'Enter' })
     const inspector = screen.getByRole('complementary', {
       name: /Inspector: Set #Summary/,
     })
     expect(inspector.contains(document.activeElement)).toBe(true)
-    expect(document.activeElement).not.toBe(actionCard)
+    expect(document.activeElement).not.toBe(surface)
     const activeControl = document.activeElement as HTMLElement
     await fireEvent.keyDown(activeControl, { key: 'Escape' })
-    expect(document.activeElement).toBe(actionCard)
+    expect(document.activeElement).toBe(surface)
+    expect(requireCanvasNode(container, actionCard.id).focused).toBe(true)
     expect(
       screen.getByRole('complementary', { name: /Inspector: Set #Summary/ }),
     ).toBeInTheDocument()
-    await fireEvent.keyDown(actionCard, { key: 'ArrowLeft' })
-    expect(document.activeElement).not.toBe(actionCard)
-    const movedCard = document.activeElement as HTMLElement
-    expect(movedCard.getAttribute('role')).toBe('gridcell')
-    await fireEvent.keyDown(movedCard, { key: 'Enter' })
+    await fireEvent.keyDown(surface, { key: 'ArrowLeft' })
+    expect(requireCanvasNode(container, actionCard.id).focused).toBe(false)
+    const movedNode = canvasNodes(container).find((n) => n.focused)
+    expect(movedNode).toBeDefined()
+    expect(movedNode?.id).not.toBe(actionCard.id)
+    await fireEvent.keyDown(surface, { key: 'Enter' })
     const nextInspector = screen.getByRole('complementary', {
       name: /Inspector:/,
     })
@@ -3539,36 +3410,19 @@ describe('AutomationFlowEditor', () => {
         oncancel: vi.fn(),
       },
     })
-    const readValCard = container.querySelector<HTMLElement>(
-      `[data-node-id="${vExpenses.nodeId}"]`,
-    )
-    expect(
-      readValCard?.querySelector('.flow-node-kind')?.textContent?.trim(),
-    ).toBe('Read Value')
-    const mapCard = container.querySelector<HTMLElement>(
-      `[data-node-id="${mapRes.nodeId}"]`,
-    )
-    expect(mapCard?.querySelector('.flow-node-kind')?.textContent?.trim()).toBe(
-      'Map List',
-    )
-    const mapTitle =
-      mapCard?.querySelector('.flow-node-title')?.textContent?.trim() ?? ''
+    const readValCard = requireCanvasNode(container, vExpenses.nodeId)
+    expect(readValCard.kindLabel).toBe('Read Value')
+    const mapCard = requireCanvasNode(container, mapRes.nodeId)
+    expect(mapCard.kindLabel).toBe('Map List')
+    const mapTitle = mapCard.displayTitle
     expect(mapTitle).toContain('Expenses')
     expect(mapTitle).not.toMatch(/^Map\b/i)
-    const filterCard = container.querySelector<HTMLElement>(
-      `[data-node-id="${filterRes.nodeId}"]`,
-    )
-    expect(
-      filterCard?.querySelector('.flow-node-kind')?.textContent?.trim(),
-    ).toBe('Filter List')
-    const filterTitle =
-      filterCard?.querySelector('.flow-node-title')?.textContent?.trim() ?? ''
+    const filterCard = requireCanvasNode(container, filterRes.nodeId)
+    expect(filterCard.kindLabel).toBe('Filter List')
+    const filterTitle = filterCard.displayTitle
     expect(filterTitle).toContain('Expenses')
     expect(filterTitle).not.toMatch(/^Filter\b/i)
-    const openFilterBtn =
-      filterCard?.querySelector<HTMLButtonElement>('.flow-map-open-btn')
-    if (!openFilterBtn) throw new Error('expected Filter List open button')
-    await fireEvent.click(openFilterBtn)
+    await clickCanvasMapOpen(container, filterRes.nodeId)
     expect(container.querySelector('.flow-map-scope-back')).toBeNull()
     expect(
       container.querySelectorAll(
@@ -3580,16 +3434,11 @@ describe('AutomationFlowEditor', () => {
       name: 'Filter & Concurrency',
     })
     expect(parentCrumb).toBeInTheDocument()
-    const endCard = container.querySelector<HTMLElement>(
-      `[data-node-id="${fEnd.id}"]`,
-    )
-    expect(endCard).not.toBeNull()
-    expect(endCard?.querySelector('.flow-node-kind')?.textContent?.trim()).toBe(
-      'Filter Output',
-    )
-    expect(endCard?.textContent).toContain('Keep')
-    expect(endCard?.textContent).toContain('Discard')
-    if (endCard) await fireEvent.click(endCard)
+    const endCard = requireCanvasNode(container, fEnd.id)
+    expect(endCard.kindLabel).toBe('Filter Output')
+    expect(endCard.ports.some((p) => p.label === 'Keep')).toBe(true)
+    expect(endCard.ports.some((p) => p.label === 'Discard')).toBe(true)
+    await clickCanvasNode(container, fEnd.id)
     await fireEvent.click(
       screen.getByRole('button', { name: 'Switch to Discard' }),
     )
@@ -3705,11 +3554,8 @@ describe('AutomationFlowEditor', () => {
       expect(
         within(blockBar).queryByRole('button', { name: 'Add Plugin' }),
       ).toBeNull()
-      const trigCard = container.querySelector<HTMLElement>(
-        '[data-node-id="n1"]',
-      )
-      if (!trigCard) throw new Error('expected trigger card n1')
-      await fireEvent.click(trigCard)
+      requireCanvasNode(container, 'n1')
+      await clickCanvasNode(container, 'n1')
       const pluginTrigBtn = screen.getByRole('button', {
         name: /Plugin trigger/,
       })
@@ -3719,7 +3565,12 @@ describe('AutomationFlowEditor', () => {
         name: 'Plugin trigger',
       }) as HTMLSelectElement
       expect(select.value).toBe('')
-      expect(trigCard).not.toHaveClass('has-error')
+      const trigBefore = requireCanvasNode(container, 'n1')
+      expect(
+        trigBefore.errorCount > 0 ||
+          trigBefore.errorRelated ||
+          trigBefore.collision,
+      ).toBe(false)
 
       await fireEvent.change(select, {
         target: { value: `${hcId}.health_changed` },
@@ -3732,14 +3583,15 @@ describe('AutomationFlowEditor', () => {
       expect(
         screen.getByRole('button', { name: /Connect a value to target/i }),
       ).toBeInTheDocument()
+      const trigAfter = requireCanvasNode(container, 'n1')
       expect(
-        trigCard.querySelector('[data-port-side="in"][data-port-id="arg:0"]'),
-      ).not.toBeNull()
-      expect(trigCard.textContent).toContain(
+        trigAfter.ports.some((p) => p.side === 'in' && p.id === 'arg:0'),
+      ).toBe(true)
+      expect(trigAfter.displayTitle).toContain(
         'Healthcheck Monitor.health_changed',
       )
-      expect(trigCard.textContent).toContain('trigger')
-      expect(trigCard.textContent).toContain('target')
+      expect(trigAfter.kindLabel.toLowerCase()).toContain('trigger')
+      expect(trigAfter.ports.some((p) => p.label.includes('target'))).toBe(true)
       await fireEvent.click(
         within(blockBar).getByRole('button', { name: 'Add Trigger' }),
       )
@@ -3790,7 +3642,9 @@ describe('AutomationFlowEditor', () => {
         ),
       }
       await waitFor(() => {
-        expect(trigCard.textContent).toContain('Uptime Watcher.health_changed')
+        expect(requireCanvasNode(container, 'n1').displayTitle).toContain(
+          'Uptime Watcher.health_changed',
+        )
       })
     } finally {
       pluginCatalogState.catalog = prevCatalog
@@ -4024,38 +3878,38 @@ describe('AutomationFlowEditor', () => {
     expect(separator).toHaveAttribute('aria-valuenow', '180')
     await fireEvent.keyDown(separator, { key: 'Enter' })
     expect(separator).toHaveAttribute('aria-valuenow', '280')
-    const thenCard = container.querySelector<HTMLElement>(
-      `[data-node-id="${setThen.nodeId}"]`,
-    )
-    const elseCard = container.querySelector<HTMLElement>(
-      `[data-node-id="${setElse.nodeId}"]`,
-    )
-    const condCard = container.querySelector<HTMLElement>(
-      `[data-node-id="${cond.nodeId}"]`,
-    )
-    expect(thenCard).toHaveClass(
-      'trace-visited',
-      'trace-error',
-      'trace-focused',
-    )
-    expect(elseCard).toHaveClass('trace-dimmed')
-    if (!condCard) throw new Error('expected condition card')
-    await fireEvent.click(condCard)
+    const thenCard = requireCanvasNode(container, setThen.nodeId)
+    const elseCard = requireCanvasNode(container, setElse.nodeId)
+    requireCanvasNode(container, cond.nodeId)
+    expect(thenCard.traceActive).toBe(true)
+    expect(thenCard.traceVisited).toBe(true)
+    expect(thenCard.traceStatus).toBe('error')
+    expect(thenCard.traceFocused).toBe(true)
+    expect(elseCard.traceActive).toBe(true)
+    expect(elseCard.traceVisited).toBe(false)
+    await clickCanvasNode(container, cond.nodeId)
     const condStepRow = container.querySelector('[data-step-index="1"]')
     expect(condStepRow).toHaveAttribute('aria-selected', 'true')
-    expect(condCard).toHaveClass('trace-focused')
+    expect(requireCanvasNode(container, cond.nodeId).traceFocused).toBe(true)
     expect(container.querySelector('.flow-inspector')).toBeNull()
-    expect(condCard.querySelector('.flow-node-hover-tray')).toBeNull()
+    expect(container.querySelector('.flow-node-hover-tray')).toBeNull()
     const olderRunBtn = container.querySelector<HTMLElement>(
       `[data-run-id="${olderRun.run_id}"]`,
     )
     if (!olderRunBtn) throw new Error('expected older run item')
     await fireEvent.click(olderRunBtn)
-    expect(elseCard).toHaveClass('trace-visited', 'trace-ok')
-    expect(thenCard).toHaveClass('trace-dimmed')
+    const elseAfter = requireCanvasNode(container, setElse.nodeId)
+    const thenAfter = requireCanvasNode(container, setThen.nodeId)
+    expect(elseAfter.traceVisited).toBe(true)
+    expect(elseAfter.traceStatus).toBe('ok')
+    expect(thenAfter.traceActive).toBe(true)
+    expect(thenAfter.traceVisited).toBe(false)
     await fireEvent.click(screen.getByRole('button', { name: 'Exit trace' }))
-    expect(elseCard).not.toHaveClass('trace-visited')
-    expect(thenCard).not.toHaveClass('trace-dimmed')
+    expect(requireCanvasNode(container, setElse.nodeId).traceVisited).toBe(
+      false,
+    )
+    expect(requireCanvasNode(container, setElse.nodeId).traceActive).toBe(false)
+    expect(requireCanvasNode(container, setThen.nodeId).traceActive).toBe(false)
     expect(container.querySelector('.flow-dock-collapse')).not.toHaveClass(
       'expanded',
     )
@@ -4189,19 +4043,15 @@ describe('AutomationFlowEditor', () => {
     )
     if (!runItem) throw new Error('expected map run item')
     await fireEvent.click(runItem)
-    expect(
-      container.querySelector(`[data-node-id="${innerTx.nodeId}"]`),
-    ).toBeNull()
+    expect(canvasNode(container, innerTx.nodeId)).toBeUndefined()
     const nestedStepRow = container.querySelector<HTMLButtonElement>(
       '[data-step-index="1"]',
     )
     if (!nestedStepRow) throw new Error('expected nested step row')
     await fireEvent.click(nestedStepRow)
-    const focusedInner = container.querySelector<HTMLElement>(
-      `[data-node-id="${innerTx.nodeId}"]`,
-    )
-    expect(focusedInner).not.toBeNull()
-    expect(focusedInner).toHaveClass('trace-focused')
+    const focusedInner = canvasNode(container, innerTx.nodeId)
+    expect(focusedInner).toBeDefined()
+    expect(focusedInner?.traceFocused).toBe(true)
   })
   it('lets authors select any 2nd+ command or query on a multi-function plugin before locking the card', async () => {
     const prevCatalog = pluginCatalogState.catalog
@@ -4289,11 +4139,8 @@ describe('AutomationFlowEditor', () => {
           oncancel: vi.fn(),
         },
       })
-      const qCard = container.querySelector<HTMLElement>(
-        `[data-node-id="${qStep.nodeId}"]`,
-      )
-      if (!qCard) throw new Error('expected query card')
-      await fireEvent.click(qCard)
+      requireCanvasNode(container, qStep.nodeId)
+      await clickCanvasNode(container, qStep.nodeId)
       await fireEvent.change(screen.getByRole('combobox', { name: 'Plugin' }), {
         target: { value: '0190f5c2-0000-7000-8000-000000000777' },
       })
@@ -4306,11 +4153,8 @@ describe('AutomationFlowEditor', () => {
           .querySelector('.flow-ref-summary')
           ?.textContent?.trim(),
       ).toBe('MultiTool.second_query')
-      const cCard = container.querySelector<HTMLElement>(
-        `[data-node-id="${cStep.nodeId}"]`,
-      )
-      if (!cCard) throw new Error('expected call card')
-      await fireEvent.click(cCard)
+      requireCanvasNode(container, cStep.nodeId)
+      await clickCanvasNode(container, cStep.nodeId)
       await fireEvent.change(screen.getByRole('combobox', { name: 'Plugin' }), {
         target: { value: '0190f5c2-0000-7000-8000-000000000777' },
       })
@@ -4553,11 +4397,8 @@ describe('AutomationFlowEditor', () => {
         screen.getByRole('listbox', { name: 'Recent runs' }),
       ).getByRole('option')
       await fireEvent.click(runOption)
-      const openMapBtn = container.querySelector<HTMLButtonElement>(
-        `[data-node-id="${mapStep.nodeId}"] .flow-map-open-btn`,
-      )
-      if (!openMapBtn) throw new Error('expected Open map button')
-      await fireEvent.click(openMapBtn)
+      requireCanvasNode(container, mapStep.nodeId)
+      await clickCanvasMapOpen(container, mapStep.nodeId)
 
       await waitFor(() => {
         expect(
@@ -4569,16 +4410,11 @@ describe('AutomationFlowEditor', () => {
       expect(scopeTracePill).not.toBeNull()
       expect(scopeTracePill).toHaveAttribute('data-tone', 'good')
       expect(scopeTracePill).toHaveTextContent('Ran · 132 µs')
-      const upperCard = container.querySelector<HTMLElement>(
-        `[data-node-id="${upper.nodeId}"]`,
-      )
-      if (!upperCard) throw new Error('expected inner Uppercase card')
-      expect(upperCard).toHaveClass('trace-visited')
-      expect(upperCard).toHaveClass('trace-ok')
-      expect(upperCard.querySelector('.flow-trace-badge')).toHaveTextContent(
-        '112 µs',
-      )
-      await fireEvent.click(upperCard)
+      const upperCard = requireCanvasNode(container, upper.nodeId)
+      expect(upperCard.traceVisited).toBe(true)
+      expect(upperCard.traceStatus).toBe('ok')
+      expect(upperCard.traceDurationUs).toBe(112)
+      await clickCanvasNode(container, upper.nodeId)
       await waitFor(() => {
         const upperRow = container.querySelector<HTMLElement>(
           `[data-step-node-id="${upper.nodeId}"]`,
@@ -4888,17 +4724,14 @@ describe('AutomationFlowEditor', () => {
           oncancel: vi.fn(),
         },
       })
-      const trigCard = container.querySelector<HTMLElement>(
-        '[data-node-id="n1"]',
-      )
-      if (!trigCard) throw new Error('expected trigger card')
-      const pollChip = trigCard.querySelector<HTMLElement>(
-        '[data-ref-kind="poll"]',
-      )
-      expect(pollChip).toBeInTheDocument()
-      expect(pollChip?.textContent?.trim()).toBe('#Poll: Lunch spot?')
-      expect(trigCard.textContent ?? '').toContain('deadline reached')
-      await fireEvent.click(trigCard)
+      const trigCard = requireCanvasNode(container, 'n1')
+      expect(trigCard.refSegments).toContainEqual({
+        kind: 'ref',
+        name: 'Lunch spot?',
+      })
+      expect(trigCard.displayTitle).toContain('#Poll: Lunch spot?')
+      expect(trigCard.displayTitle).toContain('deadline reached')
+      await clickCanvasNode(container, 'n1')
       const trigInspector = screen.getByRole('complementary', {
         name: /Inspector:/,
       })
@@ -4919,16 +4752,13 @@ describe('AutomationFlowEditor', () => {
       expect(
         within(trigInspector).getByLabelText('Event payload output schema'),
       ).toBeInTheDocument()
-      const commentsCard = container.querySelector<HTMLElement>(
-        `[data-node-id="${commentsStep.nodeId}"]`,
-      )
-      if (!commentsCard) throw new Error('expected comments ref card')
-      const commentsChip = commentsCard.querySelector<HTMLElement>(
-        '[data-ref-kind="comments"]',
-      )
-      expect(commentsChip).toBeInTheDocument()
-      expect(commentsChip?.textContent?.trim()).toBe('#Comments: Discussion')
-      await fireEvent.click(commentsCard)
+      const commentsCard = requireCanvasNode(container, commentsStep.nodeId)
+      expect(commentsCard.refSegments).toContainEqual({
+        kind: 'ref',
+        name: 'Discussion',
+      })
+      expect(commentsCard.displayTitle).toBe('#Comments: Discussion')
+      await clickCanvasNode(container, commentsStep.nodeId)
       const commentsInspector = screen.getByRole('complementary', {
         name: /Inspector:/,
       })
@@ -5088,19 +4918,17 @@ describe('AutomationFlowEditor', () => {
         },
       })
 
-      const trigCard = container.querySelector<HTMLElement>(
-        '[data-node-id="n1"]',
-      )
-      if (!trigCard) throw new Error('expected trigger card')
-      const pollChip = trigCard.querySelector<HTMLElement>(
-        '[data-ref-kind="poll"]',
-      )
-      expect(pollChip?.textContent?.trim()).toBe(
+      const trigCard = requireCanvasNode(container, 'n1')
+      expect(trigCard.refSegments).toContainEqual({
+        kind: 'ref',
+        name: 'Keep office closed Friday?',
+      })
+      expect(trigCard.displayTitle).toContain(
         '#Poll: Keep office closed Friday?',
       )
-      expect(trigCard.textContent ?? '').toContain('vote added')
+      expect(trigCard.displayTitle).toContain('vote added')
 
-      await fireEvent.click(trigCard)
+      await clickCanvasNode(container, 'n1')
       const trigInspector = screen.getByRole('complementary', {
         name: /Inspector:/,
       })
@@ -5158,7 +4986,14 @@ describe('AutomationFlowEditor', () => {
     const callsAfterMount = analyzeSpy.mock.calls.length
     const nameInput = screen.getByLabelText('Name') as HTMLInputElement
 
-    for (const nextName of ['R', 'Re', 'Ren', 'Rena', 'Renam', 'Renamed flow']) {
+    for (const nextName of [
+      'R',
+      'Re',
+      'Ren',
+      'Rena',
+      'Renam',
+      'Renamed flow',
+    ]) {
       await fireEvent.input(nameInput, { target: { value: nextName } })
     }
     expect(analyzeSpy.mock.calls.length).toBe(callsAfterMount)
@@ -5404,20 +5239,16 @@ describe('AutomationFlowEditor', () => {
       },
     })
 
-    const filterCard = container.querySelector<HTMLElement>(
-      '.flow-node-map-card',
-    )
+    const filterCard = canvasMapNodes(container)[0]
     if (!filterCard) throw new Error('expected Filter List card')
 
-    await fireEvent.click(within(filterCard).getByRole('button', { name: /Open/ }))
+    await clickCanvasMapOpen(container, filterCard.id)
     expect(
       screen.getByRole('navigation', { name: 'Map scope' }),
     ).toBeInTheDocument()
     expect(screen.queryByRole('complementary')).toBeNull()
 
-    await fireEvent.click(
-      screen.getByRole('button', { name: 'Add Condition' }),
-    )
+    await fireEvent.click(screen.getByRole('button', { name: 'Add Condition' }))
     expect(screen.getByRole('complementary')).toBeInTheDocument()
 
     await fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
@@ -5428,23 +5259,17 @@ describe('AutomationFlowEditor', () => {
       screen.queryByRole('complementary', { name: /Inspector: Filter List/i }),
     ).toBeNull()
 
-    await fireEvent.click(
-      screen.getByRole('button', { name: 'Add Condition' }),
-    )
+    await fireEvent.click(screen.getByRole('button', { name: 'Add Condition' }))
     await fireEvent.click(
       within(screen.getByRole('navigation', { name: 'Map scope' })).getByRole(
         'button',
         { name: 'Filter scope undo' },
       ),
     )
-    expect(
-      screen.queryByRole('navigation', { name: 'Map scope' }),
-    ).toBeNull()
+    expect(screen.queryByRole('navigation', { name: 'Map scope' })).toBeNull()
 
     await fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
-    expect(
-      screen.queryByRole('navigation', { name: 'Map scope' }),
-    ).toBeNull()
+    expect(screen.queryByRole('navigation', { name: 'Map scope' })).toBeNull()
 
     unmount()
   })
@@ -5533,38 +5358,38 @@ describe('AutomationFlowEditor', () => {
       },
     })
 
-    const surface = container.querySelector<HTMLElement>('.flow-canvas-surface')
-    const triggerCard = container.querySelector<HTMLElement>(
-      '[data-category="trigger"]',
-    )
-    const header = triggerCard?.querySelector<HTMLElement>('.flow-node-header')
-    if (!surface || !triggerCard || !header) {
-      throw new Error('expected canvas surface and trigger card header')
+    const surface = getFlowSurface(container)
+    const triggerCard = canvasNodesByCategory(container, 'trigger')[0]
+    if (!triggerCard) {
+      throw new Error('expected canvas surface and trigger card')
     }
-    const triggerId = triggerCard.dataset.nodeId
-    if (!triggerId) throw new Error('expected trigger node id')
+    const triggerId = triggerCard.id
+    const startPt = nodeCenterClient(container, triggerId)
 
     const initialAnalyzeCalls = analyzeSpy.mock.calls.length
     expect(onchange).not.toHaveBeenCalled()
 
-    await fireEvent.pointerDown(header, {
+    await fireEvent.pointerDown(surface, {
       button: 0,
       buttons: 1,
       pointerId: 41,
-      clientX: 100,
-      clientY: 100,
+      pointerType: 'mouse',
+      clientX: startPt.x,
+      clientY: startPt.y,
     })
     await fireEvent.pointerMove(surface, {
       buttons: 1,
       pointerId: 41,
-      clientX: 160,
-      clientY: 140,
+      pointerType: 'mouse',
+      clientX: startPt.x + 60,
+      clientY: startPt.y + 40,
     })
     await fireEvent.pointerMove(surface, {
       buttons: 1,
       pointerId: 41,
-      clientX: 220,
-      clientY: 180,
+      pointerType: 'mouse',
+      clientX: startPt.x + 120,
+      clientY: startPt.y + 80,
     })
 
     expect(analyzeSpy.mock.calls.length).toBe(initialAnalyzeCalls)
@@ -5574,8 +5399,9 @@ describe('AutomationFlowEditor', () => {
       button: 0,
       buttons: 0,
       pointerId: 41,
-      clientX: 220,
-      clientY: 180,
+      pointerType: 'mouse',
+      clientX: startPt.x + 120,
+      clientY: startPt.y + 80,
     })
 
     expect(analyzeSpy.mock.calls.length).toBe(initialAnalyzeCalls)
@@ -5637,29 +5463,28 @@ describe('AutomationFlowEditor', () => {
       },
     })
 
-    const surface = container.querySelector<HTMLElement>('.flow-canvas-surface')
-    const triggerCard = container.querySelector<HTMLElement>(
-      '[data-category="trigger"]',
-    )
-    const header = triggerCard?.querySelector<HTMLElement>('.flow-node-header')
-    if (!surface || !triggerCard || !header) {
-      throw new Error('expected canvas surface and trigger card header')
+    const surface = getFlowSurface(container)
+    const triggerCard = canvasNodesByCategory(container, 'trigger')[0]
+    if (!triggerCard) {
+      throw new Error('expected canvas surface and trigger card')
     }
-    const triggerId = triggerCard.dataset.nodeId
-    if (!triggerId) throw new Error('expected trigger node id')
+    const triggerId = triggerCard.id
+    const start1 = nodeCenterClient(container, triggerId)
 
-    await fireEvent.pointerDown(header, {
+    await fireEvent.pointerDown(surface, {
       button: 0,
       buttons: 1,
       pointerId: 61,
-      clientX: 100,
-      clientY: 100,
+      pointerType: 'mouse',
+      clientX: start1.x,
+      clientY: start1.y,
     })
     await fireEvent.pointerMove(surface, {
       buttons: 1,
       pointerId: 61,
-      clientX: 180,
-      clientY: 140,
+      pointerType: 'mouse',
+      clientX: start1.x + 80,
+      clientY: start1.y + 40,
     })
     expect(onchange).not.toHaveBeenCalled()
 
@@ -5675,18 +5500,21 @@ describe('AutomationFlowEditor', () => {
     expect(onchange.mock.calls.at(-1)?.[0]).toBeNull()
 
     onchange.mockClear()
-    await fireEvent.pointerDown(header, {
+    const start2 = nodeCenterClient(container, triggerId)
+    await fireEvent.pointerDown(surface, {
       button: 0,
       buttons: 1,
       pointerId: 62,
-      clientX: 100,
-      clientY: 100,
+      pointerType: 'mouse',
+      clientX: start2.x,
+      clientY: start2.y,
     })
     await fireEvent.pointerMove(surface, {
       buttons: 1,
       pointerId: 62,
-      clientX: 200,
-      clientY: 160,
+      pointerType: 'mouse',
+      clientX: start2.x + 100,
+      clientY: start2.y + 60,
     })
     expect(onchange).not.toHaveBeenCalled()
 

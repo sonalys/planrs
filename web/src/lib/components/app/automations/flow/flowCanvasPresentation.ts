@@ -1,6 +1,5 @@
 import type { PluginCatalog } from '@/lib/api/plugins'
 import {
-  type AutomationProblem,
   scheduleDescription,
   scheduleTrigger,
 } from '@/lib/models/automations/automations'
@@ -10,7 +9,6 @@ import {
   effectiveActionTarget,
   type FlowGraph,
   type FlowNode,
-  flowTypeLabel,
   incomingDataEdge,
   isLoopContainerNode,
   isReferenceWriteGate,
@@ -30,22 +28,6 @@ import {
 } from '@/lib/models/automations/flowGraph'
 import type { FlowIconName } from './FlowIcon.svelte'
 import type { FlowCardCategory } from './flowCardTypes'
-
-export function problemSummary(
-  problems: readonly AutomationProblem[],
-): string | null {
-  if (problems.length === 0) return null
-  const seen = new Set<string>()
-  const messages: string[] = []
-  for (const p of problems) {
-    const msg = p.message.trim()
-    const key = msg.toLowerCase()
-    if (!msg || seen.has(key)) continue
-    seen.add(key)
-    messages.push(msg)
-  }
-  return messages.length > 0 ? messages.join(' • ') : null
-}
 
 export function isDeletableNode(graph: FlowGraph, node: FlowNode): boolean {
   if (
@@ -435,23 +417,6 @@ export function cardOutputTypeLabel(
     return compactTypeLabel(
       resolveValueSourceType(node, graph, values, catalog),
     )
-  }
-  return null
-}
-
-export function cardOutputTypeTitle(
-  graph: FlowGraph,
-  values: ExpressionValues,
-  catalog: PluginCatalog | null,
-  node: FlowNode,
-): string | null {
-  if (node.kind === 'trigger')
-    return cardOutputTypeLabel(graph, values, catalog, node)
-  if (
-    node.kind === 'value_source' &&
-    cardVariant(node, values, graph.mode) === 'value'
-  ) {
-    return flowTypeLabel(resolveValueSourceType(node, graph, values, catalog))
   }
   return null
 }

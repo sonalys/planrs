@@ -661,21 +661,15 @@
     resizeObserver?.observe(workspace);
     if (surfaceEl) resizeObserver?.observe(surfaceEl);
 
-    const worldMutationObserver =
-      typeof MutationObserver !== "undefined"
-        ? new MutationObserver(scheduleWorldPlace)
-        : null;
+    const onViewportChange = (): void => {
+      scheduleWorldPlace();
+    };
+    surfaceEl?.addEventListener("flowviewportchange", onViewportChange);
+
     const cardMutationObserver =
       typeof MutationObserver !== "undefined"
         ? new MutationObserver(scheduleFullPlace)
         : null;
-    const worldEl = workspace.querySelector<HTMLElement>(".flow-world");
-    if (worldEl) {
-      worldMutationObserver?.observe(worldEl, {
-        attributes: true,
-        attributeFilter: ["style"],
-      });
-    }
     const observeActiveCard = (id: string | null): void => {
       cardMutationObserver?.disconnect();
       if (!id || layout) return;
@@ -697,15 +691,14 @@
     const isOwnedTarget = (target: Node | null): boolean => {
       if (!target) return false;
       if (el.contains(target)) return true;
-      const currentNodeId = node?.id ?? null;
-      if (currentNodeId) {
-        const currentCard = workspace.querySelector<HTMLElement>(
-          `[data-node-id="${CSS.escape(currentNodeId)}"]`,
-        );
-        if (currentCard?.contains(target)) return true;
-      }
       const targetEl =
         target instanceof Element ? target : target.parentElement;
+      if (
+        targetEl === surfaceEl ||
+        targetEl?.closest(".flow-port-inline-input")
+      ) {
+        return true;
+      }
       if (
         targetEl?.closest(
           "dialog, [popover], .floating-menu, .flow-value-picker-popover, .flow-palette-popover, .flow-edge-actions, .flow-topbar-actions, .flow-topbar-secondary, .flow-toolbar, .flow-history-island, .flow-sr-heading, [data-flow-save]",
@@ -733,7 +726,7 @@
         return;
       const targetEl =
         target instanceof Element ? target : target.parentElement;
-      if (targetEl?.closest(".flow-node")) return;
+      if (targetEl?.closest(".flow-canvas-surface")) return;
       onclose({ restoreFocus: false });
     };
 
@@ -789,7 +782,7 @@
       if (updateObservedCard === observeActiveCard) updateObservedCard = null;
       if (rafId !== null) cancelAnimationFrame(rafId);
       resizeObserver?.disconnect();
-      worldMutationObserver?.disconnect();
+      surfaceEl?.removeEventListener("flowviewportchange", onViewportChange);
       cardMutationObserver?.disconnect();
       window.removeEventListener("resize", scheduleResizePlace);
       window.removeEventListener("scroll", scheduleScrollPlace, true);

@@ -1,9 +1,14 @@
-import { render, screen, waitFor, within } from '@testing-library/svelte'
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/svelte'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { cdp, page, userEvent } from 'vitest/browser'
 import type { PluginCatalog } from '@/lib/api/plugins'
 import { analyzeAutomation, initWasm } from '@/lib/api/wasm'
-import type { ExpressionValues } from '@/lib/models/automations/expressionValues'
 import {
   type AutomationReport,
   type AutomationTrace,
@@ -11,6 +16,7 @@ import {
   type DslType,
   scheduleFromTrigger,
 } from '@/lib/models/automations/automations'
+import type { ExpressionValues } from '@/lib/models/automations/expressionValues'
 import { compileFlowToRules } from '@/lib/models/automations/flowCompile'
 import {
   addNode,
@@ -32,8 +38,32 @@ import {
   untargeted,
   withTargetsOnly,
 } from '@/lib/models/automations/rulesDraft'
+import {
+  canvasEdges,
+  canvasErrorNodes,
+  canvasNode,
+  canvasNodes,
+  canvasNodesByCategory,
+  clickCanvasEdge,
+  clickCanvasEditablePort,
+  clickCanvasEmpty,
+  clickCanvasMapOpen,
+  clickCanvasNode,
+  clickCanvasPort,
+  dragCanvasNodeBy,
+  dragCanvasPortToPort,
+  dragCanvasPortToWorld,
+  getCanvasEngine,
+  getFlowSurface,
+  hoverCanvasEdge,
+  portClient,
+  requireCanvasNode,
+  worldToClient,
+} from '@/test/flowCanvasTestHelpers'
 import AutomationFlowEditor from './AutomationFlowEditor.svelte'
 import FlowCanvas from './FlowCanvas.svelte'
+import type { CanvasEdgeVisual } from './flowCanvasDraw'
+import { resolveFlowCanvasTheme } from './flowCanvasTheme'
 
 const DOC = '11111111-1111-4111-8111-111111111111'
 const STATUS_PROP = '22222222-2222-4222-8222-222222222222'
@@ -375,28 +405,155 @@ function buildPostmanMultiPortGraph() {
   }
 }
 
-function parseCubicEndpoints(d: string): {
+function parseCssRgb(css: string): [number, number, number] {
+  const rgb = /rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/i.exec(css)
+  if (rgb) return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])]
+  const hex = /^#([0-9a-f]{6})$/i.exec(css.trim())
+  if (hex) {
+    const n = Number.parseInt(hex[1], 16)
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255]
+  }
+  throw new Error(`unexpected color: ${css}`)
+}
+
+function edgeEndpoints(edge: CanvasEdgeVisual): {
   start: { x: number; y: number }
   end: { x: number; y: number }
 } {
-  const trimmed = d.trim()
-  const startMatch = /^M\s*(-?[\d.]+)\s+(-?[\d.]+)\s+C\b/.exec(trimmed)
-  const endMatch = /(-?[\d.]+)\s+(-?[\d.]+)$/.exec(trimmed)
-  if (!startMatch || !endMatch) throw new Error(`unexpected cubic path: ${d}`)
+  if (edge.segments.length === 0) {
+    return {
+      start: { x: edge.fromX, y: edge.fromY },
+      end: { x: edge.toX, y: edge.toY },
+    }
+  }
+  const first = edge.segments[0]
+  const last = edge.segments[edge.segments.length - 1]
   return {
-    start: { x: Number(startMatch[1]), y: Number(startMatch[2]) },
-    end: { x: Number(endMatch[1]), y: Number(endMatch[2]) },
+    start: { x: first.x0, y: first.y0 },
+    end:
+      last.kind === 'cubic'
+        ? { x: last.x3, y: last.y3 }
+        : { x: last.x1, y: last.y1 },
   }
 }
 
-function svgPointToClient(
-  svg: SVGSVGElement,
-  point: { x: number; y: number },
-): { x: number; y: number } {
-  const ctm = svg.getScreenCTM()
-  if (!ctm) throw new Error('missing SVG screen CTM')
-  const domPoint = new DOMPoint(point.x, point.y).matrixTransform(ctm)
-  return { x: domPoint.x, y: domPoint.y }
+function sampleEdgePoints(
+  edge: CanvasEdgeVisual,
+  stepsPerSegment = 16,
+): Array<{ x: number; y: number }> {
+  const pts: Array<{ x: number; y: number }> = []
+  for (const seg of edge.segments) {
+    if (seg.kind === 'line') {
+      for (let i = 0; i <= stepsPerSegment; i += 1) {
+        const t = i / stepsPerSegment
+        pts.push({
+          x: seg.x0 + (seg.x1 - seg.x0) * t,
+          y: seg.y0 + (seg.y1 - seg.y0) * t,
+        })
+      }
+    } else {
+      for (let i = 0; i <= stepsPerSegment; i += 1) {
+        const t = i / stepsPerSegment
+        const u = 1 - t
+        const uu = u * u
+        const tt = t * t
+        pts.push({
+          x:
+            uu * u * seg.x0 +
+            3 * uu * t * seg.cx1 +
+            3 * u * tt * seg.cx2 +
+            tt * t * seg.x3,
+          y:
+            uu * u * seg.y0 +
+            3 * uu * t * seg.cy1 +
+            3 * u * tt * seg.cy2 +
+            tt * t * seg.y3,
+        })
+      }
+    }
+  }
+  return pts
+}
+
+function nodeClientRect(container: HTMLElement, nodeId: string): DOMRect {
+  const node = requireCanvasNode(container, nodeId)
+  const tl = worldToClient(container, node.x, node.y)
+  const br = worldToClient(container, node.x + node.width, node.y + node.height)
+  return new DOMRect(tl.x, tl.y, br.x - tl.x, br.y - tl.y)
+}
+
+function sampleCanvasPixel(
+  container: HTMLElement,
+  clientX: number,
+  clientY: number,
+): [number, number, number, number] {
+  const engine = getCanvasEngine(container)
+  engine.flushSync()
+  const canvas =
+    container.querySelector<HTMLCanvasElement>('.flow-canvas-layer')
+  if (!canvas) throw new Error('expected .flow-canvas-layer canvas')
+  const rect = canvas.getBoundingClientRect()
+  const scaleX = canvas.width / Math.max(1, rect.width)
+  const scaleY = canvas.height / Math.max(1, rect.height)
+  const px = Math.min(
+    canvas.width - 1,
+    Math.max(0, Math.round((clientX - rect.left) * scaleX)),
+  )
+  const py = Math.min(
+    canvas.height - 1,
+    Math.max(0, Math.round((clientY - rect.top) * scaleY)),
+  )
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('expected 2d canvas context')
+  const data = ctx.getImageData(px, py, 1, 1).data
+  return [data[0], data[1], data[2], data[3]]
+}
+
+async function focusCanvasNodeViaArrows(
+  container: HTMLElement,
+  targetNodeId: string,
+): Promise<void> {
+  const surface = getFlowSurface(container)
+  surface.focus()
+  await nextFrame()
+  const target = requireCanvasNode(container, targetNodeId)
+  const targetCx = target.x + target.width / 2
+  const targetCy = target.y + target.height / 2
+  for (let step = 0; step < 24; step += 1) {
+    const focused = canvasNodes(container).find((n) => n.focused)
+    if (focused?.id === targetNodeId) return
+    const cur = focused ?? canvasNodes(container)[0]
+    if (!cur) throw new Error('expected at least one canvas node')
+    const dx = targetCx - (cur.x + cur.width / 2)
+    const dy = targetCy - (cur.y + cur.height / 2)
+    const keys: Array<
+      '{ArrowRight}' | '{ArrowLeft}' | '{ArrowDown}' | '{ArrowUp}'
+    > =
+      Math.abs(dx) >= Math.abs(dy)
+        ? [
+            dx >= 0 ? '{ArrowRight}' : '{ArrowLeft}',
+            dy >= 0 ? '{ArrowDown}' : '{ArrowUp}',
+          ]
+        : [
+            dy >= 0 ? '{ArrowDown}' : '{ArrowUp}',
+            dx >= 0 ? '{ArrowRight}' : '{ArrowLeft}',
+          ]
+    let moved = false
+    for (const key of keys) {
+      const beforeId = canvasNodes(container).find((n) => n.focused)?.id ?? null
+      await userEvent.keyboard(key)
+      await nextFrame()
+      const afterId = canvasNodes(container).find((n) => n.focused)?.id ?? null
+      if (afterId && afterId !== beforeId) {
+        moved = true
+        break
+      }
+    }
+    if (!moved) break
+  }
+  if (!requireCanvasNode(container, targetNodeId).focused) {
+    throw new Error(`failed to focus canvas node ${targetNodeId} via arrows`)
+  }
 }
 
 const nextFrame = () =>
@@ -442,14 +599,14 @@ afterEach(async () => {
 })
 
 describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', () => {
-  it('renders distinct text vs number data colors and aligns every multi-port SVG wire, + splice button, and toolbar icon within <= 1.5px', async () => {
+  it('renders distinct text vs number data colors and aligns every multi-port canvas wire, + splice button, and toolbar icon within <= 1.5px', async () => {
     await page.viewport(1400, 860)
 
     const { graph, textValueId, numberValueId } = buildPostmanMultiPortGraph()
     const layout = computeFlowLayout(graph, VALUES, CATALOG)
 
     const host = createHost(1400, 820)
-    const { container } = render(FlowCanvas, {
+    const { container, component } = render(FlowCanvas, {
       target: host,
       props: {
         graph,
@@ -465,151 +622,130 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     })
 
     await nextFrame()
+    const surface = getFlowSurface(container)
+    const engine = getCanvasEngine(container)
+    const theme = resolveFlowCanvasTheme(surface)
+
     expect(container.querySelector('.flow-lane-band')).toBeNull()
     expect(container.textContent).not.toMatch(/Rule 1|Rule 2|Add rule/i)
-    expect(
-      container.querySelectorAll('[data-category="value_source"]').length,
-    ).toBe(2)
-    expect(
-      container.querySelectorAll('[data-category="condition"]').length,
-    ).toBe(2)
-    expect(
-      container.querySelectorAll('[data-category="logic_gate"]').length,
-    ).toBe(1)
-    const textCard = container.querySelector<HTMLElement>(
-      `[data-node-id="${textValueId}"]`,
-    )
-    const numCard = container.querySelector<HTMLElement>(
-      `[data-node-id="${numberValueId}"]`,
-    )
-    if (!textCard || !numCard)
-      throw new Error('expected text & number Value cards')
-    expect(textCard.dataset.valueType).toBe('string')
-    expect(numCard.dataset.valueType).toBe('integer')
-    expect(getComputedStyle(textCard).borderInlineStartColor).not.toBe(
-      getComputedStyle(numCard).borderInlineStartColor,
-    )
+    expect(canvasNodesByCategory(container, 'value_source').length).toBe(2)
+    expect(canvasNodesByCategory(container, 'condition').length).toBe(2)
+    expect(canvasNodesByCategory(container, 'logic_gate').length).toBe(1)
 
-    const textEdge = container.querySelector<SVGPathElement>(
-      '.flow-edge-data[data-value-type="string"]',
+    const textCard = requireCanvasNode(container, textValueId)
+    const numCard = requireCanvasNode(container, numberValueId)
+    expect(textCard.valueTypeName).toBe('string')
+    expect(numCard.valueTypeName).toBe('integer')
+    expect(textCard.accentColor).not.toBe(numCard.accentColor)
+
+    const builtEdges = canvasEdges(container)
+    const textEdge = builtEdges.find(
+      (e) => e.kind === 'data' && e.valueTypeName === 'string',
     )
-    const numEdge = container.querySelector<SVGPathElement>(
-      '.flow-edge-data[data-value-type="integer"]',
+    const numEdge = builtEdges.find(
+      (e) => e.kind === 'data' && e.valueTypeName === 'integer',
     )
     if (!textEdge || !numEdge)
       throw new Error('expected string & integer data wires')
-    expect(getComputedStyle(textEdge).stroke).not.toBe(
-      getComputedStyle(numEdge).stroke,
-    )
-    expect(textEdge.getAttribute('marker-end')).toMatch(
-      /^url\(#.+-arrow-data-text\)$/,
-    )
-    expect(numEdge.getAttribute('marker-end')).toMatch(
-      /^url\(#.+-arrow-data-number\)$/,
+    expect(textEdge.colorBucket).toBe('text')
+    expect(numEdge.colorBucket).toBe('number')
+    expect(theme.dataColors[textEdge.colorBucket].fg).not.toBe(
+      theme.dataColors[numEdge.colorBucket].fg,
     )
     expect(
       container.querySelectorAll('button[aria-label="Tidy layout"]').length,
     ).toBe(1)
     expect(container.querySelectorAll('.flow-add-step-btn').length).toBe(0)
-    expect(container.querySelectorAll('.flow-edge-exec').length).toBe(0)
-    const boolEdge = container.querySelector<SVGPathElement>(
-      'path.flow-edge-bool',
-    )
+    expect(
+      builtEdges.filter((e) => e.kind !== 'bool' && e.kind !== 'data').length,
+    ).toBe(0)
+
+    const boolEdge = builtEdges.find((e) => e.kind === 'bool')
     if (!boolEdge) throw new Error('expected boolean When wire')
-    const parseRgb = (color: string): [number, number, number] => {
-      const m = /rgb\(\s*(\d+),\s*(\d+),\s*(\d+)\s*\)/.exec(color)
-      if (!m) throw new Error(`unexpected rgb color: ${color}`)
-      return [Number(m[1]), Number(m[2]), Number(m[3])]
-    }
-    const resolveEdgeColor = (edge: SVGPathElement): string => {
-      const stroke = getComputedStyle(edge).stroke
-      const grad = /^url\(["']?#([^"')]+)["']?\)$/.exec(stroke)
-      if (!grad) return stroke
-      const stop = container.querySelector<SVGStopElement>(
-        `#${CSS.escape(grad[1])} stop[offset="55%"], #${CSS.escape(grad[1])} stop[offset="100%"]`,
-      )
-      if (!stop) throw new Error(`expected gradient stop for ${stroke}`)
-      return getComputedStyle(stop).stopColor
-    }
-    const [restR, restG, restB] = parseRgb(resolveEdgeColor(boolEdge))
+    const [restR, restG, restB] = parseCssRgb(theme.edgeBool)
     expect(restR).toBeGreaterThan(restG)
     expect(restR).toBeGreaterThan(restB)
     expect(
       container.querySelectorAll<HTMLElement>('.flow-edge-actions').length,
     ).toBe(0)
-    const targetEdgeId = boolEdge.dataset.edgeId
-    if (!targetEdgeId) throw new Error('expected bool edge id')
-    const hitPath = container.querySelector<SVGPathElement>(
-      `[data-edge-hit-id="${CSS.escape(targetEdgeId)}"]`,
-    )
-    if (!hitPath) throw new Error('expected hit path')
-    hitPath.dispatchEvent(
-      new PointerEvent('pointerenter', {
-        bubbles: true,
-        pointerType: 'mouse',
-      }),
-    )
+
+    const targetEdgeId = boolEdge.id
+    await hoverCanvasEdge(container, targetEdgeId)
     await nextFrame()
-    expect(boolEdge.classList.contains('highlighted')).toBe(true)
-    const [hiR, hiG, hiB] = parseRgb(resolveEdgeColor(boolEdge))
+    expect(
+      canvasEdges(container).find((e) => e.id === targetEdgeId)?.active,
+    ).toBe(true)
+    const [hiR, hiG, hiB] = parseCssRgb(theme.edgeBoolActive)
     expect(hiR).toBeGreaterThan(hiG)
     expect(hiR).toBeGreaterThan(hiB)
+
     const targetActions = container.querySelector<HTMLElement>(
       `[data-edge-actions-id="${CSS.escape(targetEdgeId)}"]`,
     )
     if (!targetActions) throw new Error('expected hovered edge actions')
     expect(targetActions.classList.contains('visible')).toBe(false)
     expect(getComputedStyle(targetActions).pointerEvents).toBe('none')
-    hitPath.dispatchEvent(
-      new PointerEvent('pointerdown', {
-        bubbles: true,
-        cancelable: true,
-        button: 0,
-        pointerType: 'mouse',
-      }),
-    )
+
+    await clickCanvasEdge(container, targetEdgeId)
     await nextFrame()
     expect(targetActions.classList.contains('visible')).toBe(true)
     expect(getComputedStyle(targetActions).pointerEvents).toBe('auto')
     expect(
       container.querySelectorAll<HTMLElement>('.flow-edge-actions').length,
     ).toBe(1)
+
     window.dispatchEvent(
       new PointerEvent('pointerdown', { bubbles: true, pointerType: 'mouse' }),
     )
     await nextFrame()
     expect(targetActions.classList.contains('visible')).toBe(false)
-    hitPath.dispatchEvent(
-      new PointerEvent('pointerleave', { bubbles: true, pointerType: 'mouse' }),
-    )
-    hitPath.dispatchEvent(
-      new PointerEvent('pointerdown', {
-        bubbles: true,
-        cancelable: true,
-        pointerType: 'touch',
-      }),
-    )
+
+    await fireEvent.pointerLeave(surface, { pointerType: 'mouse' })
+    const midClient = worldToClient(container, boolEdge.midX, boolEdge.midY)
+    await fireEvent.pointerDown(surface, {
+      pointerId: 901,
+      button: 0,
+      buttons: 1,
+      pointerType: 'touch',
+      clientX: midClient.x,
+      clientY: midClient.y,
+    })
+    await fireEvent.pointerUp(surface, {
+      pointerId: 901,
+      button: 0,
+      buttons: 0,
+      pointerType: 'touch',
+      clientX: midClient.x,
+      clientY: midClient.y,
+    })
     await nextFrame()
     const touchActions = container.querySelector<HTMLElement>(
       `[data-edge-actions-id="${CSS.escape(targetEdgeId)}"]`,
     )
     expect(touchActions?.classList.contains('visible')).toBe(true)
+
     window.dispatchEvent(
       new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' }),
     )
     await nextFrame()
-    expect(targetActions.classList.contains('visible')).toBe(false)
-    const fromCardId = boolEdge.dataset.fromNode
-    const fromCard = fromCardId
-      ? container.querySelector<HTMLElement>(`[data-node-id="${fromCardId}"]`)
-      : null
-    if (!fromCard) throw new Error('expected connected source card')
-    fromCard.focus()
+    expect(touchActions?.classList.contains('visible')).toBe(false)
+
+    component.focusNode(boolEdge.fromId, { pan: false })
     await nextFrame()
-    expect(targetActions.classList.contains('visible')).toBe(true)
-    fromCard.blur()
+    const focusedActions = container.querySelector<HTMLElement>(
+      `[data-edge-actions-id="${CSS.escape(targetEdgeId)}"]`,
+    )
+    expect(focusedActions?.classList.contains('visible')).toBe(true)
+    surface.blur()
     await nextFrame()
-    expect(targetActions.classList.contains('visible')).toBe(false)
+    expect(
+      container
+        .querySelector<HTMLElement>(
+          `[data-edge-actions-id="${CSS.escape(targetEdgeId)}"]`,
+        )
+        ?.classList.contains('visible') ?? false,
+    ).toBe(false)
+
     const triggerBarBtn = container.querySelector<HTMLButtonElement>(
       '.flow-block-bar button[aria-label="Add Trigger"]',
     )
@@ -627,67 +763,51 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
           (barLabelRect.top + barLabelRect.height / 2),
       ),
     ).toBeLessThanOrEqual(1.5)
-    const svg = container.querySelector<SVGSVGElement>('.flow-edges-svg')
-    if (!svg) throw new Error('expected .flow-edges-svg')
-    const edgePaths = [
-      ...container.querySelectorAll<SVGPathElement>('.flow-edge-path'),
-    ]
-    expect(edgePaths.length).toBe(layout.edges.length)
-    expect(edgePaths.length).toBeGreaterThanOrEqual(6)
+
+    expect(builtEdges.length).toBe(layout.edges.length)
+    expect(builtEdges.length).toBeGreaterThanOrEqual(6)
 
     for (const laid of layout.edges) {
-      const path = container.querySelector<SVGPathElement>(
-        `path.flow-edge-path[data-edge-id="${CSS.escape(laid.edge.id)}"]`,
-      )
-      if (!path) throw new Error(`missing SVG path for ${laid.edge.id}`)
-      const { start, end } = parseCubicEndpoints(path.getAttribute('d') ?? '')
-      const screenStart = svgPointToClient(svg, start)
-      const screenEnd = svgPointToClient(svg, end)
+      const edge = builtEdges.find((e) => e.id === laid.edge.id)
+      if (!edge) throw new Error(`missing canvas edge for ${laid.edge.id}`)
+      const { start, end } = edgeEndpoints(edge)
+      const screenStart = worldToClient(container, start.x, start.y)
+      const screenEnd = worldToClient(container, end.x, end.y)
 
-      const fromPort = container.querySelector<HTMLElement>(
-        `[data-port-node-id="${CSS.escape(laid.edge.fromNodeId)}"][data-port-side="out"][data-port-id="${CSS.escape(laid.fromPortId)}"]`,
+      const fromCenter = portClient(
+        container,
+        laid.edge.fromNodeId,
+        'out',
+        laid.fromPortId,
       )
-      const toPort = container.querySelector<HTMLElement>(
-        `[data-port-node-id="${CSS.escape(laid.edge.toNodeId)}"][data-port-side="in"][data-port-id="${CSS.escape(laid.toPortId)}"]`,
+      const toCenter = portClient(
+        container,
+        laid.edge.toNodeId,
+        'in',
+        laid.toPortId,
       )
-      if (!fromPort || !toPort) {
-        throw new Error(
-          `expected named ports for edge ${laid.edge.fromNodeId}:${laid.fromPortId} -> ${laid.edge.toNodeId}:${laid.toPortId}`,
-        )
-      }
-      const fromRect = fromPort.getBoundingClientRect()
-      const toRect = toPort.getBoundingClientRect()
-      const fromCenterX = fromRect.left + fromRect.width / 2
-      const fromCenterY = fromRect.top + fromRect.height / 2
-      const toCenterX = toRect.left + toRect.width / 2
-      const toCenterY = toRect.top + toRect.height / 2
 
-      expect(Math.abs(screenStart.y - fromCenterY)).toBeLessThanOrEqual(1.5)
-      expect(Math.abs(screenEnd.y - toCenterY)).toBeLessThanOrEqual(1.5)
-      expect(Math.abs(screenStart.x - fromCenterX)).toBeLessThanOrEqual(1.5)
-      expect(Math.abs(screenEnd.x - toCenterX)).toBeLessThanOrEqual(1.5)
+      expect(Math.abs(screenStart.y - fromCenter.y)).toBeLessThanOrEqual(1.5)
+      expect(Math.abs(screenEnd.y - toCenter.y)).toBeLessThanOrEqual(1.5)
+      expect(Math.abs(screenStart.x - fromCenter.x)).toBeLessThanOrEqual(1.5)
+      expect(Math.abs(screenEnd.x - toCenter.x)).toBeLessThanOrEqual(1.5)
+
+      const fromHit = engine.hitTest(start, true)
+      const toHit = engine.hitTest(end, true)
+      expect(fromHit.kind).toBe('port')
+      expect(toHit.kind).toBe('port')
     }
+
     let checkedInsertCount = 0
     for (const laid of layout.edges) {
-      const hitEl = container.querySelector<SVGPathElement>(
-        `[data-edge-hit-id="${CSS.escape(laid.edge.id)}"]`,
-      )
-      if (!hitEl) continue
-      hitEl.dispatchEvent(
-        new PointerEvent('pointerdown', {
-          bubbles: true,
-          cancelable: true,
-          button: 0,
-          pointerType: 'mouse',
-        }),
-      )
+      await clickCanvasEdge(container, laid.edge.id)
       await nextFrame()
       const btn = container.querySelector<HTMLButtonElement>(
         `.flow-edge-insert-btn[data-edge-id="${CSS.escape(laid.edge.id)}"]`,
       )
       if (btn) {
         checkedInsertCount += 1
-        const midScreen = svgPointToClient(svg, laid.mid)
+        const midScreen = worldToClient(container, laid.mid.x, laid.mid.y)
         const btnRect = btn.getBoundingClientRect()
         expect(
           Math.abs(btnRect.left + btnRect.width / 2 - midScreen.x),
@@ -696,12 +816,7 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
           Math.abs(btnRect.top + btnRect.height / 2 - midScreen.y),
         ).toBeLessThanOrEqual(1.5)
       }
-      window.dispatchEvent(
-        new PointerEvent('pointerdown', {
-          bubbles: true,
-          pointerType: 'mouse',
-        }),
-      )
+      await clickCanvasEmpty(container)
       await nextFrame()
     }
     expect(checkedInsertCount).toBeGreaterThanOrEqual(4)
@@ -757,73 +872,79 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
 
     await nextFrame()
 
-    const svg = container.querySelector<SVGSVGElement>('.flow-edges-svg')
-    if (!svg) throw new Error('expected .flow-edges-svg')
-    const edgePaths = [
-      ...container.querySelectorAll<SVGPathElement>('.flow-edge-path'),
-    ]
-    expect(edgePaths.length).toBe(layout.edges.length)
+    const surface = getFlowSurface(container)
+    const engine = getCanvasEngine(container)
+    const builtEdges = canvasEdges(container)
+    expect(builtEdges.length).toBe(layout.edges.length)
 
     for (const laid of layout.edges) {
-      const path = container.querySelector<SVGPathElement>(
-        `path.flow-edge-path[data-edge-id="${CSS.escape(laid.edge.id)}"]`,
-      )
-      if (!path) throw new Error(`missing SVG path for ${laid.edge.id}`)
-      const { start, end } = parseCubicEndpoints(path.getAttribute('d') ?? '')
-      const screenStart = svgPointToClient(svg, start)
-      const screenEnd = svgPointToClient(svg, end)
+      const edge = builtEdges.find((e) => e.id === laid.edge.id)
+      if (!edge) throw new Error(`missing canvas edge for ${laid.edge.id}`)
+      const { start, end } = edgeEndpoints(edge)
+      const screenStart = worldToClient(container, start.x, start.y)
+      const screenEnd = worldToClient(container, end.x, end.y)
 
-      const fromPort = container.querySelector<HTMLElement>(
-        `[data-port-node-id="${CSS.escape(laid.edge.fromNodeId)}"][data-port-side="out"][data-port-id="${CSS.escape(laid.fromPortId)}"]`,
+      const fromCenter = portClient(
+        container,
+        laid.edge.fromNodeId,
+        'out',
+        laid.fromPortId,
       )
-      const toPort = container.querySelector<HTMLElement>(
-        `[data-port-node-id="${CSS.escape(laid.edge.toNodeId)}"][data-port-side="in"][data-port-id="${CSS.escape(laid.toPortId)}"]`,
+      const toCenter = portClient(
+        container,
+        laid.edge.toNodeId,
+        'in',
+        laid.toPortId,
       )
-      if (!fromPort || !toPort) {
-        throw new Error(
-          `expected direct ports for ${laid.edge.fromNodeId}:${laid.fromPortId} -> ${laid.edge.toNodeId}:${laid.toPortId}`,
-        )
-      }
-      const fromRect = fromPort.getBoundingClientRect()
-      const toRect = toPort.getBoundingClientRect()
-      expect(
-        Math.abs(screenStart.y - (fromRect.top + fromRect.height / 2)),
-      ).toBeLessThanOrEqual(1.5)
-      expect(
-        Math.abs(screenEnd.y - (toRect.top + toRect.height / 2)),
-      ).toBeLessThanOrEqual(1.5)
+      expect(Math.abs(screenStart.y - fromCenter.y)).toBeLessThanOrEqual(1.5)
+      expect(Math.abs(screenEnd.y - toCenter.y)).toBeLessThanOrEqual(1.5)
     }
-    const mapEl = container.querySelector<HTMLElement>(
-      `[data-node-id="${mapRes.nodeId}"]`,
+
+    const mapNode = requireCanvasNode(container, mapRes.nodeId)
+    const mapListPort = mapNode.ports.find(
+      (p) => p.side === 'in' && p.id === 'list',
     )
-    const mapListPort = container.querySelector<HTMLElement>(
-      `[data-port-node-id="${mapRes.nodeId}"][data-port-side="in"][data-port-id="list"]`,
-    )
-    if (!mapEl || !mapListPort)
-      throw new Error('expected Map List card and list port')
-    expect(mapEl.querySelector('.flow-map-open-btn')).not.toBeNull()
-    const svgZ = Number.parseInt(getComputedStyle(svg).zIndex || '0', 10)
-    const portZ = Number.parseInt(
-      getComputedStyle(mapListPort).zIndex || '0',
-      10,
-    )
-    expect(svgZ).toBeGreaterThan(0)
-    expect(svgZ).toBeLessThan(portZ)
+    if (!mapListPort) throw new Error('expected Map List list port')
+    expect(mapNode.isMapList).toBe(true)
+    expect(mapNode.canOpenMap).toBe(true)
+    expect(
+      engine.hitTest(
+        { x: mapNode.x + mapNode.width - 18, y: mapNode.y + 20 },
+        true,
+      ),
+    ).toEqual({ kind: 'map_open', nodeId: mapRes.nodeId })
+
     const fitBtn = container.querySelector<HTMLButtonElement>(
       'button[aria-label="Fit flow to view"]',
     )
     fitBtn?.click()
     await nextFrame()
     await nextFrame()
-    const portBox = mapListPort.getBoundingClientRect()
-    const portHit = document.elementFromPoint(
-      portBox.left + portBox.width / 2,
-      portBox.top + portBox.height / 2,
+
+    const portHit = engine.hitTest(
+      { x: mapNode.x, y: mapNode.y + mapListPort.offsetY },
+      true,
     )
-    expect(
-      portHit === mapListPort,
-      `expected mapListPort on top of SVG wire but hit ${portHit?.tagName}.${portHit?.className}`,
-    ).toBe(true)
+    expect(portHit.kind).toBe('port')
+    if (portHit.kind === 'port') {
+      expect(portHit.nodeId).toBe(mapRes.nodeId)
+      expect(portHit.port.id).toBe('list')
+    }
+    const portPt = portClient(container, mapRes.nodeId, 'in', 'list')
+    const domHit = document.elementFromPoint(portPt.x, portPt.y)
+    expect(domHit === surface).toBe(true)
+
+    const theme = resolveFlowCanvasTheme(surface)
+    const [expR, expG, expB] = parseCssRgb(theme.portBg)
+    const [pxR, pxG, pxB, pxA] = sampleCanvasPixel(
+      container,
+      portPt.x,
+      portPt.y,
+    )
+    expect(pxA).toBe(255)
+    expect(Math.abs(pxR - expR)).toBeLessThanOrEqual(10)
+    expect(Math.abs(pxG - expG)).toBeLessThanOrEqual(10)
+    expect(Math.abs(pxB - expB)).toBeLessThanOrEqual(10)
   })
   it('prevents accidental text selection while panning canvas and dragging cards while keeping inspector & Rhai selectable', async () => {
     await page.viewport(1280, 800)
@@ -865,15 +986,14 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     await nextFrame()
 
     const shell = container.querySelector<HTMLElement>('.flow-canvas-shell')
-    const surface = container.querySelector<HTMLElement>('.flow-canvas-surface')
-    const card = container.querySelector<HTMLElement>('.flow-node-card')
-    const header = card?.querySelector<HTMLElement>('.flow-node-header')
+    const surface = getFlowSurface(container)
+    const firstNode = canvasNodes(container)[0]
     const blockBar = container.querySelector<HTMLElement>('.flow-block-bar')
     expect(container.querySelector('.flow-inspector')).toBeNull()
-    if (!shell || !surface || !card || !header || !blockBar) {
+    if (!shell || !firstNode || !blockBar) {
       throw new Error('expected canvas chrome elements')
     }
-    await userEvent.click(card)
+    await clickCanvasNode(container, firstNode.id)
     await nextFrame()
     const inspector = container.querySelector<HTMLElement>('.flow-inspector')
     if (!inspector) {
@@ -881,15 +1001,17 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     }
     expect(getComputedStyle(shell).userSelect).toBe('none')
     expect(getComputedStyle(surface).userSelect).toBe('none')
-    expect(getComputedStyle(card).userSelect).toBe('none')
     expect(getComputedStyle(blockBar).userSelect).toBe('none')
     expect(getComputedStyle(inspector).userSelect).toBe('text')
+
     const sRect = surface.getBoundingClientRect()
     surface.dispatchEvent(
       new PointerEvent('pointerdown', {
         bubbles: true,
         button: 0,
+        buttons: 1,
         pointerId: 10,
+        pointerType: 'mouse',
         clientX: sRect.left + 20,
         clientY: sRect.bottom - 90,
       }),
@@ -897,49 +1019,32 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     surface.dispatchEvent(
       new PointerEvent('pointermove', {
         bubbles: true,
+        buttons: 1,
         pointerId: 10,
+        pointerType: 'mouse',
         clientX: sRect.left + 140,
         clientY: sRect.bottom - 140,
       }),
     )
     surface.dispatchEvent(
       new PointerEvent('pointerup', {
-        bubbles: true,
-        pointerId: 10,
-        clientX: sRect.left + 140,
-        clientY: sRect.bottom - 140,
-      }),
-    )
-    await nextFrame()
-    expect(window.getSelection()?.toString() ?? '').toBe('')
-    const hRect = header.getBoundingClientRect()
-    header.dispatchEvent(
-      new PointerEvent('pointerdown', {
         bubbles: true,
         button: 0,
-        pointerId: 11,
-        clientX: hRect.left + 20,
-        clientY: hRect.top + 12,
-      }),
-    )
-    surface.dispatchEvent(
-      new PointerEvent('pointermove', {
-        bubbles: true,
-        pointerId: 11,
-        clientX: hRect.left + 90,
-        clientY: hRect.top + 50,
-      }),
-    )
-    surface.dispatchEvent(
-      new PointerEvent('pointerup', {
-        bubbles: true,
-        pointerId: 11,
-        clientX: hRect.left + 90,
-        clientY: hRect.top + 50,
+        buttons: 0,
+        pointerId: 10,
+        pointerType: 'mouse',
+        clientX: sRect.left + 140,
+        clientY: sRect.bottom - 140,
       }),
     )
     await nextFrame()
     expect(window.getSelection()?.toString() ?? '').toBe('')
+
+    const beforeX = requireCanvasNode(container, firstNode.id).x
+    await dragCanvasNodeBy(container, firstNode.id, 70, 38)
+    await nextFrame()
+    expect(window.getSelection()?.toString() ?? '').toBe('')
+    expect(requireCanvasNode(container, firstNode.id).x).not.toBe(beforeX)
     expect(
       screen.queryByRole('button', { name: /Rhai & Diagnostics/ }),
     ).toBeNull()
@@ -965,22 +1070,20 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     })
 
     await nextFrame()
-    const triggerCard = container.querySelector<HTMLElement>(
-      '[data-category="trigger"]',
-    )
+    const triggerNode = canvasNodesByCategory(container, 'trigger')[0]
     const inspector = container.querySelector<HTMLElement>('.flow-inspector')
-    if (!triggerCard || !inspector) {
+    if (!triggerNode || !inspector) {
       throw new Error('expected trigger card and floating Trigger inspector')
     }
     expect(
       screen.getByRole('complementary', { name: /Inspector: Trigger/ }),
     ).toBeInTheDocument()
-    const trigBox = triggerCard.getBoundingClientRect()
+    const trigBox = nodeClientRect(container, triggerNode.id)
     const inspBox = inspector.getBoundingClientRect()
     expect(
       inspBox.left >= trigBox.right - 1 || inspBox.right <= trigBox.left + 1,
     ).toBe(true)
-    expect(container.querySelectorAll('.has-error').length).toBe(0)
+    expect(canvasErrorNodes(container).length).toBe(0)
     expect(container.querySelectorAll('.flow-status-badge.error').length).toBe(
       0,
     )
@@ -1003,7 +1106,7 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
         Math.abs(sr.top + sr.height / 2 - (br.top + br.height / 2)),
       ).toBeLessThanOrEqual(1.5)
     }
-    await userEvent.click(triggerCard)
+    await clickCanvasNode(container, triggerNode.id)
     await nextFrame()
     expect(container.querySelector('.flow-inspector')).not.toBeNull()
     const nameInput = screen.getByLabelText('Name') as HTMLInputElement
@@ -1012,7 +1115,7 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     await nextFrame()
     expect(nameInput.value).toBe('Calm rename')
     expect(screen.queryByRole('alert')).toBeNull()
-    expect(container.querySelectorAll('.has-error').length).toBe(0)
+    expect(canvasErrorNodes(container).length).toBe(0)
     expect(container.querySelector('.flow-inspector')).toBeNull()
     await userEvent.clear(nameInput)
     await nextFrame()
@@ -1056,78 +1159,35 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       within(blockBar).getByRole('button', { name: 'Add Condition' }),
     )
     await nextFrame()
-    const condCard = container.querySelector<HTMLElement>(
-      '[data-category="condition"]',
-    )
-    if (!condCard?.dataset.nodeId) throw new Error('expected Condition card')
-    const condId = condCard.dataset.nodeId
-    const condInputPort = condCard.querySelector<HTMLButtonElement>(
-      '.flow-port-in[data-port-id="left"]',
-    )
-    if (!condInputPort) throw new Error('expected Condition Input port')
-    await userEvent.click(condInputPort)
+    const condNode = canvasNodesByCategory(container, 'condition')[0]
+    if (!condNode) throw new Error('expected Condition card')
+    const condId = condNode.id
+    await clickCanvasPort(container, condId, 'in', 'left')
     await nextFrame()
     const valuePickerDialog = screen.getByRole('dialog', {
       name: 'Connect a value',
     })
     expect(valuePickerDialog).toBeInTheDocument()
-    const canvasSurface = container.querySelector(
-      '.flow-canvas-surface',
-    ) as HTMLElement
+    const canvasSurface = getFlowSurface(container)
     expect(valuePickerDialog.getBoundingClientRect().right).toBeLessThanOrEqual(
       canvasSurface.getBoundingClientRect().right + 2,
     )
     await userEvent.keyboard('{Escape}')
     await nextFrame()
-    const trigCard = container.querySelector<HTMLElement>(
-      '[data-category="trigger"]',
+    const trigBefore = requireCanvasNode(container, triggerNode.id)
+    const trigLeftBefore = trigBefore.x
+    const trigTopBefore = trigBefore.y
+    const trigOutPort = trigBefore.ports.find(
+      (p) => p.side === 'out' && p.id === 'out',
     )
-    const trigOutPort = trigCard?.querySelector<HTMLButtonElement>(
-      '.flow-port-out[data-port-id="out"]',
-    )
-    if (!trigCard || !trigOutPort)
-      throw new Error('expected Trigger output port')
-    const trigLeftBefore = trigCard.style.left
-    const trigTopBefore = trigCard.style.top
-    const portRect = trigOutPort.getBoundingClientRect()
-    const startX = Math.round(portRect.left + portRect.width / 2)
-    const startY = Math.round(portRect.top + portRect.height / 2)
-    const dropX = startX + 140
-    const dropY = startY + 20
-    trigOutPort.dispatchEvent(
-      new PointerEvent('pointerdown', {
-        bubbles: true,
-        cancelable: true,
-        button: 0,
-        buttons: 1,
-        pointerId: 77,
-        pointerType: 'mouse',
-        clientX: startX,
-        clientY: startY,
-      }),
-    )
-    canvasSurface.dispatchEvent(
-      new PointerEvent('pointermove', {
-        bubbles: true,
-        cancelable: true,
-        buttons: 1,
-        pointerId: 77,
-        pointerType: 'mouse',
-        clientX: dropX,
-        clientY: dropY,
-      }),
-    )
-    canvasSurface.dispatchEvent(
-      new PointerEvent('pointerup', {
-        bubbles: true,
-        cancelable: true,
-        button: 0,
-        buttons: 0,
-        pointerId: 77,
-        pointerType: 'mouse',
-        clientX: dropX,
-        clientY: dropY,
-      }),
+    if (!trigOutPort) throw new Error('expected Trigger output port')
+    await dragCanvasPortToWorld(
+      container,
+      triggerNode.id,
+      'out',
+      'out',
+      trigBefore.x + trigBefore.width + 140,
+      trigBefore.y + trigOutPort.offsetY + 20,
     )
     await nextFrame()
     const dropDialog = screen.getByRole('dialog', {
@@ -1141,11 +1201,10 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       within(dropDialog).getByRole('button', { name: /Set Page Value/ }),
     )
     await nextFrame()
-    expect(trigCard.style.left).toBe(trigLeftBefore)
-    expect(trigCard.style.top).toBe(trigTopBefore)
-    expect(container.querySelectorAll('[data-category="action"]').length).toBe(
-      1,
-    )
+    const trigAfter = requireCanvasNode(container, triggerNode.id)
+    expect(trigAfter.x).toBe(trigLeftBefore)
+    expect(trigAfter.y).toBe(trigTopBefore)
+    expect(canvasNodesByCategory(container, 'action').length).toBe(1)
     const setInspector = screen.getByRole('complementary', {
       name: /Inspector: Set Page value/,
     })
@@ -1162,10 +1221,8 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     )
     const surfaceRect = canvasSurface.getBoundingClientRect()
     const bottomBarRect = bottomBar?.getBoundingClientRect()
-    for (const card of container.querySelectorAll<HTMLElement>(
-      '.flow-node[data-node-id]',
-    )) {
-      const cr = card.getBoundingClientRect()
+    for (const node of canvasNodes(container)) {
+      const cr = nodeClientRect(container, node.id)
       expect(cr.left).toBeGreaterThanOrEqual(surfaceRect.left - 2)
       expect(cr.right).toBeLessThanOrEqual(surfaceRect.right + 2)
       if (bottomBarRect && bottomBarRect.height > 0) {
@@ -1178,9 +1235,7 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     )
     await nextFrame()
     expect(container.querySelector('.flow-inspector')).toBeNull()
-    expect(
-      container.querySelector(`[data-node-id="${condId}"]`),
-    ).toBeInTheDocument()
+    expect(canvasNode(container, condId)).toBeDefined()
     const saveBtn = screen.getByRole('button', { name: 'Save automation' })
     await userEvent.click(saveBtn)
     await nextFrame()
@@ -1190,9 +1245,7 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       'aria-invalid',
       'true',
     )
-    expect(
-      container.querySelectorAll('.has-error').length,
-    ).toBeGreaterThanOrEqual(1)
+    expect(canvasErrorNodes(container).length).toBeGreaterThanOrEqual(1)
   })
   it('FR-AUTO-253, FR-AUTO-254, FR-AUTO-261: aligns compact and Hero-expanded Map List wires within 1.5px and keeps hollow ports above wires', async () => {
     await page.viewport(1440, 900)
@@ -1308,59 +1361,81 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     await nextFrame()
     await nextFrame()
 
-    const svg = container.querySelector<SVGSVGElement>('.flow-edges-svg')
-    if (!svg) throw new Error('expected .flow-edges-svg')
+    const surface = getFlowSurface(container)
+    const engine = getCanvasEngine(container)
+    const builtEdges = canvasEdges(container)
     const scopeBar = container.querySelector<HTMLElement>('.flow-map-scope-bar')
     expect(scopeBar).not.toBeNull()
     expect(scopeBar?.querySelector('[aria-current="page"]')).not.toBeNull()
     expect(innerLayout.edges.length).toBeGreaterThanOrEqual(2)
     for (const laid of innerLayout.edges) {
-      const path = container.querySelector<SVGPathElement>(
-        `path.flow-edge-path[data-edge-id="${CSS.escape(laid.edge.id)}"]`,
+      const edge = builtEdges.find((e) => e.id === laid.edge.id)
+      if (!edge) throw new Error(`missing canvas edge for ${laid.edge.id}`)
+      const { start, end } = edgeEndpoints(edge)
+      const screenStart = worldToClient(container, start.x, start.y)
+      const screenEnd = worldToClient(container, end.x, end.y)
+      const fromCenter = portClient(
+        container,
+        laid.edge.fromNodeId,
+        'out',
+        laid.fromPortId,
       )
-      if (!path) throw new Error(`missing SVG path for ${laid.edge.id}`)
-      const total = path.getTotalLength()
-      const screenStart = svgPointToClient(svg, path.getPointAtLength(0))
-      const screenEnd = svgPointToClient(svg, path.getPointAtLength(total))
-      const fromPort = container.querySelector<HTMLElement>(
-        `[data-port-node-id="${CSS.escape(laid.edge.fromNodeId)}"][data-port-side="out"][data-port-id="${CSS.escape(laid.fromPortId)}"]`,
+      const toCenter = portClient(
+        container,
+        laid.edge.toNodeId,
+        'in',
+        laid.toPortId,
       )
-      const toPort = container.querySelector<HTMLElement>(
-        `[data-port-node-id="${CSS.escape(laid.edge.toNodeId)}"][data-port-side="in"][data-port-id="${CSS.escape(laid.toPortId)}"]`,
-      )
-      if (!fromPort || !toPort) {
-        throw new Error(
-          `expected rendered ports for ${laid.edge.fromNodeId}:${laid.fromPortId} -> ${laid.edge.toNodeId}:${laid.toPortId}`,
-        )
-      }
-      const fromRect = fromPort.getBoundingClientRect()
-      const toRect = toPort.getBoundingClientRect()
-      expect(
-        Math.abs(screenStart.x - (fromRect.left + fromRect.width / 2)),
-      ).toBeLessThanOrEqual(1.5)
-      expect(
-        Math.abs(screenStart.y - (fromRect.top + fromRect.height / 2)),
-      ).toBeLessThanOrEqual(1.5)
-      expect(
-        Math.abs(screenEnd.x - (toRect.left + toRect.width / 2)),
-      ).toBeLessThanOrEqual(1.5)
-      expect(
-        Math.abs(screenEnd.y - (toRect.top + toRect.height / 2)),
-      ).toBeLessThanOrEqual(1.5)
+      expect(Math.abs(screenStart.x - fromCenter.x)).toBeLessThanOrEqual(1.5)
+      expect(Math.abs(screenStart.y - fromCenter.y)).toBeLessThanOrEqual(1.5)
+      expect(Math.abs(screenEnd.x - toCenter.x)).toBeLessThanOrEqual(1.5)
+      expect(Math.abs(screenEnd.y - toCenter.y)).toBeLessThanOrEqual(1.5)
     }
-    const svgZ = Number.parseInt(getComputedStyle(svg).zIndex || '0', 10)
-    const hollowPort = container.querySelector<HTMLElement>(
-      `[data-port-node-id="${mapEnd.id}"][data-port-side="in"][data-port-id="result"]`,
+
+    const mapEndNode = requireCanvasNode(container, mapEnd.id)
+    const hollowPort = mapEndNode.ports.find(
+      (p) => p.side === 'in' && p.id === 'result',
     )
     if (!hollowPort) throw new Error('expected Mapped item result port')
-    expect(
-      Number.parseInt(getComputedStyle(hollowPort).zIndex || '0', 10),
-    ).toBeGreaterThan(svgZ)
-    await userEvent.hover(hollowPort)
-    await nextFrame()
-    expect(getComputedStyle(hollowPort).backgroundColor).not.toBe(
-      'rgba(0, 0, 0, 0)',
+    const hollowHit = engine.hitTest(
+      { x: mapEndNode.x, y: mapEndNode.y + hollowPort.offsetY },
+      true,
     )
+    expect(hollowHit.kind).toBe('port')
+
+    const hollowClient = portClient(container, mapEnd.id, 'in', 'result')
+    const theme = resolveFlowCanvasTheme(surface)
+    const [portBgR, portBgG, portBgB] = parseCssRgb(theme.portBg)
+    const restPixel = sampleCanvasPixel(
+      container,
+      hollowClient.x,
+      hollowClient.y,
+    )
+    expect(restPixel[3]).toBe(255)
+    expect(Math.abs(restPixel[0] - portBgR)).toBeLessThanOrEqual(10)
+    expect(Math.abs(restPixel[1] - portBgG)).toBeLessThanOrEqual(10)
+    expect(Math.abs(restPixel[2] - portBgB)).toBeLessThanOrEqual(10)
+
+    await fireEvent.pointerMove(surface, {
+      pointerId: 902,
+      pointerType: 'mouse',
+      clientX: hollowClient.x,
+      clientY: hollowClient.y,
+    })
+    await nextFrame()
+    expect(surface.style.cursor).toBe('crosshair')
+    expect(engine.getScene()?.hoveredPortKey).toBe(`${mapEnd.id}:in:result`)
+    const hoverPixel = sampleCanvasPixel(
+      container,
+      hollowClient.x,
+      hollowClient.y,
+    )
+    expect(hoverPixel[3]).toBe(255)
+    const diff =
+      Math.abs(hoverPixel[0] - restPixel[0]) +
+      Math.abs(hoverPixel[1] - restPixel[1]) +
+      Math.abs(hoverPixel[2] - restPixel[2])
+    expect(diff).toBeGreaterThan(8)
   })
   it('Chromium: wires Plugin Query When, attaches & renames Text template inputs with rich-text #References, and deduplicates duplicate wire drops silently', async () => {
     await page.viewport(1440, 900)
@@ -1488,107 +1563,46 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       toNodeId: string,
       toPortId: string,
     ): Promise<void> {
-      const surface = container.querySelector<HTMLElement>(
-        '[role="grid"][aria-label="Automation flow canvas"]',
-      )
-      const fromEl = container.querySelector<HTMLElement>(
-        `[data-port-node-id="${fromNodeId}"][data-port-side="out"][data-port-id="${fromPortId}"]`,
-      )
-      const toEl = container.querySelector<HTMLElement>(
-        `[data-port-node-id="${toNodeId}"][data-port-side="in"][data-port-id="${toPortId}"]`,
-      )
-      if (!surface || !fromEl || !toEl) {
-        throw new Error(
-          `missing ports for drag ${fromNodeId}:${fromPortId} -> ${toNodeId}:${toPortId}`,
-        )
-      }
-      const fromBox = fromEl.getBoundingClientRect()
-      const toBox = toEl.getBoundingClientRect()
-      const sx = fromBox.left + fromBox.width / 2
-      const sy = fromBox.top + fromBox.height / 2
-      const ex = toBox.left + toBox.width / 2
-      const ey = toBox.top + toBox.height / 2
-      fromEl.dispatchEvent(
-        new PointerEvent('pointerdown', {
-          bubbles: true,
-          cancelable: true,
-          button: 0,
-          buttons: 1,
-          pointerId: 77,
-          pointerType: 'mouse',
-          clientX: sx,
-          clientY: sy,
-        }),
-      )
-      surface.dispatchEvent(
-        new PointerEvent('pointermove', {
-          bubbles: true,
-          cancelable: true,
-          buttons: 1,
-          pointerId: 77,
-          pointerType: 'mouse',
-          clientX: (sx + ex) / 2,
-          clientY: (sy + ey) / 2,
-        }),
-      )
-      surface.dispatchEvent(
-        new PointerEvent('pointermove', {
-          bubbles: true,
-          cancelable: true,
-          buttons: 1,
-          pointerId: 77,
-          pointerType: 'mouse',
-          clientX: ex,
-          clientY: ey,
-        }),
-      )
-      surface.dispatchEvent(
-        new PointerEvent('pointerup', {
-          bubbles: true,
-          cancelable: true,
-          button: 0,
-          buttons: 0,
-          pointerId: 77,
-          pointerType: 'mouse',
-          clientX: ex,
-          clientY: ey,
-        }),
+      await dragCanvasPortToPort(
+        container,
+        fromNodeId,
+        'out',
+        fromPortId,
+        toNodeId,
+        'in',
+        toPortId,
       )
       await nextFrame()
       await nextFrame()
     }
     await dragWire('n1', 'out', pq.nodeId, 'gate')
-    expect(container.querySelectorAll('path.flow-edge-path').length).toBe(1)
+    expect(canvasEdges(container).length).toBe(1)
     await dragWire(statusVal.nodeId, 'out', tpl.nodeId, 'input:__add__')
-    expect(container.querySelectorAll('path.flow-edge-path').length).toBe(2)
+    expect(canvasEdges(container).length).toBe(2)
     expect(
-      container.querySelector(
-        `[data-port-node-id="${tpl.nodeId}"][data-port-id="input:i1"]`,
+      requireCanvasNode(container, tpl.nodeId).ports.some(
+        (p) => p.id === 'input:i1',
       ),
-    ).not.toBeNull()
+    ).toBe(true)
     await dragWire(statusVal.nodeId, 'out', tpl.nodeId, 'input:__add__')
-    expect(container.querySelectorAll('path.flow-edge-path').length).toBe(2)
+    expect(canvasEdges(container).length).toBe(2)
     expect(
-      container.querySelector(
-        `[data-port-node-id="${tpl.nodeId}"][data-port-id="input:i2"]`,
+      requireCanvasNode(container, tpl.nodeId).ports.some(
+        (p) => p.id === 'input:i2',
       ),
-    ).toBeNull()
+    ).toBe(false)
     expect(container.querySelector('.flow-wire-notice')).toBeNull()
     await dragWire(statusVal.nodeId, 'out', compose.nodeId, 'field:__add__')
-    expect(container.querySelectorAll('path.flow-edge-path').length).toBe(3)
+    expect(canvasEdges(container).length).toBe(3)
     await dragWire(statusVal.nodeId, 'out', compose.nodeId, 'field:__add__')
-    expect(container.querySelectorAll('path.flow-edge-path').length).toBe(3)
+    expect(canvasEdges(container).length).toBe(3)
     expect(
-      container.querySelector(
-        `[data-port-node-id="${compose.nodeId}"][data-port-id="field:f2"]`,
+      requireCanvasNode(container, compose.nodeId).ports.some(
+        (p) => p.id === 'field:f2',
       ),
-    ).toBeNull()
+    ).toBe(false)
     expect(container.querySelector('.flow-wire-notice')).toBeNull()
-    const tplEl = container.querySelector<HTMLElement>(
-      `[data-node-id="${tpl.nodeId}"]`,
-    )
-    if (!tplEl) throw new Error('expected template card')
-    await userEvent.click(tplEl)
+    await clickCanvasNode(container, tpl.nodeId)
     await nextFrame()
     const inspector = screen.getByRole('complementary', { name: /Inspector:/ })
     expect(inspector.querySelectorAll('.flow-template-text')).toHaveLength(0)
@@ -1614,43 +1628,37 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
         name: 'Remove #today',
       }),
     ).toBeTruthy()
-    const inlineInput = within(tplEl).getByLabelText(/Input name for today/i)
+    await clickCanvasEditablePort(container, tpl.nodeId, 'input:i1')
+    await nextFrame()
+    const inlineInput = screen.getByLabelText(/Input name for today/i)
     await userEvent.clear(inlineInput)
-    await userEvent.type(inlineInput, 'stage')
+    await userEvent.type(inlineInput, 'stage{Enter}')
     await nextFrame()
     expect(
       within(inspector).getByRole('button', { name: 'Remove #stage' }),
     ).toBeTruthy()
-    const world = container.querySelector<HTMLElement>('.flow-world')
-    if (!world) throw new Error('expected flow world')
-    const transformOpen = world.style.transform
+    const surfaceEl = getFlowSurface(container)
+    const engine = getCanvasEngine(container)
+    const viewportOpen = { ...engine.getViewport() }
     const closeInspectorBtn = within(inspector).getByRole('button', {
       name: /Close inspector/i,
     })
     await userEvent.click(closeInspectorBtn)
     await nextFrame()
     await nextFrame()
-    expect(world.style.transform).toBe(transformOpen)
+    expect(engine.getViewport()).toEqual(viewportOpen)
 
-    await userEvent.click(tplEl)
+    await clickCanvasNode(container, tpl.nodeId)
     await nextFrame()
     await nextFrame()
-    expect(world.style.transform).toBe(transformOpen)
+    expect(engine.getViewport()).toEqual(viewportOpen)
     await userEvent.click(
       screen.getByRole('button', { name: /Close inspector/i }),
     )
     await nextFrame()
     await nextFrame()
-    const composeEl = container.querySelector<HTMLElement>(
-      `[data-node-id="${compose.nodeId}"]`,
-    )
-    if (!composeEl) throw new Error('expected compose card')
-    const surfaceEl = container.querySelector<HTMLElement>(
-      '.flow-canvas-surface',
-    )
-    if (!surfaceEl) throw new Error('expected surface')
     const surfBox = surfaceEl.getBoundingClientRect()
-    const compBox = composeEl.getBoundingClientRect()
+    const compBox = nodeClientRect(container, compose.nodeId)
     const targetRight = surfBox.right - 40
     const wheelDeltaX = Math.round(compBox.right - targetRight)
     surfaceEl.dispatchEvent(
@@ -1662,7 +1670,7 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       }),
     )
     await nextFrame()
-    await userEvent.click(composeEl)
+    await clickCanvasNode(container, compose.nodeId)
     await nextFrame()
     await nextFrame()
     const composeInspector =
@@ -1670,7 +1678,7 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     if (!composeInspector)
       throw new Error('expected floating compose inspector')
     expect(composeInspector.getBoundingClientRect().right).toBeLessThanOrEqual(
-      composeEl.getBoundingClientRect().left + 1,
+      nodeClientRect(container, compose.nodeId).left + 1,
     )
     await userEvent.click(
       screen.getByRole('button', { name: /Close inspector/i }),
@@ -1785,11 +1793,7 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     await nextFrame()
 
     const clickPort = async (nid: string, side: 'in' | 'out', pid: string) => {
-      const btn = container.querySelector<HTMLButtonElement>(
-        `[data-port-node-id="${nid}"][data-port-side="${side}"][data-port-id="${pid}"]`,
-      )
-      if (!btn) throw new Error(`missing port ${nid}:${side}:${pid}`)
-      await userEvent.click(btn)
+      await clickCanvasPort(container, nid, side, pid)
       await nextFrame()
     }
     await clickPort('n1', 'out', 'out')
@@ -1799,40 +1803,50 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     await clickPort(math.nodeId, 'out', 'then')
     await clickPort(setAct.nodeId, 'in', 'gate')
 
-    expect(container.querySelectorAll('path.flow-edge-bool').length).toBe(3)
+    const boolEdges = canvasEdges(container).filter((e) => e.kind === 'bool')
+    expect(boolEdges.length).toBe(3)
     expect(
-      container.querySelector(
-        `[data-edge-id*="bool:${pq.nodeId}:then->${math.nodeId}:gate"]`,
+      boolEdges.some((e) =>
+        e.id.includes(`bool:${pq.nodeId}:then->${math.nodeId}:gate`),
       ),
-    ).not.toBeNull()
+    ).toBe(true)
     expect(
-      container.querySelector(
-        `[data-edge-id*="bool:${math.nodeId}:then->${setAct.nodeId}:gate"]`,
+      boolEdges.some((e) =>
+        e.id.includes(`bool:${math.nodeId}:then->${setAct.nodeId}:gate`),
       ),
-    ).not.toBeNull()
-    const ifGate = container.querySelector<HTMLElement>(
-      `[data-port-node-id="${ifElse.nodeId}"][data-port-side="in"][data-port-id="gate"]`,
-    )
-    const ifPred = container.querySelector<HTMLElement>(
-      `[data-port-node-id="${ifElse.nodeId}"][data-port-side="in"][data-port-id="when"]`,
-    )
-    const ifThenOut = container.querySelector<HTMLElement>(
-      `[data-port-node-id="${ifElse.nodeId}"][data-port-side="out"][data-port-id="then"]`,
-    )
-    expect(ifGate).not.toBeNull()
-    expect(ifPred).not.toBeNull()
-    expect(ifThenOut).not.toBeNull()
-    expect(ifPred?.getAttribute('aria-label')).toContain('Condition')
-    if (ifGate && ifPred) {
-      expect(ifGate.getBoundingClientRect().top).toBeLessThan(
-        ifPred.getBoundingClientRect().top,
+    ).toBe(true)
+    for (const edge of boolEdges) {
+      const { start, end } = edgeEndpoints(edge)
+      const screenStart = worldToClient(container, start.x, start.y)
+      const screenEnd = worldToClient(container, end.x, end.y)
+      const fromCenter = portClient(
+        container,
+        edge.fromId,
+        'out',
+        edge.fromPortId,
       )
+      const toCenter = portClient(container, edge.toId, 'in', edge.toPortId)
+      expect(Math.abs(screenStart.x - fromCenter.x)).toBeLessThanOrEqual(1.5)
+      expect(Math.abs(screenStart.y - fromCenter.y)).toBeLessThanOrEqual(1.5)
+      expect(Math.abs(screenEnd.x - toCenter.x)).toBeLessThanOrEqual(1.5)
+      expect(Math.abs(screenEnd.y - toCenter.y)).toBeLessThanOrEqual(1.5)
     }
-    const pqCard = container.querySelector<HTMLElement>(
-      `[data-node-id="${pq.nodeId}"]`,
+
+    const ifNode = requireCanvasNode(container, ifElse.nodeId)
+    const ifGate = ifNode.ports.find((p) => p.side === 'in' && p.id === 'gate')
+    const ifPred = ifNode.ports.find((p) => p.side === 'in' && p.id === 'when')
+    const ifThenOut = ifNode.ports.find(
+      (p) => p.side === 'out' && p.id === 'then',
     )
-    if (!pqCard) throw new Error('expected Plugin Query card')
-    pqCard.focus()
+    expect(ifGate).toBeDefined()
+    expect(ifPred).toBeDefined()
+    expect(ifThenOut).toBeDefined()
+    expect(ifPred?.label).toContain('Condition')
+    expect(portClient(container, ifElse.nodeId, 'in', 'gate').y).toBeLessThan(
+      portClient(container, ifElse.nodeId, 'in', 'when').y,
+    )
+
+    await focusCanvasNodeViaArrows(container, pq.nodeId)
     await userEvent.keyboard('{Enter}')
     await nextFrame()
     await nextFrame()
@@ -1844,14 +1858,13 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     await userEvent.keyboard('{Escape}')
     await nextFrame()
     await nextFrame()
-    expect(document.activeElement).toBe(pqCard)
+    expect(document.activeElement).toBe(getFlowSurface(container))
+    expect(requireCanvasNode(container, pq.nodeId).focused).toBe(true)
 
     await userEvent.keyboard('{ArrowRight}')
     await nextFrame()
-    expect(document.activeElement).not.toBe(pqCard)
-    expect(
-      (document.activeElement as HTMLElement | null)?.dataset.nodeId,
-    ).toBeTruthy()
+    expect(requireCanvasNode(container, pq.nodeId).focused).toBe(false)
+    expect(canvasNodes(container).find((n) => n.focused)?.id).toBeTruthy()
   })
   it('renders flush nested Filter List scope bar with single Back button, aligned Always->Keep wire, and 28px Parallelism select (FR-AUTO-272, FR-AUTO-273, FR-AUTO-274)', async () => {
     await page.viewport(1400, 900)
@@ -1961,11 +1974,7 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       expect(parallelism.getBoundingClientRect().top).toBeGreaterThanOrEqual(
         saveBtn.getBoundingClientRect().bottom - 1,
       )
-      const openBtn = container.querySelector<HTMLButtonElement>(
-        `[data-node-id="${flt.nodeId}"] .flow-map-open-btn`,
-      )
-      if (!openBtn) throw new Error('expected Open button on Filter List')
-      openBtn.click()
+      await clickCanvasMapOpen(container, flt.nodeId)
       await nextFrame()
       await nextFrame()
 
@@ -1983,41 +1992,27 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
           '.flow-topbar button[aria-label^="Back"], .flow-map-scope-bar button[aria-label^="Back"]',
         ).length,
       ).toBe(0)
-      const svg = container.querySelector<SVGSVGElement>('.flow-edges-svg')
-      const defaultPath = container.querySelector<SVGPathElement>(
-        'path.flow-edge-path[data-edge-id*=":always->"][data-edge-id$=":keep"]',
+      const defaultEdge = canvasEdges(container).find(
+        (e) => e.fromPortId === 'always' && e.toPortId === 'keep',
       )
-      if (!svg || !defaultPath) {
-        throw new Error('expected default Always -> Keep SVG path')
+      if (!defaultEdge) {
+        throw new Error('expected default Always -> Keep canvas edge')
       }
-      const total = defaultPath.getTotalLength()
-      const screenStart = svgPointToClient(svg, defaultPath.getPointAtLength(0))
-      const screenEnd = svgPointToClient(
-        svg,
-        defaultPath.getPointAtLength(total),
+      const { start, end } = edgeEndpoints(defaultEdge)
+      const screenStart = worldToClient(container, start.x, start.y)
+      const screenEnd = worldToClient(container, end.x, end.y)
+      const fromCenter = portClient(
+        container,
+        defaultEdge.fromId,
+        'out',
+        'always',
       )
-      const fromPort = container.querySelector<HTMLElement>(
-        '[data-port-side="out"][data-port-id="always"]',
-      )
-      const toPort = container.querySelector<HTMLElement>(
-        '[data-port-side="in"][data-port-id="keep"]',
-      )
-      if (!fromPort || !toPort) {
-        throw new Error('expected rendered Always and Keep ports')
-      }
-      const fromRect = fromPort.getBoundingClientRect()
-      const toRect = toPort.getBoundingClientRect()
+      const toCenter = portClient(container, defaultEdge.toId, 'in', 'keep')
       expect(
-        Math.hypot(
-          screenStart.x - (fromRect.left + fromRect.width / 2),
-          screenStart.y - (fromRect.top + fromRect.height / 2),
-        ),
+        Math.hypot(screenStart.x - fromCenter.x, screenStart.y - fromCenter.y),
       ).toBeLessThanOrEqual(1.5)
       expect(
-        Math.hypot(
-          screenEnd.x - (toRect.left + toRect.width / 2),
-          screenEnd.y - (toRect.top + toRect.height / 2),
-        ),
+        Math.hypot(screenEnd.x - toCenter.x, screenEnd.y - toCenter.y),
       ).toBeLessThanOrEqual(1.5)
     } finally {
       host.remove()
@@ -2286,38 +2281,36 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       expect(dockBody.getBoundingClientRect().height).toBeGreaterThan(
         beforeHeight + 30,
       )
-      const thenCard = container.querySelector<HTMLElement>(
-        `[data-node-id="${setThen.nodeId}"]`,
-      )
-      const elseCard = container.querySelector<HTMLElement>(
-        `[data-node-id="${setElse.nodeId}"]`,
-      )
-      const takenEdge = container.querySelector<SVGPathElement>(
-        `path.flow-edge-path[data-from-node="${cond.nodeId}"][data-to-node="${setThen.nodeId}"]`,
-      )
-      const untakenEdge = container.querySelector<SVGPathElement>(
-        `path.flow-edge-path[data-from-node="${cond.nodeId}"][data-to-node="${setElse.nodeId}"]`,
-      )
-      if (!thenCard || !elseCard || !takenEdge || !untakenEdge) {
-        throw new Error('expected trace-styled cards and edges')
-      }
       await vi.waitFor(() => {
-        expect(Number(getComputedStyle(thenCard).opacity)).toBeCloseTo(1, 1)
-        expect(Number(getComputedStyle(elseCard).opacity)).toBeCloseTo(0.42, 1)
-        expect(Number(getComputedStyle(takenEdge).opacity)).toBeCloseTo(1, 1)
-        expect(Number(getComputedStyle(untakenEdge).opacity)).toBeCloseTo(
-          0.25,
-          1,
+        const thenNode = requireCanvasNode(container, setThen.nodeId)
+        const elseNode = requireCanvasNode(container, setElse.nodeId)
+        const takenEdge = canvasEdges(container).find(
+          (e) => e.fromId === cond.nodeId && e.toId === setThen.nodeId,
         )
+        const untakenEdge = canvasEdges(container).find(
+          (e) => e.fromId === cond.nodeId && e.toId === setElse.nodeId,
+        )
+        if (!takenEdge || !untakenEdge) {
+          throw new Error('expected trace-styled edges')
+        }
+        expect(thenNode.traceActive).toBe(true)
+        expect(thenNode.traceVisited).toBe(true)
+        expect(thenNode.traceStatus).toBe('ok')
+        expect(thenNode.traceDurationUs).toBe(1_800)
+        expect(elseNode.traceActive).toBe(true)
+        expect(elseNode.traceVisited).toBe(false)
+        expect(takenEdge.traceState).toBe('taken')
+        expect(untakenEdge.traceState).toBe('dimmed')
       })
-      expect(thenCard.querySelector('.flow-trace-badge')).not.toBeNull()
       const step2Row = container.querySelector<HTMLButtonElement>(
         '[data-step-index="2"]',
       )
       if (!step2Row) throw new Error('expected step 2 row')
       await userEvent.click(step2Row)
       await nextFrame()
-      expect(thenCard).toHaveClass('trace-focused')
+      expect(requireCanvasNode(container, setThen.nodeId).traceFocused).toBe(
+        true,
+      )
       expect(detailPane.textContent).toContain('"Launched"')
       if (schemeMeta) {
         schemeMeta.setAttribute('content', 'dark')
@@ -2332,6 +2325,9 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
         container.querySelector('.flow-bottom-dock') as HTMLElement,
       ).backgroundColor
       expect(darkBg).not.toBe('rgb(255, 255, 255)')
+      expect(resolveFlowCanvasTheme(getFlowSurface(container)).isDark).toBe(
+        true,
+      )
       host.style.width = '414px'
       host.style.height = '896px'
       await page.viewport(414, 896)
@@ -2363,8 +2359,11 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       expect(runsLabelBox.width).toBeGreaterThanOrEqual(80)
       await userEvent.click(exitBtn)
       await vi.waitFor(() => {
-        expect(thenCard.querySelector('.flow-trace-badge')).toBeNull()
-        expect(Number(getComputedStyle(elseCard).opacity)).toBeCloseTo(1, 1)
+        const exitedThen = requireCanvasNode(container, setThen.nodeId)
+        const exitedElse = requireCanvasNode(container, setElse.nodeId)
+        expect(exitedThen.traceActive).toBe(false)
+        expect(exitedThen.traceStatus).toBeNull()
+        expect(exitedElse.traceActive).toBe(false)
         expect(container.querySelector('.flow-dock-collapse')).not.toHaveClass(
           'expanded',
         )
@@ -2796,19 +2795,14 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     await nextFrame()
     await nextFrame()
 
-    const svg = container.querySelector<SVGSVGElement>('.flow-edges-svg')
-    if (!svg) throw new Error('expected svg')
-
     const objectEdgeIds = [
       `data:${composeA.nodeId}:out->${targetCard.nodeId}:field:f1`,
       `data:${composeB.nodeId}:out->${targetCard.nodeId}:field:f2`,
     ]
     const intermediateIds = [middleCard.nodeId, middleCard2.nodeId]
-    const cardRects = [
-      ...container.querySelectorAll<HTMLElement>('.flow-node-card'),
-    ].map((el) => ({
-      id: el.dataset.nodeId ?? '',
-      rect: el.getBoundingClientRect(),
+    const cardRects = canvasNodes(container).map((n) => ({
+      id: n.id,
+      rect: nodeClientRect(container, n.id),
     }))
     const rectsOverlap = (a: DOMRect, b: DOMRect) =>
       a.left < b.right - 1 &&
@@ -2816,24 +2810,16 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       a.top < b.bottom - 1 &&
       a.bottom > b.top + 1
 
+    const surface = getFlowSurface(container)
     for (const edgeId of objectEdgeIds) {
       const laid = layout.edges.find((e) => e.edge.id === edgeId)
       if (!laid) throw new Error(`missing laid edge ${edgeId}`)
-      const pathEl = container.querySelector<SVGPathElement>(
-        `path.flow-edge-path[data-edge-id="${CSS.escape(edgeId)}"]`,
-      )
-      const hitEl = container.querySelector<SVGPathElement>(
-        `path.flow-edge-hit[data-edge-hit-id="${CSS.escape(edgeId)}"]`,
-      )
-      if (!pathEl || !hitEl) {
-        throw new Error(`missing DOM elements for ${edgeId}`)
-      }
-      const total = pathEl.getTotalLength()
-      for (let i = 2; i < 40; i += 1) {
-        const pt = svgPointToClient(
-          svg,
-          pathEl.getPointAtLength((total * i) / 40),
-        )
+      const edge = canvasEdges(container).find((e) => e.id === edgeId)
+      if (!edge) throw new Error(`missing canvas edge for ${edgeId}`)
+
+      const sampled = sampleEdgePoints(edge, 16)
+      for (let i = 2; i < sampled.length - 2; i += 1) {
+        const pt = worldToClient(container, sampled[i].x, sampled[i].y)
         for (const card of cardRects) {
           if (!intermediateIds.includes(card.id)) continue
           const inside =
@@ -2847,12 +2833,8 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
           ).toBe(false)
         }
       }
-      hitEl.dispatchEvent(
-        new PointerEvent('pointerenter', {
-          bubbles: true,
-          pointerType: 'mouse',
-        }),
-      )
+
+      await hoverCanvasEdge(container, edgeId)
       await nextFrame()
       const tooltipEl = container.querySelector<HTMLElement>(
         `[data-edge-tooltip-id="${CSS.escape(edgeId)}"]`,
@@ -2868,14 +2850,8 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
           ).toBe(false)
         }
       }
-      hitEl.dispatchEvent(
-        new PointerEvent('pointerdown', {
-          bubbles: true,
-          cancelable: true,
-          button: 0,
-          pointerType: 'mouse',
-        }),
-      )
+
+      await clickCanvasEdge(container, edgeId)
       await nextFrame()
       const actionsEl = container.querySelector<HTMLElement>(
         `[data-edge-actions-id="${CSS.escape(edgeId)}"]`,
@@ -2894,7 +2870,7 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       )
       if (insertBtn) {
         const btnRect = insertBtn.getBoundingClientRect()
-        const midScreen = svgPointToClient(svg, laid.mid)
+        const midScreen = worldToClient(container, laid.mid.x, laid.mid.y)
         expect(
           Math.abs(btnRect.left + btnRect.width / 2 - midScreen.x),
         ).toBeLessThanOrEqual(2)
@@ -2902,18 +2878,8 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
           Math.abs(btnRect.top + btnRect.height / 2 - midScreen.y),
         ).toBeLessThanOrEqual(2)
       }
-      hitEl.dispatchEvent(
-        new PointerEvent('pointerleave', {
-          bubbles: true,
-          pointerType: 'mouse',
-        }),
-      )
-      window.dispatchEvent(
-        new PointerEvent('pointerdown', {
-          bubbles: true,
-          pointerType: 'mouse',
-        }),
-      )
+      await fireEvent.pointerLeave(surface, { pointerType: 'mouse' })
+      await clickCanvasEmpty(container)
       await nextFrame()
     }
   })
@@ -2938,7 +2904,7 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     graph = setRes.graph
 
     const layout = computeFlowLayout(graph, VALUES, CATALOG)
-    const { container } = render(FlowCanvas, {
+    const { container, component } = render(FlowCanvas, {
       props: {
         graph,
         layout,
@@ -2961,11 +2927,7 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     await nextFrame()
 
     expect(container.querySelectorAll('.flow-edge-actions').length).toBe(0)
-    const setCard = container.querySelector<HTMLElement>(
-      `[data-node-id="${CSS.escape(setRes.nodeId)}"]`,
-    )
-    if (!setCard) throw new Error('expected set card')
-    setCard.focus()
+    component.focusNode(setRes.nodeId, { pan: false })
     await nextFrame()
 
     let reachedFirstEdgeBtn: HTMLButtonElement | null = null
@@ -3003,8 +2965,7 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
 
     await userEvent.keyboard('{Escape}')
     await nextFrame()
-    const surfaceEl = container.querySelector<HTMLElement>('.flow-canvas-surface')
-    if (!surfaceEl) throw new Error('expected canvas surface')
+    const surfaceEl = getFlowSurface(container)
     surfaceEl.dispatchEvent(
       new PointerEvent('pointerdown', {
         bubbles: true,
@@ -3068,7 +3029,9 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
         for (const item of items) {
           const labelledBy = item.getAttribute('aria-labelledby')
           expect(labelledBy).toBeTruthy()
-          const labelEl = labelledBy ? document.getElementById(labelledBy) : null
+          const labelEl = labelledBy
+            ? document.getElementById(labelledBy)
+            : null
           const accessibleTitle = labelEl?.textContent?.trim() ?? ''
           expect(accessibleTitle.length).toBeGreaterThan(0)
           expect(accessibleTitle).not.toContain('min, max')
@@ -3077,7 +3040,8 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
           expect(describedBy).toBeTruthy()
           expect(
             describedBy
-              ? (document.getElementById(describedBy)?.textContent?.trim().length ?? 0)
+              ? (document.getElementById(describedBy)?.textContent?.trim()
+                  .length ?? 0)
               : 0,
           ).toBeGreaterThan(0)
         }
@@ -3094,7 +3058,11 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     canvasSurface.focus()
     await nextFrame()
     document.dispatchEvent(
-      new KeyboardEvent('keydown', { key: '2', bubbles: true, cancelable: true }),
+      new KeyboardEvent('keydown', {
+        key: '2',
+        bubbles: true,
+        cancelable: true,
+      }),
     )
     const searchAfterSynthetic = await waitFor(() => {
       const input = document.querySelector<HTMLInputElement>(
@@ -3116,7 +3084,9 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     expect(leakedBeforeInput.defaultPrevented).toBe(true)
     expect(searchAfterSynthetic.value).toBe('')
 
-    window.dispatchEvent(new KeyboardEvent('keyup', { key: '2', bubbles: true }))
+    window.dispatchEvent(
+      new KeyboardEvent('keyup', { key: '2', bubbles: true }),
+    )
     await userEvent.keyboard('const')
     expect(searchAfterSynthetic.value).toBe('const')
     await userEvent.keyboard('{Escape}')
@@ -3129,13 +3099,18 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     canvasSurface.focus()
     await nextFrame()
     document.dispatchEvent(
-      new KeyboardEvent('keydown', { key: '6', bubbles: true, cancelable: true }),
+      new KeyboardEvent('keydown', {
+        key: '6',
+        bubbles: true,
+        cancelable: true,
+      }),
     )
     const actionSearch = await waitFor(() => {
       const input = document.querySelector<HTMLInputElement>(
         '.flow-palette-popover .reference-picker-search[type="search"]',
       )
-      if (!input) throw new Error('expected Action ReferencePicker for synthetic 6')
+      if (!input)
+        throw new Error('expected Action ReferencePicker for synthetic 6')
       return input
     })
     await waitFor(() => {
@@ -3150,7 +3125,9 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     actionSearch.dispatchEvent(leakedSix)
     expect(leakedSix.defaultPrevented).toBe(true)
     expect(actionSearch.value).toBe('')
-    window.dispatchEvent(new KeyboardEvent('keyup', { key: '6', bubbles: true }))
+    window.dispatchEvent(
+      new KeyboardEvent('keyup', { key: '6', bubbles: true }),
+    )
     await userEvent.keyboard('Status')
     expect(actionSearch.value).toBe('Status')
     await userEvent.keyboard('{Escape}{Escape}')
@@ -3213,18 +3190,17 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
           },
         })
         await nextFrame()
-        const saveBtn = view.container.querySelector<HTMLButtonElement>(
-          '[data-flow-save]',
-        )
+        const saveBtn =
+          view.container.querySelector<HTMLButtonElement>('[data-flow-save]')
         if (!saveBtn) throw new Error('expected save button')
         await userEvent.click(saveBtn)
         await waitFor(() => {
           expect(saveBtn.classList.contains('save-error')).toBe(true)
         })
         const style = getComputedStyle(saveBtn)
-        expect(contrast(style.color, style.backgroundColor)).toBeGreaterThanOrEqual(
-          4.5,
-        )
+        expect(
+          contrast(style.color, style.backgroundColor),
+        ).toBeGreaterThanOrEqual(4.5)
         view.unmount()
       }
     } finally {
@@ -3258,12 +3234,8 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       },
     })
 
-    const readScale = (): number => {
-      const world = container.querySelector<HTMLElement>('.flow-world')
-      if (!world) throw new Error('expected flow world')
-      const match = /scale\(([\d.]+)\)/.exec(world.style.transform)
-      return match ? Number(match[1]) : 1
-    }
+    const readScale = (): number =>
+      getCanvasEngine(container).getViewport().zoom
 
     await waitFor(() => {
       expect(readScale()).toBeLessThan(0.5)
@@ -3332,11 +3304,9 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       },
     })
     await nextFrame()
-    const actionCard = desktopView.container.querySelector<HTMLElement>(
-      '[data-category="action"]',
-    )
-    if (!actionCard) throw new Error('expected action card')
-    actionCard.focus()
+    const actionNode = canvasNodesByCategory(desktopView.container, 'action')[0]
+    if (!actionNode) throw new Error('expected action card')
+    await focusCanvasNodeViaArrows(desktopView.container, actionNode.id)
     await userEvent.keyboard('{Enter}')
     await waitFor(() => {
       const inspector = desktopView.container.querySelector('.flow-inspector')
@@ -3345,7 +3315,13 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     })
     await userEvent.keyboard('{Escape}')
     await waitFor(() => {
-      expect(document.activeElement).toBe(actionCard)
+      expect(document.activeElement).toBe(getFlowSurface(desktopView.container))
+      expect(
+        requireCanvasNode(desktopView.container, actionNode.id).focused,
+      ).toBe(true)
+      expect(
+        desktopView.container.querySelector('.flow-inspector'),
+      ).not.toBeNull()
     })
     await userEvent.keyboard('{Escape}')
     await waitFor(() => {
@@ -3369,14 +3345,17 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       },
     })
     await nextFrame()
-    const mobileAction = mobileView.container.querySelector<HTMLElement>(
-      '[data-category="action"]',
-    )
+    const mobileAction = canvasNodesByCategory(
+      mobileView.container,
+      'action',
+    )[0]
     if (!mobileAction) throw new Error('expected mobile action card')
-    mobileAction.focus()
+    await focusCanvasNodeViaArrows(mobileView.container, mobileAction.id)
     await userEvent.keyboard('{Enter}')
     await waitFor(() => {
-      expect(mobileView.container.querySelector('.flow-inspector')).not.toBeNull()
+      expect(
+        mobileView.container.querySelector('.flow-inspector'),
+      ).not.toBeNull()
     })
     await userEvent.keyboard('{Escape}')
     await waitFor(() => {
@@ -3475,7 +3454,12 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
           handle: {
             kind: 'object',
             fields: {
-              item: { name: COL_ITEM, block: ROW_1, type: 'string', typed: true },
+              item: {
+                name: COL_ITEM,
+                block: ROW_1,
+                type: 'string',
+                typed: true,
+              },
               amount: {
                 name: COL_AMOUNT,
                 block: ROW_1,
@@ -3570,11 +3554,7 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     })
     await nextFrame()
 
-    const condLeft = container.querySelector<HTMLButtonElement>(
-      `[data-port-node-id="${cond.nodeId}"][data-port-id="left"]`,
-    )
-    if (!condLeft) throw new Error('expected Condition left port')
-    await userEvent.click(condLeft)
+    await clickCanvasPort(container, cond.nodeId, 'in', 'left')
 
     const picker = await screen.findByRole('dialog', {
       name: 'Connect a value',
@@ -3773,11 +3753,9 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
           },
         })
         await nextFrame()
-        const gateCard = view.container.querySelector<HTMLElement>(
-          '[data-category="logic_gate"]',
-        )
-        if (!gateCard) throw new Error('expected logic gate card')
-        gateCard.focus()
+        const gateNode = canvasNodesByCategory(view.container, 'logic_gate')[0]
+        if (!gateNode) throw new Error('expected logic gate card')
+        await focusCanvasNodeViaArrows(view.container, gateNode.id)
         await userEvent.keyboard('{Enter}')
         const group = await waitFor(() => {
           const el = view.container.querySelector<HTMLElement>(
@@ -3855,12 +3833,12 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
           },
         })
         await nextFrame()
-        const readonlyGateCard =
-          readonlyView.container.querySelector<HTMLElement>(
-            '[data-category="logic_gate"]',
-          )
-        if (!readonlyGateCard) throw new Error('expected readonly logic gate')
-        await userEvent.click(readonlyGateCard)
+        const readonlyGateNode = canvasNodesByCategory(
+          readonlyView.container,
+          'logic_gate',
+        )[0]
+        if (!readonlyGateNode) throw new Error('expected readonly logic gate')
+        await clickCanvasNode(readonlyView.container, readonlyGateNode.id)
         const readonlyGroup = await waitFor(() => {
           const el = readonlyView.container.querySelector<HTMLElement>(
             '.flow-inspector .segmented-control',

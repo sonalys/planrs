@@ -23,47 +23,104 @@ vi.mock('@/lib/app/automations/automationValues', async (importOriginal) => {
     pageBlock: vi.fn(() => null),
   }
 })
+
 import { expressionPmFromXml, expressionXmlFromPm } from '@/lib/api/wasm'
 import { pageDocumentState } from '@/lib/app/page/pageDocument.svelte'
 import { presenceState } from '@/lib/app/page/presence'
-import { type AwarenessFlowPointer, type AwarenessFlowSelection, type AwarenessFlowView, collectAwarenessPresence, FLOW_POINTER_FIELD, FLOW_SELECTION_FIELD, FLOW_VIEW_FIELD, MAX_FLOW_SELECTION } from '@/lib/collab/awareness'
-import { type AutomationHandle, conditionExprXmlValues, flattenConditionExprToXml } from '@/lib/models/automations/automations'
+import {
+  type AwarenessFlowPointer,
+  type AwarenessFlowSelection,
+  type AwarenessFlowView,
+  collectAwarenessPresence,
+  FLOW_POINTER_FIELD,
+  FLOW_SELECTION_FIELD,
+  FLOW_VIEW_FIELD,
+  MAX_FLOW_SELECTION,
+} from '@/lib/collab/awareness'
+import {
+  type AutomationHandle,
+  conditionExprXmlValues,
+  flattenConditionExprToXml,
+} from '@/lib/models/automations/automations'
 import { compileFlowToRules } from '@/lib/models/automations/flowCompile'
 import { hydrateFlowGraph } from '@/lib/models/automations/flowDecompile'
-import { addNode, availableDataPills, connectPorts, createEmptyFlowGraph, isReferenceWriteGate, removeNode, setNodePosition, spawnValueForPort, updateNode } from '@/lib/models/automations/flowGraph'
+import {
+  addNode,
+  availableDataPills,
+  connectPorts,
+  createEmptyFlowGraph,
+  isReferenceWriteGate,
+  removeNode,
+  setNodePosition,
+  spawnValueForPort,
+  updateNode,
+} from '@/lib/models/automations/flowGraph'
 import {
   automationFromRulesDraft,
   type RulesDraft,
 } from '@/lib/models/automations/rulesDraft'
 
 import {
-  DOC,
+  analyzeDraft,
+  buildPageExpressionValues,
   CHECKLIST_TASKS,
-  TABLE_EXPENSES,
   COL_AMOUNT,
   COL_APPROVED,
-  PROP_STATUS,
-  PROP_TITLE,
-  PROP_SUMMARY,
-  PROP_CONFIDENCE,
-  PROP_PROGRESS,
-  PROP_TOTAL,
-  PROP_DONE,
-  PROP_TAGS,
-  vBlock,
-  buildPageExpressionValues,
-  newSeededCrdt,
-  analyzeDraft,
-  contextFor,
-  roundTripThroughCrdt,
-  pickValueInTreeDialog,
-  nodesOfKind,
-  firstTriggerId,
-  firstNodeEl,
-  nodeIdOf,
   clickPort,
-  setupAutomationFlowUsabilityHooks
+  contextFor,
+  DOC,
+  firstTriggerId,
+  newSeededCrdt,
+  nodesOfKind,
+  PROP_CONFIDENCE,
+  PROP_DONE,
+  PROP_PROGRESS,
+  PROP_STATUS,
+  PROP_SUMMARY,
+  PROP_TAGS,
+  PROP_TITLE,
+  PROP_TOTAL,
+  pickValueInTreeDialog,
+  roundTripThroughCrdt,
+  setupAutomationFlowUsabilityHooks,
+  TABLE_EXPENSES,
+  vBlock,
 } from '@/test/automationFlowUsabilityHelpers'
+import {
+  canvasEdges,
+  canvasErrorNodes,
+  canvasMapNodes,
+  canvasNode,
+  canvasNodes,
+  canvasNodesByCategory,
+  clickCanvasEdge,
+  clickCanvasMapOpen,
+  clickCanvasNode,
+  clickCanvasPort,
+  dragCanvasNodeBy,
+  getCanvasEngine,
+  getFlowSurface,
+  requireCanvasNode,
+} from '@/test/flowCanvasTestHelpers'
+import type { CanvasNodeVisual } from './flowCanvasDraw'
+import type { FlowCardCategory } from './flowCardTypes'
+
+function firstCanvasByCategory(
+  container: HTMLElement,
+  category: FlowCardCategory,
+): CanvasNodeVisual {
+  const node = canvasNodesByCategory(container, category)[0]
+  if (!node) throw new Error(`expected canvas node with category ${category}`)
+  return node
+}
+
+function nodeText(node: CanvasNodeVisual): string {
+  return `${node.kindLabel} ${node.title} ${node.summary}`
+}
+
+function nodeHasError(node: CanvasNodeVisual): boolean {
+  return node.errorCount > 0 || node.errorRelated || node.collision
+}
 
 setupAutomationFlowUsabilityHooks()
 
@@ -376,7 +433,7 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
         oncancel: vi.fn(),
       },
     })
-    expect(container.querySelectorAll('.flow-node.has-error')).toHaveLength(0)
+    expect(canvasErrorNodes(container)).toHaveLength(0)
     await fireEvent.click(
       screen.getByRole('button', { name: 'Save automation' }),
     )
@@ -529,10 +586,10 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
         oncancel: vi.fn(),
       },
     })
-    const mapCard = firstNodeEl(container, '.flow-node-map-card')
-    await fireEvent.click(within(mapCard).getByRole('button', { name: /Open/ }))
-    const condCard = firstNodeEl(container, `[data-node-id="${condTx.nodeId}"]`)
-    await fireEvent.click(condCard)
+    const mapNode = canvasMapNodes(container)[0]
+    if (!mapNode) throw new Error('expected map list card')
+    await clickCanvasMapOpen(container, mapNode.id)
+    await clickCanvasNode(container, condTx.nodeId)
     const inspector = screen.getByRole('complementary', {
       name: /Inspector: If \/ Else/,
     })
@@ -574,11 +631,9 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
       },
     })
 
-    const sourceCard = firstNodeEl(container, '[data-category="formula"]')
-    expect(sourceCard).toHaveTextContent('Status')
-    const existingActId = nodeIdOf(
-      firstNodeEl(container, '[data-category="action"]'),
-    )
+    const sourceNode = firstCanvasByCategory(container, 'formula')
+    expect(nodeText(sourceNode)).toContain('Status')
+    const existingActId = firstCanvasByCategory(container, 'action').id
     await fireEvent.click(screen.getByRole('button', { name: 'Add Action' }))
     await fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
@@ -586,15 +641,13 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
         { name: /\bTotal\b/ },
       ),
     )
-    const set2Card = [
-      ...container.querySelectorAll<HTMLElement>(
-        '[data-category="value_source"]',
-      ),
-    ].find((el) => el.textContent?.includes('#Total'))
-    if (!set2Card) throw new Error('expected 2nd Set #Total card')
-    await clickPort(container, nodeIdOf(sourceCard), 'out', 'out')
-    await clickPort(container, nodeIdOf(set2Card), 'in', 'gate')
-    await fireEvent.click(set2Card)
+    const set2Node = canvasNodesByCategory(container, 'value_source').find(
+      (n) => nodeText(n).includes('#Total'),
+    )
+    if (!set2Node) throw new Error('expected 2nd Set #Total card')
+    await clickPort(container, sourceNode.id, 'out', 'out')
+    await clickPort(container, set2Node.id, 'in', 'gate')
+    await clickCanvasNode(container, set2Node.id)
     const set2Inspector = screen.getByRole('complementary', {
       name: /Inspector: Set #Total/,
     })
@@ -612,16 +665,14 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
     expect(existingActId).toBeTruthy()
 
     expect(
-      sourceCard.textContent ?? '',
+      nodeText(requireCanvasNode(container, sourceNode.id)),
       'Formula auto-watched source card must update live when a new input (#Progress) is read!',
     ).toMatch(/Progress/)
     await fireEvent.click(
       screen.getAllByRole('button', { name: 'Convert to Triggered Flow' })[0],
     )
     expect(screen.queryByText('Flow')).toBeNull()
-    expect(container.querySelectorAll('[data-category="action"]')).toHaveLength(
-      2,
-    )
+    expect(canvasNodesByCategory(container, 'action')).toHaveLength(2)
   })
 
   it('2d. Node drag + extreme/negative ui coordinates + WasmCrdtDocument save/reload + Tidy reset', async () => {
@@ -658,36 +709,15 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
       },
     })
 
-    const trigNode = firstNodeEl(container, '[data-category="trigger"]')
-    const actNode = firstNodeEl(container, '[data-category="action"]')
-    const trigId = nodeIdOf(trigNode)
-    const actId = nodeIdOf(actNode)
-    const trigHeader = trigNode.querySelector<HTMLElement>('.flow-node-header')
-    const surface = container.querySelector<HTMLElement>('.flow-canvas-surface')
-    if (!trigHeader || !surface) {
-      throw new Error('expected trigger node & canvas surface')
-    }
-    await fireEvent.click(trigNode)
+    const trigId = firstCanvasByCategory(container, 'trigger').id
+    const actId = firstCanvasByCategory(container, 'action').id
+    const surface = getFlowSurface(container)
+    await clickCanvasNode(container, trigId)
     expect(
       screen.queryByRole('complementary', { name: /Inspector: Trigger/ }),
     ).not.toBeNull()
 
-    await fireEvent.pointerDown(trigHeader, {
-      button: 0,
-      pointerId: 1,
-      clientX: 200,
-      clientY: 200,
-    })
-    await fireEvent.pointerMove(surface, {
-      pointerId: 1,
-      clientX: 40,
-      clientY: 80,
-    })
-    await fireEvent.pointerUp(surface, {
-      pointerId: 1,
-      clientX: 40,
-      clientY: 80,
-    })
+    await dragCanvasNodeBy(container, trigId, -160, -120)
     await fireEvent.click(surface)
     expect(
       screen.queryByRole('complementary', { name: /Inspector: Trigger/ }),
@@ -740,12 +770,12 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
         oncancel: vi.fn(),
       },
     })
-    const restoredAct = firstNodeEl(c2, `[data-node-id="${actId}"]`)
-    expect(restoredAct.style.left).toBe('100000px')
-    expect(restoredAct.style.top).toBe('-100000px')
+    const restoredAct = requireCanvasNode(c2, actId)
+    expect(restoredAct.x).toBe(100_000)
+    expect(restoredAct.y).toBe(-100_000)
 
     await fireEvent.click(screen.getByRole('button', { name: 'Tidy layout' }))
-    expect(restoredAct.style.left).not.toBe('100000px')
+    expect(requireCanvasNode(c2, actId).x).not.toBe(100_000)
     await fireEvent.click(
       screen.getByRole('button', { name: 'Save automation' }),
     )
@@ -815,7 +845,9 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
         },
       })
 
-      await fireEvent.click(firstNodeEl(container, '[data-category="trigger"]'))
+      const trigId = firstCanvasByCategory(container, 'trigger').id
+      const act0Id = firstCanvasByCategory(container, 'action').id
+      await clickCanvasNode(container, trigId)
       const dialogInspector = screen.getByRole('dialog', {
         name: /Inspector: Trigger/,
       })
@@ -823,12 +855,11 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
       await fireEvent.keyDown(document, { key: 'Escape' })
       expect(screen.queryByRole('dialog', { name: /Inspector:/ })).toBeNull()
 
-      const trig = firstNodeEl(container, '[data-category="trigger"]')
-      const act0 = firstNodeEl(container, '[data-category="action"]')
-      trig.focus()
-      await fireEvent.keyDown(trig, { key: 'ArrowRight' })
-      expect(act0).toHaveAttribute('tabindex', '0')
-      await fireEvent.keyDown(act0, { key: 'Enter' })
+      const surface = getFlowSurface(container)
+      surface.focus()
+      await fireEvent.keyDown(surface, { key: 'ArrowRight' })
+      expect(requireCanvasNode(container, act0Id).focused).toBe(true)
+      await fireEvent.keyDown(surface, { key: 'Enter' })
 
       const actDialog = screen.getByRole('dialog', {
         name: /Inspector: Set #Summary/,
@@ -850,8 +881,12 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
           name: /#Status string Triggered value/,
         }),
       )
-      expect(act0).toHaveTextContent('#Summary')
-      expect(container.textContent ?? '').toContain('#Status')
+      expect(nodeText(requireCanvasNode(container, act0Id))).toContain(
+        '#Summary',
+      )
+      expect(
+        canvasNodes(container).some((n) => nodeText(n).includes('#Status')),
+      ).toBe(true)
       expect(
         onchange.mock.calls.at(-1)?.[0]?.rules[0].actions[0],
       ).toMatchObject({
@@ -891,9 +926,8 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
         roContainer.querySelectorAll('.flow-edge-disconnect-btn'),
       ).toHaveLength(0)
 
-      const roAct = firstNodeEl(roContainer, '[data-category="action"]')
-      const roActId = nodeIdOf(roAct)
-      await fireEvent.click(roAct)
+      const roActId = firstCanvasByCategory(roContainer, 'action').id
+      await clickCanvasNode(roContainer, roActId)
       const roInspector = screen.getByRole('dialog', {
         name: /Inspector: Set #Summary/,
       })
@@ -905,11 +939,10 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
           name: /Connect a value/i,
         }),
       ).toBeNull()
-      await fireEvent.keyDown(roAct, { key: 'Delete' })
-      await fireEvent.keyDown(roAct, { key: '+' })
-      expect(
-        roContainer.querySelector(`[data-node-id="${roActId}"]`),
-      ).not.toBeNull()
+      const roSurface = getFlowSurface(roContainer)
+      await fireEvent.keyDown(roSurface, { key: 'Delete' })
+      await fireEvent.keyDown(roSurface, { key: '+' })
+      expect(canvasNode(roContainer, roActId)).toBeDefined()
       expect(onChangeRo).not.toHaveBeenCalled()
       expect(onSaveRo).not.toHaveBeenCalled()
     } finally {
@@ -1063,8 +1096,7 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
         oncancel: vi.fn(),
       },
     })
-    const tx1 = firstNodeEl(container, `[data-node-id="${cnt.nodeId}"]`)
-    await fireEvent.click(tx1)
+    await clickCanvasNode(container, cnt.nodeId)
     const txInspector = screen.getByRole('complementary', {
       name: /Inspector:/,
     })
@@ -1072,9 +1104,7 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
       within(txInspector).getByRole('button', { name: /Delete/ }),
     )
 
-    expect(
-      container.querySelector(`[data-node-id="${s1.nodeId}"]`),
-    ).toHaveClass('has-error')
+    expect(nodeHasError(requireCanvasNode(container, s1.nodeId))).toBe(true)
     await fireEvent.click(
       screen.getByRole('button', { name: 'Save automation' }),
     )
@@ -1218,8 +1248,11 @@ describe('Adversarial usability: Flow Awareness (FR-AUTO-235)', () => {
     expect(pointers).toHaveLength(1)
     expect(pointers[0]).toHaveAttribute('data-flow-pointer', 'Ada')
     expect(
+      requireCanvasNode(container, setId).remoteSelectors.map((s) => s.name),
+    ).toContain('Ada')
+    expect(
       container.querySelector(
-        `[data-node-id="${setId}"] .flow-remote-selector-chip`,
+        '.flow-remote-badge-pill[data-flow-remote-selection="Ada"]',
       )?.textContent,
     ).toContain('Ada')
   })
@@ -1292,31 +1325,25 @@ describe('Adversarial usability: Flow Awareness (FR-AUTO-235)', () => {
       },
     })
 
-    const erroredSet = firstNodeEl(container, `[data-node-id="${setId}"]`)
-    expect(erroredSet).toHaveClass('has-error')
-    expect(erroredSet.querySelector('.flow-status-badge.error')).toBeNull()
-    expect(
-      erroredSet.querySelector(
-        '.flow-port-label.has-error, .flow-node-title.has-error',
-      ),
-    ).not.toBeNull()
-    expect(erroredSet.querySelectorAll('.flow-remote-ring')).toHaveLength(2)
-    const chips = [
-      ...erroredSet.querySelectorAll('.flow-remote-selector-chip'),
+    const erroredSet = requireCanvasNode(container, setId)
+    expect(nodeHasError(erroredSet)).toBe(true)
+    expect(erroredSet.errorCount).toBe(1)
+    expect(container.querySelector('.flow-status-badge.error')).toBeNull()
+    expect(erroredSet.hasPortErrors || erroredSet.errorCount > 0).toBe(true)
+    expect(erroredSet.remoteSelectors).toHaveLength(2)
+    expect(erroredSet.remoteSelectors.map((s) => s.name)).toEqual([
+      'Ada',
+      'Bob',
+    ])
+    const pills = [
+      ...container.querySelectorAll('.flow-remote-badge-pill'),
     ].map((el) => el.textContent?.trim() ?? '')
-    expect(chips).toHaveLength(2)
-    expect(chips[0]).toContain('Ada')
-    expect(chips[1]).toContain('Bob')
-    const label = erroredSet.getAttribute('aria-label') ?? ''
-    expect(label).toMatch(/1 error/i)
-    expect(label).toMatch(/Ada/)
-    expect(label).toMatch(/Bob/)
+    expect(pills.filter((t) => t.includes('Ada'))).toHaveLength(2)
+    expect(pills.filter((t) => t.includes('Bob'))).toHaveLength(1)
 
-    const loopNode = firstNodeEl(container, `[data-node-id="${loopId}"]`)
-    expect(loopNode.querySelectorAll('.flow-remote-ring')).toHaveLength(1)
-    expect(
-      loopNode.querySelector('.flow-remote-selector-chip')?.textContent ?? '',
-    ).toContain('Ada')
+    const loopNode = requireCanvasNode(container, loopId)
+    expect(loopNode.remoteSelectors).toHaveLength(1)
+    expect(loopNode.remoteSelectors[0]?.name).toBe('Ada')
   })
 
   it('3c. Switching automations, cancelling, unmounting, and teammate departure clear local flow awareness and stop Following', async () => {
@@ -1373,17 +1400,15 @@ describe('Adversarial usability: Flow Awareness (FR-AUTO-235)', () => {
         oncancel,
       },
     })
-    const trigAEl = firstNodeEl(container, '[data-category="trigger"]')
-    const trigAId = nodeIdOf(trigAEl)
-    await fireEvent.click(trigAEl)
+    const trigAId = firstCanvasByCategory(container, 'trigger').id
+    await clickCanvasNode(container, trigAId)
     expect(localState[FLOW_SELECTION_FIELD]).toEqual({
       automation: 'flow-a',
       nodeIds: [trigAId],
     })
     await fireEvent.click(screen.getByRole('button', { name: /Ada/ }))
     expect(screen.getByText('Following Ada')).toBeInTheDocument()
-    const surface = container.querySelector<HTMLElement>('.flow-canvas-surface')
-    if (!surface) throw new Error('expected surface')
+    const surface = getFlowSurface(container)
     await fireEvent.pointerMove(surface, { clientX: 150, clientY: 120 })
     expect(localState[FLOW_POINTER_FIELD]).toMatchObject({
       automation: 'flow-a',
@@ -1392,9 +1417,7 @@ describe('Adversarial usability: Flow Awareness (FR-AUTO-235)', () => {
     expect(localState[FLOW_POINTER_FIELD]).toBeUndefined()
     await rerender({ draft: makeDraft('flow-b') })
     expect(screen.queryByText('Following Ada')).toBeNull()
-    const trigBId = nodeIdOf(
-      firstNodeEl(container, '[data-category="trigger"]'),
-    )
+    const trigBId = firstCanvasByCategory(container, 'trigger').id
     expect(localState[FLOW_SELECTION_FIELD]).toEqual({
       automation: 'flow-b',
       nodeIds: [trigBId],
@@ -1462,9 +1485,8 @@ describe('Adversarial usability: Flow Awareness (FR-AUTO-235)', () => {
     })
 
     const shell = container.querySelector<HTMLElement>('.flow-canvas-shell')
-    const surface = container.querySelector<HTMLElement>('.flow-canvas-surface')
-    const world = container.querySelector<HTMLElement>('.flow-world')
-    if (!shell || !surface || !world) throw new Error('expected canvas chrome')
+    const surface = getFlowSurface(container)
+    if (!shell) throw new Error('expected canvas shell')
 
     const startFollow = async () => {
       await fireEvent.click(screen.getByRole('button', { name: /Ada/ }))
@@ -1472,12 +1494,12 @@ describe('Adversarial usability: Flow Awareness (FR-AUTO-235)', () => {
       expect(shell).toHaveClass('following')
     }
     await startFollow()
-    const transform1 = world.style.transform
+    const vp1 = { ...getCanvasEngine(container).getViewport() }
     presenceState.flowViews = {
       [autoId]: [{ ...adaView, x: 900, y: 400, zoom: 1.25 }],
     }
     await vi.waitFor(() => {
-      expect(world.style.transform).not.toBe(transform1)
+      expect(getCanvasEngine(container).getViewport()).not.toEqual(vp1)
     })
     const followBanner = container.querySelector<HTMLElement>(
       '.flow-following-banner',
@@ -1596,8 +1618,11 @@ describe('Adversarial usability: Flow Awareness (FR-AUTO-235)', () => {
     })
     expect(container.querySelectorAll('.flow-remote-pointer')).toHaveLength(2)
     expect(
+      requireCanvasNode(container, roSetId).remoteSelectors.map((s) => s.name),
+    ).toContain('Ada')
+    expect(
       container.querySelector(
-        `[data-node-id="${roSetId}"] .flow-remote-selector-chip`,
+        '.flow-remote-badge-pill[data-flow-remote-selection="Ada"]',
       )?.textContent,
     ).toContain('Ada')
     await fireEvent.click(screen.getByRole('button', { name: /Bob/ }))
@@ -1692,42 +1717,32 @@ describe('Adversarial usability v2: bidirectional type-constrained wire insertio
       screen.getByRole('button', { name: 'Add Logic Gate (AND / OR)' }),
     )
 
-    const confCard = [
-      ...container.querySelectorAll<HTMLElement>(
-        '[data-category="value_source"]',
-      ),
-    ].find((el) => el.textContent?.includes('#Confidence'))
-    const trigCard = firstNodeEl(container, '[data-category="trigger"]')
-    const gateCard = firstNodeEl(container, '[data-category="logic_gate"]')
-    const setCard = firstNodeEl(container, '[data-category="action"]')
-    if (!confCard) throw new Error('expected #Confidence card')
-    const directHit = container.querySelector<SVGPathElement>(
-      `[data-edge-hit-id*="bool:${nodeIdOf(trigCard)}:out->${nodeIdOf(setCard)}:gate"]`,
+    const confNode = canvasNodesByCategory(container, 'value_source').find(
+      (n) => nodeText(n).includes('#Confidence'),
     )
-    if (!directHit) {
-      throw new Error('expected hit path for Trigger -> Set wire')
+    const trigCanvasId = firstCanvasByCategory(container, 'trigger').id
+    const gateId = firstCanvasByCategory(container, 'logic_gate').id
+    const setId = firstCanvasByCategory(container, 'action').id
+    if (!confNode) throw new Error('expected #Confidence card')
+    const directEdge = canvasEdges(container).find((e) =>
+      e.id.includes(`bool:${trigCanvasId}:out->${setId}:gate`),
+    )
+    if (!directEdge) {
+      throw new Error('expected Trigger -> Set wire')
     }
-    await fireEvent.pointerDown(directHit, { button: 0, pointerType: 'mouse' })
+    await clickCanvasEdge(container, directEdge.id)
     const directDisconnect = container.querySelector<HTMLButtonElement>(
-      `[data-disconnect-edge-id*="bool:${nodeIdOf(trigCard)}:out->${nodeIdOf(setCard)}:gate"]`,
+      `[data-disconnect-edge-id="${CSS.escape(directEdge.id)}"]`,
     )
     if (!directDisconnect) {
       throw new Error('expected disconnect button for Trigger -> Set wire')
     }
     await fireEvent.click(directDisconnect)
-    await clickPort(container, nodeIdOf(gateCard), 'out', 'out')
-    await clickPort(container, nodeIdOf(setCard), 'in', 'gate')
+    await clickPort(container, gateId, 'out', 'out')
+    await clickPort(container, setId, 'in', 'gate')
 
-    const confOut = confCard.querySelector<HTMLButtonElement>(
-      '[data-port-side="out"][data-port-id="out"]',
-    )
-    const gateIn = gateCard.querySelector<HTMLButtonElement>(
-      '[data-port-id="in:add"]',
-    )
-    if (!confOut || !gateIn)
-      throw new Error('expected #Confidence out and AND in:add ports')
-    await fireEvent.click(confOut)
-    await fireEvent.click(gateIn)
+    await clickCanvasPort(container, confNode.id, 'out', 'out')
+    await clickCanvasPort(container, gateId, 'in', 'in:add')
 
     const spliceDialog = screen.getByRole('dialog', {
       name: 'Insert step on wire',
@@ -1759,10 +1774,10 @@ describe('Adversarial usability v2: bidirectional type-constrained wire insertio
     if (!gteBtn) throw new Error('expected cond:gte button')
     expect(gteBtn).toBeInTheDocument()
     await fireEvent.click(gteBtn)
-    const condCard = firstNodeEl(container, '[data-category="condition"]')
-    await clickPort(container, nodeIdOf(trigCard), 'out', 'out')
-    await clickPort(container, nodeIdOf(condCard), 'in', 'gate')
-    await fireEvent.click(condCard)
+    const condId = firstCanvasByCategory(container, 'condition').id
+    await clickPort(container, trigCanvasId, 'out', 'out')
+    await clickPort(container, condId, 'in', 'gate')
+    await clickCanvasNode(container, condId)
     const condInspector = screen.getByRole('complementary', {
       name: /Inspector: Condition/,
     })
@@ -1784,7 +1799,7 @@ describe('Adversarial usability v2: bidirectional type-constrained wire insertio
     expect(compareInput).toHaveAttribute('type', 'number')
     await fireEvent.input(compareInput, { target: { value: '50' } })
 
-    expect(container.querySelectorAll('.flow-node.has-error')).toHaveLength(0)
+    expect(canvasErrorNodes(container)).toHaveLength(0)
     await fireEvent.click(
       screen.getByRole('button', { name: 'Save automation' }),
     )
@@ -1830,24 +1845,14 @@ describe('Adversarial usability v2: bidirectional type-constrained wire insertio
         },
       })
 
-      const setActId = nodeIdOf(
-        firstNodeEl(container, '[data-category="action"]'),
+      const setActId = firstCanvasByCategory(container, 'action').id
+      const dataEdge = canvasEdges(container).find(
+        (e) => e.kind === 'data' && e.toId === setActId,
       )
-      const dataEdgePath = container.querySelector<SVGPathElement>(
-        `path.flow-edge-path[data-edge-kind="data"][data-to-node="${setActId}"]`,
-      )
-      const dataEdgeHit = dataEdgePath?.dataset.edgeId
-        ? container.querySelector<SVGPathElement>(
-            `[data-edge-hit-id="${CSS.escape(dataEdgePath.dataset.edgeId)}"]`,
-          )
-        : null
-      if (!dataEdgeHit) {
-        throw new Error('expected [#Status -> Set #Title] wire hit path')
+      if (!dataEdge) {
+        throw new Error('expected [#Status -> Set #Title] wire')
       }
-      await fireEvent.pointerDown(dataEdgeHit, {
-        button: 0,
-        pointerType: 'mouse',
-      })
+      await clickCanvasEdge(container, dataEdge.id)
       const dataPlusBtn = container.querySelector<HTMLButtonElement>(
         `.flow-edge-insert-btn[data-edge-kind="data"][data-to-node="${setActId}"]`,
       )
@@ -1886,7 +1891,7 @@ describe('Adversarial usability v2: bidirectional type-constrained wire insertio
       await fireEvent.click(
         within(spliceDialog).getByRole('button', { name: labelRe }),
       )
-      expect(container.querySelectorAll('.flow-node.has-error')).toHaveLength(0)
+      expect(canvasErrorNodes(container)).toHaveLength(0)
       await fireEvent.click(
         screen.getByRole('button', { name: 'Save automation' }),
       )
@@ -1950,42 +1955,32 @@ describe('Adversarial usability v2: bidirectional type-constrained wire insertio
       screen.getByRole('button', { name: 'Add Logic Gate (AND / OR)' }),
     )
 
-    const statusCard = [
-      ...container.querySelectorAll<HTMLElement>(
-        '[data-category="value_source"]',
-      ),
-    ].find((el) => el.textContent?.includes('#Status'))
-    const trigCard = firstNodeEl(container, '[data-category="trigger"]')
-    const gateCard = firstNodeEl(container, '[data-category="logic_gate"]')
-    const setCard = firstNodeEl(container, '[data-category="action"]')
-    if (!statusCard) throw new Error('expected #Status card')
-    const directHit = container.querySelector<SVGPathElement>(
-      `[data-edge-hit-id*="bool:${nodeIdOf(trigCard)}:out->${nodeIdOf(setCard)}:gate"]`,
+    const statusNode = canvasNodesByCategory(container, 'value_source').find(
+      (n) => nodeText(n).includes('#Status'),
     )
-    if (!directHit) {
-      throw new Error('expected hit path for Trigger -> Set wire')
+    const trigId = firstCanvasByCategory(container, 'trigger').id
+    const gateId = firstCanvasByCategory(container, 'logic_gate').id
+    const setId = firstCanvasByCategory(container, 'action').id
+    if (!statusNode) throw new Error('expected #Status card')
+    const directEdge = canvasEdges(container).find((e) =>
+      e.id.includes(`bool:${trigId}:out->${setId}:gate`),
+    )
+    if (!directEdge) {
+      throw new Error('expected Trigger -> Set wire')
     }
-    await fireEvent.pointerDown(directHit, { button: 0, pointerType: 'mouse' })
+    await clickCanvasEdge(container, directEdge.id)
     const directDisconnect = container.querySelector<HTMLButtonElement>(
-      `[data-disconnect-edge-id*="bool:${nodeIdOf(trigCard)}:out->${nodeIdOf(setCard)}:gate"]`,
+      `[data-disconnect-edge-id="${CSS.escape(directEdge.id)}"]`,
     )
     if (!directDisconnect) {
       throw new Error('expected disconnect button for Trigger -> Set wire')
     }
     await fireEvent.click(directDisconnect)
-    await clickPort(container, nodeIdOf(gateCard), 'out', 'out')
-    await clickPort(container, nodeIdOf(setCard), 'in', 'gate')
+    await clickPort(container, gateId, 'out', 'out')
+    await clickPort(container, setId, 'in', 'gate')
 
-    const statusOut = statusCard.querySelector<HTMLButtonElement>(
-      '[data-port-side="out"][data-port-id="out"]',
-    )
-    const gateIn = gateCard.querySelector<HTMLButtonElement>(
-      '[data-port-id="in:add"]',
-    )
-    if (!statusOut || !gateIn) throw new Error('expected ports')
-
-    await fireEvent.click(statusOut)
-    await fireEvent.click(gateIn)
+    await clickCanvasPort(container, statusNode.id, 'out', 'out')
+    await clickCanvasPort(container, gateId, 'in', 'in:add')
 
     const spliceDialog = screen.getByRole('dialog', {
       name: 'Insert step on wire',
@@ -2007,10 +2002,10 @@ describe('Adversarial usability v2: bidirectional type-constrained wire insertio
     )
     if (!isEmptyBtn) throw new Error('expected cond:is_empty button')
     await fireEvent.click(isEmptyBtn)
-    const condCard = firstNodeEl(container, '[data-category="condition"]')
-    await clickPort(container, nodeIdOf(trigCard), 'out', 'out')
-    await clickPort(container, nodeIdOf(condCard), 'in', 'gate')
-    expect(container.querySelectorAll('.flow-node.has-error')).toHaveLength(0)
+    const condId = firstCanvasByCategory(container, 'condition').id
+    await clickPort(container, trigId, 'out', 'out')
+    await clickPort(container, condId, 'in', 'gate')
+    expect(canvasErrorNodes(container)).toHaveLength(0)
     await fireEvent.click(
       screen.getByRole('button', { name: 'Save automation' }),
     )
@@ -2091,21 +2086,14 @@ describe('Adversarial usability v2: bidirectional type-constrained wire insertio
       },
     })
 
-    const setActId = nodeIdOf(
-      firstNodeEl(container, '[data-category="action"]'),
+    const setActId = firstCanvasByCategory(container, 'action').id
+    const dataEdge = canvasEdges(container).find(
+      (e) => e.kind === 'data' && e.toId === setActId,
     )
-    const dataEdgePath = container.querySelector<SVGPathElement>(
-      `path.flow-edge-path[data-edge-kind="data"][data-to-node="${setActId}"]`,
-    )
-    const dataEdgeHit = dataEdgePath?.dataset.edgeId
-      ? container.querySelector<SVGPathElement>(
-          `[data-edge-hit-id="${CSS.escape(dataEdgePath.dataset.edgeId)}"]`,
-        )
-      : null
-    if (!dataEdgeHit) {
-      throw new Error('expected [#Expenses -> Set #Total] wire hit path')
+    if (!dataEdge) {
+      throw new Error('expected [#Expenses -> Set #Total] wire')
     }
-    await fireEvent.pointerDown(dataEdgeHit, { button: 0, pointerType: 'mouse' })
+    await clickCanvasEdge(container, dataEdge.id)
     const dataPlusBtn = container.querySelector<HTMLButtonElement>(
       `.flow-edge-insert-btn[data-edge-kind="data"][data-to-node="${setActId}"]`,
     )
@@ -2144,7 +2132,7 @@ describe('Adversarial usability v2: bidirectional type-constrained wire insertio
     await fireEvent.click(
       within(spliceDialog).getByRole('button', { name: /Sum of #Amount/i }),
     )
-    expect(container.querySelectorAll('.flow-node.has-error')).toHaveLength(0)
+    expect(canvasErrorNodes(container)).toHaveLength(0)
     await fireEvent.click(
       screen.getByRole('button', { name: 'Save automation' }),
     )
@@ -2202,19 +2190,16 @@ describe('Adversarial usability v2: bidirectional type-constrained wire insertio
       },
     })
 
-    const mapId = nodeIdOf(firstNodeEl(container, '.flow-node-map-card'))
-    const mapEdgePath = container.querySelector<SVGPathElement>(
-      `path.flow-edge-path[data-edge-kind="data"][data-to-node="${mapId}"][data-to-port="list"]`,
+    const mapNode = canvasMapNodes(container)[0]
+    if (!mapNode) throw new Error('expected Map List card')
+    const mapId = mapNode.id
+    const mapEdge = canvasEdges(container).find(
+      (e) => e.kind === 'data' && e.toId === mapId && e.toPortId === 'list',
     )
-    const mapEdgeHit = mapEdgePath?.dataset.edgeId
-      ? container.querySelector<SVGPathElement>(
-          `[data-edge-hit-id="${CSS.escape(mapEdgePath.dataset.edgeId)}"]`,
-        )
-      : null
-    if (!mapEdgeHit) {
-      throw new Error('expected [#Expenses -> Map List] wire hit path')
+    if (!mapEdge) {
+      throw new Error('expected [#Expenses -> Map List] wire')
     }
-    await fireEvent.pointerDown(mapEdgeHit, { button: 0, pointerType: 'mouse' })
+    await clickCanvasEdge(container, mapEdge.id)
     const dataPlusBtn = container.querySelector<HTMLButtonElement>(
       `.flow-edge-insert-btn[data-edge-kind="data"][data-to-node="${mapId}"][data-to-port="list"]`,
     )
@@ -2276,21 +2261,14 @@ describe('Adversarial usability v2: bidirectional type-constrained wire insertio
       },
     })
 
-    const setActId = nodeIdOf(
-      firstNodeEl(container, '[data-category="action"]'),
+    const setActId = firstCanvasByCategory(container, 'action').id
+    const boolEdge = canvasEdges(container).find(
+      (e) => e.kind === 'bool' && e.toId === setActId && e.toPortId === 'gate',
     )
-    const boolEdgePath = container.querySelector<SVGPathElement>(
-      `path.flow-edge-path[data-edge-kind="bool"][data-to-node="${setActId}"][data-to-port="gate"]`,
-    )
-    const boolEdgeHit = boolEdgePath?.dataset.edgeId
-      ? container.querySelector<SVGPathElement>(
-          `[data-edge-hit-id="${CSS.escape(boolEdgePath.dataset.edgeId)}"]`,
-        )
-      : null
-    if (!boolEdgeHit) {
-      throw new Error('expected [Compare -> Set Value:gate] wire hit path')
+    if (!boolEdge) {
+      throw new Error('expected [Compare -> Set Value:gate] wire')
     }
-    await fireEvent.pointerDown(boolEdgeHit, { button: 0, pointerType: 'mouse' })
+    await clickCanvasEdge(container, boolEdge.id)
     const boolPlusBtn = container.querySelector<HTMLButtonElement>(
       `.flow-edge-insert-btn[data-edge-kind="bool"][data-to-node="${setActId}"][data-to-port="gate"]`,
     )
@@ -2319,10 +2297,8 @@ describe('Adversarial usability v2: bidirectional type-constrained wire insertio
       within(spliceDialog).getByRole('button', { name: /Map List/i }),
     ).toBeInTheDocument()
     await fireEvent.click(notBtn)
-    expect(
-      container.querySelector('[data-category="logic_gate"]'),
-    ).not.toBeNull()
-    expect(container.querySelectorAll('.flow-node.has-error')).toHaveLength(0)
+    expect(canvasNodesByCategory(container, 'logic_gate')).toHaveLength(1)
+    expect(canvasErrorNodes(container)).toHaveLength(0)
     await fireEvent.click(
       screen.getByRole('button', { name: 'Save automation' }),
     )
@@ -2332,4 +2308,3 @@ describe('Adversarial usability v2: bidirectional type-constrained wire insertio
     ).toContain('!(')
   })
 })
-

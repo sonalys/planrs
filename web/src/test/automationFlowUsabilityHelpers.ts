@@ -1,5 +1,8 @@
 import { fireEvent, within } from '@testing-library/svelte'
 import { afterEach, beforeAll, expect } from 'vitest'
+import {
+  clickCanvasPort,
+} from '@/test/flowCanvasTestHelpers'
 import type { PluginCatalog } from '@/lib/api/plugins'
 import { analyzeAutomation, createProperty, declarePage, initWasm, setPluginCatalog, WasmCrdtDocument } from '@/lib/api/wasm'
 import { pageDocumentState } from '@/lib/app/page/pageDocument.svelte'
@@ -611,30 +614,12 @@ export function firstTriggerId(graph: FlowGraph): string {
   return trig.id
 }
 
-export function firstNodeEl(container: HTMLElement, selector: string): HTMLElement {
-  const el = container.querySelector<HTMLElement>(selector)
-  if (!el) throw new Error(`expected element matching ${selector}`)
-  return el
-}
-
-export function nodeIdOf(el: HTMLElement): string {
-  const id = el.dataset.nodeId
-  if (!id) throw new Error('expected data-node-id on flow card')
-  return id
-}
-
 export async function clickPort(
   container: HTMLElement,
   nodeId: string,
   side: 'in' | 'out',
   portId: string,
 ): Promise<void> {
-  const btn = container.querySelector<HTMLButtonElement>(
-    `[data-port-node-id="${CSS.escape(nodeId)}"][data-port-side="${side}"][data-port-id="${CSS.escape(portId)}"]`,
-  )
-  if (!btn) {
-    throw new Error(`expected port ${nodeId}:${side}:${portId}`)
-  }
-  await fireEvent.click(btn)
+  await clickCanvasPort(container, nodeId, side, portId)
 }
 

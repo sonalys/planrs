@@ -31,7 +31,6 @@ describe('icons', () => {
     const src = join(import.meta.dirname, '..')
     const allowedSvg = [
       'Icon.svelte',
-      'FlowEdgeSvg.svelte',
       'CanvasObjectLayer.svelte',
       'CanvasArrowLayer.svelte',
       'MapLinkLayer.svelte',
