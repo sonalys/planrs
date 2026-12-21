@@ -1041,6 +1041,31 @@ impl DocumentRepository for InMemoryDocumentRepository {
         Ok(scored.into_iter().map(|(_, candidate)| candidate).collect())
     }
 
+    async fn load_search_snippets(
+        &self,
+        document_ids: &[DocumentId],
+        query: &planrs_api::ParsedSearchQuery,
+    ) -> RepositoryResult<HashMap<DocumentId, (String, String)>> {
+        if document_ids.is_empty() || query.is_empty_search() || query.has_unresolvable_tag() {
+            return Ok(HashMap::new());
+        }
+        let documents = self.documents.lock().await;
+        let mut snippets = HashMap::with_capacity(document_ids.len());
+        for &id in document_ids {
+            if let Some(document) = documents.get(&id) {
+                let title_text = document
+                    .properties
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let body_text = document.joined_search_text();
+                snippets.insert(id, (title_text, body_text));
+            }
+        }
+        Ok(snippets)
+    }
+
     async fn load_document(&self, id: DocumentId) -> RepositoryResult<Option<LoadedDocument>> {
         self.reads.document_loads.fetch_add(1, Ordering::Relaxed);
         let documents = self.documents.lock().await;

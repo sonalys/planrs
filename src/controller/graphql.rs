@@ -1,6 +1,7 @@
 use super::access::{
     AccessPrincipal, can_manage_workspace, document_access_by_id,
-    document_access_contexts_with_relations, effective_access, effective_relations,
+    document_access_contexts_with_relations, document_with_access, effective_access,
+    effective_relations,
 };
 use super::automations::document_automations_for_principal;
 use super::blobs::{BlobReferenceError, add_blob_reference_for_principal, from_another_origin};
@@ -49,10 +50,7 @@ use crate::{
         },
         seed::WORKSPACE_FOLDER,
         themes::{UpdateAppearanceRequest, UserAppearanceView},
-        workspace::{
-            ActivityPerson, RelationChangeBatchItem, ServerWorkspaceBackend, page_size,
-            resolve_activity_person,
-        },
+        workspace::{ActivityPerson, RelationChangeBatchItem, ServerWorkspaceBackend, page_size},
     },
 };
 use axum::{
@@ -375,6 +373,19 @@ struct GraphqlInvitation {
     used_by: Option<String>,
     revoked_at: Option<String>,
     archived_at: Option<String>,
+}
+
+#[derive(GraphQLObject)]
+struct GraphqlDocumentSnippet {
+    document_id: String,
+    snippet: String,
+}
+
+#[derive(GraphQLObject)]
+struct GraphqlDocumentQueryPage {
+    items: Vec<GraphqlDocument>,
+    next_cursor: Option<String>,
+    snippets: Vec<GraphqlDocumentSnippet>,
 }
 
 #[derive(GraphQLObject)]
@@ -819,7 +830,8 @@ impl GraphqlQuery {
         group_by: Option<String>,
         cursor: Option<String>,
         limit: Option<i32>,
-    ) -> FieldResult<GraphqlDocumentPage> {
+        include_snippets: Option<bool>,
+    ) -> FieldResult<GraphqlDocumentQueryPage> {
         let filter = filter_rules_json
             .as_deref()
             .filter(|value| !value.trim().is_empty())
@@ -830,20 +842,33 @@ impl GraphqlQuery {
         let sort_dir =
             SortDirection::parse(sort_dir.as_deref(), sort_by).map_err(graphql_message)?;
         let group_by = DocumentGroupBy::parse(group_by.as_deref()).map_err(graphql_message)?;
-        let page = graphql_backend(context)
-            .query_documents(DocumentQuery {
-                folder,
-                filter,
-                search,
-                sort_by,
-                sort_dir,
-                group_by,
-                cursor,
-                limit: Some(clamp_query_limit(limit)),
-            })
+        let (page, snippets) = graphql_backend(context)
+            .query_documents_with_snippets(
+                DocumentQuery {
+                    folder,
+                    filter,
+                    search,
+                    sort_by,
+                    sort_dir,
+                    group_by,
+                    cursor,
+                    limit: Some(clamp_query_limit(limit)),
+                },
+                include_snippets.unwrap_or(false),
+            )
             .await
             .map_err(graphql_error)?;
-        Ok(graphql_page(page))
+        Ok(GraphqlDocumentQueryPage {
+            items: page.items.into_iter().map(graphql_document).collect(),
+            next_cursor: page.next_cursor,
+            snippets: snippets
+                .into_iter()
+                .map(|(document_id, snippet)| GraphqlDocumentSnippet {
+                    document_id: document_id.to_string(),
+                    snippet,
+                })
+                .collect(),
+        })
     }
 
     async fn search_documents(
@@ -945,7 +970,7 @@ impl GraphqlQuery {
             _ => None,
         };
         let page_limit = planrs_api::clamp_notifications_limit(limit);
-        let (read_cursor, relations) = tokio::try_join!(
+        let (read_cursor, relations, first_batch) = tokio::try_join!(
             async {
                 context
                     .state
@@ -960,20 +985,34 @@ impl GraphqlQuery {
                     .await
                     .map_err(graphql_repository_error)
             },
+            async {
+                context
+                    .state
+                    .dependencies
+                    .user_repository
+                    .list_user_notifications(user.user_id, cursor, page_limit + 1)
+                    .await
+                    .map_err(graphql_repository_error)
+            },
         )?;
+        let mut prefetched = Some(first_batch);
         let mut kept: Vec<crate::ports::repository::UserNotificationRecord> =
             Vec::with_capacity(page_limit + 1);
         let mut has_more = false;
         let mut exhausted = false;
         let mut last_scanned_key: Option<(chrono::DateTime<chrono::Utc>, uuid::Uuid)> = None;
         for _ in 0..5 {
-            let batch = context
-                .state
-                .dependencies
-                .user_repository
-                .list_user_notifications(user.user_id, cursor, page_limit + 1)
-                .await
-                .map_err(graphql_repository_error)?;
+            let batch = if let Some(first) = prefetched.take() {
+                first
+            } else {
+                context
+                    .state
+                    .dependencies
+                    .user_repository
+                    .list_user_notifications(user.user_id, cursor, page_limit + 1)
+                    .await
+                    .map_err(graphql_repository_error)?
+            };
             if batch.is_empty() {
                 exhausted = true;
                 break;
@@ -1327,17 +1366,12 @@ impl GraphqlQuery {
         id: String,
     ) -> FieldResult<GraphqlDocumentActivity> {
         let document_id = graphql_document_id(&id)?;
-        let summary = match super::access::document_with_access(
-            &context.state,
-            &context.principal,
-            document_id,
-        )
-        .await
-        {
-            Ok(Some((summary, access))) if access.can_read() => summary,
-            Ok(Some(_) | None) => return Err(graphql_not_found()),
-            Err(error) => return Err(graphql_repository_error(error)),
-        };
+        let summary =
+            match document_with_access(&context.state, &context.principal, document_id).await {
+                Ok(Some((summary, access))) if access.can_read() => summary,
+                Ok(Some(_) | None) => return Err(graphql_not_found()),
+                Err(error) => return Err(graphql_repository_error(error)),
+            };
         let activity = context
             .state
             .dependencies
@@ -2361,28 +2395,21 @@ impl GraphqlMutation {
             ));
         };
         let document_id = graphql_document_id(&id)?;
-        match document_access_by_id(&context.state, &context.principal, document_id).await {
-            Ok(Some(access)) if access.can_write() => {}
-            Ok(Some(access)) if access.can_read() => {
-                return Err(graphql_field_error(
-                    "Forbidden",
-                    GraphqlErrorCode::Forbidden,
-                ));
-            }
-            Ok(Some(_) | None) => return Err(graphql_not_found()),
-            Err(error) => return Err(graphql_repository_error(error)),
-        }
+        let summary =
+            match document_with_access(&context.state, &context.principal, document_id).await {
+                Ok(Some((summary, access))) if access.can_write() => summary,
+                Ok(Some((_, access))) if access.can_read() => {
+                    return Err(graphql_field_error(
+                        "Forbidden",
+                        GraphqlErrorCode::Forbidden,
+                    ));
+                }
+                Ok(Some(_) | None) => return Err(graphql_not_found()),
+                Err(error) => return Err(graphql_repository_error(error)),
+            };
         let history_id = history_id
             .parse::<i64>()
             .map_err(|_| graphql_message("Invalid history id"))?;
-        let summary = context
-            .state
-            .dependencies
-            .document_repository
-            .get_document_summary(document_id)
-            .await
-            .map_err(graphql_repository_error)?
-            .ok_or_else(graphql_not_found)?;
         if summary.deleted_at.is_some() {
             return Err(graphql_repository_error(RepositoryError::DocumentTrashed));
         }
@@ -2438,25 +2465,18 @@ impl GraphqlMutation {
             ));
         };
         let document_id = graphql_document_id(&id)?;
-        match document_access_by_id(&context.state, &context.principal, document_id).await {
-            Ok(Some(access)) if access.can_write() => {}
-            Ok(Some(access)) if access.can_read() => {
-                return Err(graphql_field_error(
-                    "Forbidden",
-                    GraphqlErrorCode::Forbidden,
-                ));
-            }
-            Ok(Some(_) | None) => return Err(graphql_not_found()),
-            Err(error) => return Err(graphql_repository_error(error)),
-        }
-        let summary = context
-            .state
-            .dependencies
-            .document_repository
-            .get_document_summary(document_id)
-            .await
-            .map_err(graphql_repository_error)?
-            .ok_or_else(graphql_not_found)?;
+        let summary =
+            match document_with_access(&context.state, &context.principal, document_id).await {
+                Ok(Some((summary, access))) if access.can_write() => summary,
+                Ok(Some((_, access))) if access.can_read() => {
+                    return Err(graphql_field_error(
+                        "Forbidden",
+                        GraphqlErrorCode::Forbidden,
+                    ));
+                }
+                Ok(Some(_) | None) => return Err(graphql_not_found()),
+                Err(error) => return Err(graphql_repository_error(error)),
+            };
         if summary.deleted_at.is_some() {
             return Err(graphql_repository_error(RepositoryError::DocumentTrashed));
         }
@@ -2484,28 +2504,21 @@ impl GraphqlMutation {
             ));
         };
         let document_id = graphql_document_id(&id)?;
-        match document_access_by_id(&context.state, &context.principal, document_id).await {
-            Ok(Some(access)) if access.can_write() => {}
-            Ok(Some(access)) if access.can_read() => {
-                return Err(graphql_field_error(
-                    "Forbidden",
-                    GraphqlErrorCode::Forbidden,
-                ));
-            }
-            Ok(Some(_) | None) => return Err(graphql_not_found()),
-            Err(error) => return Err(graphql_repository_error(error)),
-        }
+        let summary =
+            match document_with_access(&context.state, &context.principal, document_id).await {
+                Ok(Some((summary, access))) if access.can_write() => summary,
+                Ok(Some((_, access))) if access.can_read() => {
+                    return Err(graphql_field_error(
+                        "Forbidden",
+                        GraphqlErrorCode::Forbidden,
+                    ));
+                }
+                Ok(Some(_) | None) => return Err(graphql_not_found()),
+                Err(error) => return Err(graphql_repository_error(error)),
+            };
         let snapshot_id = snapshot_id
             .parse::<i64>()
             .map_err(|_| graphql_message("Invalid snapshot id"))?;
-        let summary = context
-            .state
-            .dependencies
-            .document_repository
-            .get_document_summary(document_id)
-            .await
-            .map_err(graphql_repository_error)?
-            .ok_or_else(graphql_not_found)?;
         if summary.deleted_at.is_some() {
             return Err(graphql_repository_error(RepositoryError::DocumentTrashed));
         }
@@ -2623,58 +2636,13 @@ async fn resolve_activity_people(
     context: &GraphqlContext,
     ids: [Option<UserId>; 3],
 ) -> [Option<ActivityPerson>; 3] {
-    let session_user = context.profile.as_ref().and(context.user.as_ref());
-    let mut unique: Vec<UserId> = Vec::with_capacity(3);
-    for id in ids.into_iter().flatten() {
-        if session_user.is_some_and(|user| user.user_id == id) {
-            continue;
-        }
-        if !unique.contains(&id) {
-            unique.push(id);
-        }
-    }
-    let fetched = match unique.as_slice() {
-        [] => Vec::new(),
-        [first] => vec![(
-            *first,
-            resolve_activity_person(&context.state, Some(*first)).await,
-        )],
-        [first, second] => {
-            let (first_person, second_person) = tokio::join!(
-                resolve_activity_person(&context.state, Some(*first)),
-                resolve_activity_person(&context.state, Some(*second)),
-            );
-            vec![(*first, first_person), (*second, second_person)]
-        }
-        [first, second, third, ..] => {
-            let (first_person, second_person, third_person) = tokio::join!(
-                resolve_activity_person(&context.state, Some(*first)),
-                resolve_activity_person(&context.state, Some(*second)),
-                resolve_activity_person(&context.state, Some(*third)),
-            );
-            vec![
-                (*first, first_person),
-                (*second, second_person),
-                (*third, third_person),
-            ]
-        }
-    };
+    let resolved = resolve_activity_people_map(context, ids).await;
     let lookup = |id: Option<UserId>| -> Option<ActivityPerson> {
         let id = id?;
-        if let Some(user) = session_user.filter(|user| user.user_id == id) {
-            return Some(ActivityPerson {
-                id: id.to_string(),
-                username: Some(user.username.clone()),
-            });
-        }
-        fetched
-            .iter()
-            .find(|(uid, _)| *uid == id)
-            .and_then(|(_, person)| person.as_ref())
-            .map(|person| ActivityPerson {
-                id: person.id.clone(),
-                username: person.username.clone(),
-            })
+        resolved.get(&id).map(|person| ActivityPerson {
+            id: person.id.clone(),
+            username: person.username.clone(),
+        })
     };
     [lookup(ids[0]), lookup(ids[1]), lookup(ids[2])]
 }
@@ -2721,14 +2689,23 @@ async fn resolve_activity_people_map(
             unique.push(id);
         }
     }
-    let fetched =
-        futures_util::future::join_all(unique.into_iter().map(|id| async move {
-            (id, resolve_activity_person(&context.state, Some(id)).await)
-        }))
-        .await;
-    for (id, person) in fetched {
-        if let Some(person) = person {
-            resolved.insert(id, person);
+    if !unique.is_empty() {
+        let fetched = context
+            .state
+            .dependencies
+            .user_repository
+            .get_user_summaries_by_ids(&unique)
+            .await
+            .unwrap_or_default();
+        for id in unique {
+            let username = fetched.get(&id).map(|user| user.username.clone());
+            resolved.insert(
+                id,
+                ActivityPerson {
+                    id: id.to_string(),
+                    username,
+                },
+            );
         }
     }
     resolved

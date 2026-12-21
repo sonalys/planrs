@@ -81,6 +81,21 @@ pub trait UserRepository: Sync + Send {
     async fn delete_group(&self, name: &str) -> RepositoryResult<GroupDeletion>;
     async fn get_user_by_username(&self, username: &str) -> RepositoryResult<Option<User>>;
     async fn get_user_by_id(&self, id: UserId) -> RepositoryResult<Option<User>>;
+    async fn get_user_summaries_by_ids(
+        &self,
+        ids: &[UserId],
+    ) -> RepositoryResult<std::collections::HashMap<UserId, UserSummary>> {
+        let mut users = std::collections::HashMap::with_capacity(ids.len());
+        for &id in ids {
+            if users.contains_key(&id) {
+                continue;
+            }
+            if let Some(user) = self.get_user_by_id(id).await? {
+                users.insert(id, user.summary());
+            }
+        }
+        Ok(users)
+    }
     async fn list_users(&self) -> RepositoryResult<Vec<UserSummary>>;
     async fn update_user(&self, user: &UserSummary) -> RepositoryResult<()>;
     async fn soft_delete_user(&self, id: UserId, actor_id: UserId) -> RepositoryResult<bool>;

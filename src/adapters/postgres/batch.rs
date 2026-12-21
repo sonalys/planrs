@@ -27,17 +27,41 @@ impl From<CopyError> for RepositoryError {
 async fn reserve_event_ids(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     count: usize,
+    lock_access_generation: bool,
 ) -> Result<Vec<i64>, DocumentBatchError> {
     if count == 0 {
+        if lock_access_generation {
+            sqlx::query("SELECT 1 FROM access_generation WHERE id = TRUE FOR NO KEY UPDATE")
+                .execute(&mut **transaction)
+                .await
+                .map_err(RepositoryError::storage(
+                    "Failed to lock access generation for batch",
+                ))?;
+        }
         return Ok(Vec::new());
     }
-    let mut ids: Vec<i64> = sqlx::query_scalar(
-        "SELECT nextval(pg_get_serial_sequence('document_updates', 'id')) \
-         FROM generate_series(1, $1)",
-    )
-    .bind(i64::try_from(count).map_err(RepositoryError::storage("A batch has too many events"))?)
-    .fetch_all(&mut **transaction)
-    .await
+    let count_i64 =
+        i64::try_from(count).map_err(RepositoryError::storage("A batch has too many events"))?;
+    let mut ids: Vec<i64> = if lock_access_generation {
+        sqlx::query_scalar(
+            "WITH locked AS MATERIALIZED ( \
+                 SELECT 1 FROM access_generation WHERE id = TRUE FOR NO KEY UPDATE \
+             ) \
+             SELECT nextval(pg_get_serial_sequence('document_updates', 'id')) \
+             FROM locked, generate_series(1, $1)",
+        )
+        .bind(count_i64)
+        .fetch_all(&mut **transaction)
+        .await
+    } else {
+        sqlx::query_scalar(
+            "SELECT nextval(pg_get_serial_sequence('document_updates', 'id')) \
+             FROM generate_series(1, $1)",
+        )
+        .bind(count_i64)
+        .fetch_all(&mut **transaction)
+        .await
+    }
     .map_err(RepositoryError::storage(
         "Failed to reserve batch event ids",
     ))?;
@@ -350,18 +374,29 @@ impl DocumentBatchWriter for PostgresRepository {
             }
         }
         let schema_keys: Vec<String> = schema_key_set.into_iter().collect();
-        let folder_schemas =
-            super::documents::load_folder_property_schemas_in_tx(&mut transaction, &schema_keys)
-                .await?;
         let ids = entries
             .iter()
             .map(|entry| entry.id.as_uuid())
             .collect::<Vec<_>>();
         let row = sqlx::query(
             "SELECT now() AS created_at, clock_timestamp() AS edited_at, \
-                    ARRAY(SELECT id FROM documents WHERE id = ANY($1)) AS taken",
+                    set_config('planrs.skip_search_title_trigger', 'on', true), \
+                    ARRAY(SELECT id FROM documents WHERE id = ANY($1)) AS taken, \
+                    CASE WHEN cardinality($2::text[]) > 0 THEN COALESCE(( \
+                        SELECT jsonb_agg( \
+                            jsonb_build_object( \
+                                'folder_key', s.folder_key, \
+                                'schema', s.schema, \
+                                'version', s.version, \
+                                'updated_at', s.updated_at \
+                            ) ORDER BY s.folder_key ASC \
+                        ) \
+                        FROM folder_property_schemas s \
+                        WHERE s.folder_key = ANY($2::text[]) \
+                    ), '[]'::jsonb) ELSE '[]'::jsonb END AS schemas",
         )
         .bind(&ids)
+        .bind(&schema_keys)
         .fetch_one(&mut *transaction)
         .await
         .map_err(RepositoryError::storage(
@@ -373,6 +408,8 @@ impl DocumentBatchWriter for PostgresRepository {
         let taken = column::<Vec<Uuid>>(&row, "taken")?
             .into_iter()
             .collect::<HashSet<_>>();
+        let raw_schemas = column::<Json<Value>>(&row, "schemas")?.0;
+        let folder_schemas = super::documents::folder_property_schemas_from_json(&raw_schemas)?;
 
         let mut planned: Vec<PlannedDocument> = Vec::with_capacity(entries.len());
         let mut seen = HashSet::with_capacity(entries.len());
@@ -391,7 +428,8 @@ impl DocumentBatchWriter for PostgresRepository {
         }
 
         let events = planned.iter().map(|plan| plan.events.len()).sum();
-        let event_ids = reserve_event_ids(&mut transaction, events).await?;
+        let had_relations = entries.iter().any(|entry| !entry.relations.is_empty());
+        let event_ids = reserve_event_ids(&mut transaction, events, had_relations).await?;
         let mut rows = batch_rows(entries, planned, &event_ids, created_at, edited_at)?;
         let batch_doc_ids: HashSet<Uuid> = ids.iter().copied().collect();
         let mut lock_source_ids: BTreeSet<Uuid> = BTreeSet::new();
@@ -403,15 +441,6 @@ impl DocumentBatchWriter for PostgresRepository {
             }
         }
         let lock_source_vec: Vec<Uuid> = lock_source_ids.into_iter().collect();
-        let had_relations = rows.relations.rows() > 0;
-        if had_relations {
-            sqlx::query("SELECT 1 FROM access_generation WHERE id = TRUE FOR NO KEY UPDATE")
-                .execute(&mut *transaction)
-                .await
-                .map_err(RepositoryError::storage(
-                    "Failed to lock access generation for batch",
-                ))?;
-        }
         let mut trigger_source_props = super::documents::load_trigger_source_properties_for_share(
             &mut transaction,
             &lock_source_vec,
@@ -419,14 +448,6 @@ impl DocumentBatchWriter for PostgresRepository {
         .await?;
         for summary in &rows.summaries {
             trigger_source_props.insert(summary.id, summary.properties.clone());
-        }
-        if !rows.search_index_ids.is_empty() {
-            sqlx::query("SELECT set_config('planrs.skip_search_title_trigger', 'on', true)")
-                .execute(&mut *transaction)
-                .await
-                .map_err(RepositoryError::storage(
-                    "Failed to configure batch search indexing",
-                ))?;
         }
         copy_batch_rows(&mut transaction, COPY_DOCUMENTS, rows.documents)
             .await
@@ -479,66 +500,85 @@ impl DocumentBatchWriter for PostgresRepository {
                 "Failed to index the uploaded blobs",
             ))?;
         if !rows.search_index_ids.is_empty() {
-            sqlx::query(
-                "INSERT INTO document_search_index \
-                     (document_id, title_text, content_indexed, updated_at) \
-                 SELECT entry.document_id, COALESCE(d.properties->>'title', ''), \
-                        true, entry.updated_at \
-                 FROM unnest($1::uuid[], $2::timestamptz[]) \
-                      AS entry(document_id, updated_at) \
-                 JOIN documents d ON d.id = entry.document_id \
-                 ON CONFLICT (document_id) DO UPDATE SET \
-                     title_text = EXCLUDED.title_text, \
-                     content_indexed = true, \
-                     updated_at = GREATEST(document_search_index.updated_at, EXCLUDED.updated_at) \
-                 WHERE NOT document_search_index.content_indexed \
-                    OR document_search_index.title_text IS DISTINCT FROM EXCLUDED.title_text",
-            )
-            .bind(&rows.search_index_ids)
-            .bind(&rows.search_index_updated_at)
-            .execute(&mut *transaction)
-            .await
-            .map_err(RepositoryError::storage(
-                "Failed to index the batch documents for search",
-            ))?;
-        }
-        if !rows.search_chunk_doc_ids.is_empty() {
-            sqlx::query(
-                "INSERT INTO document_search_chunks (document_id, chunk_key, chunk_text) \
-                 SELECT entry.document_id, entry.chunk_key, entry.chunk_text \
-                 FROM unnest($1::uuid[], $2::text[], $3::text[]) \
-                      AS entry(document_id, chunk_key, chunk_text) \
-                 ON CONFLICT (document_id, chunk_key) DO UPDATE SET \
-                     chunk_text = EXCLUDED.chunk_text \
-                 WHERE document_search_chunks.chunk_text IS DISTINCT FROM EXCLUDED.chunk_text",
-            )
-            .bind(&rows.search_chunk_doc_ids)
-            .bind(&rows.search_chunk_keys)
-            .bind(&rows.search_chunk_texts)
-            .execute(&mut *transaction)
-            .await
-            .map_err(RepositoryError::storage(
-                "Failed to index the batch document search chunks",
-            ))?;
-        }
-        if !rows.search_index_ids.is_empty() {
-            sqlx::query(
-                "INSERT INTO document_trigger_index (document_id, indexed, updated_at) \
-                 SELECT entry.document_id, true, entry.updated_at \
-                 FROM unnest($1::uuid[], $2::timestamptz[]) \
-                      AS entry(document_id, updated_at) \
-                 ON CONFLICT (document_id) DO UPDATE SET \
-                     indexed = true, \
-                     updated_at = GREATEST(document_trigger_index.updated_at, EXCLUDED.updated_at) \
-                 WHERE NOT document_trigger_index.indexed",
-            )
-            .bind(&rows.search_index_ids)
-            .bind(&rows.search_index_updated_at)
-            .execute(&mut *transaction)
-            .await
-            .map_err(RepositoryError::storage(
-                "Failed to mark batch documents as trigger indexed",
-            ))?;
+            if rows.search_chunk_doc_ids.is_empty() {
+                sqlx::query(
+                    "WITH s_idx AS ( \
+                         INSERT INTO document_search_index \
+                             (document_id, title_text, content_indexed, updated_at) \
+                         SELECT entry.document_id, COALESCE(d.properties->>'title', ''), \
+                                true, entry.updated_at \
+                         FROM unnest($1::uuid[], $2::timestamptz[]) \
+                              AS entry(document_id, updated_at) \
+                         JOIN documents d ON d.id = entry.document_id \
+                         ON CONFLICT (document_id) DO UPDATE SET \
+                             title_text = EXCLUDED.title_text, \
+                             content_indexed = true, \
+                             updated_at = GREATEST(document_search_index.updated_at, EXCLUDED.updated_at) \
+                         WHERE NOT document_search_index.content_indexed \
+                            OR document_search_index.title_text IS DISTINCT FROM EXCLUDED.title_text \
+                     ) \
+                     INSERT INTO document_trigger_index (document_id, indexed, updated_at) \
+                     SELECT entry.document_id, true, entry.updated_at \
+                     FROM unnest($1::uuid[], $2::timestamptz[]) \
+                          AS entry(document_id, updated_at) \
+                     ON CONFLICT (document_id) DO UPDATE SET \
+                         indexed = true, \
+                         updated_at = GREATEST(document_trigger_index.updated_at, EXCLUDED.updated_at) \
+                     WHERE NOT document_trigger_index.indexed",
+                )
+                .bind(&rows.search_index_ids)
+                .bind(&rows.search_index_updated_at)
+                .execute(&mut *transaction)
+                .await
+                .map_err(RepositoryError::storage(
+                    "Failed to index the batch documents for search and triggers",
+                ))?;
+            } else {
+                sqlx::query(
+                    "WITH s_idx AS ( \
+                         INSERT INTO document_search_index \
+                             (document_id, title_text, content_indexed, updated_at) \
+                         SELECT entry.document_id, COALESCE(d.properties->>'title', ''), \
+                                true, entry.updated_at \
+                         FROM unnest($1::uuid[], $2::timestamptz[]) \
+                              AS entry(document_id, updated_at) \
+                         JOIN documents d ON d.id = entry.document_id \
+                         ON CONFLICT (document_id) DO UPDATE SET \
+                             title_text = EXCLUDED.title_text, \
+                             content_indexed = true, \
+                             updated_at = GREATEST(document_search_index.updated_at, EXCLUDED.updated_at) \
+                         WHERE NOT document_search_index.content_indexed \
+                            OR document_search_index.title_text IS DISTINCT FROM EXCLUDED.title_text \
+                     ), \
+                     s_chunks AS ( \
+                         INSERT INTO document_search_chunks (document_id, chunk_key, chunk_text) \
+                         SELECT entry.document_id, entry.chunk_key, entry.chunk_text \
+                         FROM unnest($3::uuid[], $4::text[], $5::text[]) \
+                              AS entry(document_id, chunk_key, chunk_text) \
+                         ON CONFLICT (document_id, chunk_key) DO UPDATE SET \
+                             chunk_text = EXCLUDED.chunk_text \
+                         WHERE document_search_chunks.chunk_text IS DISTINCT FROM EXCLUDED.chunk_text \
+                     ) \
+                     INSERT INTO document_trigger_index (document_id, indexed, updated_at) \
+                     SELECT entry.document_id, true, entry.updated_at \
+                     FROM unnest($1::uuid[], $2::timestamptz[]) \
+                          AS entry(document_id, updated_at) \
+                     ON CONFLICT (document_id) DO UPDATE SET \
+                         indexed = true, \
+                         updated_at = GREATEST(document_trigger_index.updated_at, EXCLUDED.updated_at) \
+                     WHERE NOT document_trigger_index.indexed",
+                )
+                .bind(&rows.search_index_ids)
+                .bind(&rows.search_index_updated_at)
+                .bind(&rows.search_chunk_doc_ids)
+                .bind(&rows.search_chunk_keys)
+                .bind(&rows.search_chunk_texts)
+                .execute(&mut *transaction)
+                .await
+                .map_err(RepositoryError::storage(
+                    "Failed to index the batch documents for search and triggers",
+                ))?;
+            }
         }
         if !rows.automations.is_empty() {
             sqlx::query(INSERT_BATCH_AUTOMATIONS)

@@ -63,6 +63,20 @@ pub trait DocumentRepository: Sync + Send {
         &self,
         query: &RepoDocumentSearchQuery,
     ) -> RepositoryResult<Vec<RepoDocumentSearchCandidate>>;
+    async fn search_documents_exact(
+        &self,
+        query: &RepoDocumentSearchQuery,
+    ) -> RepositoryResult<Vec<RepoDocumentSearchCandidate>> {
+        self.search_documents(query).await
+    }
+    async fn load_search_snippets(
+        &self,
+        document_ids: &[DocumentId],
+        query: &planrs_api::ParsedSearchQuery,
+    ) -> RepositoryResult<HashMap<DocumentId, (String, String)>> {
+        let _ = (document_ids, query);
+        Ok(HashMap::new())
+    }
     async fn load_document(&self, id: DocumentId) -> RepositoryResult<Option<LoadedDocument>>;
     async fn load_documents_since(
         &self,

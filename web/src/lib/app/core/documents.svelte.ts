@@ -245,13 +245,13 @@ export async function fetchAllPages(
   requireComplete = false,
 ): Promise<DocumentSummary[]> {
   const pages: DocumentSummary[] = []
-  const maxPages = requireComplete ? 1000 : 20
+  const maxPages = requireComplete ? 500 : 10
   let cursor: DocumentId | null = null
   for (let page = 0; page < maxPages; page += 1) {
     const result = await workspace.listDocuments(
       properties,
       cursor,
-      100,
+      200,
       trashed,
     )
     pages.push(...result.items)

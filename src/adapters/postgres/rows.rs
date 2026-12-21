@@ -105,12 +105,28 @@ pub(super) struct TailUpdate {
     update: Vec<u8>,
 }
 
-pub(super) fn tail_update_from_row(row: &PgRow) -> RepositoryResult<TailUpdate> {
-    Ok(TailUpdate {
-        id: column(row, "id")?,
-        created_at: column(row, "created_at")?,
-        update: column(row, "update_data")?,
-    })
+pub(super) fn tail_updates_from_row(row: &PgRow) -> RepositoryResult<Vec<TailUpdate>> {
+    let ids: Vec<i64> = column(row, "tail_ids")?;
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let created_ats: Vec<DateTime<Utc>> = column(row, "tail_created_ats")?;
+    let updates: Vec<Vec<u8>> = column(row, "tail_updates")?;
+    if ids.len() != created_ats.len() || ids.len() != updates.len() {
+        return Err(RepositoryError::corrupt(
+            "Stored document update tail arrays have mismatched lengths",
+        )("mismatched tail arrays"));
+    }
+    Ok(ids
+        .into_iter()
+        .zip(created_ats)
+        .zip(updates)
+        .map(|((id, created_at), update)| TailUpdate {
+            id,
+            created_at,
+            update,
+        })
+        .collect())
 }
 pub(super) struct RawStoredDocument {
     pub(super) id: DocumentId,

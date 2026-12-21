@@ -35,7 +35,7 @@ use self::{
     listener::AccessListener,
     pool::{DemandShared, MaintainerSettings, PoolLifecycle},
     search_debounce::SearchChunkDebouncer,
-    users::SessionCache,
+    users::{DirectoryCache, SessionCache},
 };
 use super::document_cache::{self, DocumentCache, Flushed};
 use crate::{
@@ -233,6 +233,7 @@ pub struct PostgresRepository {
     documents: DocumentCache<PgDocumentStore>,
     access_cache: Arc<AccessCache>,
     session_cache: Arc<SessionCache>,
+    directory_cache: Arc<DirectoryCache>,
     search_debouncer: Arc<SearchChunkDebouncer>,
     blob_summary_cache: Arc<BlobSummaryCache>,
     pages_by_id: bool,
@@ -256,6 +257,7 @@ impl PostgresRepository {
                 "idle_in_transaction_session_timeout",
                 setting_milliseconds(config.idle_in_transaction_timeout),
             ),
+            ("pg_trgm.word_similarity_threshold", "0.35".to_string()),
         ]);
         let demand_shared = Arc::new(DemandShared::new());
         let release_hook_shared = Arc::clone(&demand_shared);
@@ -286,12 +288,14 @@ impl PostgresRepository {
                     ));
                     let access_cache = Arc::new(AccessCache::default());
                     let session_cache = Arc::new(SessionCache::default());
+                    let directory_cache = Arc::new(DirectoryCache::default());
                     let search_debouncer = Arc::new(SearchChunkDebouncer::default());
                     let blob_summary_cache = Arc::new(BlobSummaryCache::default());
                     let listener = Arc::new(AccessListener::spawn(
                         options,
                         Arc::clone(&access_cache),
                         Arc::clone(&session_cache),
+                        Arc::clone(&directory_cache),
                     ));
                     return Ok(Self {
                         documents: DocumentCache::new(
@@ -308,6 +312,7 @@ impl PostgresRepository {
                         listener,
                         access_cache,
                         session_cache,
+                        directory_cache,
                         search_debouncer,
                         blob_summary_cache,
                         pages_by_id: PAGES_BY_ID,
@@ -585,6 +590,7 @@ impl PostgresRepository {
             listener: self.listener,
             access_cache: self.access_cache,
             session_cache: self.session_cache,
+            directory_cache: self.directory_cache,
             search_debouncer: self.search_debouncer,
             blob_summary_cache: self.blob_summary_cache,
             pages_by_id: self.pages_by_id,
@@ -608,6 +614,7 @@ impl PostgresRepository {
             listener: self.listener,
             access_cache: self.access_cache,
             session_cache: self.session_cache,
+            directory_cache: self.directory_cache,
             search_debouncer: self.search_debouncer,
             blob_summary_cache: self.blob_summary_cache,
             pages_by_id,
@@ -631,6 +638,7 @@ impl PostgresRepository {
             listener: self.listener,
             access_cache: self.access_cache,
             session_cache: self.session_cache,
+            directory_cache: self.directory_cache,
             search_debouncer: self.search_debouncer,
             blob_summary_cache: self.blob_summary_cache,
             pages_by_id: self.pages_by_id,

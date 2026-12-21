@@ -106,9 +106,15 @@ interface GraphqlDocument {
   properties: string
 }
 
+interface GraphqlDocumentSnippet {
+  documentId: string
+  snippet: string
+}
+
 interface GraphqlDocumentPage {
   items: GraphqlDocument[]
   nextCursor: string | null
+  snippets?: GraphqlDocumentSnippet[]
 }
 
 interface GraphqlDocumentSearchHit {
@@ -1199,23 +1205,20 @@ export class RemoteWorkspaceSocket implements WorkspaceSocket {
     options: DocumentQueryOptions,
   ): Promise<DocumentQueryPage> {
     const trimmedSearch = options.search?.trim() ?? ''
-    if (trimmedSearch !== '' && !options.cursor) {
+    if (trimmedSearch !== '') {
       const data = await graphqlRequest<{
         queryDocuments: GraphqlDocumentPage
-        searchDocuments: GraphqlDocumentSearchHit[]
       }>(
         `query QueryDocuments(
           $folder: String
           $filterRulesJson: String
           $search: String
-          $searchQuery: String!
-          $includeSubfolders: Boolean
           $sortBy: String
           $sortDir: String
           $groupBy: String
           $cursor: String
           $limit: Int
-          $snippetLimit: Int
+          $includeSnippets: Boolean
         ) {
           queryDocuments(
             folder: $folder
@@ -1226,21 +1229,14 @@ export class RemoteWorkspaceSocket implements WorkspaceSocket {
             groupBy: $groupBy
             cursor: $cursor
             limit: $limit
+            includeSnippets: $includeSnippets
           ) {
             items { ${DOCUMENT_FIELDS} }
             nextCursor
-          }
-          searchDocuments(
-            query: $searchQuery
-            folder: $folder
-            includeSubfolders: $includeSubfolders
-            limit: $snippetLimit
-          ) {
-            document { id }
-            snippet
-            matchedInTitle
-            matchedInContent
-            score
+            snippets {
+              documentId
+              snippet
+            }
           }
         }`,
         {
@@ -1249,22 +1245,20 @@ export class RemoteWorkspaceSocket implements WorkspaceSocket {
             ? JSON.stringify(options.filter)
             : null,
           search: trimmedSearch,
-          searchQuery: trimmedSearch,
-          includeSubfolders: options.folder == null,
           sortBy: options.sortBy ?? null,
           sortDir: options.sortDir ?? null,
           groupBy: options.groupBy ?? null,
           cursor: options.cursor ?? null,
           limit: options.limit ?? null,
-          snippetLimit: Math.min(50, Math.max(1, options.limit ?? 50)),
+          includeSnippets: true,
         },
         'QueryDocuments',
         options.signal ? { signal: options.signal } : undefined,
       )
       const snippets: Record<string, string> = {}
-      for (const hit of data.searchDocuments ?? []) {
-        if (hit.snippet && hit.document?.id) {
-          snippets[hit.document.id] = hit.snippet
+      for (const entry of data.queryDocuments.snippets ?? []) {
+        if (entry.snippet && entry.documentId) {
+          snippets[entry.documentId] = entry.snippet
         }
       }
       return {
