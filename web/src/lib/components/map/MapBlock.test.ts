@@ -644,7 +644,12 @@ describe('MapBlock unified with CanvasBlock', () => {
       clientX: 250,
       clientY: 220,
     })
-    expect(map.panBy).toHaveBeenCalled()
+    expect(map.panBy).toHaveBeenCalledWith([-50, -20], expect.anything())
+
+    map.panBy.mockClear()
+    surface.focus()
+    await fireEvent.keyDown(surface, { key: 'ArrowRight' })
+    expect(map.panBy).toHaveBeenCalledWith([40, 0], expect.anything())
 
     map.easeTo.mockClear()
     await fireEvent.wheel(surface, { deltaY: -120, ctrlKey: true })
