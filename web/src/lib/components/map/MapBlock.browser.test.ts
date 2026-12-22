@@ -1033,4 +1033,79 @@ describe('MapBlock browser behavior (unified Canvas + Map)', () => {
       localStorage.clear()
     }
   })
+
+  it('pastes clipboard images into a map block after clicking empty map space and via right-click Paste', async () => {
+    const onpastefiles = vi.fn()
+    const view = render(MapBlock, {
+      sectionId: 'map-browser-paste-images',
+      objects: [],
+      height: 360,
+      canWrite: true,
+      networkOnline: true,
+      onpastefiles,
+    })
+    try {
+      await waitFor(() => expect(mockMaps.length).toBeGreaterThanOrEqual(1))
+      const surface =
+        view.container.querySelector<HTMLElement>('.canvas-surface')!
+      await userEvent.click(surface)
+      expect(document.activeElement).toBe(surface)
+
+      const dt = new DataTransfer()
+      dt.items.add(
+        new File([new Uint8Array([1, 2, 3])], 'map-photo.png', {
+          type: 'image/png',
+        }),
+      )
+      const pasted = new ClipboardEvent('paste', {
+        bubbles: true,
+        cancelable: true,
+      })
+      Object.defineProperty(pasted, 'clipboardData', { value: dt })
+      surface.dispatchEvent(pasted)
+      expect(pasted.defaultPrevented).toBe(true)
+      expect(onpastefiles).toHaveBeenCalledTimes(1)
+      expect(
+        (onpastefiles.mock.calls[0]?.[0] as File[] | undefined)?.[0]?.name,
+      ).toBe('map-photo.png')
+
+      const clipBlob = new Blob([new Uint8Array([7, 8, 9])], {
+        type: 'image/png',
+      })
+      const readSpy = vi
+        .spyOn(navigator.clipboard, 'read')
+        .mockResolvedValue([
+          {
+            types: ['image/png'],
+            getType: async () => clipBlob,
+          } as unknown as ClipboardItem,
+        ])
+      try {
+        const box = surface.getBoundingClientRect()
+        surface.dispatchEvent(
+          new MouseEvent('contextmenu', {
+            bubbles: true,
+            cancelable: true,
+            button: 2,
+            clientX: box.left + 160,
+            clientY: box.top + 140,
+          }),
+        )
+        const pasteBtn = await waitFor(() => {
+          const btn = document.querySelector<HTMLButtonElement>(
+            '[data-canvas-paste-action]',
+          )
+          if (!btn) throw new Error('map paste menu missing')
+          return btn
+        })
+        await userEvent.click(pasteBtn)
+        await expect.poll(() => onpastefiles.mock.calls.length).toBe(2)
+      } finally {
+        readSpy.mockRestore()
+      }
+    } finally {
+      view.unmount()
+      localStorage.clear()
+    }
+  })
 })

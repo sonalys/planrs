@@ -9,7 +9,9 @@ import {
 import { packClipboardHtml } from '@/lib/editor/clipboardCommands'
 import {
   CANVAS_CLIPBOARD_MIME,
+  PAGE_CLIPBOARD_MIME,
   serializeCanvasObjectsClipboard,
+  serializePageClipboard,
 } from '@/lib/editor/pageClipboard'
 import {
   anchorPoint,
@@ -3455,6 +3457,76 @@ describe('block objects', () => {
     await paste(editor, { text: 'https://example.com/b' })
     expect(onpastefiles).toHaveBeenCalledTimes(1)
     expect(onpastelink).toHaveBeenCalledTimes(1)
+  })
+  it('pastes data-URI images, copied page image blocks, and clipboard images via Insert and empty-canvas context menu', async () => {
+    const onpastefiles = vi.fn()
+    const onpasteimageblocks = vi.fn()
+    const oninsert = vi.fn()
+    const { surface, container, insert, menu } = setupBlocks({
+      onpastefiles,
+      onpasteimageblocks,
+      oninsert,
+    })
+    surface.focus()
+    const dataHtml =
+      '<img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==" alt="Clip">'
+    const fromHtml = await paste(surface, { html: dataHtml })
+    expect(fromHtml.defaultPrevented).toBe(true)
+    expect(onpastefiles).toHaveBeenCalledTimes(1)
+    expect(
+      (onpastefiles.mock.calls[0]?.[0] as File[] | undefined)?.[0]?.name,
+    ).toBe('Clip.png')
+
+    const blobId = documentId('0190a000-0000-7000-8000-00000000d901')
+    const copiedPageImage = packClipboardHtml('<img src="/api/blobs/x">', {
+      [PAGE_CLIPBOARD_MIME]: serializePageClipboard([
+        {
+          type: 'image',
+          image: { blob: blobId, width: 640, height: 480, alt: 'Board' },
+        },
+      ]),
+    })
+    const fromPageBlock = await paste(surface, { html: copiedPageImage })
+    expect(fromPageBlock.defaultPrevented).toBe(true)
+    expect(onpasteimageblocks).toHaveBeenCalledExactlyOnceWith(
+      [{ blob: blobId, width: 640, height: 480, alt: 'Board' }],
+      { x: 400, y: 210 },
+    )
+
+    const clipBlob = new Blob([new Uint8Array([1, 2, 3])], {
+      type: 'image/png',
+    })
+    vi.stubGlobal('navigator', {
+      clipboard: {
+        read: vi.fn(async () => [
+          {
+            types: ['image/png'],
+            getType: vi.fn(async () => clipBlob),
+          },
+        ]),
+      },
+    })
+    try {
+      await fireEvent.click(insert())
+      const pasteItem = container.querySelector<HTMLButtonElement>(
+        '[data-canvas-paste-image]',
+      )
+      expect(pasteItem).not.toBeNull()
+      if (pasteItem) await fireEvent.click(pasteItem)
+      await vi.waitFor(() => expect(onpastefiles).toHaveBeenCalledTimes(2))
+      expect(onpastefiles.mock.calls[1]?.[1]).toEqual({ x: 400, y: 210 })
+
+      await menu(20, 300)
+      const surfaceMenu = screen.getByRole('menu', { name: 'Canvas actions' })
+      const pasteBtn = within(surfaceMenu).getByRole('menuitem', {
+        name: /Paste/,
+      })
+      await fireEvent.click(pasteBtn)
+      await vi.waitFor(() => expect(onpastefiles).toHaveBeenCalledTimes(3))
+      expect(onpastefiles.mock.calls[2]?.[1]).toEqual({ x: 20, y: 300 })
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
   it('adds nothing for the selection a middle click pastes', async () => {
     const onpastefiles = vi.fn()

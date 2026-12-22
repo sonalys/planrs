@@ -27,6 +27,7 @@
     onChooseTool: (tool: Tool) => void;
     onAddFromPage: () => void;
     onInsert: (kind: CanvasBlockKind) => void;
+    onPasteImage?: () => void;
     onOpenInsertMenu?: () => void;
     onOpenCompactMenu?: () => void;
     onFocusSurface: () => void;
@@ -44,6 +45,7 @@
     onChooseTool,
     onAddFromPage,
     onInsert,
+    onPasteImage,
     onOpenInsertMenu,
     onOpenCompactMenu,
     onFocusSurface,
@@ -267,6 +269,7 @@
         fallbackAnchor={compactTriggerEl}
         {uid}
         onChoose={onInsert}
+        {onPasteImage}
         onOpen={onOpenInsertMenu}
         {onFocusSurface}
       />

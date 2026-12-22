@@ -79,6 +79,14 @@
   padding-inline: 32px 10px;
 }
 
+.blob-picker-toolbar-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+}
+
+.blob-picker-paste-btn,
 .blob-picker-upload-btn {
   flex: none;
   min-block-size: 34px;
@@ -414,8 +422,13 @@
     padding-inline: 12px;
   }
 
-  .blob-picker-upload-btn {
+  .blob-picker-toolbar-actions {
     inline-size: 100%;
+  }
+
+  .blob-picker-paste-btn,
+  .blob-picker-upload-btn {
+    flex: 1 1 0;
     justify-content: center;
   }
 
@@ -430,6 +443,7 @@
     min-block-size: 44px;
   }
 
+  .blob-picker-paste-btn,
   .blob-picker-upload-btn,
   .blob-picker-more button,
   .blob-picker-error button,

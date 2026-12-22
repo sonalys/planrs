@@ -39,6 +39,7 @@
     mapPinToCanvasObject,
     normalizeMapDisplay,
   } from "@/lib/models/map/map";
+  import type { ImageBlockConfig } from "@/lib/models/types";
 
   interface Props {
     sectionId: string;
@@ -70,6 +71,21 @@
         step: number;
       },
     ) => Promise<MapObjectId[]>;
+    onpastefiles?: (
+      files: File[],
+      atScreen: Point,
+      toStoredRect: CanvasMapRectConverter,
+    ) => void;
+    onpasteimageblocks?: (
+      images: ImageBlockConfig[],
+      atScreen: Point,
+      toStoredRect: CanvasMapRectConverter,
+    ) => void;
+    onpastelink?: (
+      href: string,
+      atScreen: Point,
+      toStoredRect: CanvasMapRectConverter,
+    ) => void;
     onheight?: (height: number) => void;
     onlink?: (
       objectId: MapObjectId | null,
@@ -126,6 +142,9 @@
     onduplicate,
     oncopyobjects,
     onpasteobjects,
+    onpastefiles,
+    onpasteimageblocks,
+    onpastelink,
     onheight,
     onlink,
     onunlink,
@@ -275,6 +294,9 @@
             ids as unknown as MapObjectId[],
           )) as unknown as CanvasObjectId[]
       : undefined,
+    onPasteFilesMap: onpastefiles,
+    onPasteImageBlocksMap: onpasteimageblocks,
+    onPasteLinkMap: onpastelink,
     onSharePlaceMap: onshareplace,
   });
 

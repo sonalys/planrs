@@ -7,6 +7,7 @@ import {
 } from '@/lib/models/canvas/canvas'
 import type { CanvasBlockValue } from '@/lib/models/canvas/canvasBlock'
 import { canvasObjectId, documentId } from '@/lib/models/ids'
+import type { MapStoredRect } from '@/lib/models/map/mapProjection'
 
 const PAGE = documentId('0190a000-0000-7000-8000-0000000000a1')
 const OBJECT = canvasObjectId('0190a000-0000-7000-8000-0000000000b1')
@@ -27,11 +28,20 @@ const fake = vi.hoisted(() => ({
 
   leaveDuringUpload: null as string | null,
   errors: [] as string[],
+  warnings: [] as string[],
   dropped: [] as string[],
   flushes: 0,
   saves: [] as Array<{ id: string; value: unknown }>,
   objects: [] as Array<{ sectionId: string; objectId: string; block: unknown }>,
   obstacles: [] as Rect[],
+  mapObstacles: [] as MapStoredRect[],
+  selections: [] as Array<{ sectionId: string; ids: string[] }>,
+  shared: true,
+  shareCalls: [] as Array<{
+    blocks: unknown[]
+    document: string
+    extraBlobs: unknown[]
+  }>,
   previews: [] as Array<{ href: string; document: string }>,
   preview: null as unknown,
 
@@ -71,6 +81,7 @@ vi.mock('@/lib/app/core/connection.svelte', () => ({
 }))
 vi.mock('@/lib/app/core/notices.svelte', () => ({
   showError: (message: string) => fake.errors.push(message),
+  showWarning: (message: string) => fake.warnings.push(message),
 }))
 vi.mock('@/lib/api/blobQueue', () => ({
   dropQueuedUpload: async (blob: string) => {
@@ -138,8 +149,17 @@ vi.mock('@/lib/app/page/imageUpload.svelte', async () => {
         errors: [],
       }
     },
-    imagesNotAddedError: (files: File[], reason: string) =>
-      `${files.map((file) => file.name).join(', ')}: ${reason}`,
+    imagesNotAddedError: (files: File[], reason: string, place = 'the page') =>
+      `${files.map((file) => file.name).join(', ')}: ${reason} (${place})`,
+    IMAGE_SHARE_WARNING: 'share warning',
+    shareImagesWith: async (
+      blocks: unknown[],
+      document: string,
+      extraBlobs: unknown[] = [],
+    ) => {
+      fake.shareCalls.push({ blocks, document, extraBlobs })
+      return fake.shared
+    },
   }
 })
 vi.mock('./canvas.svelte', () => ({
@@ -148,6 +168,12 @@ vi.mock('./canvas.svelte', () => ({
   },
   canvasBlockObjects: () => fake.objects,
   canvasObstacleRects: () => fake.obstacles,
+  mapObstacleRects: () => fake.mapObstacles,
+}))
+vi.mock('./canvasViewport', () => ({
+  requestCanvasSelection: (sectionId: string, ids: string[]) => {
+    fake.selections.push({ sectionId, ids })
+  },
 }))
 vi.mock('@/lib/app/page/linkPreviews', () => ({
   fetchLinkPreview: async (href: string, document: string) => {
@@ -166,6 +192,7 @@ const {
   canvasLinkAwaitingPreview,
   canvasLinkLoading,
   insertCanvasFiles,
+  insertCanvasImageBlocks,
   insertCanvasImages,
   insertCanvasLink,
   pickCanvasFiles,
@@ -183,11 +210,19 @@ function png(name: string): File {
 }
 
 function creator(answer: (index: number) => string | null = () => OBJECT) {
-  const calls: Array<{ value: CanvasBlockValue; rect: unknown }> = []
-  const create = vi.fn(async (value: CanvasBlockValue, rect: unknown) => {
-    calls.push({ value, rect })
-    return answer(calls.length - 1) as ReturnType<typeof canvasObjectId> | null
-  })
+  const calls: Array<{
+    value: CanvasBlockValue
+    rect: unknown
+    init?: unknown
+  }> = []
+  const create = vi.fn(
+    async (value: CanvasBlockValue, rect: unknown, init?: unknown) => {
+      calls.push({ value, rect, init })
+      return answer(calls.length - 1) as ReturnType<
+        typeof canvasObjectId
+      > | null
+    },
+  )
   return { create, calls }
 }
 
@@ -206,11 +241,16 @@ beforeEach(() => {
   fake.uploadCalls = []
   fake.leaveDuringUpload = null
   fake.errors = []
+  fake.warnings = []
   fake.dropped = []
   fake.flushes = 0
   fake.saves = []
   fake.objects = []
   fake.obstacles = []
+  fake.mapObstacles = []
+  fake.selections = []
+  fake.shared = true
+  fake.shareCalls = []
   fake.previews = []
   fake.preview = null
   fake.gate = null
@@ -325,7 +365,7 @@ describe('image object size and place', () => {
       { x: 0, y: 0 },
       create,
     )
-    expect(fake.errors).toEqual(['b.png: refused'])
+    expect(fake.errors).toEqual(['b.png: refused (the canvas)'])
     expect(fake.dropped).toEqual([BLOB_B])
     expect(fake.flushes).toBe(0)
   })
@@ -341,8 +381,60 @@ describe('image object size and place', () => {
     const { create } = creator()
     await insertCanvasImages('canvas', [png('a.png')], { x: 0, y: 0 }, create)
     expect(create).not.toHaveBeenCalled()
-    expect(fake.errors).toEqual(['a.png: left'])
+    expect(fake.errors).toEqual(['a.png: left (the page)'])
     expect(fake.dropped).toEqual([BLOB_A])
+  })
+  it('tiles pasted map images around existing map obstacles and selects all created objects', async () => {
+    const idA = canvasObjectId('0190a000-0000-7000-8000-0000000000b2')
+    const idB = canvasObjectId('0190a000-0000-7000-8000-0000000000b3')
+    fake.uploads = {
+      'a.png': { blob: BLOB_A, width: 640, height: 480 },
+      'b.png': { blob: BLOB_B, width: 640, height: 480 },
+    }
+    fake.mapObstacles = [
+      { x: 0.5, y: 0.5, width: 320, height: 240, ref_zoom: 12 },
+    ]
+    const toStoredRect = vi.fn((rect: Rect): MapStoredRect => ({
+      x: 0.5 + rect.x * 1e-6,
+      y: 0.5 + rect.y * 1e-6,
+      width: rect.width,
+      height: rect.height,
+      ref_zoom: 12,
+    }))
+    const { create, calls } = creator((index) => (index === 0 ? idA : idB))
+    await insertCanvasImages(
+      'map-1',
+      [png('a.png'), png('b.png')],
+      { x: 300, y: 200 },
+      create,
+      toStoredRect,
+    )
+    expect(calls).toHaveLength(2)
+    expect(calls[0]?.init).toEqual({ ref_zoom: 12 })
+    expect(calls[1]?.init).toEqual({ ref_zoom: 12 })
+    expect(calls[0]?.rect).not.toEqual(calls[1]?.rect)
+    expect(fake.selections).toEqual([{ sectionId: 'map-1', ids: [idA, idB] }])
+    expect(fake.errors).toEqual([])
+  })
+  it('reuses copied page image blocks on canvases and maps and shares blob references', async () => {
+    const idA = canvasObjectId('0190a000-0000-7000-8000-0000000000b4')
+    const { create, calls } = creator(() => idA)
+    fake.shared = false
+    await insertCanvasImageBlocks(
+      'canvas',
+      [{ blob: BLOB_A, width: 800, height: 600, alt: 'Plan' }],
+      { x: 100, y: 100 },
+      create,
+    )
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.value).toEqual({
+      type: 'image',
+      image: { blob: BLOB_A, width: 800, height: 600, alt: 'Plan' },
+    })
+    expect(fake.shareCalls).toEqual([
+      { blocks: [], document: PAGE, extraBlobs: [BLOB_A] },
+    ])
+    expect(fake.warnings).toEqual(['share warning'])
   })
   it('opens the image picker for a writer and adds the chosen images', async () => {
     const { create } = creator()

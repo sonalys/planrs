@@ -4821,4 +4821,100 @@ describe('CanvasBlock low-zoom thin arrows, magnetic snapping, and Ctrl+C/Ctrl+V
       localStorage.clear()
     }
   })
+
+  it('pastes clipboard images into an empty canvas inside an outer contenteditable page flow and via right-click Paste', async () => {
+    await page.viewport(900, 640)
+    const flowRoot = document.createElement('div')
+    flowRoot.contentEditable = 'true'
+    const outside = document.createElement('p')
+    outside.textContent = 'Outside text'
+    const frame = document.createElement('div')
+    frame.setAttribute('data-section-widget-frame', 'canvas-img-frame')
+    frame.contentEditable = 'false'
+    const canvasHost = document.createElement('div')
+    frame.append(canvasHost)
+    flowRoot.append(outside, frame)
+    document.body.prepend(flowRoot)
+
+    const onpastefiles = vi.fn()
+    const view = render(CanvasBlock, {
+      target: canvasHost,
+      props: {
+        sectionId: `canvas-browser-img-paste-${++block}`,
+        objects: [],
+        height: 360,
+        canWrite: true,
+        oncreate: vi.fn(async () => null),
+        onchange: vi.fn(),
+        onremove: vi.fn(),
+        onduplicate: vi.fn(async () => []),
+        onlayer: vi.fn(),
+        onheight: vi.fn(),
+        onlink: vi.fn(),
+        onunlink: vi.fn(),
+        onpointer: vi.fn(),
+        onselection: vi.fn(),
+        onview: vi.fn(),
+        onexit: vi.fn(),
+        onvalue: vi.fn(),
+        oninsert: vi.fn(),
+        onpastefiles,
+      },
+    })
+    try {
+      await userEvent.click(outside)
+      const surface =
+        view.container.querySelector<HTMLElement>('.canvas-surface')!
+      const box = surface.getBoundingClientRect()
+      await mouse('mousePressed', { x: box.left + 120, y: box.top + 120 })
+      await mouse('mouseReleased', { x: box.left + 120, y: box.top + 120 })
+      expect(document.activeElement).toBe(surface)
+
+      const dt = new DataTransfer()
+      dt.items.add(new File([new Uint8Array([1, 2, 3])], 'board.png', { type: 'image/png' }))
+      dt.setData('text/plain', '/tmp/board.png')
+      const pasted = new ClipboardEvent('paste', {
+        bubbles: true,
+        cancelable: true,
+      })
+      Object.defineProperty(pasted, 'clipboardData', { value: dt })
+      surface.dispatchEvent(pasted)
+      expect(pasted.defaultPrevented).toBe(true)
+      expect(onpastefiles).toHaveBeenCalledTimes(1)
+      expect(
+        (onpastefiles.mock.calls[0]?.[0] as File[] | undefined)?.[0]?.name,
+      ).toBe('board.png')
+
+      const clipBlob = new Blob([new Uint8Array([4, 5, 6])], {
+        type: 'image/png',
+      })
+      const readSpy = vi
+        .spyOn(navigator.clipboard, 'read')
+        .mockResolvedValue([
+          {
+            types: ['image/png'],
+            getType: async () => clipBlob,
+          } as unknown as ClipboardItem,
+        ])
+      try {
+        surface.dispatchEvent(
+          new MouseEvent('contextmenu', {
+            bubbles: true,
+            cancelable: true,
+            button: 2,
+            clientX: box.left + 180,
+            clientY: box.top + 150,
+          }),
+        )
+        const pasteBtn = await screen.findByRole('menuitem', { name: /Paste/ })
+        await userEvent.click(pasteBtn)
+        await expect.poll(() => onpastefiles.mock.calls.length).toBe(2)
+      } finally {
+        readSpy.mockRestore()
+      }
+    } finally {
+      view.unmount()
+      flowRoot.remove()
+    }
+  })
 })

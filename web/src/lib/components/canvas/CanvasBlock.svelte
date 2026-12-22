@@ -19,6 +19,7 @@
     MapPinInit,
     MapViewportBounds,
   } from "@/lib/models/map/map";
+  import type { ImageBlockConfig } from "@/lib/models/types";
   import { cacheJson, jsonStorageKey, readJson } from "@/lib/storage/jsonCache";
   import type { PointerTool } from "./canvasGestures";
 
@@ -67,6 +68,11 @@
     ) => void;
     onPasteFilesMap?: (
       files: File[],
+      atScreen: Point,
+      toStoredRect: CanvasMapRectConverter,
+    ) => void;
+    onPasteImageBlocksMap?: (
+      images: ImageBlockConfig[],
       atScreen: Point,
       toStoredRect: CanvasMapRectConverter,
     ) => void;
@@ -225,14 +231,23 @@
     type UserId,
     uuidv7,
   } from "@/lib/models/ids";
-  import { registerClipboardOwner } from "@/lib/editor/clipboardCommands";
+  import {
+    type ClipboardData,
+    registerClipboardOwner,
+  } from "@/lib/editor/clipboardCommands";
   import { htmlIsLoneLink } from "@/lib/editor/clipboardHtml";
-  import { transferImageFiles } from "@/lib/editor/imageFiles";
+  import {
+    clipboardImageFiles,
+    readClipboardForPaste,
+    readClipboardImages,
+  } from "@/lib/editor/imageFiles";
   import {
     CANVAS_CLIPBOARD_MIME,
     MAP_CLIPBOARD_MIME,
+    PAGE_CLIPBOARD_MIME,
     parseCanvasObjectsClipboard,
     parseMapObjectsClipboard,
+    parsePageClipboard,
   } from "@/lib/editor/pageClipboard";
   import {
     buildMapProjectionFrame,
@@ -380,6 +395,8 @@
 
     onpastefiles?: (files: File[], at: Point) => void;
 
+    onpasteimageblocks?: (images: ImageBlockConfig[], at: Point) => void;
+
     onpastelink?: (href: string, at: Point) => void;
 
     oncopyobjects?: (
@@ -455,6 +472,7 @@
     fitOnMount = true,
     oninsert,
     onpastefiles,
+    onpasteimageblocks,
     onpastelink,
     oncopyobjects,
     onpasteobjects,
@@ -3103,6 +3121,25 @@
   const actionsOpen = $derived(
     menu?.view === "menu" && canWrite && selected.length > 0,
   );
+  const canPasteFiles = $derived(
+    Boolean(canWrite && (isMapMode ? map?.onPasteFilesMap : onpastefiles)),
+  );
+  const canPasteAnything = $derived(
+    Boolean(
+      canWrite &&
+        (onpasteobjects ||
+          map?.onPasteMapObjects ||
+          onpastefiles ||
+          map?.onPasteFilesMap ||
+          onpasteimageblocks ||
+          map?.onPasteImageBlocksMap ||
+          onpastelink ||
+          map?.onPasteLinkMap),
+    ),
+  );
+  const surfaceMenuOpen = $derived(
+    menu?.view === "surface" && canPasteAnything,
+  );
   const canGroup = $derived(
     selected.length > 1 &&
       !(
@@ -3353,6 +3390,8 @@
     },
     flushNudge: () => keyboard.flushNudge(),
     openMenu,
+    canOpenSurfaceMenu: () => canPasteAnything,
+    openSurfaceMenu,
     startEditing,
     removeDots,
     finishDraw,
@@ -3559,6 +3598,212 @@
     );
   }
 
+  function applyCanvasPaste(
+    data: ClipboardData,
+    files: File[],
+    atScreen: Point,
+  ): boolean {
+    const at = toCanvasPoint(liveViewport, atScreen);
+    const rawPlain = data.getData("text/plain") ?? "";
+    const rawHtml = data.getData("text/html") ?? "";
+    const directMap = data.getData(MAP_CLIPBOARD_MIME);
+    const directCanvas = data.getData(CANVAS_CLIPBOARD_MIME);
+    const pageBlocks = parsePageClipboard(data.getData(PAGE_CLIPBOARD_MIME));
+    const pageImages =
+      pageBlocks &&
+      pageBlocks.length > 0 &&
+      pageBlocks.every((block) => block.type === "image")
+        ? pageBlocks.map((block) => block.image)
+        : [];
+    const hasOtherPlanrs = data.types.some((type) =>
+      type.startsWith("application/x-planrs-"),
+    );
+    const htmlMatchesPlain =
+      rawHtml === "" ||
+      (
+        new DOMParser().parseFromString(rawHtml, "text/html").body
+          .textContent ?? ""
+      ).trim() === rawPlain.trim();
+    if (isMapMode) {
+      if (map?.onPasteMapObjects) {
+        const fallbackMap =
+          !directMap &&
+          !directCanvas &&
+          !hasOtherPlanrs &&
+          files.length === 0 &&
+          htmlMatchesPlain &&
+          lastMapClipboard !== null &&
+          rawPlain === lastMapClipboard.plain
+            ? lastMapClipboard.payload
+            : "";
+        const fallbackCanvas =
+          !directMap &&
+          !directCanvas &&
+          !fallbackMap &&
+          !hasOtherPlanrs &&
+          files.length === 0 &&
+          htmlMatchesPlain &&
+          lastCanvasClipboard !== null &&
+          rawPlain === lastCanvasClipboard.plain
+            ? lastCanvasClipboard.payload
+            : "";
+        const rawMapPayload = directMap || fallbackMap;
+        const rawCanvasPayload = directCanvas || fallbackCanvas;
+        const parsedPayload = rawMapPayload
+          ? parseMapObjectsClipboard(rawMapPayload)
+          : rawCanvasPayload
+            ? parseCanvasObjectsClipboard(rawCanvasPayload)
+            : null;
+        const activeRaw = rawMapPayload || rawCanvasPayload;
+        if (parsedPayload) {
+          const step =
+            activeRaw === lastPastedPayload ? pasteCascade + 1 : 1;
+          lastPastedPayload = activeRaw;
+          pasteCascade = step;
+          void map
+            .onPasteMapObjects(parsedPayload, {
+              center: mapFrame?.center ?? null,
+              viewportBounds: mapBgRef?.getBounds() ?? null,
+              zoom: mapFrame?.zoom ?? DEFAULT_MAP_ZOOM,
+              step,
+            })
+            .then((ids) => {
+              if (!destroyed && ids.length > 0) {
+                selection = ids;
+                entered = true;
+                tool = "select";
+                menu = null;
+                pushSelectionToEngine(ids, false);
+                surface?.focus({ preventScroll: true });
+              }
+            });
+          return true;
+        }
+      }
+      if (pageImages.length > 0 && map?.onPasteImageBlocksMap) {
+        map.onPasteImageBlocksMap(pageImages, atScreen, toStoredMapRect);
+        return true;
+      }
+      if (files.length > 0) {
+        if (!map?.onPasteFilesMap) return false;
+        map.onPasteFilesMap(files, atScreen, toStoredMapRect);
+        return true;
+      }
+      const href = loneLink(rawPlain);
+      if (!href || !map?.onPasteLinkMap) return false;
+      if (rawHtml && !htmlIsLoneLink(rawHtml, href)) return false;
+      map.onPasteLinkMap(href, atScreen, toStoredMapRect);
+      return true;
+    }
+    const fallbackCanvas =
+      !directCanvas &&
+      !directMap &&
+      !hasOtherPlanrs &&
+      files.length === 0 &&
+      htmlMatchesPlain &&
+      lastCanvasClipboard !== null &&
+      rawPlain === lastCanvasClipboard.plain
+        ? lastCanvasClipboard.payload
+        : "";
+    const rawCanvas = directCanvas || fallbackCanvas;
+    if (rawCanvas && onpasteobjects) {
+      const parsed = parseCanvasObjectsClipboard(rawCanvas);
+      if (parsed) {
+        const step = rawCanvas === lastPastedPayload ? pasteCascade + 1 : 1;
+        lastPastedPayload = rawCanvas;
+        pasteCascade = step;
+        const viewportRect = canvasViewportRect(liveViewport, viewSize, 0);
+        void pasteCopiedObjects(parsed, { at, viewportRect, step });
+        return true;
+      }
+    }
+    if (directMap && onpasteobjects) {
+      const parsedMap = parseMapObjectsClipboard(directMap);
+      if (parsedMap) {
+        const canvasItems = parsedMap.objects.filter(
+          (entry) =>
+            entry.type === "canvas_object" ||
+            entry.type === "checklist" ||
+            entry.type === "table",
+        );
+        if (canvasItems.length > 0) {
+          const converted: CanvasObjectsClipboardPayload = {
+            version: 1,
+            objects: canvasItems.map((entry) => ({
+              id: entry.id as unknown as CanvasObjectId,
+              type: entry.type as "canvas_object" | "checklist" | "table",
+              fields: entry.fields,
+              ...(entry.entries ? { entries: entry.entries } : {}),
+              ...(entry.table ? { table: entry.table } : {}),
+            })),
+          };
+          const step = directMap === lastPastedPayload ? pasteCascade + 1 : 1;
+          lastPastedPayload = directMap;
+          pasteCascade = step;
+          const viewportRect = canvasViewportRect(liveViewport, viewSize, 0);
+          void pasteCopiedObjects(converted, { at, viewportRect, step });
+          return true;
+        }
+      }
+    }
+    if (pageImages.length > 0 && onpasteimageblocks) {
+      onpasteimageblocks(pageImages, at);
+      return true;
+    }
+    if (files.length > 0) {
+      if (!onpastefiles) return false;
+      onpastefiles(files, at);
+      return true;
+    }
+    const href = loneLink(rawPlain);
+    if (!href || !onpastelink) return false;
+    if (rawHtml && !htmlIsLoneLink(rawHtml, href)) return false;
+    onpastelink(href, at);
+    return true;
+  }
+
+  async function pasteImagesFromClipboard(
+    atScreen: Point = gestures.viewCenter(),
+  ): Promise<void> {
+    if (!canPasteFiles) return;
+    const result = await readClipboardImages();
+    if (destroyed) return;
+    if (result.status === "ok") {
+      if (isMapMode && map?.onPasteFilesMap) {
+        map.onPasteFilesMap(result.files, atScreen, toStoredMapRect);
+      } else {
+        onpastefiles?.(result.files, toCanvasPoint(liveViewport, atScreen));
+      }
+      return;
+    }
+    if (result.status === "empty") {
+      showFeedback("No image found on the clipboard.");
+    } else if (result.status === "denied") {
+      showFeedback("Clipboard access was denied. Press Ctrl+V to paste.");
+    } else {
+      showFeedback("Clipboard access is unavailable. Press Ctrl+V to paste.");
+    }
+  }
+
+  async function pasteFromClipboardAt(atScreen: Point): Promise<void> {
+    if (!canPasteAnything) return;
+    const result = await readClipboardForPaste();
+    if (destroyed) return;
+    if (result.status === "ok") {
+      if (!applyCanvasPaste(result.data, result.files, atScreen)) {
+        showFeedback("Nothing on the clipboard can be pasted here.");
+      }
+      return;
+    }
+    if (result.status === "empty") {
+      showFeedback("Clipboard is empty.");
+    } else if (result.status === "denied") {
+      showFeedback("Clipboard access was denied. Press Ctrl+V to paste.");
+    } else {
+      showFeedback("Clipboard access is unavailable. Press Ctrl+V to paste.");
+    }
+  }
+
   $effect(() => {
     const host = root;
     if (!host) return;
@@ -3626,150 +3871,8 @@
           return false;
         }
         if (gestures.isRecentMiddleClick()) return true;
-        const atScreen = gestures.viewCenter();
-        const at = toCanvasPoint(liveViewport, atScreen);
-        const files = transferImageFiles(event?.clipboardData ?? null);
-        const rawPlain = data.getData("text/plain") ?? "";
-        const rawHtml = data.getData("text/html") ?? "";
-        const directMap = data.getData(MAP_CLIPBOARD_MIME);
-        const directCanvas = data.getData(CANVAS_CLIPBOARD_MIME);
-        const hasOtherPlanrs = data.types.some((type) =>
-          type.startsWith("application/x-planrs-"),
-        );
-        const htmlMatchesPlain =
-          rawHtml === "" ||
-          (
-            new DOMParser().parseFromString(rawHtml, "text/html").body
-              .textContent ?? ""
-          ).trim() === rawPlain.trim();
-        if (isMapMode && map?.onPasteMapObjects) {
-          const fallbackMap =
-            !directMap &&
-            !directCanvas &&
-            !hasOtherPlanrs &&
-            files.length === 0 &&
-            htmlMatchesPlain &&
-            lastMapClipboard !== null &&
-            rawPlain === lastMapClipboard.plain
-              ? lastMapClipboard.payload
-              : "";
-          const fallbackCanvas =
-            !directMap &&
-            !directCanvas &&
-            !fallbackMap &&
-            !hasOtherPlanrs &&
-            files.length === 0 &&
-            htmlMatchesPlain &&
-            lastCanvasClipboard !== null &&
-            rawPlain === lastCanvasClipboard.plain
-              ? lastCanvasClipboard.payload
-              : "";
-          const rawMapPayload = directMap || fallbackMap;
-          const rawCanvasPayload = directCanvas || fallbackCanvas;
-          const parsedPayload = rawMapPayload
-            ? parseMapObjectsClipboard(rawMapPayload)
-            : rawCanvasPayload
-              ? parseCanvasObjectsClipboard(rawCanvasPayload)
-              : null;
-          const activeRaw = rawMapPayload || rawCanvasPayload;
-          if (parsedPayload) {
-            const step =
-              activeRaw === lastPastedPayload ? pasteCascade + 1 : 1;
-            lastPastedPayload = activeRaw;
-            pasteCascade = step;
-            void map
-              .onPasteMapObjects(parsedPayload, {
-                center: mapFrame?.center ?? null,
-                viewportBounds: mapBgRef?.getBounds() ?? null,
-                zoom: mapFrame?.zoom ?? DEFAULT_MAP_ZOOM,
-                step,
-              })
-              .then((ids) => {
-                if (!destroyed && ids.length > 0) {
-                  selection = ids;
-                  entered = true;
-                  tool = "select";
-                  menu = null;
-                  pushSelectionToEngine(ids, false);
-                  surface?.focus({ preventScroll: true });
-                }
-              });
-            return true;
-          }
-          if (files.length > 0) {
-            if (!map.onPasteFilesMap) return false;
-            map.onPasteFilesMap(files, atScreen, toStoredMapRect);
-            return true;
-          }
-          const href = loneLink(rawPlain);
-          if (!href || !map.onPasteLinkMap) return false;
-          if (rawHtml && !htmlIsLoneLink(rawHtml, href)) return false;
-          map.onPasteLinkMap(href, atScreen, toStoredMapRect);
-          return true;
-        }
-        const fallbackCanvas =
-          !directCanvas &&
-          !directMap &&
-          !hasOtherPlanrs &&
-          files.length === 0 &&
-          htmlMatchesPlain &&
-          lastCanvasClipboard !== null &&
-          rawPlain === lastCanvasClipboard.plain
-            ? lastCanvasClipboard.payload
-            : "";
-        const rawCanvas = directCanvas || fallbackCanvas;
-        if (rawCanvas && onpasteobjects) {
-          const parsed = parseCanvasObjectsClipboard(rawCanvas);
-          if (parsed) {
-            const step =
-              rawCanvas === lastPastedPayload ? pasteCascade + 1 : 1;
-            lastPastedPayload = rawCanvas;
-            pasteCascade = step;
-            const viewportRect = canvasViewportRect(liveViewport, viewSize, 0);
-            void pasteCopiedObjects(parsed, { at, viewportRect, step });
-            return true;
-          }
-        }
-        if (directMap && onpasteobjects) {
-          const parsedMap = parseMapObjectsClipboard(directMap);
-          if (parsedMap) {
-            const canvasItems = parsedMap.objects.filter(
-              (entry) =>
-                entry.type === "canvas_object" ||
-                entry.type === "checklist" ||
-                entry.type === "table",
-            );
-            if (canvasItems.length > 0) {
-              const converted: CanvasObjectsClipboardPayload = {
-                version: 1,
-                objects: canvasItems.map((entry) => ({
-                  id: entry.id as unknown as CanvasObjectId,
-                  type: entry.type as "canvas_object" | "checklist" | "table",
-                  fields: entry.fields,
-                  ...(entry.entries ? { entries: entry.entries } : {}),
-                  ...(entry.table ? { table: entry.table } : {}),
-                })),
-              };
-              const step =
-                directMap === lastPastedPayload ? pasteCascade + 1 : 1;
-              lastPastedPayload = directMap;
-              pasteCascade = step;
-              const viewportRect = canvasViewportRect(liveViewport, viewSize, 0);
-              void pasteCopiedObjects(converted, { at, viewportRect, step });
-              return true;
-            }
-          }
-        }
-        if (files.length > 0) {
-          if (!onpastefiles) return false;
-          onpastefiles(files, at);
-          return true;
-        }
-        const href = loneLink(rawPlain);
-        if (!href || !onpastelink) return false;
-        if (rawHtml && !htmlIsLoneLink(rawHtml, href)) return false;
-        onpastelink(href, at);
-        return true;
+        const files = clipboardImageFiles(event?.clipboardData ?? null, data);
+        return applyCanvasPaste(data, files, gestures.viewCenter());
       },
     });
   });
@@ -4022,6 +4125,29 @@
     };
     void tick().then(() => {
       if (!destroyed && actionsOpen) popoverRef?.focusMenu();
+    });
+  }
+
+  function openSurfaceMenu(screen: Point): void {
+    if (!canPasteAnything) return;
+    entered = true;
+    nextPanelCollapsed = true;
+    const bounds = surface?.getBoundingClientRect();
+    const width = bounds?.width ?? 0;
+    const boundsHeight = bounds?.height ?? 0;
+    menu = {
+      view: "surface",
+      x:
+        width > 0
+          ? Math.max(0, Math.min(screen.x, width))
+          : Math.max(0, screen.x),
+      y:
+        boundsHeight > 0
+          ? Math.max(0, Math.min(screen.y, boundsHeight))
+          : Math.max(0, screen.y),
+    };
+    void tick().then(() => {
+      if (!destroyed && surfaceMenuOpen) popoverRef?.focusMenu();
     });
   }
 
@@ -4622,15 +4748,7 @@
     data-map={isMapMode ? sectionId : undefined}
     data-canvas-entered={entered || expanded ? "" : undefined}
     data-map-entered={isMapMode && (entered || expanded) ? "" : undefined}
-    data-canvas-paste={canWrite &&
-    (onpasteobjects ||
-      map?.onPasteMapObjects ||
-      onpastefiles ||
-      map?.onPasteFilesMap ||
-      onpastelink ||
-      map?.onPasteLinkMap)
-      ? ""
-      : undefined}
+    data-canvas-paste={canPasteAnything ? "" : undefined}
     style:--canvas-follow={followed?.color}
     onkeydown={(event) => {
       if (
@@ -4682,15 +4800,7 @@
       onblur={() => (spaceHeld = false)}
       ondragover={gestures.handleDragOver}
       ondrop={gestures.handleDrop}
-      data-canvas-paste={canWrite &&
-      (onpasteobjects ||
-        map?.onPasteMapObjects ||
-        onpastefiles ||
-        map?.onPasteFilesMap ||
-        onpastelink ||
-        map?.onPasteLinkMap)
-        ? ""
-        : undefined}
+      data-canvas-paste={canPasteAnything ? "" : undefined}
     >
       {#if isMapMode && (!mapOnline || webglUnavailable)}
         <div
@@ -4884,6 +4994,7 @@
             oninsert?.(kind, toCanvasPoint(liveViewport, gestures.viewCenter()));
           }
         }}
+        onPasteImage={canPasteFiles ? () => void pasteImagesFromClipboard() : undefined}
         onOpenInsertMenu={() => {
           entered = true;
           nextPanelCollapsed = true;
@@ -4949,7 +5060,10 @@
       {shapeTool}
       {menu}
       {actionsOpen}
+      {surfaceMenuOpen}
       {menuOpen}
+      canPaste={canPasteAnything}
+      onPasteAt={(screen) => void pasteFromClipboardAt(screen)}
       {editedArrow}
       {single}
       {selected}

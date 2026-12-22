@@ -2,6 +2,11 @@
   import "@/styles/blob-picker.css";
   import Icon from "@/lib/components/common/Icon.svelte";
   import { modalDialog } from "@/lib/components/common/modalDialog";
+  import {
+    clipboardImageFiles,
+    clipboardTextAccompaniesImages,
+    readClipboardImages,
+  } from "@/lib/editor/imageFiles";
   import { type DocumentId } from "@/lib/models/ids";
   import {
     fileCategory,
@@ -97,6 +102,9 @@
   let localPreviews = $state<Record<string, string>>({});
   let announcement = $state("");
   let activeIndex = $state(0);
+  let clipboardError = $state<string | null>(null);
+  let readingClipboard = $state(false);
+  const shownUploadError = $derived(uploadError ?? clipboardError);
 
   const loadedDimensions = new Map<
     DocumentId,
@@ -212,6 +220,47 @@
     dragDepth = Math.max(0, dragDepth - 1);
   }
 
+  function dismissUploadError(): void {
+    clipboardError = null;
+    onDismissUploadError?.();
+  }
+
+  function handlePaste(event: ClipboardEvent): void {
+    if (!isImageMode) return;
+    const files = clipboardImageFiles(event.clipboardData);
+    if (files.length === 0) return;
+    const text = event.clipboardData?.getData("text/plain") ?? "";
+    const html = event.clipboardData?.getData("text/html") ?? "";
+    if (!clipboardTextAccompaniesImages(files, text, html)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    clipboardError = null;
+    onUploadFiles(files);
+  }
+
+  async function pasteFromClipboard(): Promise<void> {
+    if (!isImageMode || readingClipboard) return;
+    readingClipboard = true;
+    clipboardError = null;
+    try {
+      const result = await readClipboardImages();
+      if (unmounted) return;
+      if (result.status === "ok") {
+        onUploadFiles(result.files);
+      } else if (result.status === "empty") {
+        clipboardError = "No image found on the clipboard.";
+      } else if (result.status === "denied") {
+        clipboardError =
+          "Clipboard access was denied. Press Ctrl+V to paste an image instead.";
+      } else {
+        clipboardError =
+          "Clipboard access is not available here. Press Ctrl+V to paste an image instead.";
+      }
+    } finally {
+      readingClipboard = false;
+    }
+  }
+
   function handleDrop(event: DragEvent): void {
     if (!hasDroppedFiles(event)) return;
     event.preventDefault();
@@ -220,7 +269,10 @@
     const files = event.dataTransfer?.files
       ? Array.from(event.dataTransfer.files)
       : [];
-    if (files.length > 0) onUploadFiles(files);
+    if (files.length > 0) {
+      clipboardError = null;
+      onUploadFiles(files);
+    }
   }
 
   function handleSearchKeydown(event: KeyboardEvent): void {
@@ -462,6 +514,7 @@
   data-mode={mode}
   aria-labelledby={`${uid}-title`}
   use:modalDialog={onClose}
+  onpaste={handlePaste}
   ondragenter={handleDragEnter}
   ondragover={handleDragOver}
   ondragleave={handleDragLeave}
@@ -503,14 +556,28 @@
         onkeydown={handleSearchKeydown}
       />
     </div>
-    <button
-      type="button"
-      class="primary button-with-icon blob-picker-upload-btn"
-      onclick={openSystemPicker}
-    >
-      <Icon name="upload" size={15} />
-      <span>Upload new</span>
-    </button>
+    <div class="blob-picker-toolbar-actions">
+      {#if isImageMode}
+        <button
+          type="button"
+          class="secondary button-with-icon blob-picker-paste-btn"
+          disabled={readingClipboard}
+          aria-busy={readingClipboard ? "true" : undefined}
+          onclick={() => void pasteFromClipboard()}
+        >
+          <Icon name="clipboard" size={15} />
+          <span>Paste</span>
+        </button>
+      {/if}
+      <button
+        type="button"
+        class="primary button-with-icon blob-picker-upload-btn"
+        onclick={openSystemPicker}
+      >
+        <Icon name="upload" size={15} />
+        <span>Upload new</span>
+      </button>
+    </div>
     <input
       bind:this={fileInput}
       type="file"
@@ -533,15 +600,15 @@
     </div>
   {/if}
 
-  {#if uploadError}
+  {#if shownUploadError}
     <div class="blob-picker-error" role="alert">
       <Icon name="alert-circle" size={15} />
-      <span>{uploadError}</span>
-      {#if onDismissUploadError}
+      <span>{shownUploadError}</span>
+      {#if onDismissUploadError || clipboardError}
         <button
           type="button"
           class="secondary small"
-          onclick={onDismissUploadError}
+          onclick={dismissUploadError}
         >
           Dismiss
         </button>
@@ -596,7 +663,7 @@
           </p>
           <p class="blob-picker-empty-hint">
             {isImageMode
-              ? "Upload an image or drop one here to reuse it across pages."
+              ? "Upload, drop, or paste an image here to reuse it across pages."
               : "Upload a file or drop one here to reuse it across pages."}
           </p>
         {/if}

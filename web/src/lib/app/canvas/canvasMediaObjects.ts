@@ -8,6 +8,7 @@ import {
 } from '@/lib/editor/imageFiles'
 import {
   type Point,
+  type Rect,
   shiftRectsAvoidingObstacles,
   tileRects,
 } from '@/lib/models/canvas/canvas'
@@ -21,30 +22,43 @@ import {
   canvasImageFit,
 } from '@/lib/models/canvas/canvasBlock'
 import { imageDimension } from '@/lib/models/page/image'
-import type { CanvasObjectId } from '@/lib/models/ids'
+import {
+  type CanvasObjectId,
+  type DocumentId,
+  tryDocumentId,
+} from '@/lib/models/ids'
+import {
+  layoutMapTilePlacements,
+  type MapStoredRect,
+} from '@/lib/models/map/mapProjection'
 import {
   type LinkCardLayout,
   type LinkPreview,
   linkHref,
 } from '@/lib/models/page/link'
+import type { ImageBlockConfig } from '@/lib/models/types'
 import { accessState, requirePageWrite } from '@/lib/app/core/access.svelte'
 import {
   canvasBlockObjects,
   canvasObstacleRects,
+  mapObstacleRects,
   saveCanvasBlock,
 } from './canvas.svelte'
+import { requestCanvasSelection } from './canvasViewport'
 import { connectionState, workspace } from '@/lib/app/core/connection.svelte'
 import {
   type UploadedFileBlock,
   uploadFileEntries,
 } from '@/lib/app/page/fileUpload.svelte'
 import {
+  IMAGE_SHARE_WARNING,
   imagesNotAddedError,
+  shareImagesWith,
   type UploadedImageFile,
   uploadImageFiles,
 } from '@/lib/app/page/imageUpload.svelte'
 import { fetchLinkPreview } from '@/lib/app/page/linkPreviews'
-import { showError } from '@/lib/app/core/notices.svelte'
+import { showError, showWarning } from '@/lib/app/core/notices.svelte'
 import { routingState } from '@/lib/app/core/routing.svelte'
 
 export const CANVAS_IMAGE_FIT = { width: 480, height: 360 } as const
@@ -79,10 +93,11 @@ export function pickCanvasImages(
   sectionId: string,
   at: Point,
   create: CreateCanvasBlock,
+  toStoredRect?: (rect: Rect) => MapStoredRect,
 ): void {
   if (!requirePageWrite()) return
   pickImageFiles((files) => {
-    void insertCanvasImages(sectionId, files, at, create)
+    void insertCanvasImages(sectionId, files, at, create, toStoredRect)
   })
 }
 
@@ -189,11 +204,42 @@ async function dropUnshown(
   )
 }
 
+function planImagePlacements(
+  sectionId: string,
+  sizes: readonly { width: number; height: number }[],
+  at: Point,
+  toStoredRect?: (rect: Rect) => MapStoredRect,
+): Array<{ rect: Rect; refZoom?: number }> {
+  if (toStoredRect) {
+    const anchor = toStoredRect({ x: at.x, y: at.y, width: 0, height: 0 })
+    const placed = layoutMapTilePlacements(sizes, {
+      refZoom: anchor.ref_zoom,
+      fallbackCenterMercator: { mx: anchor.x, my: anchor.y },
+      fallbackZoom: anchor.ref_zoom,
+      existingRects: mapObstacleRects(sectionId),
+    })
+    return placed.map((entry) => ({
+      rect: {
+        x: entry.x,
+        y: entry.y,
+        width: entry.width,
+        height: entry.height,
+      },
+      refZoom: entry.ref_zoom,
+    }))
+  }
+  return shiftRectsAvoidingObstacles(
+    tileRects(at, sizes),
+    canvasObstacleRects(sectionId),
+  ).map((rect) => ({ rect }))
+}
+
 export async function insertCanvasImages(
   sectionId: string,
   files: File[],
   at: Point,
   create: CreateCanvasBlock,
+  toStoredRect?: (rect: Rect) => MapStoredRect,
 ): Promise<void> {
   if (imageFilesOf(files).length === 0) return
   if (!requirePageWrite()) return
@@ -212,32 +258,42 @@ export async function insertCanvasImages(
       await dropUnshown(uploaded)
     } else {
       const refused: UploadedImageFile[] = []
-      const rects = shiftRectsAvoidingObstacles(
-        tileRects(
-          at,
-          uploaded.map((image) => canvasImageSize(image.image)),
-        ),
-        canvasObstacleRects(sectionId),
+      const createdIds: CanvasObjectId[] = []
+      const placements = planImagePlacements(
+        sectionId,
+        uploaded.map((image) => canvasImageSize(image.image)),
+        at,
+        toStoredRect,
       )
       for (const [index, image] of uploaded.entries()) {
-        const rect = rects[index]
-        if (!rect) {
+        const placement = placements[index]
+        if (!placement) {
           refused.push(image)
           continue
         }
         const id = await create(
           { type: 'image', image: image.image },
-          rect,
+          placement.rect,
+          placement.refZoom !== undefined
+            ? { ref_zoom: placement.refZoom }
+            : undefined,
         ).catch(() => null)
-        if (id) added.push(image)
-        else refused.push(image)
+        if (id) {
+          added.push(image)
+          createdIds.push(id)
+        } else {
+          refused.push(image)
+        }
+      }
+      if (createdIds.length > 1) {
+        requestCanvasSelection(sectionId, createdIds)
       }
       if (refused.length > 0) {
         errors.push(
           imagesNotAddedError(
             refused.map((image) => image.file),
             'refused',
-            'the canvas',
+            toStoredRect ? 'the map' : 'the canvas',
           ),
         )
         await dropUnshown(refused)
@@ -249,6 +305,50 @@ export async function insertCanvasImages(
     }
   }
   if (errors.length > 0) showError(errors.join(' '))
+}
+
+export async function insertCanvasImageBlocks(
+  sectionId: string,
+  images: readonly ImageBlockConfig[],
+  at: Point,
+  create: CreateCanvasBlock,
+  toStoredRect?: (rect: Rect) => MapStoredRect,
+): Promise<void> {
+  if (images.length === 0) return
+  if (!requirePageWrite()) return
+  const page = routingState.selectedId
+  if (!page) return
+  const placements = planImagePlacements(
+    sectionId,
+    images.map((image) => canvasImageSize(image)),
+    at,
+    toStoredRect,
+  )
+  const createdIds: CanvasObjectId[] = []
+  const createdBlobs: DocumentId[] = []
+  for (const [index, image] of images.entries()) {
+    const placement = placements[index]
+    if (!placement) continue
+    const id = await create(
+      { type: 'image', image },
+      placement.rect,
+      placement.refZoom !== undefined
+        ? { ref_zoom: placement.refZoom }
+        : undefined,
+    ).catch(() => null)
+    if (id) {
+      createdIds.push(id)
+      const blob = tryDocumentId(image.blob)
+      if (blob) createdBlobs.push(blob)
+    }
+  }
+  if (createdIds.length > 1) {
+    requestCanvasSelection(sectionId, createdIds)
+  }
+  if (createdBlobs.length > 0) {
+    const shared = await shareImagesWith([], page, createdBlobs)
+    if (!shared) showWarning(IMAGE_SHARE_WARNING)
+  }
 }
 
 const loadingPreviews = new SvelteMap<CanvasObjectId, string>()
