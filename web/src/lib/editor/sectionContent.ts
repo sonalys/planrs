@@ -103,3 +103,47 @@ export function isBlankTextOrHeadingSection(
     ? currentValue.trim() === ''
     : isRichTextEmpty(currentValue)
 }
+
+export function redundantEmptySectionIds(
+  sections: readonly PageSectionEntry[],
+  isEmpty: (section: PageSectionEntry) => boolean,
+  protectedIds?: ReadonlySet<string>,
+): string[] {
+  const count = sections.length
+  if (count <= 1) return []
+  const redundant: string[] = []
+  let index = 0
+  while (index < count) {
+    const current = sections[index]
+    if (!current || !isEmpty(current)) {
+      index += 1
+      continue
+    }
+    const runStart = index
+    while (index < count) {
+      const entry = sections[index]
+      if (!entry || !isEmpty(entry)) break
+      index += 1
+    }
+    const runEnd = index - 1
+    if (runEnd === runStart) continue
+    let hasProtected = false
+    for (let cursor = runStart; cursor <= runEnd; cursor += 1) {
+      const section = sections[cursor]
+      if (section && protectedIds?.has(section.id)) {
+        hasProtected = true
+        break
+      }
+    }
+    for (let cursor = runStart; cursor <= runEnd; cursor += 1) {
+      const section = sections[cursor]
+      if (!section) continue
+      if (hasProtected) {
+        if (!protectedIds?.has(section.id)) redundant.push(section.id)
+      } else if (cursor < runEnd) {
+        redundant.push(section.id)
+      }
+    }
+  }
+  return redundant
+}

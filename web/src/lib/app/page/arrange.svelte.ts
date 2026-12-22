@@ -15,6 +15,7 @@ import {
   pageSectionIndex,
   type PageSectionKey,
   pageSectionsState,
+  pruneEmptyPageSections,
 } from './pageSections.svelte'
 import { routingState } from '@/lib/app/core/routing.svelte'
 import { endPageSectionDrag, sectionDragState } from './sectionDrag.svelte'
@@ -92,6 +93,7 @@ export function exitArrangeMode(): void {
   arrangeState.arrangeActiveSection = null
   arrangeState.arrangeSelection = []
   endPageSectionDrag()
+  void pruneEmptyPageSections()
 }
 
 export function noteArrangeTarget(target: EventTarget | null): void {

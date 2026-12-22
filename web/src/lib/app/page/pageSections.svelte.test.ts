@@ -13,16 +13,21 @@ import { accessState } from '@/lib/app/core/access.svelte'
 import { routingState } from '@/lib/app/core/routing.svelte'
 import { pageDocumentState } from './pageDocument.svelte'
 import {
+  addSectionAfter,
+  addSectionBefore,
+  discardEmptySection,
   insertPageSection,
   movePageSectionsTo,
   pageImageBlobs,
   pageSectionIndex,
   pageSectionsState,
+  pruneEmptyPageSections,
   removeSection,
   saveHeadingSection,
   savePageSection,
   saveSection,
 } from './pageSections.svelte'
+import { redundantEmptySectionIds } from '@/lib/editor/sectionContent'
 
 vi.mock('./pageDocument.svelte', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./pageDocument.svelte')>()),
@@ -37,6 +42,7 @@ afterEach(() => {
   pageDocumentState.crdt?.free()
   pageDocumentState.crdt = null
   pageDocumentState.socket = null
+  pageDocumentState.remoteSelections = {}
   pageDocumentState.snapshot = { ...pageDocumentState.snapshot, blocks: null }
 })
 
@@ -258,5 +264,194 @@ describe('blurring an empty trailing block', () => {
       'first',
       'empty-heading',
     ])
+  })
+})
+
+describe('automatic empty block pruning', () => {
+  it('allows a single empty block anywhere while collapsing consecutive runs of multiple empty blocks', () => {
+    const empty = (id: string) => text(id, '')
+    const filled = (id: string) => text(id, `<p>${id}</p>`)
+    const canvas: PageSectionEntry = { id: 'cv' as SectionId, type: 'canvas' }
+    const isEmpty = (section: PageSectionEntry) =>
+      section.type === 'text' && (section.value ?? '') === ''
+
+    expect(redundantEmptySectionIds([empty('e1')], isEmpty)).toEqual([])
+    expect(
+      redundantEmptySectionIds([filled('a'), empty('e1')], isEmpty),
+    ).toEqual([])
+    expect(
+      redundantEmptySectionIds([filled('a'), empty('e1'), canvas], isEmpty),
+    ).toEqual([])
+    expect(
+      redundantEmptySectionIds(
+        [empty('e0'), filled('a'), empty('e1'), canvas, empty('e2')],
+        isEmpty,
+      ),
+    ).toEqual([])
+    expect(
+      redundantEmptySectionIds(
+        [filled('a'), empty('e1'), empty('e2'), empty('e3')],
+        isEmpty,
+      ),
+    ).toEqual(['e1', 'e2'])
+    expect(
+      redundantEmptySectionIds(
+        [
+          empty('e0'),
+          empty('e1'),
+          filled('a'),
+          empty('e2'),
+          empty('e3'),
+          canvas,
+          empty('e4'),
+          empty('e5'),
+        ],
+        isEmpty,
+      ),
+    ).toEqual(['e0', 'e2', 'e4'])
+    expect(
+      redundantEmptySectionIds(
+        [filled('a'), empty('e1'), empty('e2'), canvas],
+        isEmpty,
+        new Set(['e1']),
+      ),
+    ).toEqual(['e2'])
+  })
+
+  it('prevents accumulating duplicate empty text sections on addSectionAfter and addSectionBefore', async () => {
+    accessState.pageCanWrite = true
+    const doc = openPage([text('first', '<p>Keep</p>'), text('last-empty', '')])
+    await addSectionAfter('last-empty')
+    expect(stored(doc).map((block) => block.id)).toEqual([
+      'first',
+      'last-empty',
+    ])
+
+    const canvas: PageSectionEntry = { id: 'cv' as SectionId, type: 'canvas' }
+    const docBefore = openPage([text('empty-before', ''), canvas])
+    await addSectionBefore('cv')
+    await addSectionBefore('empty-before')
+    expect(stored(docBefore).map((block) => block.id)).toEqual([
+      'empty-before',
+      'cv',
+    ])
+  })
+
+  it('keeps a single middle or trailing empty section while discarding duplicate consecutive empty sections', async () => {
+    accessState.pageCanWrite = true
+    const doc = openPage([
+      text('first', '<p>Keep</p>'),
+      text('mid-1', ''),
+      text('mid-2', ''),
+      text('second', '<p>Also keep</p>'),
+      text('tail-1', ''),
+      text('tail-2', ''),
+    ])
+
+    discardEmptySection('mid-1')
+    await Promise.resolve()
+    expect(stored(doc).map((block) => block.id)).toEqual([
+      'first',
+      'mid-2',
+      'second',
+      'tail-2',
+    ])
+
+    pageDocumentState.snapshot = parseSnapshot(doc)
+    discardEmptySection('mid-2')
+    await Promise.resolve()
+    expect(stored(doc).map((block) => block.id)).toEqual([
+      'first',
+      'mid-2',
+      'second',
+      'tail-2',
+    ])
+
+    discardEmptySection('tail-2')
+    await Promise.resolve()
+    expect(stored(doc).map((block) => block.id)).toEqual([
+      'first',
+      'mid-2',
+      'second',
+      'tail-2',
+    ])
+  })
+
+  it('protects an empty section being edited by a remote collaborator while discarding its duplicate sibling', async () => {
+    accessState.pageCanWrite = true
+    const doc = openPage([
+      text('first', '<p>Keep</p>'),
+      text('remote-empty', ''),
+      text('dup-empty', ''),
+      text('second', '<p>Below</p>'),
+    ])
+    pageDocumentState.remoteSelections = {
+      'remote-empty': [
+        {
+          clientId: 42,
+          name: 'Bob',
+          color: '#00f',
+          ranges: [],
+          references: [],
+        },
+      ],
+    }
+
+    expect(await pruneEmptyPageSections()).toBe(true)
+    expect(stored(doc).map((block) => block.id)).toEqual([
+      'first',
+      'remote-empty',
+      'second',
+    ])
+  })
+
+  it('keeps a single middle block saved empty and collapses consecutive empty blocks when a neighbor is also empty', async () => {
+    accessState.pageCanWrite = true
+    const singleDoc = openPage([
+      text('first', '<p>Keep</p>'),
+      text('middle', '<p>Clear me</p>'),
+      text('last', '<p>End</p>'),
+    ])
+
+    saveSection('middle', '')
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(stored(singleDoc).map((block) => block.id)).toEqual([
+      'first',
+      'middle',
+      'last',
+    ])
+
+    const dupDoc = openPage([
+      text('first', '<p>Keep</p>'),
+      text('middle-1', '<p>Clear me</p>'),
+      text('middle-2', ''),
+      text('last', '<p>End</p>'),
+    ])
+
+    saveSection('middle-1', '')
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(stored(dupDoc).map((block) => block.id)).toEqual([
+      'first',
+      'middle-2',
+      'last',
+    ])
+  })
+
+  it('collapses newly-adjacent trailing empty sections after removing a middle block', async () => {
+    accessState.pageCanWrite = true
+    const canvas: PageSectionEntry = { id: 'cv' as SectionId, type: 'canvas' }
+    const doc = openPage([
+      text('first', '<p>Keep</p>'),
+      text('empty-1', ''),
+      canvas,
+      text('empty-2', ''),
+    ])
+
+    await removeSection(canvas)
+    pageDocumentState.snapshot = parseSnapshot(doc)
+    await pruneEmptyPageSections()
+    expect(stored(doc).map((block) => block.id)).toEqual(['first', 'empty-2'])
   })
 })

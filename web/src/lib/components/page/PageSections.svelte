@@ -427,6 +427,7 @@
     commitChecklistDraft: (html: string, key?: string) => Promise<void>;
     setChecklistDraftLabel: (html: string, key: string) => void;
     commitNewSection: () => Promise<void>;
+    discardEmptySection?: (id: string) => void;
     removeEmptyTextSection: (id: string) => void;
 
     removeCoveredSections: (
@@ -662,6 +663,7 @@
     commitChecklistDraft,
     setChecklistDraftLabel,
     commitNewSection,
+    discardEmptySection,
     removeEmptyTextSection,
     removeCoveredSections,
     dragOverChecklistSlot,
@@ -1379,6 +1381,7 @@
             sectionContext={flowSectionContext}
             onFlowSectionsChange={handleFlowChange}
             onFlowBlur={handleFlowBlur}
+            onDiscardEmptySection={discardEmptySection}
             onBackspaceEmptySection={caretNav.handleBackspaceEmptySection}
             onDeleteEmptySection={removeEmptyTextSection}
             onRemoveCoveredSections={removeCoveredSections}

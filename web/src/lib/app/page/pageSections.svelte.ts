@@ -26,6 +26,7 @@ import { createDraft, sameRecord } from '@/lib/utils/draft.svelte'
 import { flushCollabUpdates, pageDocumentState } from './pageDocument.svelte'
 import {
   insertPageSection,
+  pruneEmptyPageSections,
   savePageSection,
 } from './pageSectionMutations'
 
@@ -196,8 +197,13 @@ async function persistSection(id: string, html: string): Promise<void> {
   if (pageDocumentState.collabAwareness) return
   const value = isRichTextEmpty(html) ? '' : html
   const section = findPageSection(id)
-  if (!section || section.value === value) return
-  await savePageSection({ ...section, value })
+  if (!section) return
+  if (section.value !== value) {
+    await savePageSection({ ...section, value })
+  }
+  if (value === '') {
+    await pruneEmptyPageSections({ leavingSectionId: id })
+  }
 }
 
 export function scheduleSectionSave(id: string, html: string): void {
@@ -234,12 +240,16 @@ async function persistHeadingSection(id: string, value: string): Promise<void> {
   if (pageDocumentState.collabAwareness) return
   const section = findPageSection(id)
   if (section?.type !== 'heading') return
-  if ((section.value ?? '') === value) return
-  const saved = await savePageSection({ ...section, value })
-  if (saved && pageSectionsState.headingDrafts.value[id] === value) {
-    const next = { ...pageSectionsState.headingDrafts.value }
-    delete next[id]
-    pageSectionsState.headingDrafts.value = next
+  if ((section.value ?? '') !== value) {
+    const saved = await savePageSection({ ...section, value })
+    if (saved && pageSectionsState.headingDrafts.value[id] === value) {
+      const next = { ...pageSectionsState.headingDrafts.value }
+      delete next[id]
+      pageSectionsState.headingDrafts.value = next
+    }
+  }
+  if (value.trim() === '') {
+    await pruneEmptyPageSections({ leavingSectionId: id })
   }
 }
 
@@ -278,6 +288,7 @@ export {
   addSectionBefore,
   captureBlockTreeChildren,
   confirmRemoveSection,
+  discardEmptySection,
   forgetSectionState,
   handleMovedPageBlocks,
   insertPageSection,
@@ -286,6 +297,7 @@ export {
   movePageSectionsTo,
   movePageSectionTo,
   pastePageBlocks,
+  pruneEmptyPageSections,
   removeBlockAtEnd,
   removeCoveredSections,
   removeEmptyTextSection,
