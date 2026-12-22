@@ -2094,4 +2094,57 @@ describe('the drop preview of dragged images', () => {
     await nextFrame()
     expect(preview(readable)).toBeNull()
   })
+  it('pastes file-manager image paths, data-URI HTML images, and clipboard images inside the /image picker', async () => {
+    const container = setup([text('<p>Notes</p>'), text('')])
+    await caretAtEnd(await paragraph(container, 'Notes'))
+
+    const fileManagerEvent = paste(
+      flowEditor(container),
+      transfer([await png('capture.png')], '/home/user/Pictures/capture.png'),
+    )
+    expect(fileManagerEvent.defaultPrevented).toBe(true)
+    await waitFor(() =>
+      expect(kinds()).toEqual(['text Notes', 'image capture', 'text']),
+    )
+
+    const dataUriHtml =
+      '<meta charset="utf-8"><img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==" alt="ClipboardPic">'
+    const dataUriEvent = paste(
+      flowEditor(container),
+      transfer([], '', dataUriHtml),
+    )
+    expect(dataUriEvent.defaultPrevented).toBe(true)
+    await waitFor(() =>
+      expect(kinds()).toEqual([
+        'text Notes',
+        'image ClipboardPic',
+        'image capture',
+        'text',
+      ]),
+    )
+
+    const empty = flowEditor(container).querySelectorAll('p')[1]
+    if (!(empty instanceof HTMLElement)) throw new Error('empty line missing')
+    await userEvent.click(empty)
+    await userEvent.keyboard('/image')
+    await userEvent.keyboard('{Enter}')
+    const search = await waitFor(() => {
+      const input = document.querySelector<HTMLInputElement>(
+        'dialog.blob-picker-dialog input[type="search"]',
+      )
+      if (!input) throw new Error('image picker search missing')
+      return input
+    })
+    const pickerPaste = paste(
+      search,
+      transfer([await png('picker-shot.png')], 'picker-shot.png'),
+    )
+    expect(pickerPaste.defaultPrevented).toBe(true)
+    await waitFor(() =>
+      expect(document.querySelector('dialog.blob-picker-dialog')).toBeNull(),
+    )
+    await waitFor(() =>
+      expect(kinds()).toContain('image picker-shot'),
+    )
+  })
 })

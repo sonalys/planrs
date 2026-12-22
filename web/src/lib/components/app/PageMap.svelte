@@ -26,6 +26,7 @@
   } from "@/lib/app/canvas/canvas.svelte";
   import {
     insertCanvasBlock,
+    pasteCanvasImageBlocks,
     pasteCanvasImages,
     pasteCanvasLink,
   } from "@/lib/app/canvas/canvasBlocks";
@@ -211,6 +212,8 @@
       void insertCanvasBlock(section.id, kind, atScreen, toStoredRect),
     onPasteFilesMap: (files, atScreen, toStoredRect) =>
       void pasteCanvasImages(section.id, files, atScreen, toStoredRect),
+    onPasteImageBlocksMap: (images, atScreen, toStoredRect) =>
+      void pasteCanvasImageBlocks(section.id, images, atScreen, toStoredRect),
     onPasteLinkMap: (href, atScreen, toStoredRect) =>
       void pasteCanvasLink(section.id, href, atScreen, toStoredRect),
     onAddFromPageMap: (anchor, atScreen, init, toStoredRect) =>

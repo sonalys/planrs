@@ -6,8 +6,10 @@ import {
 } from '@/lib/models/canvas/canvasBlock'
 import { newCanvasObjectId } from '@/lib/models/ids'
 import { newTableBlocks } from '@/lib/models/page/tableView'
+import type { ImageBlockConfig } from '@/lib/models/types'
 import { createCanvasBlockObject } from './canvas.svelte'
 import {
+  insertCanvasImageBlocks,
   insertCanvasImages,
   insertCanvasLink,
   pickCanvasFiles,
@@ -31,7 +33,7 @@ export function canvasBlockCreator(
   toStoredRect?: MapRectConverter,
 ): CreateCanvasBlock {
   return (value, rect, init) => {
-    if (toStoredRect) {
+    if (toStoredRect && init?.ref_zoom === undefined) {
       const stored = toStoredRect(rect)
       return createCanvasBlockObject(
         sectionId,
@@ -59,7 +61,11 @@ export async function insertCanvasBlock(
   const rect = canvasBlockRect(kind, at)
   switch (kind) {
     case 'image':
-      pickCanvasImages(sectionId, at, create)
+      if (toStoredRect) {
+        pickCanvasImages(sectionId, at, create, toStoredRect)
+      } else {
+        pickCanvasImages(sectionId, at, create)
+      }
       return
     case 'file':
       pickCanvasFiles(sectionId, at, create)
@@ -92,12 +98,22 @@ export function pasteCanvasImages(
   at: Point,
   toStoredRect?: MapRectConverter,
 ): Promise<void> {
-  return insertCanvasImages(
-    sectionId,
-    files,
-    at,
-    canvasBlockCreator(sectionId, toStoredRect),
-  )
+  const create = canvasBlockCreator(sectionId, toStoredRect)
+  return toStoredRect
+    ? insertCanvasImages(sectionId, files, at, create, toStoredRect)
+    : insertCanvasImages(sectionId, files, at, create)
+}
+
+export function pasteCanvasImageBlocks(
+  sectionId: string,
+  images: readonly ImageBlockConfig[],
+  at: Point,
+  toStoredRect?: MapRectConverter,
+): Promise<void> {
+  const create = canvasBlockCreator(sectionId, toStoredRect)
+  return toStoredRect
+    ? insertCanvasImageBlocks(sectionId, images, at, create, toStoredRect)
+    : insertCanvasImageBlocks(sectionId, images, at, create)
 }
 
 export function pasteCanvasLink(

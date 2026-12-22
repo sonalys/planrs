@@ -10,6 +10,7 @@
   import type { CanvasEmbedContext } from "@/lib/models/canvas/canvasBlock";
   import {
     insertCanvasBlock,
+    pasteCanvasImageBlocks,
     pasteCanvasImages,
     pasteCanvasLink,
   } from "@/lib/app/canvas/canvasBlocks";
@@ -213,6 +214,8 @@
       : null}
     oninsert={(kind, at) => void insertCanvasBlock(section.id, kind, at)}
     onpastefiles={(files, at) => void pasteCanvasImages(section.id, files, at)}
+    onpasteimageblocks={(images, at) =>
+      void pasteCanvasImageBlocks(section.id, images, at)}
     onpastelink={(href, at) => void pasteCanvasLink(section.id, href, at)}
     oncopyobjects={(ids) => copyCanvasObjects(section.id, ids)}
     onpasteobjects={(payload, options) =>

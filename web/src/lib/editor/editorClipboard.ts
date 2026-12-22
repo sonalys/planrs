@@ -45,7 +45,12 @@ import {
   imageDropPreviewKey,
   sameImageDropPreview,
 } from './imageDropPreview'
-import { carriesFiles, transferImageFiles } from './imageFiles'
+import {
+  carriesFiles,
+  clipboardImageFiles,
+  clipboardTextAccompaniesImages,
+  transferImageFiles,
+} from './imageFiles'
 import {
   PAGE_CLIPBOARD_MIME,
   type PageClipboardBlock,
@@ -353,6 +358,7 @@ export function createEditorClipboardController(
   host: EditorClipboardHost,
 ): EditorClipboardController {
   let pastedContent: ClipboardContent | null = null
+  let pastedPlain = false
 
   function syncNativeSelectionToView(): void {
     const editor = host.getEditor()
@@ -1090,12 +1096,14 @@ export function createEditorClipboardController(
       html === '' ||
       (text !== '' && view.state.selection.$from.parent.type.spec.code === true)
     pastedContent = request.data
+    pastedPlain = request.plain
     try {
       return asText
         ? view.pasteText(text, request.event)
         : view.pasteHTML(html, request.event)
     } finally {
       pastedContent = null
+      pastedPlain = false
     }
   }
 
@@ -1209,11 +1217,11 @@ export function createEditorClipboardController(
 
   function handlePaste(
     view: EditorView,
-    event: ClipboardEvent,
+    event: ClipboardEvent | undefined,
     slice: Slice,
   ): boolean {
     if (
-      event.target instanceof Node &&
+      event?.target instanceof Node &&
       !ownsClipboardTarget(view, event.target)
     ) {
       return true
@@ -1228,13 +1236,13 @@ export function createEditorClipboardController(
         '[data-section-widget-frame], [data-canvas-paste], [data-map-paste]',
       )
       if (childWidget && view.dom.contains(childWidget)) {
-        event.preventDefault()
+        event?.preventDefault()
         return true
       }
     }
     const data: ClipboardData | null =
       pastedContent ??
-      (event.clipboardData
+      (event?.clipboardData
         ? ClipboardContent.fromDataTransfer(event.clipboardData)
         : null)
     if (!data) return false
@@ -1256,31 +1264,36 @@ export function createEditorClipboardController(
         sectionIdAt(view.state.doc, view.state.selection.to),
       )
     ) {
-      event.preventDefault()
+      event?.preventDefault()
       return true
     }
     const pastedFiles =
+      !pastedPlain &&
       flowMode &&
       host.getOnPasteFiles() &&
       view.editable &&
       host.flowSync.recordsPageStructure()
-        ? transferImageFiles(event.clipboardData)
+        ? clipboardImageFiles(event?.clipboardData ?? null, data)
         : []
     const pastedText =
-      event.clipboardData?.getData('text/plain') ??
-      data.getData('text/plain') ??
+      event?.clipboardData?.getData('text/plain') ||
+      data.getData('text/plain') ||
+      ''
+    const pastedHtml =
+      event?.clipboardData?.getData('text/html') ||
+      data.getData('text/html') ||
       ''
     if (
       pastedFiles.length > 0 &&
-      pastedText.trim() === '' &&
+      clipboardTextAccompaniesImages(pastedFiles, pastedText, pastedHtml) &&
       pasteFilesAt(pastedFiles, blockPlaceAt(view, view.state.selection.to))
     ) {
-      event.preventDefault()
+      event?.preventDefault()
       return true
     }
     const onpastechecklist = host.getOnPasteChecklist()
     if (checklistEntries && onpastechecklist) {
-      event.preventDefault()
+      event?.preventDefault()
       host.clearCommandUndo()
       const sectionId = flowMode
         ? (sectionIdAt(view.state.doc, view.state.selection.from) ?? undefined)
@@ -1302,11 +1315,11 @@ export function createEditorClipboardController(
         sliceAt(planrsSlice, view.state.selection.$from),
       )
     ) {
-      event.preventDefault()
+      event?.preventDefault()
       return true
     }
     if (pasteLinkBlock(view, data)) {
-      event.preventDefault()
+      event?.preventDefault()
       return true
     }
     const text = data.getData('text/plain') ?? ''
@@ -1314,7 +1327,7 @@ export function createEditorClipboardController(
     const href = pastedLinkHref(text)
     const linkType = view.state.schema.marks[LINK_MARK]
     if (href && linkType) {
-      event.preventDefault()
+      event?.preventDefault()
       const { from, to } = view.state.selection
       const trimmed = text.trim()
       const transaction = view.state.tr.insertText(trimmed, from, to)
@@ -1331,7 +1344,7 @@ export function createEditorClipboardController(
       ? mentionifySlice(slice, host.getUsers(), host.getGroups?.() ?? [])
       : null
     if (mentionSlice && insertClipboardSlice(view, mentionSlice)) {
-      event.preventDefault()
+      event?.preventDefault()
       return true
     }
     return false

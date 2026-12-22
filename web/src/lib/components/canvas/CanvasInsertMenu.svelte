@@ -29,6 +29,7 @@
     shortcutKey?: string;
     fallbackAnchor?: HTMLElement | null;
     onChoose: (kind: CanvasBlockKind) => void;
+    onPasteImage?: () => void;
     onFocusSurface: () => void;
     onOpen?: () => void;
   }
@@ -39,6 +40,7 @@
     shortcutKey = INSERT_KEY,
     fallbackAnchor = null,
     onChoose,
+    onPasteImage,
     onFocusSurface,
     onOpen,
   }: Props = $props();
@@ -107,6 +109,12 @@
     insertOpen = false;
     onFocusSurface();
     onChoose(kind);
+  }
+
+  function choosePasteImage(): void {
+    insertOpen = false;
+    onFocusSurface();
+    onPasteImage?.();
   }
 
   function handleTriggerKeydown(event: KeyboardEvent): void {
@@ -182,6 +190,18 @@
           <span>{CANVAS_BLOCK_LABELS[kind]}</span>
         </button>
       {/each}
+      {#if onPasteImage}
+        <span class="canvas-menu-divider" role="separator"></span>
+        <button
+          type="button"
+          role="menuitem"
+          data-canvas-paste-image
+          onclick={choosePasteImage}
+        >
+          <Icon name="clipboard" size={16} />
+          <span>Paste image</span>
+        </button>
+      {/if}
     </div>
   </FloatingMenu>
 {/if}

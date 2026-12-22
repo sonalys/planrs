@@ -262,6 +262,8 @@ export interface CanvasGestureContext {
     hit?: CanvasObject | null,
     dot?: number | null,
   ) => void
+  canOpenSurfaceMenu?: () => boolean
+  openSurfaceMenu?: (screen: Point) => void
   startEditing: (object: CanvasObject, rename?: boolean) => void
   removeDots: (indexes: number[] | 'all') => void
   finishDraw: (shape: CanvasShape, start: Point, end: Point) => void
@@ -1249,6 +1251,9 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
         if (hit || inSelectionFrame(point)) {
           holdOpenedPointerId = holdPointerId
           ctx.openMenu(screen, hit)
+        } else if (ctx.canOpenSurfaceMenu?.()) {
+          holdOpenedPointerId = holdPointerId
+          ctx.openSurfaceMenu?.(screen)
         }
       }, 550)
     }
@@ -1286,6 +1291,7 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
       return
     }
     if (event.button !== 0) return
+    ctx.getSurface()?.focus({ preventScroll: true })
     const tool = ctx.getTool()
     if (tool === 'pin' && canWrite && ctx.placePin) {
       event.preventDefault()
@@ -1797,7 +1803,14 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
     }
     const point = canvasPoint(event)
     const hit = objectAt(point)
-    if (!hit && !inSelectionFrame(point)) return
+    if (!hit && !inSelectionFrame(point)) {
+      if (!ctx.canOpenSurfaceMenu?.()) return
+      event.preventDefault()
+      cancelTouchHoldGesture()
+      if (ctx.hasEditing()) ctx.commitEditing()
+      ctx.openSurfaceMenu?.(screenPoint(event))
+      return
+    }
     event.preventDefault()
     cancelTouchHoldGesture()
     if (ctx.hasEditing()) ctx.commitEditing()

@@ -14,6 +14,7 @@ vi.mock('./canvas.svelte', () => ({
   createCanvasBlockObject: vi.fn(async () => 'object'),
 }))
 vi.mock('./canvasMediaObjects', () => ({
+  insertCanvasImageBlocks: vi.fn(async () => undefined),
   insertCanvasImages: vi.fn(async () => undefined),
   insertCanvasLink: vi.fn(async () => undefined),
   pickCanvasFiles: vi.fn(),
@@ -26,9 +27,12 @@ vi.mock('./canvasViewObjects.svelte', () => ({
   newCanvasViewBlock: vi.fn(() => made.view),
 }))
 
-const { insertCanvasBlock, pasteCanvasImages, pasteCanvasLink } = await import(
-  './canvasBlocks'
-)
+const {
+  insertCanvasBlock,
+  pasteCanvasImageBlocks,
+  pasteCanvasImages,
+  pasteCanvasLink,
+} = await import('./canvasBlocks')
 const { createCanvasBlockObject } = await import('./canvas.svelte')
 const media = await import('./canvasMediaObjects')
 
@@ -136,6 +140,29 @@ describe('inserting a block object', () => {
       'https://example.com',
       at,
       expect.any(Function),
+    )
+    const toStoredRect = vi.fn((rect: { x: number; y: number; width: number; height: number }) => ({
+      ...rect,
+      ref_zoom: 12,
+    }))
+    await pasteCanvasImages('map-1', files, at, toStoredRect)
+    expect(media.insertCanvasImages).toHaveBeenLastCalledWith(
+      'map-1',
+      files,
+      at,
+      expect.any(Function),
+      toStoredRect,
+    )
+    const images = [
+      { blob: '0190a000-0000-7000-8000-0000000000a1' as never, alt: 'Shot' },
+    ]
+    await pasteCanvasImageBlocks('map-1', images, at, toStoredRect)
+    expect(media.insertCanvasImageBlocks).toHaveBeenCalledWith(
+      'map-1',
+      images,
+      at,
+      expect.any(Function),
+      toStoredRect,
     )
   })
 })

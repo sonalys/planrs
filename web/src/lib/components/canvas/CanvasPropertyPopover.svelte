@@ -3,7 +3,7 @@
   import type { CanvasObjectId } from "@/lib/models/ids";
 
   export type CanvasMenuState = Point & {
-    view: "menu" | "properties";
+    view: "menu" | "properties" | "surface";
     yBottom?: number;
     dot?: { arrow: CanvasObjectId; index: number; at: Point };
   };
@@ -82,7 +82,10 @@
     shapeTool: boolean;
     menu: CanvasMenuState | null;
     actionsOpen: boolean;
+    surfaceMenuOpen?: boolean;
     menuOpen: boolean;
+    canPaste?: boolean;
+    onPasteAt?: (screen: Point) => void;
     editedArrow: CanvasObject | null;
     single: CanvasObject | null;
     selected: CanvasObject[];
@@ -154,7 +157,10 @@
     shapeTool,
     menu,
     actionsOpen,
+    surfaceMenuOpen = false,
     menuOpen,
+    canPaste = false,
+    onPasteAt,
     editedArrow,
     single,
     selected,
@@ -1494,6 +1500,40 @@
     </button>
   </div>
 {/snippet}
+
+{#if surfaceMenuOpen && menu && canPaste && onPasteAt}
+  {@const surfaceRect = getSurface()?.getBoundingClientRect()}
+  <FloatingMenu
+    bind:element={menuEl}
+    class="canvas-menu floating"
+    point={{
+      x: (surfaceRect?.left ?? 0) + menu.x,
+      y: (surfaceRect?.top ?? 0) + menu.y,
+    }}
+    placement="bottom-start"
+    mode="menu"
+    initialFocus="container"
+    restoreFocus="escape"
+    returnFocusTo={() => getSurface()}
+    ariaLabel={isMapMode ? "Map actions" : "Canvas actions"}
+    blockContextMenu
+    onclose={() => onClosePanel()}
+  >
+    <button
+      type="button"
+      role="menuitem"
+      data-canvas-paste-action
+      onclick={() => {
+        const point = { x: menu.x, y: menu.y };
+        onAct(() => onPasteAt(point));
+      }}
+    >
+      <Icon name="clipboard" size={14} />
+      <span>Paste</span>
+      <kbd>Ctrl V</kbd>
+    </button>
+  </FloatingMenu>
+{/if}
 
 {#if actionsOpen && menu}
   {@const surfaceRect = getSurface()?.getBoundingClientRect()}

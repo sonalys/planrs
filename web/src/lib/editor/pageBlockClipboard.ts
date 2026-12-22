@@ -19,7 +19,10 @@ import {
   parseChecklistClipboard,
 } from './checklistClipboard'
 import type { CopyRequest, PasteRequest } from './clipboardCommands'
-import { transferImageFiles } from './imageFiles'
+import {
+  clipboardImageFiles,
+  clipboardTextAccompaniesImages,
+} from './imageFiles'
 import {
   offlinePlaceholdersIn,
   stripOfflinePlaceholders,
@@ -580,10 +583,19 @@ export function createPageBlockClipboard(deps: PageBlockClipboardDeps) {
     const blocks = inPage
       ? parsePageClipboard(data.getData(PAGE_CLIPBOARD_MIME))
       : null
-    const files = blocks ? [] : transferImageFiles(event?.clipboardData ?? null)
+    const files = blocks
+      ? []
+      : clipboardImageFiles(event?.clipboardData ?? null, data)
     const text =
-      event?.clipboardData?.getData('text/plain') ?? data.getData('text/plain')
-    if (!blocks && (files.length === 0 || text.trim() !== '')) return false
+      event?.clipboardData?.getData('text/plain') || data.getData('text/plain')
+    const html =
+      event?.clipboardData?.getData('text/html') || data.getData('text/html')
+    if (
+      !blocks &&
+      (files.length === 0 || !clipboardTextAccompaniesImages(files, text, html))
+    ) {
+      return false
+    }
     let block = inPage
       ? (at.closest<HTMLElement>('[data-page-section]')?.dataset.pageSection ??
         null)

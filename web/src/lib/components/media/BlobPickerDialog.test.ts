@@ -363,4 +363,84 @@ describe('BlobPickerDialog', () => {
       window.removeEventListener('dragover', windowDragOver)
     }
   })
+  it('pastes clipboard images inside image mode via paste event or Paste button without blocking text search', async () => {
+    const onUploadFiles = vi.fn()
+    const { container, unmount } = render(
+      BlobPickerDialog,
+      baseProps({ mode: 'image', onUploadFiles }),
+    )
+    const search = screen.getByLabelText('Search uploaded images')
+    const shot = new File(['png'], 'shot.png', { type: 'image/png' })
+    const filePaste = new Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(filePaste, 'clipboardData', {
+      value: {
+        files: [shot],
+        items: [{ kind: 'file', type: 'image/png', getAsFile: () => shot }],
+        types: ['Files', 'text/plain'],
+        getData: (type: string) =>
+          type === 'text/plain' ? '/home/user/Pictures/shot.png' : '',
+      },
+    })
+    await fireEvent(search, filePaste)
+    expect(filePaste.defaultPrevented).toBe(true)
+    expect(onUploadFiles).toHaveBeenCalledTimes(1)
+    expect(onUploadFiles).toHaveBeenCalledWith([shot])
+
+    const textPaste = new Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(textPaste, 'clipboardData', {
+      value: {
+        files: [],
+        items: [],
+        types: ['text/plain'],
+        getData: (type: string) => (type === 'text/plain' ? 'banner' : ''),
+      },
+    })
+    await fireEvent(search, textPaste)
+    expect(textPaste.defaultPrevented).toBe(false)
+    expect(onUploadFiles).toHaveBeenCalledTimes(1)
+
+    const blob = new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' })
+    vi.stubGlobal('navigator', {
+      clipboard: {
+        read: vi.fn(async () => [
+          {
+            types: ['image/png'],
+            getType: vi.fn(async () => blob),
+          },
+        ]),
+      },
+    })
+    try {
+      await fireEvent.click(screen.getByRole('button', { name: 'Paste' }))
+      await vi.waitFor(() => expect(onUploadFiles).toHaveBeenCalledTimes(2))
+      const uploaded = onUploadFiles.mock.calls[1]?.[0] as File[]
+      expect(uploaded).toHaveLength(1)
+      expect(uploaded[0]?.type).toBe('image/png')
+
+      vi.stubGlobal('navigator', {
+        clipboard: {
+          read: vi.fn(async () => []),
+        },
+      })
+      await fireEvent.click(screen.getByRole('button', { name: 'Paste' }))
+      await vi.waitFor(() => {
+        expect(screen.getByRole('alert').textContent).toContain(
+          'No image found on the clipboard.',
+        )
+      })
+      await fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+      expect(screen.queryByRole('alert')).toBeNull()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+
+    expect(container.querySelector('.blob-picker-paste-btn')).not.toBeNull()
+    unmount()
+
+    const fileDialog = render(
+      BlobPickerDialog,
+      baseProps({ mode: 'file', onUploadFiles }),
+    )
+    expect(fileDialog.queryByRole('button', { name: 'Paste' })).toBeNull()
+  })
 })

@@ -1,11 +1,14 @@
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/svelte'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
 import { tick } from 'svelte'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { packClipboardHtml } from '@/lib/editor/clipboardCommands'
 import {
   CANVAS_CLIPBOARD_MIME,
   MAP_CLIPBOARD_MIME,
+  PAGE_CLIPBOARD_MIME,
   serializeCanvasObjectsClipboard,
   serializeMapObjectsClipboard,
+  serializePageClipboard,
 } from '@/lib/editor/pageClipboard'
 import {
   CANVAS_DEFAULTS,
@@ -1029,6 +1032,114 @@ describe('MapBlock unified with CanvasBlock', () => {
       ).toBe('select')
     } finally {
       outside.remove()
+    }
+  })
+
+  it('pastes clipboard image files, data-URI HTML, copied page images, and empty-map Paste menu into MapBlock without requiring onpasteobjects', async () => {
+    const onpastefiles = vi.fn()
+    const onpasteimageblocks = vi.fn()
+    const { container } = render(MapBlock, {
+      sectionId: 'map-paste-images',
+      objects: [],
+      canWrite: true,
+      networkOnline: true,
+      onpastefiles,
+      onpasteimageblocks,
+    })
+    await waitFor(() => expect(mapMocks.maps.length).toBeGreaterThanOrEqual(1))
+    const surface = container.querySelector<HTMLElement>('.canvas-surface')!
+    expect(surface.hasAttribute('data-canvas-paste')).toBe(true)
+    surface.focus()
+
+    const shot = new File(['png'], 'map-shot.png', { type: 'image/png' })
+    const pasteEvent = new Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(pasteEvent, 'clipboardData', {
+      value: {
+        files: [shot],
+        items: [{ kind: 'file', type: 'image/png', getAsFile: () => shot }],
+        types: ['Files'],
+        getData: () => '',
+      },
+    })
+    await fireEvent(surface, pasteEvent)
+    expect(pasteEvent.defaultPrevented).toBe(true)
+    expect(onpastefiles).toHaveBeenCalledTimes(1)
+    expect(onpastefiles.mock.calls[0]?.[0]).toEqual([shot])
+
+    const dataPaste = new Event('paste', { bubbles: true, cancelable: true })
+    const dataHtml =
+      '<img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==" alt="MapClip">'
+    Object.defineProperty(dataPaste, 'clipboardData', {
+      value: {
+        files: [],
+        items: [],
+        types: ['text/html'],
+        getData: (type: string) => (type === 'text/html' ? dataHtml : ''),
+      },
+    })
+    await fireEvent(surface, dataPaste)
+    expect(dataPaste.defaultPrevented).toBe(true)
+    expect(onpastefiles).toHaveBeenCalledTimes(2)
+    expect(
+      (onpastefiles.mock.calls[1]?.[0] as File[] | undefined)?.[0]?.name,
+    ).toBe('MapClip.png')
+
+    const blobId = documentId('0190a000-0000-7000-8000-00000000e551')
+    const copiedHtml = packClipboardHtml('<img src="/api/blobs/x">', {
+      [PAGE_CLIPBOARD_MIME]: serializePageClipboard([
+        {
+          type: 'image',
+          image: { blob: blobId, width: 400, height: 300, alt: 'Aerial' },
+        },
+      ]),
+    })
+    const blockPaste = new Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(blockPaste, 'clipboardData', {
+      value: {
+        files: [],
+        items: [],
+        types: ['text/html'],
+        getData: (type: string) => (type === 'text/html' ? copiedHtml : ''),
+      },
+    })
+    await fireEvent(surface, blockPaste)
+    expect(blockPaste.defaultPrevented).toBe(true)
+    expect(onpasteimageblocks).toHaveBeenCalledTimes(1)
+    expect(onpasteimageblocks.mock.calls[0]?.[0]).toEqual([
+      { blob: blobId, width: 400, height: 300, alt: 'Aerial' },
+    ])
+
+    const clipBlob = new Blob([new Uint8Array([9, 8, 7])], {
+      type: 'image/png',
+    })
+    vi.stubGlobal('navigator', {
+      clipboard: {
+        read: vi.fn(async () => [
+          {
+            types: ['image/png'],
+            getType: vi.fn(async () => clipBlob),
+          },
+        ]),
+      },
+    })
+    try {
+      await fireEvent(
+        surface,
+        new MouseEvent('contextmenu', {
+          bubbles: true,
+          cancelable: true,
+          button: 2,
+          clientX: 140,
+          clientY: 160,
+        }),
+      )
+      const menu = screen.getByRole('menu', { name: 'Map actions' })
+      await fireEvent.click(
+        within(menu).getByRole('menuitem', { name: /Paste/ }),
+      )
+      await waitFor(() => expect(onpastefiles).toHaveBeenCalledTimes(3))
+    } finally {
+      vi.unstubAllGlobals()
     }
   })
 })
