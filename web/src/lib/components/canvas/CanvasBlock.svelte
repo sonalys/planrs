@@ -19,6 +19,8 @@
     MapPinInit,
     MapViewportBounds,
   } from "@/lib/models/map/map";
+  import { cacheJson, jsonStorageKey, readJson } from "@/lib/storage/jsonCache";
+  import type { PointerTool } from "./canvasGestures";
 
   export type CanvasMapRectConverter = (rect: Rect) => {
     x: number;
@@ -89,8 +91,29 @@
   const viewports = new Map<string, Viewport>();
   const takenSelections = new Map<string, number>();
   const EMPTY_IDS: ReadonlySet<string> = new Set();
+  const CANVAS_POINTER_TOOL_KEY = "canvasPointerTool";
+  const MAP_POINTER_TOOL_KEY = "mapPointerTool";
+  const canvasPointerToolListeners = new Set<(next: PointerTool) => void>();
+  const mapPointerToolListeners = new Set<(next: PointerTool) => void>();
   let lastCanvasClipboard: { payload: string; plain: string } | null = null;
   let lastMapClipboard: { payload: string; plain: string } | null = null;
+
+  function pointerToolKey(mapMode: boolean): string {
+    return mapMode ? MAP_POINTER_TOOL_KEY : CANVAS_POINTER_TOOL_KEY;
+  }
+
+  function readPointerToolPref(mapMode: boolean): PointerTool {
+    const stored = readJson<unknown>(pointerToolKey(mapMode), "select");
+    return stored === "hand" ? "hand" : "select";
+  }
+
+  function writePointerToolPref(mapMode: boolean, next: PointerTool): void {
+    cacheJson(pointerToolKey(mapMode), next);
+    const listeners = mapMode
+      ? mapPointerToolListeners
+      : canvasPointerToolListeners;
+    for (const listener of listeners) listener(next);
+  }
 </script>
 
 <script lang="ts">
@@ -875,7 +898,10 @@
     typeof document !== "undefined" ? Boolean(document.hidden) : false;
 
   const EMPTY_OBJECT_IDS: readonly CanvasObjectId[] = [];
-  let tool = $state<Tool>("select");
+  const initialPointerTool = readPointerToolPref(untrack(() => isMapMode));
+  let preferredTool = $state<PointerTool>(initialPointerTool);
+  let tool = $state<Tool>(initialPointerTool);
+  let lastPointerToolMode = untrack(() => isMapMode);
   let selection = $state.raw<CanvasObjectId[]>([]);
   let liveViewport: Viewport = { x: 0, y: 0, zoom: 1 };
   let viewport = $state.raw<Viewport>({ x: 0, y: 0, zoom: 1 });
@@ -1734,6 +1760,49 @@
     }
   }
 
+  function isIdlePointerTool(): boolean {
+    return (
+      !entered &&
+      !expanded &&
+      selection.length === 0 &&
+      editing === null &&
+      editingValue === null &&
+      menu === null &&
+      (tool === "hand" || tool === "select")
+    );
+  }
+
+  function syncPreferredTool(next: PointerTool): void {
+    preferredTool = next;
+    if (isIdlePointerTool() && tool !== next) {
+      tool = next;
+    }
+  }
+
+  $effect(() => {
+    const mapMode = isMapMode;
+    if (mapMode !== lastPointerToolMode) {
+      lastPointerToolMode = mapMode;
+      syncPreferredTool(readPointerToolPref(mapMode));
+    }
+    const listeners = mapMode
+      ? mapPointerToolListeners
+      : canvasPointerToolListeners;
+    listeners.add(syncPreferredTool);
+    return () => {
+      listeners.delete(syncPreferredTool);
+    };
+  });
+
+  function handleWindowStorage(event: StorageEvent): void {
+    if (
+      event.key === null ||
+      event.key === jsonStorageKey(pointerToolKey(isMapMode))
+    ) {
+      syncPreferredTool(readPointerToolPref(isMapMode));
+    }
+  }
+
   function dismissPopupsOnLeave(): void {
     if (popoverRef?.isEmojiPickerOpen?.()) return;
     if (focusOutTimer !== null) {
@@ -1744,7 +1813,7 @@
     menu = null;
     if (!expanded) {
       entered = false;
-      if (tool !== "select") tool = "select";
+      if (tool !== preferredTool) tool = preferredTool;
       if (selection.length > 0) selection = [];
     }
   }
@@ -1795,7 +1864,7 @@
     const hasOpenPopup =
       (canWrite && !menuOpen && isPresetTool(tool) && !nextPanelCollapsed) ||
       menu !== null ||
-      (!expanded && (entered || hasSelection || tool !== "select"));
+      (!expanded && (entered || hasSelection || tool !== preferredTool));
     if (!hasOpenPopup) return;
     const handleOutsidePointerDown = (event: PointerEvent) => {
       const target = event.target;
@@ -3368,10 +3437,10 @@
     panBy,
     fitToContent,
     getTool: () => tool,
+    getPreferredTool: () => preferredTool,
     setTool: (next) => {
       tool = next;
     },
-    getShapeTool: () => shapeTool,
     hasPin: () => isMapMode && Boolean(map?.onCreatePin),
     toggleMapLayers: () => {
       if (!isMapMode || !mapInteractive) return;
@@ -3808,6 +3877,10 @@
       nextPanelCollapsed = true;
     }
     entered = true;
+    if (next === "hand" || next === "select") {
+      preferredTool = next;
+      writePointerToolPref(isMapMode, next);
+    }
     if (focusSurface) surface?.focus({ preventScroll: true });
   }
 
@@ -4519,7 +4592,10 @@
   }
 </script>
 
-<svelte:window onkeydown={keyboard.handleWindowKeydown} />
+<svelte:window
+  onkeydown={keyboard.handleWindowKeydown}
+  onstorage={handleWindowStorage}
+/>
 
 <div
   bind:this={slot}

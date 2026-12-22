@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, within } from '@testing-library/svelte'
 import { createRawSnippet, tick } from 'svelte'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   type AwarenessCanvasDrag,
   CANVAS_DRAG_PING_MS,
@@ -33,6 +33,7 @@ import {
   documentId,
   userId,
 } from '@/lib/models/ids'
+import { jsonStorageKey } from '@/lib/storage/jsonCache'
 import CanvasBlock from './CanvasBlock.svelte'
 
 const first = canvasObjectId('0190a000-0000-7000-8000-00000000d001')
@@ -157,6 +158,10 @@ function shape(
 }
 
 let block = 0
+
+beforeEach(() => {
+  localStorage.clear()
+})
 
 async function nextFrame(): Promise<void> {
   await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
@@ -411,10 +416,14 @@ describe('CanvasBlock', () => {
     expect(tool('Rectangle')).toBe('true')
     await fireEvent.keyDown(surface, { key: '4' })
     expect(tool('Ellipse')).toBe('true')
-    await fireEvent.keyDown(surface, { key: 'h' })
-    expect(tool('Hand (panning tool)')).toBe('true')
     await fireEvent.keyDown(surface, { key: 'Escape' })
     expect(tool('Selection')).toBe('true')
+    await fireEvent.keyDown(surface, { key: 'h' })
+    expect(tool('Hand (panning tool)')).toBe('true')
+    await fireEvent.keyDown(surface, { key: 'r' })
+    expect(tool('Rectangle')).toBe('true')
+    await fireEvent.keyDown(surface, { key: 'Escape' })
+    expect(tool('Hand (panning tool)')).toBe('true')
   })
   it('shows the key of every toolbar button beneath it', async () => {
     const { surface, onlink } = setup()
@@ -4748,6 +4757,146 @@ describe('CanvasBlock pointermove and route performance', () => {
       expect(rectBtn.getAttribute('aria-pressed')).toBe('true')
       await fireEvent.focusOut(surface, { relatedTarget: outside })
       expect(rectBtn.getAttribute('aria-pressed')).toBe('true')
+    } finally {
+      outside.remove()
+    }
+  })
+  it('remembers last chosen Hand vs Selection in localStorage for canvas blocks and restores it on leave, Escape, sibling sync, and remount', async () => {
+    const outside = document.createElement('button')
+    outside.textContent = 'Outside canvas block'
+    document.body.append(outside)
+
+    try {
+      const firstView = setup({
+        objects: [shape(first, { x: 80, y: 120, width: 100, height: 60 })],
+      })
+      const siblingView = setup({
+        objects: [shape(second, { x: 240, y: 120, width: 100, height: 60 })],
+      })
+      const rootEl = firstView.container.querySelector('.canvas-root') as HTMLElement
+      const handBtn = within(firstView.container).getByRole('button', {
+        name: 'Hand (panning tool)',
+      })
+      const selectBtn = within(firstView.container).getByRole('button', {
+        name: 'Selection',
+      })
+      const rectBtn = within(firstView.container).getByRole('button', {
+        name: 'Rectangle',
+      })
+      const expandBtn = within(firstView.container).getByRole('button', {
+        name: 'Expand canvas to full screen',
+      })
+      const siblingHandBtn = within(siblingView.container).getByRole('button', {
+        name: 'Hand (panning tool)',
+      })
+      const siblingSelectBtn = within(siblingView.container).getByRole(
+        'button',
+        { name: 'Selection' },
+      )
+
+      expect(selectBtn.getAttribute('aria-pressed')).toBe('true')
+      expect(siblingSelectBtn.getAttribute('aria-pressed')).toBe('true')
+
+      await fireEvent.click(handBtn)
+      expect(handBtn.getAttribute('aria-pressed')).toBe('true')
+      expect(siblingHandBtn.getAttribute('aria-pressed')).toBe('true')
+      expect(
+        JSON.parse(
+          localStorage.getItem(jsonStorageKey('canvasPointerTool')) ?? 'null',
+        ),
+      ).toBe('hand')
+      expect(localStorage.getItem(jsonStorageKey('mapPointerTool'))).toBeNull()
+
+      await fireEvent.pointerDown(outside)
+      expect(handBtn.getAttribute('aria-pressed')).toBe('true')
+      expect(selectBtn.getAttribute('aria-pressed')).toBe('false')
+      expect(rootEl.hasAttribute('data-canvas-entered')).toBe(false)
+
+      await fireEvent.click(rectBtn)
+      expect(rectBtn.getAttribute('aria-pressed')).toBe('true')
+      await fireEvent.pointerDown(outside)
+      expect(handBtn.getAttribute('aria-pressed')).toBe('true')
+      expect(rectBtn.getAttribute('aria-pressed')).toBe('false')
+
+      await firstView.drag([260, 200], [310, 240])
+      expect(firstView.oncreate).not.toHaveBeenCalled()
+      expect(firstView.vp()).toEqual({ x: 50, y: 40, zoom: 1 })
+
+      await fireEvent.click(rectBtn)
+      expect(rectBtn.getAttribute('aria-pressed')).toBe('true')
+      await fireEvent.focusOut(firstView.surface, { relatedTarget: outside })
+      expect(handBtn.getAttribute('aria-pressed')).toBe('true')
+      expect(rectBtn.getAttribute('aria-pressed')).toBe('false')
+
+      firstView.surface.focus()
+      await fireEvent.keyDown(firstView.surface, { key: 'r' })
+      expect(rectBtn.getAttribute('aria-pressed')).toBe('true')
+      expect(rootEl.hasAttribute('data-canvas-entered')).toBe(true)
+      await fireEvent.keyDown(firstView.surface, { key: 'Escape' })
+      expect(handBtn.getAttribute('aria-pressed')).toBe('true')
+      expect(rootEl.hasAttribute('data-canvas-entered')).toBe(true)
+      await fireEvent.keyDown(firstView.surface, { key: 'Escape' })
+      expect(handBtn.getAttribute('aria-pressed')).toBe('true')
+      expect(rootEl.hasAttribute('data-canvas-entered')).toBe(false)
+
+      await fireEvent.click(rectBtn)
+      await firstView.drag([400, 200], [520, 290])
+      expect(firstView.oncreate).toHaveBeenCalledOnce()
+      await tick()
+      expect(selectBtn.getAttribute('aria-pressed')).toBe('true')
+      expect(firstView.selectedIds()).toEqual([made])
+      await fireEvent.keyDown(firstView.surface, { key: 'Escape' })
+      expect(firstView.selectedIds()).toEqual([])
+      expect(handBtn.getAttribute('aria-pressed')).toBe('true')
+
+      await fireEvent.click(rectBtn)
+      await firstView.drag([400, 200], [520, 290])
+      await tick()
+      expect(selectBtn.getAttribute('aria-pressed')).toBe('true')
+      await fireEvent.pointerDown(outside)
+      expect(firstView.selectedIds()).toEqual([])
+      expect(handBtn.getAttribute('aria-pressed')).toBe('true')
+
+      await fireEvent.click(expandBtn)
+      await fireEvent.click(rectBtn)
+      await fireEvent.keyDown(window, { key: 'Escape' })
+      expect(handBtn.getAttribute('aria-pressed')).toBe('true')
+      expect(rootEl.classList.contains('expanded')).toBe(true)
+      await fireEvent.keyDown(window, { key: 'Escape' })
+      expect(rootEl.classList.contains('expanded')).toBe(false)
+      expect(handBtn.getAttribute('aria-pressed')).toBe('true')
+
+      firstView.unmount()
+      siblingView.unmount()
+
+      const remountedReadOnly = setup({ canWrite: false })
+      expect(
+        within(remountedReadOnly.container)
+          .getByRole('button', { name: 'Hand (panning tool)' })
+          .getAttribute('aria-pressed'),
+      ).toBe('true')
+      await fireEvent.pointerDown(outside)
+      expect(
+        within(remountedReadOnly.container)
+          .getByRole('button', { name: 'Hand (panning tool)' })
+          .getAttribute('aria-pressed'),
+      ).toBe('true')
+
+      localStorage.setItem(
+        jsonStorageKey('canvasPointerTool'),
+        JSON.stringify('select'),
+      )
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: jsonStorageKey('canvasPointerTool'),
+        }),
+      )
+      await tick()
+      expect(
+        within(remountedReadOnly.container)
+          .getByRole('button', { name: 'Selection' })
+          .getAttribute('aria-pressed'),
+      ).toBe('true')
     } finally {
       outside.remove()
     }
