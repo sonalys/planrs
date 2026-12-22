@@ -190,25 +190,6 @@
   color: var(--text);
 }
 
-.share-footer-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-}
-
-.share-dirty-dot {
-  inline-size: 8px;
-  block-size: 8px;
-  border-radius: 50%;
-  background: var(--accent);
-}
-
-.share-footer-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
 .access-graph {
   display: flex;
   flex-direction: column;

@@ -137,7 +137,7 @@ describe('FolderView', () => {
   })
   it('hides the new-page action for read-only folders', () => {
     setup(folder(), { canCreatePage: false })
-    expect(screen.queryByRole('button', { name: '+ New page' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'New page' })).toBeNull()
   })
 
   it('shows the empty workspace when no folder resolved', () => {
@@ -145,7 +145,7 @@ describe('FolderView', () => {
     expect(
       screen.getByRole('heading', { level: 1, name: 'No folders yet' }),
     ).toBeVisible()
-    expect(screen.queryByRole('button', { name: '+ New page' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'New page' })).toBeNull()
   })
 
   it('switches between Table, Grid, and Card views, sorts columns with aria-sort, groups in collapsible details, announces changes, and toggles favorites', async () => {
@@ -224,7 +224,7 @@ describe('FolderView', () => {
     })
     setup(collection, { canEditFolder: true })
 
-    expect(screen.queryByRole('button', { name: '+ New page' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'New page' })).toBeNull()
     expect(
       screen.getByText(
         /Add a property filter rule above to dynamically include matching documents/i,
@@ -603,7 +603,8 @@ describe('FolderView', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Delete folder' }))
     expect(ondeletefolder).toHaveBeenCalledWith(childFolder)
 
-    const newPageBtn = screen.getByRole('button', { name: '+ New page' })
+    const newPageBtn = screen.getByRole('button', { name: 'New page' })
+    expect(newPageBtn.querySelector('svg')).not.toBeNull()
     expect(header?.contains(newPageBtn)).toBe(false)
     expect(newPageBtn.closest('.folder-documents-bar')).not.toBeNull()
     expect(newPageBtn.closest('.folder-toolbar')).toBeNull()
@@ -635,7 +636,7 @@ describe('FolderView', () => {
       'Copy link to collection',
       'Delete collection',
     ])
-    expect(screen.queryByRole('button', { name: '+ New page' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'New page' })).toBeNull()
   })
 
   it('shows the Share folder button based on canShareFolder independently of canEditFolder', async () => {

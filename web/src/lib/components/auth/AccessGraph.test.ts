@@ -100,12 +100,10 @@ describe('AccessGraph', () => {
             folderLabel: 'Projects',
           },
         ],
-        dirty: true,
       },
     })
 
     expect(container.querySelector('canvas.access-graph-canvas')).not.toBeNull()
-    expect(screen.getByText('Unsaved preview')).toBeInTheDocument()
 
     const { surface, engine } = requireEngine(container)
     const nodeIds = engine.getNodes().map((n) => n.id)

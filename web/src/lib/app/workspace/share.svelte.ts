@@ -3,7 +3,7 @@ import {
   type RelationMutation,
   updateObjectRelationsCache,
 } from '@/lib/api/workspaceQueue'
-import { createDraft, sameRecord } from '@/lib/utils/draft.svelte'
+import { sameRecord } from '@/lib/utils/draft.svelte'
 import {
   findFolderByFilterKey,
   findFolderById,
@@ -112,12 +112,11 @@ class ShareState {
   shareTab = $state<ShareTab>('permissions')
   shareOwnerId = $state<UserId | null>(null)
   shareInherited = $state<InheritedAccess[]>([])
-  shareDraft = createDraft<Record<string, string>>({}, sameRecord)
+  shareRelations = $state<Record<string, string>>({})
   shareLoading = $state(false)
   shareSaving = $state(false)
   shareError = $state('')
   shareNotice = $state('')
-  shareDirty = $derived(this.shareDraft.dirty)
   shareGroups = $derived(
     sortGroups([
       ADMIN_GROUP,
@@ -153,7 +152,9 @@ class ShareState {
 
 export const shareState = new ShareState()
 
-let shareRelations = $state<Record<string, string>>({})
+let committedRelations: Record<string, string> = {}
+let shareSessionEpoch = 0
+let shareSaveLoop: Promise<void> | null = null
 
 export function canSharePage(pageId: DocumentId): boolean {
   return (
@@ -198,12 +199,6 @@ export function setShareTab(tab: ShareTab): void {
   if (routingState.initialRouteDone) {
     pushCurrentRoute()
   }
-}
-
-export function discardShareChanges(): void {
-  if (!shareState.shareTarget) return
-  shareState.shareDraft.publish({ ...shareRelations })
-  shareState.shareError = ''
 }
 
 export function shareCurrentPage(): void {
@@ -312,8 +307,8 @@ function applyShareRelations(
     map[relation.subject_id] = relation.relation
   }
   shareState.shareOwnerId = ownerId
-  shareRelations = map
-  shareState.shareDraft.publish({ ...map })
+  committedRelations = { ...map }
+  shareState.shareRelations = { ...map }
 }
 
 export function folderDisplayName(key: string): string {
@@ -362,6 +357,8 @@ async function openShare(
   if (target.kind === 'document' && !canSharePage(target.id as DocumentId)) {
     return
   }
+  shareSessionEpoch += 1
+  const epoch = shareSessionEpoch
   shareState.shareTarget = target
   shareState.shareTab = route.tab
   shareState.shareLoading = true
@@ -369,22 +366,21 @@ async function openShare(
   shareState.shareNotice = connectionState.networkOnline
     ? ''
     : 'Offline — showing cached sharing state.'
-  shareRelations = {}
+  committedRelations = {}
   shareState.shareOwnerId = null
   shareState.shareInherited = []
-  shareState.shareDraft.publish({})
+  shareState.shareRelations = {}
   if (pushHistory && routingState.initialRouteDone) {
     pushCurrentRoute()
   }
   void loadShareUsers()
-  if (!shareState.shareTarget || shareState.shareTarget.id !== target.id) return
+  if (epoch !== shareSessionEpoch) return
   try {
     const [relations, inherited] = await Promise.all([
       workspace.objectRelations(target.kind, target.id),
       loadInheritedAccess(target),
     ])
-    if (!shareState.shareTarget || shareState.shareTarget.id !== target.id)
-      return
+    if (epoch !== shareSessionEpoch) return
     applyShareRelations(relations)
     shareState.shareInherited = inherited
     if (!connectionState.networkOnline) {
@@ -398,21 +394,24 @@ async function openShare(
       closeShare()
       return
     }
-    shareState.shareError = errorText(error)
+    if (epoch === shareSessionEpoch) {
+      shareState.shareError = errorText(error)
+    }
   } finally {
-    if (shareState.shareTarget?.id === target.id) {
+    if (epoch === shareSessionEpoch) {
       shareState.shareLoading = false
     }
   }
 }
 
 export function closeShare(): void {
+  shareSessionEpoch += 1
   shareState.shareTarget = null
   shareState.shareTab = 'permissions'
-  shareRelations = {}
+  committedRelations = {}
   shareState.shareOwnerId = null
   shareState.shareInherited = []
-  shareState.shareDraft.publish({})
+  shareState.shareRelations = {}
   shareState.shareLoading = false
   shareState.shareSaving = false
   shareState.shareError = ''
@@ -466,12 +465,18 @@ export function copyShareTargetLink(): void {
   })()
 }
 
-export function setShareDraft(subject: string, relation: string): void {
-  const next = { ...shareState.shareDraft.value }
+export async function setShareRelation(
+  subject: string,
+  relation: string,
+): Promise<void> {
+  if (!shareState.shareTarget) return
+  const next = { ...shareState.shareRelations }
   if (relation === '') delete next[subject]
   else next[subject] = relation
-  shareState.shareDraft.value = next
+  if (sameRecord(next, shareState.shareRelations)) return
+  shareState.shareRelations = next
   shareState.shareError = ''
+  await flushShareSaves()
 }
 
 export function requestOwnerClear(): void {
@@ -479,7 +484,7 @@ export function requestOwnerClear(): void {
   if (!target || shareState.shareSaving) return
   if (target.kind === 'folder' && target.id === WORKSPACE_FOLDER_KEY) return
   if (shareState.shareOwnerId === null) return
-  if (shareState.shareDraft.value[INHERIT_SUBJECT] === 'none') return
+  if (shareState.shareRelations[INHERIT_SUBJECT] === 'none') return
   const inheritedOwner = shareState.shareInherited
     .filter(
       (entry) =>
@@ -513,18 +518,10 @@ async function clearShareOwner(
   objectType: 'document' | 'folder',
   objectId: DocumentId | FolderKey,
 ): Promise<void> {
+  if (shareSaveLoop) await shareSaveLoop
   shareState.shareSaving = true
   shareState.shareError = ''
   try {
-    if (
-      shareRelations[INHERIT_SUBJECT] === 'none' &&
-      shareState.shareDraft.value[INHERIT_SUBJECT] !== 'none'
-    ) {
-      await workspace.deleteRelation(INHERIT_SUBJECT, objectType, objectId)
-      const nextSaved = { ...shareRelations }
-      delete nextSaved[INHERIT_SUBJECT]
-      shareRelations = nextSaved
-    }
     await workspace.setRelation(INHERIT_SUBJECT, objectType, objectId, 'owner')
     const ownRelations = await workspace.relations()
     applyAccessRelations(ownRelations)
@@ -588,6 +585,7 @@ async function transferShareOwner(
   ownerId: UserId,
   ownerName: string,
 ): Promise<void> {
+  if (shareSaveLoop) await shareSaveLoop
   shareState.shareSaving = true
   shareState.shareError = ''
   try {
@@ -629,137 +627,187 @@ async function transferShareOwner(
   }
 }
 
-export async function saveShareChanges(): Promise<void> {
-  const target = shareState.shareTarget
-  if (!target || shareState.shareSaving) return
+function diffShareMutations(
+  target: ShareTarget,
+  baseline: Record<string, string>,
+  desired: Record<string, string>,
+): RelationMutation[] {
   const subjects = new Set([
-    ...Object.keys(shareRelations),
-    ...Object.keys(shareState.shareDraft.value),
+    ...Object.keys(baseline),
+    ...Object.keys(desired),
   ])
-  const changes = [...subjects].filter(
-    (subject) =>
-      (shareRelations[subject] ?? '') !==
-      (shareState.shareDraft.value[subject] ?? ''),
-  )
-  if (changes.length === 0) {
-    exitShare()
-    return
-  }
-  shareState.shareSaving = true
-  shareState.shareError = ''
-  try {
-    const mutations: RelationMutation[] = []
-    for (const subject of changes) {
-      const subjectValue =
-        subject === '*' || isInheritSubject(subject) || isGroupSubject(subject)
-          ? subject
-          : tryUserId(subject)
-      if (!subjectValue) continue
-      const relation = shareState.shareDraft.value[subject] ?? ''
-      if (relation === '') {
-        mutations.push({
-          kind: 'delete_relation',
-          subject_id: subjectValue,
-          object_type: target.kind,
-          object_id: target.id,
-        })
-      } else if (
-        relation === 'viewer' ||
-        relation === 'editor' ||
-        relation === 'none'
-      ) {
-        mutations.push({
-          kind: 'set_relation',
-          subject_id: subjectValue,
-          object_type: target.kind,
-          object_id: target.id,
-          relation,
-        })
-      }
-    }
-    if (mutations.length === 0) {
-      exitShare()
-      return
-    }
-    await workspace.applyRelationChanges(mutations)
-    const applied = { ...shareRelations }
-    for (const mutation of mutations) {
-      if (mutation.kind === 'set_relation') {
-        applied[mutation.subject_id] = mutation.relation
-      } else {
-        delete applied[mutation.subject_id]
-      }
-    }
-    shareRelations = applied
-    shareState.shareDraft.publish({ ...applied })
-    const pinnedPrivateOwner =
-      (target.kind === 'folder' || target.kind === 'document') &&
-      shareState.shareOwnerId === null &&
-      mutations.some(
-        (mutation) =>
-          mutation.kind === 'set_relation' &&
-          isInheritSubject(mutation.subject_id) &&
-          mutation.relation === 'none',
-      )
-    const pending = workspace.pendingMutations() > 0
-    if (pinnedPrivateOwner && authState.session?.user_id) {
-      shareState.shareOwnerId = authState.session.user_id
-      if (pending) {
-        const ownerMutation: RelationMutation = {
-          kind: 'set_relation',
-          subject_id: authState.session.user_id,
-          object_type: target.kind,
-          object_id: target.id,
-          relation: 'owner',
-        }
-        updateObjectRelationsCache(ownerMutation)
-        applyAccessRelations([
-          ...accessState.accessRelations.filter(
-            (entry) =>
-              !(
-                entry.object_type === target.kind &&
-                entry.object_id === target.id &&
-                entry.subject_id === authState.session?.user_id
-              ),
-          ),
-          {
-            subject_id: authState.session.user_id,
-            object_type: target.kind,
-            object_id: target.id,
-            relation: 'owner',
-          },
-        ])
-      } else {
-        void refreshAccessRelations(true)
-      }
-    } else if (!pending) {
-      void refreshAccessRelations(true).then(() => {
-        if (
-          shareState.shareTarget?.kind === target.kind &&
-          shareState.shareTarget?.id === target.id
-        ) {
-          const stillCanShare =
-            target.kind === 'document'
-              ? canSharePage(target.id as DocumentId)
-              : canShareFolder(target.id)
-          if (!stillCanShare) exitShare()
-        }
+  const mutations: RelationMutation[] = []
+  for (const subject of subjects) {
+    const before = baseline[subject] ?? ''
+    const after = desired[subject] ?? ''
+    if (before === after) continue
+    const subjectValue =
+      subject === '*' || isInheritSubject(subject) || isGroupSubject(subject)
+        ? subject
+        : tryUserId(subject)
+    if (!subjectValue) continue
+    if (after === '') {
+      mutations.push({
+        kind: 'delete_relation',
+        subject_id: subjectValue,
+        object_type: target.kind,
+        object_id: target.id,
+      })
+    } else if (after === 'viewer' || after === 'editor' || after === 'none') {
+      mutations.push({
+        kind: 'set_relation',
+        subject_id: subjectValue,
+        object_type: target.kind,
+        object_id: target.id,
+        relation: after,
       })
     }
-    if (routingState.selectedId) void loadPageWriters(routingState.selectedId)
-    if (pending) {
-      showWarning('Sharing changes saved on this device; syncing when online.')
+  }
+  return mutations
+}
+
+function applyMutationsToMap(
+  baseline: Record<string, string>,
+  mutations: readonly RelationMutation[],
+): Record<string, string> {
+  const applied = { ...baseline }
+  for (const mutation of mutations) {
+    if (mutation.kind === 'set_relation') {
+      applied[mutation.subject_id] = mutation.relation
     } else {
-      showNotice('Sharing changes saved.')
+      delete applied[mutation.subject_id]
     }
-  } catch (error) {
-    if (handleUnauthorized(error)) {
-      closeShare()
-      return
+  }
+  return applied
+}
+
+async function flushShareSaves(): Promise<void> {
+  while (shareSaveLoop) {
+    await shareSaveLoop
+  }
+  if (!shareState.shareTarget) return
+  if (
+    diffShareMutations(
+      shareState.shareTarget,
+      committedRelations,
+      shareState.shareRelations,
+    ).length === 0
+  ) {
+    return
+  }
+  const run = (async () => {
+    const epoch = shareSessionEpoch
+    let savedAny = false
+    let needsAccessRefresh = false
+    let checkStillCanShare = false
+    let anyPending = false
+    let lastTarget: ShareTarget | null = null
+    try {
+      while (epoch === shareSessionEpoch && shareState.shareTarget) {
+        const target = shareState.shareTarget
+        const desired = { ...shareState.shareRelations }
+        const mutations = diffShareMutations(target, committedRelations, desired)
+        if (mutations.length === 0) break
+        shareState.shareSaving = true
+        shareState.shareError = ''
+        try {
+          await workspace.applyRelationChanges(mutations)
+          if (epoch !== shareSessionEpoch) break
+          savedAny = true
+          lastTarget = target
+          committedRelations = applyMutationsToMap(committedRelations, mutations)
+          const pinnedPrivateOwner =
+            (target.kind === 'folder' || target.kind === 'document') &&
+            shareState.shareOwnerId === null &&
+            mutations.some(
+              (mutation) =>
+                mutation.kind === 'set_relation' &&
+                isInheritSubject(mutation.subject_id) &&
+                mutation.relation === 'none',
+            )
+          const pending = workspace.pendingMutations() > 0
+          if (pending) anyPending = true
+          if (pinnedPrivateOwner && authState.session?.user_id) {
+            shareState.shareOwnerId = authState.session.user_id
+            if (pending) {
+              const ownerMutation: RelationMutation = {
+                kind: 'set_relation',
+                subject_id: authState.session.user_id,
+                object_type: target.kind,
+                object_id: target.id,
+                relation: 'owner',
+              }
+              updateObjectRelationsCache(ownerMutation)
+              applyAccessRelations([
+                ...accessState.accessRelations.filter(
+                  (entry) =>
+                    !(
+                      entry.object_type === target.kind &&
+                      entry.object_id === target.id &&
+                      entry.subject_id === authState.session?.user_id
+                    ),
+                ),
+                {
+                  subject_id: authState.session.user_id,
+                  object_type: target.kind,
+                  object_id: target.id,
+                  relation: 'owner',
+                },
+              ])
+            } else {
+              needsAccessRefresh = true
+            }
+          } else if (!pending) {
+            needsAccessRefresh = true
+            checkStillCanShare = true
+          }
+        } catch (error) {
+          if (handleUnauthorized(error)) {
+            closeShare()
+            return
+          }
+          if (epoch === shareSessionEpoch) {
+            shareState.shareRelations = { ...committedRelations }
+            shareState.shareError = errorText(error)
+          }
+          break
+        }
+      }
+    } finally {
+      if (epoch === shareSessionEpoch) {
+        shareState.shareSaving = false
+      }
     }
-    shareState.shareError = errorText(error)
+    if (savedAny && epoch === shareSessionEpoch) {
+      if (needsAccessRefresh && lastTarget) {
+        const refreshedTarget = lastTarget
+        const verifyAccess = checkStillCanShare
+        void refreshAccessRelations(true).then(() => {
+          if (
+            verifyAccess &&
+            epoch === shareSessionEpoch &&
+            shareState.shareTarget?.kind === refreshedTarget.kind &&
+            shareState.shareTarget?.id === refreshedTarget.id
+          ) {
+            const stillCanShare =
+              refreshedTarget.kind === 'document'
+                ? canSharePage(refreshedTarget.id as DocumentId)
+                : canShareFolder(refreshedTarget.id)
+            if (!stillCanShare) exitShare()
+          }
+        })
+      }
+      if (routingState.selectedId) void loadPageWriters(routingState.selectedId)
+      if (anyPending) {
+        showWarning('Sharing changes saved on this device; syncing when online.')
+      }
+      void refreshUserDirectory()
+    }
+  })()
+  shareSaveLoop = run
+  try {
+    await run
   } finally {
-    shareState.shareSaving = false
-    void refreshUserDirectory()
+    if (shareSaveLoop === run) shareSaveLoop = null
   }
 }

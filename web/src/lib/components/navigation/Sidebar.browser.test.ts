@@ -843,4 +843,45 @@ describe('mobile sidebar edge-to-edge rows', () => {
       Math.abs(actionRect.left + actionRect.width / 2 - menuCenter),
     ).toBeLessThanOrEqual(1)
   })
+
+  it('vertically aligns the sidebar create plus icon with the tree toggle icon', async () => {
+    await page.viewport(1280, 800)
+    const nested = folder({
+      id: 'nested',
+      blockId: 'nested',
+      name: 'Nested',
+      depth: 1,
+    })
+    const parent = folder({
+      id: 'projects',
+      blockId: 'projects',
+      name: 'Projects',
+      children: [nested],
+    })
+    const { container } = show({
+      onCollapseAllFolders: () => {},
+      onExpandNextFolderLevel: () => {},
+      sidebarRows: [
+        { kind: 'folder', id: 'projects', depth: 0, folder: parent },
+      ],
+    })
+
+    const createIcon = container.querySelector<SVGSVGElement>(
+      '.sidebar-section-actions [aria-label="Create new"] svg',
+    )
+    const treeToggleIcon = container.querySelector<SVGSVGElement>(
+      '.sidebar-tree-toggle svg',
+    )
+    expect(createIcon).not.toBeNull()
+    expect(treeToggleIcon).not.toBeNull()
+    const createIconRect = (createIcon as SVGSVGElement).getBoundingClientRect()
+    const treeIconRect = (treeToggleIcon as SVGSVGElement).getBoundingClientRect()
+    expect(
+      Math.abs(
+        createIconRect.top +
+          createIconRect.height / 2 -
+          (treeIconRect.top + treeIconRect.height / 2),
+      ),
+    ).toBeLessThanOrEqual(1)
+  })
 })

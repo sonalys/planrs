@@ -15,12 +15,10 @@ import {
   canShareFolder,
   canSharePage,
   closeShare,
-  discardShareChanges,
   exitShare,
   requestOwnerClear,
   requestOwnerTransfer,
-  saveShareChanges,
-  setShareDraft,
+  setShareRelation,
   setShareTab,
   shareFolder,
   sharePageById,
@@ -173,20 +171,21 @@ describe('share orchestration', () => {
     rebuildAccessControl()
     expect(canSharePage(pageId)).toBe(false)
   })
-  it('loads inheritedRelations for non-admin owners and saves none/inherit mutations in one batch', async () => {
+  it('loads inheritedRelations for non-admin owners and auto-saves relation changes immediately', async () => {
     authState.session = {
       user_id: owner,
       username: 'owner',
       groups: ['member'],
     }
-    accessState.accessRelations = [
+    const ownerAccess = [
       {
         subject_id: owner,
-        object_type: 'document',
+        object_type: 'document' as const,
         object_id: pageId,
-        relation: 'owner',
+        relation: 'owner' as const,
       },
     ]
+    accessState.accessRelations = [...ownerAccess]
     rebuildAccessControl()
 
     const objectRelationsSpy = vi
@@ -218,6 +217,7 @@ describe('share orchestration', () => {
     const applySpy = vi
       .spyOn(workspace, 'applyRelationChanges')
       .mockResolvedValue()
+    vi.spyOn(workspace, 'relations').mockResolvedValue(ownerAccess)
     vi.spyOn(workspace, 'pendingMutations').mockReturnValue(0)
 
     sharePageById(pageId)
@@ -242,13 +242,10 @@ describe('share orchestration', () => {
         folderLabel: 'Workspace',
       },
     ])
-    setShareDraft(INHERIT_SUBJECT, 'none')
-    setShareDraft(member, 'none')
-    expect(shareState.shareDirty).toBe(true)
-
-    await saveShareChanges()
-    expect(applySpy).toHaveBeenCalledTimes(1)
-    expect(applySpy).toHaveBeenCalledWith([
+    await setShareRelation(INHERIT_SUBJECT, 'none')
+    await setShareRelation(member, 'none')
+    expect(applySpy).toHaveBeenCalledTimes(2)
+    expect(applySpy).toHaveBeenNthCalledWith(1, [
       {
         kind: 'set_relation',
         subject_id: INHERIT_SUBJECT,
@@ -256,6 +253,8 @@ describe('share orchestration', () => {
         object_id: pageId,
         relation: 'none',
       },
+    ])
+    expect(applySpy).toHaveBeenNthCalledWith(2, [
       {
         kind: 'set_relation',
         subject_id: member,
@@ -265,7 +264,10 @@ describe('share orchestration', () => {
       },
     ])
     expect(shareState.shareTarget?.id).toBe(pageId)
-    expect(shareState.shareDirty).toBe(false)
+    expect(shareState.shareRelations).toEqual({
+      [INHERIT_SUBJECT]: 'none',
+      [member]: 'none',
+    })
     expect(shareState.shareAncestors).toEqual([
       { key: WORKSPACE_FOLDER_KEY, label: 'Workspace' },
       { key: projectsFolder, label: 'Projects' },
@@ -274,10 +276,33 @@ describe('share orchestration', () => {
     setShareTab('graph')
     expect(shareRoute()).toEqual({ tab: 'graph' })
 
-    setShareDraft(member, 'editor')
-    expect(shareState.shareDirty).toBe(true)
-    discardShareChanges()
-    expect(shareState.shareDirty).toBe(false)
+    applySpy.mockRejectedValueOnce(new Error('Permission denied'))
+    await setShareRelation(member, 'editor')
+    expect(shareState.shareError).toBe('Permission denied')
+    expect(shareState.shareRelations[member]).toBe('none')
+
+    let resolveFirst: () => void = () => {}
+    applySpy.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveFirst = resolve
+        }),
+    )
+    const firstSave = setShareRelation(member, 'editor')
+    const secondSave = setShareRelation('*', 'viewer')
+    expect(shareState.shareRelations).toEqual({
+      [INHERIT_SUBJECT]: 'none',
+      [member]: 'editor',
+      '*': 'viewer',
+    })
+    resolveFirst()
+    await Promise.all([firstSave, secondSave])
+    expect(shareState.shareError).toBe('')
+    expect(shareState.shareRelations).toEqual({
+      [INHERIT_SUBJECT]: 'none',
+      [member]: 'editor',
+      '*': 'viewer',
+    })
 
     exitShare()
     expect(shareState.shareTarget).toBeNull()
