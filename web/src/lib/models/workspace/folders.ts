@@ -388,10 +388,10 @@ export function buildTreeBackdropGradient(
       : 'var(--sidebar-folder-color)'
   const childTintFor = (kind: TreeContainerKind) =>
     kind === 'collection'
-      ? `color-mix(in oklab, ${varFor(kind)} 7%, transparent)`
+      ? `color-mix(in oklab, ${varFor(kind)} 4%, transparent)`
       : 'transparent'
   const headerTintFor = (kind: TreeContainerKind) => {
-    const pct = kind === 'collection' ? 19 : 18
+    const pct = kind === 'collection' ? 9 : 8
     return `color-mix(in oklab, ${varFor(kind)} ${pct}%, transparent)`
   }
   const guideFor = (kind: TreeContainerKind) => {

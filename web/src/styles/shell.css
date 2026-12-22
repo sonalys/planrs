@@ -1089,7 +1089,7 @@
   --row-bar-width: 3px;
   --row-surface: color-mix(
     in oklab,
-    var(--sidebar-folder-color) 10%,
+    var(--sidebar-folder-color) 6%,
     transparent
   );
 }
@@ -1104,7 +1104,7 @@
   --row-bar-width: 3px;
   --row-surface: color-mix(
     in oklab,
-    var(--sidebar-collection-color) 10%,
+    var(--sidebar-collection-color) 6%,
     transparent
   );
 }
