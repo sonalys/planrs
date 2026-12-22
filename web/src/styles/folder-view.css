@@ -28,6 +28,14 @@
   outline-offset: 2px;
 }
 
+.folder-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 .folder-view-new {
   flex: none;
   padding: 7px 12px;
@@ -184,8 +192,14 @@
 
 .folder-documents-heading-group {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+}
+
+.folder-documents-bar .folder-view-new {
+  min-block-size: 28px;
+  padding: 4px 10px;
 }
 
 .folder-documents-bar > .folder-section-title,
@@ -817,6 +831,15 @@
 }
 
 @media (pointer: coarse) {
+  .folder-actions .icon-button {
+    inline-size: 40px;
+    block-size: 40px;
+  }
+
+  .folder-documents-bar .folder-view-new {
+    min-block-size: 36px;
+  }
+
   .folder-toolbar-icon-btn,
   .folder-fav-btn,
   .folder-filter-toggle,

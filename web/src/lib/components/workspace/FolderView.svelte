@@ -217,6 +217,15 @@
 
   const isCollection = $derived(isCollectionNode(folder))
   const canShareCurrentFolder = $derived(canShareFolder ?? canEditFolder)
+  const hasFolderActions = $derived(
+    Boolean(
+      folder &&
+        ((canFavorite && onToggleFolderFavorite) ||
+          oncopyfolderlink ||
+          (!isCollection && canShareCurrentFolder && onsharefolder) ||
+          (canEditFolder && ondeletefolder)),
+    ),
+  )
   function folderHasDocuments(node: ResolvedFolder): boolean {
     if (node.pages.length > 0) return true
     return node.children.some(
@@ -1208,59 +1217,65 @@
 
 <svelte:window onkeydown={handleWindowKeydown} onkeyup={handleWindowKeyup} />
 
-{#snippet folderTopbarActions()}
+{#snippet folderHeaderActions()}
   {#if folder}
-    {#if canFavorite && onToggleFolderFavorite}
-      <button
-        type="button"
-        class="icon-button borderless"
-        class:favorite-active={folderFavorited}
-        aria-pressed={folderFavorited}
-        title={folderFavorited ? 'Remove from Favorites' : 'Add to Favorites'}
-        aria-label={folderFavorited
-          ? 'Remove from Favorites'
-          : 'Add to Favorites'}
-        onclick={() => onToggleFolderFavorite(folder)}
-      >
-        <Icon name={folderFavorited ? 'star-filled' : 'star'} />
-      </button>
-    {/if}
-    {#if !isCollection && canShareCurrentFolder && onsharefolder}
-      <button
-        type="button"
-        class="icon-button borderless"
-        title="Share folder"
-        aria-label="Share folder"
-        onclick={() => onsharefolder(folder)}
-      >
-        <Icon name="share" />
-      </button>
-    {/if}
-    {#if oncopyfolderlink}
-      <button
-        type="button"
-        class="icon-button borderless"
-        title={isCollection ? 'Copy link to collection' : 'Copy link to folder'}
-        aria-label={isCollection
-          ? 'Copy link to collection'
-          : 'Copy link to folder'}
-        onmousedown={(event) => event.preventDefault()}
-        onclick={() => oncopyfolderlink(folder)}
-      >
-        <Icon name="copy" />
-      </button>
-    {/if}
-    {#if canEditFolder && ondeletefolder}
-      <button
-        type="button"
-        class="icon-button danger"
-        title={isCollection ? 'Delete collection' : 'Delete folder'}
-        aria-label={isCollection ? 'Delete collection' : 'Delete folder'}
-        onclick={() => ondeletefolder(folder)}
-      >
-        <Icon name="trash" />
-      </button>
-    {/if}
+    <div
+      class="folder-actions"
+      role="group"
+      aria-label={isCollection ? 'Collection actions' : 'Folder actions'}
+    >
+      {#if canFavorite && onToggleFolderFavorite}
+        <button
+          type="button"
+          class="icon-button borderless"
+          class:favorite-active={folderFavorited}
+          aria-pressed={folderFavorited}
+          title={folderFavorited ? 'Remove from Favorites' : 'Add to Favorites'}
+          aria-label={folderFavorited
+            ? 'Remove from Favorites'
+            : 'Add to Favorites'}
+          onclick={() => onToggleFolderFavorite(folder)}
+        >
+          <Icon name={folderFavorited ? 'star-filled' : 'star'} />
+        </button>
+      {/if}
+      {#if oncopyfolderlink}
+        <button
+          type="button"
+          class="icon-button borderless"
+          title={isCollection ? 'Copy link to collection' : 'Copy link to folder'}
+          aria-label={isCollection
+            ? 'Copy link to collection'
+            : 'Copy link to folder'}
+          onmousedown={(event) => event.preventDefault()}
+          onclick={() => oncopyfolderlink(folder)}
+        >
+          <Icon name="copy" />
+        </button>
+      {/if}
+      {#if !isCollection && canShareCurrentFolder && onsharefolder}
+        <button
+          type="button"
+          class="icon-button borderless"
+          title="Share folder"
+          aria-label="Share folder"
+          onclick={() => onsharefolder(folder)}
+        >
+          <Icon name="share" />
+        </button>
+      {/if}
+      {#if canEditFolder && ondeletefolder}
+        <button
+          type="button"
+          class="icon-button danger"
+          title={isCollection ? 'Delete collection' : 'Delete folder'}
+          aria-label={isCollection ? 'Delete collection' : 'Delete folder'}
+          onclick={() => ondeletefolder(folder)}
+        >
+          <Icon name="trash" />
+        </button>
+      {/if}
+    </div>
   {/if}
 {/snippet}
 
@@ -1654,17 +1669,13 @@
   {@const folderParts = splitTitleEmoji(folder.name)}
   <ViewLayout
     width="wide"
+    headerAlign="center"
     bind:headingEl
     titleLabel={canEditFolder && folderParts.emoji && onopenfoldericonpicker
       ? folder.name
       : undefined}
     subtitle={subtitleText}
-    topbarActions={(!isCollection && canShareCurrentFolder && onsharefolder) ||
-    oncopyfolderlink ||
-    (canEditFolder && ondeletefolder) ||
-    (canFavorite && onToggleFolderFavorite)
-      ? folderTopbarActions
-      : undefined}
+    headerActions={hasFolderActions ? folderHeaderActions : undefined}
   >
     {#snippet titleContent()}
       {#if canEditFolder && folderParts.emoji && onopenfoldericonpicker}
@@ -1684,19 +1695,6 @@
         >
       {:else}
         <span class="folder-view-name">{folder.name}</span>
-      {/if}
-    {/snippet}
-
-    {#snippet headerActions()}
-      {#if !isCollection && showNewPage && canCreatePage}
-        <button
-          type="button"
-          class="folder-view-new"
-          onclick={onnewpage}
-          disabled={creatingPage}
-        >
-          + New page
-        </button>
       {/if}
     {/snippet}
 
@@ -1991,6 +1989,16 @@
             <span class="folder-match-count">
               {filteredDocuments.length}{hasMoreDocuments ? '+' : ''} matching
             </span>
+          {/if}
+          {#if !isCollection && showNewPage && canCreatePage}
+            <button
+              type="button"
+              class="folder-view-new"
+              onclick={onnewpage}
+              disabled={creatingPage}
+            >
+              + New page
+            </button>
           {/if}
         </div>
         <div
