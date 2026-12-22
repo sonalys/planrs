@@ -201,7 +201,10 @@
     isIncomingShareSlotPickingOnPage,
     placeIncomingShareAtPageSlot,
   } from '@/lib/app/workspace/incomingShare.svelte'
-  import { shareSlotAriaLabel } from '@/lib/models/workspace/incomingShare'
+  import {
+    type SharePlacementSlot,
+    shareSlotAriaLabel,
+  } from '@/lib/models/workspace/incomingShare'
   import {
     discardViewDraft,
     openViewSourceEditor,
@@ -298,23 +301,19 @@
   ></div>
 {/snippet}
 
-{#snippet shareSlot(index: number)}
-  {@const label = shareSlotAriaLabel(
-    index,
-    pageSectionsState.pageSections,
-    (sectionIndex) => {
-      const entry = pageSectionsState.pageSections[sectionIndex]
-      return entry ? pageSectionLabel(entry) : 'block'
-    },
-  )}
-  <div class="share-slot-row" data-share-slot={index}>
+{#snippet shareSlot(slot: SharePlacementSlot)}
+  {@const label = shareSlotAriaLabel(slot, (sectionIndex) => {
+    const entry = pageSectionsState.pageSections[sectionIndex]
+    return entry ? pageSectionLabel(entry) : 'block'
+  })}
+  <div class="share-slot-row" data-share-slot={slot.insertIndex}>
     <button
       type="button"
       class="share-slot-handle"
       aria-label={label}
       title={label}
       disabled={incomingShareState.placing}
-      onclick={() => void placeIncomingShareAtPageSlot(index)}
+      onclick={() => void placeIncomingShareAtPageSlot(slot.insertIndex)}
     >
       <span class="share-slot-line" aria-hidden="true"></span>
       <span class="share-slot-plus" aria-hidden="true">

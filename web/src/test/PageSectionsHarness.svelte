@@ -10,6 +10,7 @@
   import type { ChecklistItemState } from "@/lib/models/page/checklist";
   import type { SectionCommand } from "@/lib/models/page/sectionCommands";
   import type { PageSectionEntry } from "@/lib/models/types";
+  import type { SharePlacementSlot } from "@/lib/models/workspace/incomingShare";
   import { focusBlockEnd } from "@/lib/navigation/focusNavigation";
   import { checklistDocument } from "./checklistLabels";
   import {
@@ -393,13 +394,13 @@
 </script>
 
 {#snippet dropzone(_index: number)}{/snippet}
-{#snippet shareSlot(index: number)}
+{#snippet shareSlot(slot: SharePlacementSlot)}
   <button
     type="button"
-    data-share-slot={index}
-    onclick={() => onShareSlot?.(index)}
+    data-share-slot={slot.insertIndex}
+    onclick={() => onShareSlot?.(slot.insertIndex)}
   >
-    Place at {index}
+    Place at {slot.insertIndex}
   </button>
 {/snippet}
 {#snippet tableColumnEditor()}{/snippet}

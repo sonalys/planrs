@@ -28,14 +28,7 @@ import {
   type PageClipboardBlock,
   pageSectionsFromClipboard,
 } from '@/lib/editor/pageClipboard'
-import { isRichTextEmpty } from '@/lib/editor/richText'
-import { sectionContentFromCrdt } from '@/lib/editor/sectionContent'
-import {
-  BREAK_NODE,
-  MENTION_NODE,
-  REF_NODE,
-  RULE_NODE,
-} from '@/lib/editor/storedNames'
+import { isBlankTextOrHeadingSection } from '@/lib/editor/sectionContent'
 import type { SerializedFlowSection } from '@/lib/editor/virtualSections'
 import { newCanvasObjectId, newSectionId } from '@/lib/models/ids'
 import { tableInsideCellValues } from '@/lib/models/page/tableView'
@@ -396,57 +389,13 @@ export async function removeBlockAtEnd(id: PageSectionKey): Promise<void> {
   checklistReorderState.pendingChecklistIndentHistory = 'undo'
 }
 
-function jsonContentHasMeaningfulContent(node: unknown): boolean {
-  if (!node || typeof node !== 'object') return false
-  const record = node as {
-    type?: unknown
-    text?: unknown
-    content?: unknown
-  }
-  if (typeof record.text === 'string') return record.text.trim() !== ''
-  if (
-    record.type === RULE_NODE ||
-    record.type === 'hr' ||
-    record.type === 'image' ||
-    record.type === 'img' ||
-    record.type === REF_NODE ||
-    record.type === MENTION_NODE
-  ) {
-    return true
-  }
-  if (record.type === BREAK_NODE) return false
-  if (Array.isArray(record.content)) {
-    return record.content.some(jsonContentHasMeaningfulContent)
-  }
-  return false
-}
-
 export function isSectionContentEmpty(section: PageSectionEntry): boolean {
-  const crdt = activePageCrdt()
-  if (crdt) {
-    const content = sectionContentFromCrdt(
-      crdt,
-      section.id,
-      pageSectionsState.pageSections,
-    )
-    if (content?.kind === 'heading') return content.text.trim() === ''
-    if (content?.kind === 'text') {
-      return typeof content.doc === 'string'
-        ? isRichTextEmpty(content.doc)
-        : !jsonContentHasMeaningfulContent(content.doc)
-    }
-  }
-  const currentValue =
-    section.type === 'heading'
-      ? (pageSectionsState.headingDrafts.value[section.id] ??
-        section.value ??
-        '')
-      : (pageSectionsState.sectionDrafts.value[section.id] ??
-        section.value ??
-        '')
-  return section.type === 'heading'
-    ? currentValue.trim() === ''
-    : isRichTextEmpty(currentValue)
+  return isBlankTextOrHeadingSection(section, {
+    collabDoc: activePageCrdt(),
+    allSections: pageSectionsState.pageSections,
+    sectionDrafts: pageSectionsState.sectionDrafts.value,
+    headingDrafts: pageSectionsState.headingDrafts.value,
+  })
 }
 
 export function confirmRemoveSection(id: PageSectionKey): void {

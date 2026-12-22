@@ -1,6 +1,12 @@
 import type { WasmCrdtDocument } from '@/lib/api/wasm'
 import type { PageSectionEntry, SectionContent } from '@/lib/models/types'
-import { normalizeRichText } from './richText'
+import { isRichTextEmpty, normalizeRichText } from './richText'
+import {
+  BREAK_NODE,
+  MENTION_NODE,
+  REF_NODE,
+  RULE_NODE,
+} from './storedNames'
 
 type HeadingLevel = 1 | 2 | 3 | 4 | 5 | 6
 
@@ -39,4 +45,61 @@ export function sectionContentFromCrdt(
     return JSON.parse(raw) as SectionContent
   }
   return storedSectionContent(blocks.find((block) => block.id === id))
+}
+
+function jsonContentHasMeaningfulContent(node: unknown): boolean {
+  if (!node || typeof node !== 'object') return false
+  const record = node as {
+    type?: unknown
+    text?: unknown
+    content?: unknown
+  }
+  if (typeof record.text === 'string') return record.text.trim() !== ''
+  if (
+    record.type === RULE_NODE ||
+    record.type === 'hr' ||
+    record.type === 'image' ||
+    record.type === 'img' ||
+    record.type === REF_NODE ||
+    record.type === MENTION_NODE
+  ) {
+    return true
+  }
+  if (record.type === BREAK_NODE) return false
+  if (Array.isArray(record.content)) {
+    return record.content.some(jsonContentHasMeaningfulContent)
+  }
+  return false
+}
+
+export function isBlankTextOrHeadingSection(
+  section: PageSectionEntry,
+  options: {
+    collabDoc?: WasmCrdtDocument | null
+    allSections?: readonly PageSectionEntry[]
+    sectionDrafts?: Readonly<Record<string, string>>
+    headingDrafts?: Readonly<Record<string, string>>
+  } = {},
+): boolean {
+  if (section.type !== 'text' && section.type !== 'heading') return false
+  if (options.collabDoc) {
+    const content = sectionContentFromCrdt(
+      options.collabDoc,
+      section.id,
+      options.allSections ?? [],
+    )
+    if (content?.kind === 'heading') return content.text.trim() === ''
+    if (content?.kind === 'text') {
+      return typeof content.doc === 'string'
+        ? isRichTextEmpty(content.doc)
+        : !jsonContentHasMeaningfulContent(content.doc)
+    }
+  }
+  const currentValue =
+    section.type === 'heading'
+      ? (options.headingDrafts?.[section.id] ?? section.value ?? '')
+      : (options.sectionDrafts?.[section.id] ?? section.value ?? '')
+  return section.type === 'heading'
+    ? currentValue.trim() === ''
+    : isRichTextEmpty(currentValue)
 }

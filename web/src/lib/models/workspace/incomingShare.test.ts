@@ -4,6 +4,7 @@ import type { ResolvedFolder } from './folders'
 import {
   buildFolderPathLabels,
   buildSharePageGroups,
+  buildSharePlacementLayout,
   defaultNewPageTitle,
   filterShareFolders,
   type ShareDestinationFolder,
@@ -177,17 +178,53 @@ describe('incomingShare models', () => {
       ]),
     ).toBe('2 images')
 
-    const sections = [{ id: 's1' }, { id: 's2' }, { id: 's3' }]
-    const labels = ['Heading', 'Canvas', 'Notes']
-    expect(shareSlotAriaLabel(0, [], () => 'x')).toBe('Place here')
-    expect(shareSlotAriaLabel(0, sections, (i) => labels[i])).toBe(
+    const sections = [
+      { id: 's0', empty: true },
+      { id: 's1', empty: false, label: 'Heading' },
+      { id: 's2', empty: true },
+      { id: 's3', empty: true },
+      { id: 's4', empty: false, label: 'Canvas' },
+      { id: 's5', empty: true },
+      { id: 's6', empty: true },
+    ]
+    const layout = buildSharePlacementLayout(sections, (entry) => entry.empty)
+    expect(layout.entries.map((entry) => entry.section.id)).toEqual(['s1', 's4'])
+    expect(layout.entries.map((entry) => entry.beforeSlot)).toEqual([
+      { insertIndex: 1, prevSectionIndex: null, nextSectionIndex: 1 },
+      { insertIndex: 2, prevSectionIndex: 1, nextSectionIndex: 4 },
+    ])
+    expect(layout.trailingSlot).toEqual({
+      insertIndex: 5,
+      prevSectionIndex: 4,
+      nextSectionIndex: null,
+    })
+
+    const labelOf = (index: number) => sections[index]?.label ?? 'Text'
+    expect(shareSlotAriaLabel(layout.entries[0].beforeSlot, labelOf)).toBe(
       'Place before Heading',
     )
-    expect(shareSlotAriaLabel(1, sections, (i) => labels[i])).toBe(
+    expect(shareSlotAriaLabel(layout.entries[1].beforeSlot, labelOf)).toBe(
       'Place between Heading and Canvas',
     )
-    expect(shareSlotAriaLabel(3, sections, (i) => labels[i])).toBe(
-      'Place after Notes',
+    expect(shareSlotAriaLabel(layout.trailingSlot, labelOf)).toBe(
+      'Place after Canvas',
+    )
+
+    const allEmpty = buildSharePlacementLayout(
+      [
+        { id: 'e0', empty: true },
+        { id: 'e1', empty: true },
+      ],
+      (entry) => entry.empty,
+    )
+    expect(allEmpty.entries).toEqual([])
+    expect(allEmpty.trailingSlot).toEqual({
+      insertIndex: 0,
+      prevSectionIndex: null,
+      nextSectionIndex: null,
+    })
+    expect(shareSlotAriaLabel(allEmpty.trailingSlot, () => 'Text')).toBe(
+      'Place here',
     )
   })
 })

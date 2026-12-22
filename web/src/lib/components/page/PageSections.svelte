@@ -30,6 +30,7 @@
     isOpaqueSection,
   } from "@/lib/editor/pageSelectionBridge";
   import type { RichTextSelectionHandle } from "@/lib/editor/richTextSelection";
+  import { isBlankTextOrHeadingSection } from "@/lib/editor/sectionContent";
   import type {
     FlowSectionInput,
     SerializedFlowSection,
@@ -87,6 +88,10 @@
     ViewBlockConfig,
     ViewTarget,
   } from "@/lib/models/types";
+  import {
+    buildSharePlacementLayout,
+    type SharePlacementSlot,
+  } from "@/lib/models/workspace/incomingShare";
   import { installArrowTrail } from "@/lib/navigation/arrowTrail";
   import {
     focusBlockEnd,
@@ -125,7 +130,7 @@
     pageCanWrite: boolean;
     pageReorderMode: boolean;
     sharePlacementMode?: boolean;
-    shareSlot?: Snippet<[number]>;
+    shareSlot?: Snippet<[SharePlacementSlot]>;
     arrangeActiveSection: string | null;
     arrangeActiveEntry: PageSectionEntry | null;
     arrangeSelection: string[];
@@ -706,6 +711,20 @@
   const flowSelectionHandles = new Map<string, RichTextSelectionHandle>();
   const usePageRoot = $derived(!pageReorderMode && !sharePlacementMode);
   const pageBodyCollaboration = $derived(collaborationFor(PAGE_BODY_ROOT));
+  const sharePlacementLayout = $derived.by(() => {
+    if (!sharePlacementMode || !shareSlot) return null;
+    void flowRevision;
+    const drafts = sectionDrafts.value;
+    const headings = headingDrafts.value;
+    return buildSharePlacementLayout(pageSections, (section) =>
+      isBlankTextOrHeadingSection(section, {
+        collabDoc,
+        allSections: pageSections,
+        sectionDrafts: drafts,
+        headingDrafts: headings,
+      }),
+    );
+  });
 
   function hasBlockCarets(section: PageSectionEntry | undefined): boolean {
     return isOpaqueSection(section);
@@ -1460,15 +1479,59 @@
     {:else}
       {@render flowEditor("page-root", pageFlowInputs)}
     {/if}
-  {:else if sharePlacementMode && shareSlot && pageSections.length === 0}
-    {@render shareSlot(0)}
+  {:else if sharePlacementMode && shareSlot && sharePlacementLayout}
+    {#each sharePlacementLayout.entries as entry (entry.section.id)}
+      {@render shareSlot(entry.beforeSlot)}
+      {#if isOpaqueSection(entry.section)}
+        {@render renderedSection(entry.section, entry.sectionIndex)}
+      {:else}
+        <PageArrangeTextBlock
+          section={entry.section}
+          index={entry.sectionIndex}
+          {pageCanWrite}
+          {pageReorderMode}
+          {sharePlacementMode}
+          {arrangeActiveSection}
+          {arrangeSelection}
+          {pageSectionDragKeys}
+          {pageSectionLabel}
+          {startSectionDrag}
+          {endPageSectionDrag}
+          {dragOverPageSectionBody}
+          {dropPageSectionBody}
+          {confirmRemoveSection}
+          {remoteSelections}
+          {linkOptions}
+          {currentUserSummary}
+          {userDirectory}
+          {groups}
+          {referenceValues}
+          {resolveReferenceValue}
+          {resolveReferencePropertyValue}
+          {openDocumentReference}
+          {openUserProfile}
+          {loadReferenceTarget}
+          {onError}
+          {updateRichTextReferences}
+          {sectionDrafts}
+          {headingDrafts}
+          {collabDoc}
+          {editorSectionCommands}
+          {addSectionAfter}
+          {applyTextSectionCommand}
+          {focusAdjacentPageSection}
+          {saveHeadingSection}
+          {saveSection}
+          {scheduleHeadingSave}
+          {scheduleSectionSave}
+          {setHeadingLevel}
+        />
+      {/if}
+    {/each}
+    {@render shareSlot(sharePlacementLayout.trailingSlot)}
   {:else}
     {#each pageSections as section, index (section.id)}
-      {#if sharePlacementMode && shareSlot}
-        {@render shareSlot(index)}
-      {:else}
-        {@render dropzone(index)}
-      {/if}
+      {@render dropzone(index)}
       {#if isOpaqueSection(section)}
         {@render renderedSection(section, index)}
       {:else}
@@ -1514,11 +1577,8 @@
           {setHeadingLevel}
         />
       {/if}
-      {#if !pageReorderMode && !sharePlacementMode}{@render sectionDraft(section.id)}{/if}
+      {#if !pageReorderMode}{@render sectionDraft(section.id)}{/if}
     {/each}
-    {#if sharePlacementMode && shareSlot && pageSections.length > 0}
-      {@render shareSlot(pageSections.length)}
-    {/if}
   {/if}
 </div>
 {#if imageUploads + fileUploads > 0}

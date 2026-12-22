@@ -623,10 +623,14 @@ describe('incomingShare workspace flow', () => {
     })
   })
 
-  it('supports placing shared images as file attachments and replaces a lone empty text section', async () => {
+  it('supports placing shared images as file attachments and replaces empty placeholder text sections', async () => {
     setupWorkspace()
-    const emptyId = newSectionId()
-    fake.pageSections = [{ id: emptyId, type: 'text', value: '' }]
+    const emptyId1 = newSectionId()
+    const emptyId2 = newSectionId()
+    fake.pageSections = [
+      { id: emptyId1, type: 'text', value: '' },
+      { id: emptyId2, type: 'text', value: '' },
+    ]
     receiveIncomingShare({
       id: 'share-as-file',
       createdAtMs: 1_700_000_000_000,
@@ -637,12 +641,12 @@ describe('incomingShare workspace flow', () => {
     setIncomingShareImagePlacement('file')
 
     expect(await placeIncomingShare()).toBe(true)
-    const placed = await placeIncomingShareAtPageSlot(1)
+    const placed = await placeIncomingShareAtPageSlot(0)
     expect(placed).toBe(true)
     expect(fake.uploadedImages).toEqual([])
     expect(fake.uploadedFiles).toEqual([{ name: 'diagram.png', page: PAGE_A }])
     expect(fake.insertedCalls[0].place).toBe(0)
-    expect(fake.removedSections.map((s) => s.id)).toEqual([emptyId])
+    expect(fake.removedSections.map((s) => s.id)).toEqual([emptyId1, emptyId2])
   })
 
   it('creates a new page in the chosen folder with the shared blocks', async () => {

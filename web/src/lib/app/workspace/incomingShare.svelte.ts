@@ -706,15 +706,16 @@ export async function placeIncomingShareAtPageSlot(
 
     incomingShareState.progressText = 'Placing on page…'
     const existingSections = pageSectionsState.pageSections
-    const loneEmptyText =
-      existingSections.length === 1 &&
-      existingSections[0]?.type === 'text' &&
-      isSectionContentEmpty(existingSections[0])
-        ? existingSections[0]
-        : null
+    const onlyEmptyTextSections =
+      existingSections.length > 0 &&
+      existingSections.every(
+        (section) => section.type === 'text' && isSectionContentEmpty(section),
+      )
+        ? [...existingSections]
+        : []
 
     const clampedIndex = Math.max(0, Math.min(index, existingSections.length))
-    const place = loneEmptyText !== null ? 0 : clampedIndex
+    const place = onlyEmptyTextSections.length > 0 ? 0 : clampedIndex
 
     const inserted = await insertPageSectionsAt(place, uploaded.blocks)
     if (!inserted) {
@@ -723,8 +724,8 @@ export async function placeIncomingShareAtPageSlot(
       return false
     }
 
-    if (loneEmptyText) {
-      await removeSection(loneEmptyText)
+    for (const emptySection of onlyEmptyTextSections) {
+      await removeSection(emptySection)
     }
 
     if (uploaded.queuedBlobs.length > 0) {
