@@ -9,6 +9,7 @@ import { newTableBlocks } from '@/lib/models/page/tableView'
 import type { ImageBlockConfig } from '@/lib/models/types'
 import { createCanvasBlockObject } from './canvas.svelte'
 import {
+  insertCanvasDroppedFiles,
   insertCanvasImageBlocks,
   insertCanvasImages,
   insertCanvasLink,
@@ -68,7 +69,11 @@ export async function insertCanvasBlock(
       }
       return
     case 'file':
-      pickCanvasFiles(sectionId, at, create)
+      if (toStoredRect) {
+        pickCanvasFiles(sectionId, at, create, toStoredRect)
+      } else {
+        pickCanvasFiles(sectionId, at, create)
+      }
       return
     case 'link':
       await insertCanvasLink(sectionId, null, at, create)
@@ -102,6 +107,18 @@ export function pasteCanvasImages(
   return toStoredRect
     ? insertCanvasImages(sectionId, files, at, create, toStoredRect)
     : insertCanvasImages(sectionId, files, at, create)
+}
+
+export function dropCanvasFiles(
+  sectionId: string,
+  files: File[],
+  at: Point,
+  toStoredRect?: MapRectConverter,
+): Promise<void> {
+  const create = canvasBlockCreator(sectionId, toStoredRect)
+  return toStoredRect
+    ? insertCanvasDroppedFiles(sectionId, files, at, create, toStoredRect)
+    : insertCanvasDroppedFiles(sectionId, files, at, create)
 }
 
 export function pasteCanvasImageBlocks(

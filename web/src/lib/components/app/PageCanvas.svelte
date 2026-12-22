@@ -9,6 +9,7 @@
   import { openCanvasViewPicker } from "@/lib/app/canvas/canvasViewObjects.svelte";
   import type { CanvasEmbedContext } from "@/lib/models/canvas/canvasBlock";
   import {
+    dropCanvasFiles,
     insertCanvasBlock,
     pasteCanvasImageBlocks,
     pasteCanvasImages,
@@ -214,6 +215,7 @@
       : null}
     oninsert={(kind, at) => void insertCanvasBlock(section.id, kind, at)}
     onpastefiles={(files, at) => void pasteCanvasImages(section.id, files, at)}
+    ondropfiles={(files, at) => void dropCanvasFiles(section.id, files, at)}
     onpasteimageblocks={(images, at) =>
       void pasteCanvasImageBlocks(section.id, images, at)}
     onpastelink={(href, at) => void pasteCanvasLink(section.id, href, at)}

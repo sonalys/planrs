@@ -105,10 +105,11 @@ export function pickCanvasFiles(
   sectionId: string,
   at: Point,
   create: CreateCanvasBlock,
+  toStoredRect?: (rect: Rect) => MapStoredRect,
 ): void {
   if (!requirePageWrite()) return
   pickAnyFiles((files) => {
-    void insertCanvasFiles(sectionId, files, at, create)
+    void insertCanvasFiles(sectionId, files, at, create, toStoredRect)
   })
 }
 
@@ -127,6 +128,7 @@ export async function insertCanvasFiles(
   files: File[],
   at: Point,
   create: CreateCanvasBlock,
+  toStoredRect?: (rect: Rect) => MapStoredRect,
 ): Promise<void> {
   if (files.length === 0) return
   if (!requirePageWrite()) return
@@ -144,6 +146,7 @@ export async function insertCanvasFiles(
       await dropUnshownFiles(uploaded)
     } else {
       const refused: UploadedFileBlock[] = []
+      const createdIds: CanvasObjectId[] = []
       const ready: Array<{
         entry: UploadedFileBlock
         config: Extract<CanvasBlockValue, { type: 'file' }>['file']
@@ -156,30 +159,41 @@ export async function insertCanvasFiles(
         }
         ready.push({ entry, config })
       }
-      const rects = shiftRectsAvoidingObstacles(
-        tileRects(
-          at,
-          ready.map(() => CANVAS_BLOCK_DEFAULT_SIZE.file),
-        ),
-        canvasObstacleRects(sectionId),
+      const placements = planBlockPlacements(
+        sectionId,
+        ready.map(() => CANVAS_BLOCK_DEFAULT_SIZE.file),
+        at,
+        toStoredRect,
       )
       for (const [index, { entry, config }] of ready.entries()) {
-        const rect = rects[index]
-        if (!rect) {
+        const placement = placements[index]
+        if (!placement) {
           refused.push(entry)
           continue
         }
-        const id = await create({ type: 'file', file: config }, rect).catch(
-          () => null,
-        )
-        if (id) added.push(entry)
-        else refused.push(entry)
+        const id = await create(
+          { type: 'file', file: config },
+          placement.rect,
+          placement.refZoom !== undefined
+            ? { ref_zoom: placement.refZoom }
+            : undefined,
+        ).catch(() => null)
+        if (id) {
+          added.push(entry)
+          createdIds.push(id)
+        } else {
+          refused.push(entry)
+        }
+      }
+      if (createdIds.length > 1) {
+        requestCanvasSelection(sectionId, createdIds)
       }
       if (refused.length > 0) {
+        const target = toStoredRect ? 'the map' : 'the canvas'
         errors.push(
           refused.length === 1
-            ? `“${refused[0].file.name}” was not added to the canvas.`
-            : 'Some files were not added to the canvas.',
+            ? `“${refused[0].file.name}” was not added to ${target}.`
+            : `Some files were not added to ${target}.`,
         )
         await dropUnshownFiles(refused)
       }
@@ -204,7 +218,7 @@ async function dropUnshown(
   )
 }
 
-function planImagePlacements(
+function planBlockPlacements(
   sectionId: string,
   sizes: readonly { width: number; height: number }[],
   at: Point,
@@ -259,7 +273,7 @@ export async function insertCanvasImages(
     } else {
       const refused: UploadedImageFile[] = []
       const createdIds: CanvasObjectId[] = []
-      const placements = planImagePlacements(
+      const placements = planBlockPlacements(
         sectionId,
         uploaded.map((image) => canvasImageSize(image.image)),
         at,
@@ -307,6 +321,199 @@ export async function insertCanvasImages(
   if (errors.length > 0) showError(errors.join(' '))
 }
 
+export async function insertCanvasDroppedFiles(
+  sectionId: string,
+  files: File[],
+  at: Point,
+  create: CreateCanvasBlock,
+  toStoredRect?: (rect: Rect) => MapStoredRect,
+): Promise<void> {
+  if (files.length === 0) return
+  const tagged: Array<
+    { kind: 'image'; file: File } | { kind: 'file'; file: File }
+  > = []
+  const imageFiles: File[] = []
+  const otherFiles: File[] = []
+  for (const file of files) {
+    const normalized = imageFilesOf([file])[0]
+    if (normalized) {
+      tagged.push({ kind: 'image', file: normalized })
+      imageFiles.push(normalized)
+    } else {
+      tagged.push({ kind: 'file', file })
+      otherFiles.push(file)
+    }
+  }
+  if (otherFiles.length === 0) {
+    return insertCanvasImages(sectionId, imageFiles, at, create, toStoredRect)
+  }
+  if (imageFiles.length === 0) {
+    return insertCanvasFiles(sectionId, otherFiles, at, create, toStoredRect)
+  }
+  if (!requirePageWrite()) return
+  const page = routingState.selectedId
+  if (!page) return
+  const [imageResult, fileResult] = await Promise.all([
+    uploadImageFiles(imageFiles, page),
+    uploadFileEntries(otherFiles, page),
+  ])
+  const errors = [...imageResult.errors, ...fileResult.errors]
+  const uploadedImages = imageResult.uploaded
+  const uploadedFiles = fileResult.uploaded
+  if (uploadedImages.length > 0 || uploadedFiles.length > 0) {
+    if (routingState.selectedId !== page) {
+      if (uploadedImages.length > 0) {
+        errors.push(
+          imagesNotAddedError(
+            uploadedImages.map((image) => image.file),
+            'left',
+          ),
+        )
+        await dropUnshown(uploadedImages)
+      }
+      if (uploadedFiles.length > 0) {
+        errors.push(
+          uploadedFiles.length === 1
+            ? `“${uploadedFiles[0].file.name}” was not added: you left the page before it finished uploading.`
+            : 'Files were not added: you left the page before they finished uploading.',
+        )
+        await dropUnshownFiles(uploadedFiles)
+      }
+    } else {
+      const imageQueue = [...uploadedImages]
+      const fileQueue = [...uploadedFiles]
+      const ready: Array<
+        | { kind: 'image'; entry: UploadedImageFile; size: { width: number; height: number } }
+        | {
+            kind: 'file'
+            entry: UploadedFileBlock
+            config: Extract<CanvasBlockValue, { type: 'file' }>['file']
+            size: { width: number; height: number }
+          }
+      > = []
+      const refusedImages: UploadedImageFile[] = []
+      const refusedFiles: UploadedFileBlock[] = []
+      const takeImage = (file: File): UploadedImageFile | null => {
+        const index = imageQueue.findIndex((entry) => entry.file === file)
+        if (index < 0) return null
+        return imageQueue.splice(index, 1)[0] ?? null
+      }
+      const takeFile = (file: File): UploadedFileBlock | null => {
+        const index = fileQueue.findIndex((entry) => entry.file === file)
+        if (index < 0) return null
+        return fileQueue.splice(index, 1)[0] ?? null
+      }
+      for (const item of tagged) {
+        if (item.kind === 'image') {
+          const entry = takeImage(item.file)
+          if (entry) {
+            ready.push({
+              kind: 'image',
+              entry,
+              size: canvasImageSize(entry.image),
+            })
+          }
+          continue
+        }
+        const entry = takeFile(item.file)
+        if (!entry) continue
+        const config = entry.block.type === 'file' ? entry.block.file : null
+        if (!config) {
+          refusedFiles.push(entry)
+          continue
+        }
+        ready.push({
+          kind: 'file',
+          entry,
+          config,
+          size: CANVAS_BLOCK_DEFAULT_SIZE.file,
+        })
+      }
+      for (const entry of imageQueue) {
+        ready.push({
+          kind: 'image',
+          entry,
+          size: canvasImageSize(entry.image),
+        })
+      }
+      for (const entry of fileQueue) {
+        const config = entry.block.type === 'file' ? entry.block.file : null
+        if (!config) {
+          refusedFiles.push(entry)
+          continue
+        }
+        ready.push({
+          kind: 'file',
+          entry,
+          config,
+          size: CANVAS_BLOCK_DEFAULT_SIZE.file,
+        })
+      }
+      const placements = planBlockPlacements(
+        sectionId,
+        ready.map((item) => item.size),
+        at,
+        toStoredRect,
+      )
+      const createdIds: CanvasObjectId[] = []
+      let queuedAdded = 0
+      for (const [index, item] of ready.entries()) {
+        const placement = placements[index]
+        if (!placement) {
+          if (item.kind === 'image') refusedImages.push(item.entry)
+          else refusedFiles.push(item.entry)
+          continue
+        }
+        const value: CanvasBlockValue =
+          item.kind === 'image'
+            ? { type: 'image', image: item.entry.image }
+            : { type: 'file', file: item.config }
+        const id = await create(
+          value,
+          placement.rect,
+          placement.refZoom !== undefined
+            ? { ref_zoom: placement.refZoom }
+            : undefined,
+        ).catch(() => null)
+        if (id) {
+          createdIds.push(id)
+          if (item.entry.queued) queuedAdded += 1
+        } else if (item.kind === 'image') {
+          refusedImages.push(item.entry)
+        } else {
+          refusedFiles.push(item.entry)
+        }
+      }
+      if (createdIds.length > 1) {
+        requestCanvasSelection(sectionId, createdIds)
+      }
+      const target = toStoredRect ? 'the map' : 'the canvas'
+      if (refusedImages.length > 0) {
+        errors.push(
+          imagesNotAddedError(
+            refusedImages.map((image) => image.file),
+            'refused',
+            target,
+          ),
+        )
+        await dropUnshown(refusedImages)
+      }
+      if (refusedFiles.length > 0) {
+        errors.push(
+          refusedFiles.length === 1
+            ? `“${refusedFiles[0].file.name}” was not added to ${target}.`
+            : `Some files were not added to ${target}.`,
+        )
+        await dropUnshownFiles(refusedFiles)
+      }
+      if (queuedAdded > 0 && !offline()) {
+        void workspace.flushDocumentMutations()
+      }
+    }
+  }
+  if (errors.length > 0) showError(errors.join(' '))
+}
+
 export async function insertCanvasImageBlocks(
   sectionId: string,
   images: readonly ImageBlockConfig[],
@@ -318,7 +525,7 @@ export async function insertCanvasImageBlocks(
   if (!requirePageWrite()) return
   const page = routingState.selectedId
   if (!page) return
-  const placements = planImagePlacements(
+  const placements = planBlockPlacements(
     sectionId,
     images.map((image) => canvasImageSize(image)),
     at,

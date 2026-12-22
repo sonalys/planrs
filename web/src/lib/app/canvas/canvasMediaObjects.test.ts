@@ -191,6 +191,7 @@ const {
   canvasLinkAddress,
   canvasLinkAwaitingPreview,
   canvasLinkLoading,
+  insertCanvasDroppedFiles,
   insertCanvasFiles,
   insertCanvasImageBlocks,
   insertCanvasImages,
@@ -755,5 +756,36 @@ describe('inserting file objects into a canvas', () => {
       type: 'file',
       file: { name: 'spec.pdf' },
     })
+  })
+
+  it('drops mixed image and non-image files together in original order avoiding overlap', async () => {
+    const { create, calls } = creator()
+    fake.uploads = {
+      'shot.png': { blob: BLOB_A, width: 320, height: 240 },
+      'brief.pdf': { blob: BLOB_B },
+    }
+    const imageFile = png('shot.png')
+    const pdfFile = new File(['pdf'], 'brief.pdf', { type: 'application/pdf' })
+
+    await insertCanvasDroppedFiles(
+      'canvas',
+      [imageFile, pdfFile],
+      { x: 400, y: 300 },
+      create,
+    )
+
+    expect(calls).toHaveLength(2)
+    expect(calls[0]?.value).toMatchObject({
+      type: 'image',
+      image: { blob: BLOB_A },
+    })
+    expect(calls[1]?.value).toMatchObject({
+      type: 'file',
+      file: { blob: BLOB_B, name: 'brief.pdf' },
+    })
+    const firstRect = calls[0]?.rect as { x: number; width: number }
+    const secondRect = calls[1]?.rect as { x: number; width: number }
+    expect(secondRect.x).toBeGreaterThan(firstRect.x + firstRect.width)
+    expect(fake.selections).toHaveLength(1)
   })
 })

@@ -4917,4 +4917,104 @@ describe('CanvasBlock low-zoom thin arrows, magnetic snapping, and Ctrl+C/Ctrl+V
       flowRoot.remove()
     }
   })
+
+  it('renders a dashed drop preview slot on file dragover in Chromium, shifts around obstacles, and clears on drop', async () => {
+    const ondropfiles = vi.fn()
+    const obstacle = shape(
+      canvasObjectId('0190a000-0000-7000-8000-00000000f101'),
+      {
+        x: 160,
+        y: 80,
+        width: 180,
+        height: 140,
+        text: 'Existing',
+      },
+    )
+    const view = render(CanvasBlock, {
+      sectionId: `canvas-browser-drop-slot-${++block}`,
+      objects: [obstacle],
+      height: 420,
+      canWrite: true,
+      fitOnMount: false,
+      oncreate: vi.fn(async () => null),
+      onchange: vi.fn(),
+      onremove: vi.fn(),
+      onduplicate: vi.fn(async () => []),
+      onlayer: vi.fn(),
+      onheight: vi.fn(),
+      onlink: vi.fn(),
+      onunlink: vi.fn(),
+      onpointer: vi.fn(),
+      onselection: vi.fn(),
+      onview: vi.fn(),
+      onexit: vi.fn(),
+      onvalue: vi.fn(),
+      oninsert: vi.fn(),
+      ondropfiles,
+    })
+    try {
+      const surface =
+        view.container.querySelector<HTMLElement>('.canvas-surface')!
+      const box = surface.getBoundingClientRect()
+      const dt = new DataTransfer()
+      dt.items.add(
+        new File([new Uint8Array([1, 2, 3])], 'diagram.png', {
+          type: 'image/png',
+        }),
+      )
+      const over = new DragEvent('dragover', {
+        bubbles: true,
+        cancelable: true,
+        clientX: box.left + 250,
+        clientY: box.top + 150,
+        dataTransfer: dt,
+      })
+      surface.dispatchEvent(over)
+      expect(over.defaultPrevented).toBe(true)
+
+      await expect
+        .poll(() =>
+          view.container.querySelector<HTMLElement>(
+            '[data-canvas-drop-slot="image"]',
+          ),
+        )
+        .not.toBeNull()
+      const slot = view.container.querySelector<HTMLElement>(
+        '[data-canvas-drop-slot="image"]',
+      )!
+      const slotRect = slot.getBoundingClientRect()
+      expect(slotRect.width).toBeGreaterThan(200)
+      expect(slotRect.height).toBeGreaterThan(150)
+      expect(getComputedStyle(slot).borderTopStyle).toBe('dashed')
+      expect(slot.textContent).toContain('Drop image')
+
+      const obsLeft = box.left + obstacle.x
+      const obsTop = box.top + obstacle.y
+      const overlapsObstacle =
+        slotRect.left < obsLeft + obstacle.width &&
+        slotRect.right > obsLeft &&
+        slotRect.top < obsTop + obstacle.height &&
+        slotRect.bottom > obsTop
+      expect(overlapsObstacle).toBe(false)
+
+      const drop = new DragEvent('drop', {
+        bubbles: true,
+        cancelable: true,
+        clientX: box.left + 250,
+        clientY: box.top + 150,
+        dataTransfer: dt,
+      })
+      surface.dispatchEvent(drop)
+      expect(drop.defaultPrevented).toBe(true)
+      await expect
+        .poll(() => view.container.querySelector('[data-canvas-drop-preview]'))
+        .toBeNull()
+      expect(ondropfiles).toHaveBeenCalledTimes(1)
+      expect(
+        (ondropfiles.mock.calls[0]?.[0] as File[] | undefined)?.[0]?.name,
+      ).toBe('diagram.png')
+    } finally {
+      view.unmount()
+    }
+  })
 })

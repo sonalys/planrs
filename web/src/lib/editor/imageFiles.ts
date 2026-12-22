@@ -198,6 +198,30 @@ export function imageFilesOf(
   return result
 }
 
+export function transferFiles(transfer: DataTransfer | null): File[] {
+  if (!transfer) return []
+  const fileItems = Array.from(transfer.items ?? []).filter(
+    (item) => item.kind === 'file',
+  )
+  const directFiles = Array.from(transfer.files ?? [])
+  if (directFiles.length > 0) {
+    return directFiles.map((file, index) => {
+      const hint = file.type === '' ? fileItems[index]?.type : undefined
+      return normalizeImageFile(file, hint, index) ?? file
+    })
+  }
+  if (fileItems.length > 0) {
+    const resolved: File[] = []
+    for (const [index, item] of fileItems.entries()) {
+      const file = item.getAsFile()
+      if (!file) continue
+      resolved.push(normalizeImageFile(file, item.type, index) ?? file)
+    }
+    return resolved
+  }
+  return []
+}
+
 export function transferImageFiles(
   transfer: DataTransfer | null,
   htmlFallback = '',
@@ -454,6 +478,51 @@ export function carriesFiles(transfer: DataTransfer | null): boolean {
   } catch {
     return false
   }
+}
+
+export type DraggedFileKind = 'image' | 'file' | 'unknown'
+
+export function draggedFileKinds(
+  transfer: DataTransfer | null,
+  options?: { imagesOnly?: boolean },
+): DraggedFileKind[] {
+  if (!carriesFiles(transfer)) return []
+  const imagesOnly = options?.imagesOnly ?? false
+  const items = Array.from(transfer?.items ?? []).filter(
+    (item) => item.kind === 'file',
+  )
+  const directFiles = Array.from(transfer?.files ?? [])
+
+  if (directFiles.length > 0) {
+    if (imagesOnly) {
+      const out: DraggedFileKind[] = []
+      for (const [index, file] of directFiles.entries()) {
+        const hint = file.type === '' ? items[index]?.type : undefined
+        if (normalizeImageFile(file, hint, out.length)) out.push('image')
+      }
+      return out
+    }
+    return directFiles.map((file, index) => {
+      const hint = file.type === '' ? items[index]?.type : undefined
+      return normalizeImageFile(file, hint, index) ? 'image' : 'file'
+    })
+  }
+
+  if (items.length > 0) {
+    const hasTyped = items.some((item) => normalizeMimeType(item.type) !== '')
+    if (imagesOnly) {
+      if (!hasTyped) return items.map(() => 'image')
+      return items
+        .filter((item) => normalizeMimeType(item.type).startsWith('image/'))
+        .map(() => 'image')
+    }
+    if (!hasTyped) return items.map(() => 'unknown')
+    return items.map((item) =>
+      normalizeMimeType(item.type).startsWith('image/') ? 'image' : 'file',
+    )
+  }
+
+  return [imagesOnly ? 'image' : 'unknown']
 }
 
 export function draggedImageCount(transfer: DataTransfer | null): number {

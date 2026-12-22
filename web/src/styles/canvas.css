@@ -2801,9 +2801,59 @@
   }
 }
 
-.canvas-root.share-placing {
-  border-color: color-mix(in srgb, var(--accent) 62%, var(--border));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 24%, transparent);
+.canvas-root.share-placing,
+.canvas-root.file-dropping {
+  border-color: color-mix(in srgb, var(--drop-preview-color, var(--accent)) 62%, var(--border));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--drop-preview-color, var(--accent)) 24%, transparent);
+}
+
+.canvas-drop-preview-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  pointer-events: none;
+  overflow: hidden;
+  contain: strict;
+}
+
+.canvas-drop-slot {
+  position: absolute;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px dashed var(--drop-preview-color, var(--canvas-accent));
+  border-radius: 6px;
+  background: var(--drop-preview-fill, var(--canvas-accent-soft));
+  color: var(--canvas-accent-ink);
+}
+
+.canvas-drop-slot-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-inline-size: calc(100% - 16px);
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--canvas-paper) 88%, transparent);
+  color: var(--canvas-accent-ink);
+  font-size: var(--text-sm, 0.8125rem);
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.canvas-drop-slot-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (forced-colors: active) {
+  .canvas-drop-slot {
+    border-color: Highlight;
+  }
 }
 
 .canvas-share-placement {

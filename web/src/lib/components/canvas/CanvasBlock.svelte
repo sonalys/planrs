@@ -71,6 +71,11 @@
       atScreen: Point,
       toStoredRect: CanvasMapRectConverter,
     ) => void;
+    onDropFilesMap?: (
+      files: File[],
+      atScreen: Point,
+      toStoredRect: CanvasMapRectConverter,
+    ) => void;
     onPasteImageBlocksMap?: (
       images: ImageBlockConfig[],
       atScreen: Point,
@@ -295,6 +300,11 @@
     type PanelTab,
   } from "./CanvasPropertyPopover.svelte";
   import CanvasToolbar from "./CanvasToolbar.svelte";
+  import {
+    buildCanvasDropPreviewSlots,
+    type CanvasFileDropPreview,
+    sameCanvasFileDropPreview,
+  } from "./canvasDropPreview";
   import type {
     CanvasHoveredControl,
     CanvasRemoteFrame,
@@ -400,6 +410,8 @@
 
     onpastefiles?: (files: File[], at: Point) => void;
 
+    ondropfiles?: (files: File[], at: Point) => void;
+
     onpasteimageblocks?: (images: ImageBlockConfig[], at: Point) => void;
 
     onpastelink?: (href: string, at: Point) => void;
@@ -477,6 +489,7 @@
     fitOnMount = true,
     oninsert,
     onpastefiles,
+    ondropfiles,
     onpasteimageblocks,
     onpastelink,
     oncopyobjects,
@@ -2927,6 +2940,54 @@
         !(editingObject.shape === "block" && editingObject.block)),
   );
   const needsOverlayCanvas = $derived(isMapMode || hasDomPortals);
+  let fileDropPreview = $state.raw<CanvasFileDropPreview | null>(null);
+  const dropPreviewSlots = $derived.by(() =>
+    fileDropPreview
+      ? buildCanvasDropPreviewSlots(fileDropPreview, {
+          objects: shown,
+          isMapMode,
+        })
+      : [],
+  );
+  const hasFileDropPreview = $derived(dropPreviewSlots.length > 0);
+
+  function setFileDropPreview(next: CanvasFileDropPreview | null): void {
+    if (sameCanvasFileDropPreview(fileDropPreview, next)) return;
+    fileDropPreview = next;
+  }
+
+  $effect(() => {
+    if (!canWrite || (isMapMode && !mapInteractive)) {
+      fileDropPreview = null;
+    }
+  });
+
+  $effect(() => {
+    if (!fileDropPreview) return;
+    const clear = () => {
+      fileDropPreview = null;
+    };
+    const onWindowDragOver = (event: DragEvent) => {
+      if (
+        surface &&
+        event.target instanceof Node &&
+        surface.contains(event.target)
+      ) {
+        return;
+      }
+      fileDropPreview = null;
+    };
+    window.addEventListener("dragover", onWindowDragOver, true);
+    window.addEventListener("drop", clear, true);
+    window.addEventListener("dragend", clear, true);
+    window.addEventListener("blur", clear);
+    return () => {
+      window.removeEventListener("dragover", onWindowDragOver, true);
+      window.removeEventListener("drop", clear, true);
+      window.removeEventListener("dragend", clear, true);
+      window.removeEventListener("blur", clear);
+    };
+  });
   const remoteFrames = $derived.by<CanvasRemoteFrame[]>(() => {
     if (selections.length === 0) return [];
     const rings = new Map<string, number>();
@@ -3382,6 +3443,18 @@
             map.onPasteFilesMap?.(files, atScreen, toStoredMapRect);
           }
         : onpastefiles,
+    getOnDropFiles: () =>
+      isMapMode && map?.onDropFilesMap
+        ? (files, atFrame) => {
+            const atScreen = {
+              x: atFrame.x * liveViewport.zoom + liveViewport.x,
+              y: atFrame.y * liveViewport.zoom + liveViewport.y,
+            };
+            map.onDropFilesMap?.(files, atScreen, toStoredMapRect);
+          }
+        : ondropfiles,
+    canAcceptFileDrop: () => !isMapMode || mapInteractive,
+    setFileDropPreview,
     placePin: (screen, point) => {
       void placePin(screen, point);
     },
@@ -4662,6 +4735,7 @@
     class:read-only={!canWrite}
     class:following={followed !== null}
     class:share-placing={sharePlacementActive && canWrite}
+    class:file-dropping={hasFileDropPreview}
     data-canvas={sectionId}
     data-map={isMapMode ? sectionId : undefined}
     data-canvas-entered={entered || expanded ? "" : undefined}
@@ -4716,7 +4790,9 @@
       onfocusin={handleSurfaceFocusIn}
       onfocusout={handleSurfaceFocusOut}
       onblur={() => (spaceHeld = false)}
+      ondragenter={gestures.handleDragOver}
       ondragover={gestures.handleDragOver}
+      ondragleave={gestures.handleDragLeave}
       ondrop={gestures.handleDrop}
       data-canvas-paste={canPasteAnything ? "" : undefined}
     >
@@ -4839,6 +4915,44 @@
             aria-hidden="true"
           ></canvas>
         {/if}
+        {#if hasFileDropPreview}
+          <div
+            class="canvas-drop-preview-layer"
+            data-canvas-drop-preview=""
+            aria-hidden="true"
+          >
+            {#each dropPreviewSlots as slot, index (index)}
+              <div
+                class="canvas-drop-slot"
+                data-canvas-drop-slot={slot.kind}
+                style:left={`${slot.rect.x}px`}
+                style:top={`${slot.rect.y}px`}
+                style:width={`${slot.rect.width}px`}
+                style:height={`${slot.rect.height}px`}
+              >
+                {#if slot.rect.width >= 48 && slot.rect.height >= 36}
+                  <div class="canvas-drop-slot-badge">
+                    <Icon
+                      name={slot.kind === "image" ? "image" : "file"}
+                      size={16}
+                    />
+                    {#if slot.rect.width >= 110 && slot.rect.height >= 54}
+                      <span class="canvas-drop-slot-label">
+                        {slot.overflow > 0
+                          ? `+${slot.overflow} more`
+                          : slot.kind === "image"
+                            ? "Drop image"
+                            : slot.kind === "file"
+                              ? "Drop file"
+                              : "Drop here"}
+                      </span>
+                    {/if}
+                  </div>
+                {/if}
+              </div>
+            {/each}
+          </div>
+        {/if}
       {/if}
       <span class="visually-hidden" aria-live="polite">
         {announcedSelection}
@@ -4847,7 +4961,7 @@
       {#if !isMapMode}
         {#if loading && objects.length === 0}
           <p class="canvas-hint">Loading canvas…</p>
-        {:else if objects.length === 0 && ghosts.length === 0 && !hasDrawPreview && !(sharePlacementActive && canWrite)}
+        {:else if objects.length === 0 && ghosts.length === 0 && !hasDrawPreview && !hasFileDropPreview && !(sharePlacementActive && canWrite)}
           <p class="canvas-hint">
             {canWrite
               ? "Pick a shape and drag to draw. Double-click to add text. Right-click an object for its properties."

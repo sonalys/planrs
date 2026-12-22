@@ -1,4 +1,10 @@
-import { carriesFiles, transferImageFiles } from '@/lib/editor/imageFiles'
+import {
+  type DraggedFileKind,
+  draggedFileKinds,
+  transferFiles,
+  transferImageFiles,
+} from '@/lib/editor/imageFiles'
+import type { CanvasFileDropPreview } from './canvasDropPreview'
 import {
   arrowLineStyle,
   type ArrowRoute,
@@ -274,6 +280,9 @@ export interface CanvasGestureContext {
   checkDragConflict?: (ids: readonly CanvasObjectId[]) => string | null
   getOnPointer: () => ((point: Point | null) => void) | undefined
   getOnPasteFiles: () => ((files: File[], at: Point) => void) | undefined
+  getOnDropFiles?: () => ((files: File[], at: Point) => void) | undefined
+  canAcceptFileDrop?: () => boolean
+  setFileDropPreview?: (next: CanvasFileDropPreview | null) => void
   hitTestControl?: (screen: Point) => CanvasHoveredControl | null
   onHoverControl?: (control: CanvasHoveredControl | null) => void
   getHoverConnector?: () => {
@@ -1895,32 +1904,60 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
     if (draft !== null && draft !== ctx.getHeight()) ctx.onHeight(draft)
     ctx.setHeightDraft(null)
   }
-  function takesDrop(event: DragEvent): boolean {
-    return (
-      ctx.getCanWrite() &&
-      !!ctx.getOnPasteFiles() &&
-      carriesFiles(event.dataTransfer)
-    )
+  function dropKinds(event: DragEvent): DraggedFileKind[] {
+    if (!ctx.getCanWrite()) return []
+    if (ctx.canAcceptFileDrop && !ctx.canAcceptFileDrop()) return []
+    const onDrop = ctx.getOnDropFiles?.()
+    const onPaste = ctx.getOnPasteFiles()
+    if (!onDrop && !onPaste) return []
+    return draggedFileKinds(event.dataTransfer, { imagesOnly: !onDrop })
   }
 
   function handleDragOver(event: DragEvent): void {
-    if (!takesDrop(event)) return
+    const kinds = dropKinds(event)
+    if (kinds.length === 0) {
+      ctx.setFileDropPreview?.(null)
+      return
+    }
+    refreshSurfaceRect()
     event.preventDefault()
     event.stopPropagation()
     if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
+    const viewport = ctx.getViewport()
+    ctx.setFileDropPreview?.({
+      screen: screenPoint(event),
+      viewport: { x: viewport.x, y: viewport.y, zoom: viewport.zoom },
+      kinds,
+    })
+  }
+
+  function handleDragLeave(event: DragEvent): void {
+    const surface = ctx.getSurface()
+    const next = event.relatedTarget
+    if (surface && next instanceof Node && surface.contains(next)) return
+    ctx.setFileDropPreview?.(null)
   }
 
   function handleDrop(event: DragEvent): void {
-    if (!takesDrop(event)) return
+    ctx.setFileDropPreview?.(null)
+    const kinds = dropKinds(event)
+    if (kinds.length === 0) return
     flushPointerMove()
     refreshSurfaceRect()
     event.preventDefault()
     event.stopPropagation()
+    const onDrop = ctx.getOnDropFiles?.()
+    if (onDrop) {
+      const files = transferFiles(event.dataTransfer)
+      if (files.length > 0) onDrop(files, canvasPoint(event))
+      return
+    }
     const files = transferImageFiles(event.dataTransfer)
     if (files.length > 0) ctx.getOnPasteFiles()?.(files, canvasPoint(event))
   }
 
   function destroy(): void {
+    ctx.setFileDropPreview?.(null)
     clearPendingMove()
     invalidateSurfaceRect()
     if (holdTimer) clearTimeout(holdTimer)
@@ -1957,6 +1994,7 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
     moveHeightDrag,
     endHeightDrag,
     handleDragOver,
+    handleDragLeave,
     handleDrop,
     destroy,
   }
