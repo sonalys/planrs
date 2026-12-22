@@ -1,12 +1,19 @@
 import '@/styles/tokens.css'
 import '@/styles/base.css'
 import '@/styles/controls.css'
+import '@/styles/canvas.css'
 import '@/styles/share-page.css'
 import { render, screen, waitFor } from '@testing-library/svelte'
 import { afterEach, describe, expect, it } from 'vitest'
-import { page, userEvent } from 'vitest/browser'
-import { cdp } from 'vitest/browser'
+import { cdp, page, userEvent } from 'vitest/browser'
+import {
+  clearThemePreview,
+  setThemePreference,
+  setThemePreview,
+} from '@/lib/app/core/theme.svelte'
+import { resolveCanvasBlockTheme } from '@/lib/components/canvas/canvasTheme'
 import { folderKey, userId, WORKSPACE_FOLDER_KEY } from '@/lib/models/ids'
+import type { ThemeManifest } from '@/lib/models/theme/schema'
 import type { GroupSummary, UserDirectoryEntry } from '@/lib/models/types'
 import AccessGraph from './AccessGraph.svelte'
 import { getAccessGraphCanvasEngine } from './accessGraphCanvasEngine'
@@ -29,11 +36,55 @@ const GROUPS: GroupSummary[] = [
 ]
 
 let hostEl: HTMLDivElement | null = null
+let refCanvasRoot: HTMLDivElement | null = null
 
 afterEach(() => {
+  clearThemePreview()
+  setThemePreference('system')
   hostEl?.remove()
   hostEl = null
+  refCanvasRoot?.remove()
+  refCanvasRoot = null
 })
+
+function renderReferenceColor(
+  bgColor: string,
+  overlayColor?: string,
+): [number, number, number] {
+  const probe = document.createElement('canvas')
+  probe.width = 1
+  probe.height = 1
+  const ctx = probe.getContext('2d', { alpha: false })
+  if (!ctx) throw new Error('expected 2d context')
+  ctx.fillStyle = bgColor
+  ctx.fillRect(0, 0, 1, 1)
+  if (overlayColor) {
+    ctx.fillStyle = overlayColor
+    ctx.fillRect(0, 0, 1, 1)
+  }
+  const d = ctx.getImageData(0, 0, 1, 1).data
+  return [d[0] ?? 0, d[1] ?? 0, d[2] ?? 0]
+}
+
+function readCanvasRgb(
+  canvas: HTMLCanvasElement,
+  x: number,
+  y: number,
+): [number, number, number] {
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('expected 2d context')
+  const d = ctx.getImageData(x, y, 1, 1).data
+  return [d[0] ?? 0, d[1] ?? 0, d[2] ?? 0]
+}
+
+function expectRgbClose(
+  actual: [number, number, number],
+  expected: [number, number, number],
+): void {
+  expect(Math.abs(actual[0] - expected[0])).toBeLessThanOrEqual(1)
+  expect(Math.abs(actual[1] - expected[1])).toBeLessThanOrEqual(1)
+  expect(Math.abs(actual[2] - expected[2])).toBeLessThanOrEqual(1)
+}
 
 describe('AccessGraph crisp HiDPI canvas in a real browser', () => {
   it('fits at 100% on wide viewports and sizes the canvas backing store to the exact content box', async () => {
@@ -236,5 +287,137 @@ describe('AccessGraph crisp HiDPI canvas in a real browser', () => {
       await session.send('Emulation.clearDeviceMetricsOverride')
       await session.send('Emulation.setTouchEmulationEnabled', { enabled: true })
     }
+  })
+
+  it('matches canvas block background color and grid lines across light, dark, and custom themes', async () => {
+    await page.viewport(1280, 900)
+    setThemePreference('light')
+
+    refCanvasRoot = document.createElement('div')
+    refCanvasRoot.className = 'canvas-root'
+    refCanvasRoot.style.width = '200px'
+    refCanvasRoot.style.height = '200px'
+    document.body.appendChild(refCanvasRoot)
+
+    hostEl = document.createElement('div')
+    hostEl.style.width = '1120px'
+    hostEl.style.height = '640px'
+    hostEl.style.display = 'flex'
+    hostEl.style.flexDirection = 'column'
+    document.body.appendChild(hostEl)
+
+    const { container } = render(AccessGraph, {
+      target: hostEl,
+      props: {
+        target: { kind: 'document', id: 'doc-theme', label: 'Themed Graph' },
+        ancestors: [
+          { key: WORKSPACE_FOLDER_KEY, label: 'Workspace' },
+          { key: RESOURCES, label: 'Resources' },
+        ],
+        users: USERS,
+        groups: GROUPS,
+        relations: { [bob]: 'none' },
+        ownerId: alice,
+        currentUserId: alice,
+        inherited: [],
+      },
+    })
+
+    const graphSection = container.querySelector<HTMLElement>('.access-graph')
+    if (graphSection) {
+      graphSection.style.flex = '1 1 auto'
+      graphSection.style.minHeight = '0'
+    }
+
+    const surface = container.querySelector<HTMLElement>('.access-graph-viewport')
+    const canvas = container.querySelector<HTMLCanvasElement>(
+      'canvas.access-graph-canvas',
+    )
+    if (!surface || !canvas || !refCanvasRoot) {
+      throw new Error('expected access graph and reference canvas root')
+    }
+    const refRoot = refCanvasRoot
+
+    await waitFor(() => {
+      expect(canvas.width).toBeGreaterThan(1000)
+      expect(canvas.height).toBeGreaterThan(500)
+    })
+
+    const engine = getAccessGraphCanvasEngine(surface)
+    if (!engine) throw new Error('expected AccessGraphCanvasEngine')
+
+    const assertMatchesCanvasBlock = async () => {
+      const refTheme = resolveCanvasBlockTheme(refRoot)
+      const graphTheme = resolveCanvasBlockTheme(surface)
+      expect(graphTheme.paper).toBe(refTheme.paper)
+      expect(graphTheme.gridLine).toBe(refTheme.gridLine)
+      expect(getComputedStyle(surface).backgroundColor).toBe(
+        getComputedStyle(refRoot).backgroundColor,
+      )
+
+      const expectedBg = renderReferenceColor(refTheme.paper)
+      const expectedGrid = renderReferenceColor(
+        refTheme.paper,
+        refTheme.gridLine,
+      )
+      expect(expectedGrid).not.toEqual(expectedBg)
+
+      await waitFor(() => {
+        const rect = canvas.getBoundingClientRect()
+        const scaleX = canvas.width / rect.width
+        const scaleY = canvas.height / rect.height
+        const vp = engine.getViewport()
+        const baseStep = vp.zoom < 0.5 ? 100 : 20
+        const stepX = Math.max(4, baseStep * vp.zoom * scaleX)
+        const stepY = Math.max(4, baseStep * vp.zoom * scaleY)
+        const ox = Math.round(vp.x * scaleX)
+        const oy = Math.round(vp.y * scaleY)
+        let gx = Math.round(((ox % stepX) + stepX) % stepX)
+        let gy = Math.round(((oy % stepY) + stepY) % stepY)
+        if (gx < 2) gx += Math.round(stepX)
+        if (gy < 2) gy += Math.round(stepY)
+        const midX = gx + Math.round(stepX / 2)
+        const midY = gy + Math.round(stepY / 2)
+
+        expectRgbClose(readCanvasRgb(canvas, midX, midY), expectedBg)
+        expectRgbClose(readCanvasRgb(canvas, gx, midY), expectedGrid)
+        expectRgbClose(readCanvasRgb(canvas, midX, gy), expectedGrid)
+      })
+    }
+
+    await assertMatchesCanvasBlock()
+
+    setThemePreference('dark')
+    await assertMatchesCanvasBlock()
+
+    const customTheme: ThemeManifest = {
+      schema: 'planrs:theme@1',
+      id: 'planrs-test.access-graph-canvas',
+      name: 'Access Graph Canvas Test',
+      version: '1.0.0',
+      schemes: 'both',
+      variants: {
+        light: {
+          tokens: {
+            '--card-bg': 'rgba(255, 255, 255, 0.58)',
+            '--canvas-paper': '#eef4ff',
+            '--canvas-grid-line': 'rgba(20, 40, 80, 0.14)',
+          },
+        },
+        dark: {
+          tokens: {
+            '--card-bg': 'rgba(28, 34, 50, 0.58)',
+            '--canvas-paper': '#121724',
+            '--canvas-grid-line': 'rgba(255, 255, 255, 0.14)',
+          },
+        },
+      },
+    }
+
+    setThemePreview(customTheme, {}, 'light')
+    await assertMatchesCanvasBlock()
+
+    setThemePreview(customTheme, {}, 'dark')
+    await assertMatchesCanvasBlock()
   })
 })

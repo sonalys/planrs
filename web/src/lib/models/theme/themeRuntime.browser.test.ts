@@ -27,12 +27,16 @@ describe('theme runtime cascade in real Chromium (FR-THEME-001, FR-THEME-002, FR
     fixture.innerHTML = `
       <aside class="sidebar" style="width: 240px; height: 200px">Sidebar</aside>
       <div class="canvas-root" style="width: 200px; height: 200px">Canvas</div>
+      <div class="access-graph-viewport" style="width: 200px; height: 200px">Graph</div>
     `
     document.body.append(fixture)
 
     const root = document.documentElement
     const sidebar = fixture.querySelector<HTMLElement>('.sidebar')!
     const canvas = fixture.querySelector<HTMLElement>('.canvas-root')!
+    const accessGraph = fixture.querySelector<HTMLElement>(
+      '.access-graph-viewport',
+    )!
     expect(getComputedStyle(document.body).backgroundColor).toBe(
       'rgb(245, 245, 242)',
     )
@@ -53,6 +57,7 @@ describe('theme runtime cascade in real Chromium (FR-THEME-001, FR-THEME-002, FR
             '--sidebar-backdrop': 'blur(24px) saturate(180%)',
             '--shell-pane-radius': '18px',
             '--canvas-paper': '#f4f8ff',
+            '--canvas-grid-line': 'rgba(20, 32, 54, 0.07)',
           },
         },
         dark: {
@@ -71,6 +76,14 @@ describe('theme runtime cascade in real Chromium (FR-THEME-001, FR-THEME-002, FR
     expect(
       getComputedStyle(canvas).getPropertyValue('--canvas-paper').trim(),
     ).toBe('#f4f8ff')
+    expect(
+      getComputedStyle(accessGraph).getPropertyValue('--canvas-paper').trim(),
+    ).toBe('#f4f8ff')
+    expect(
+      getComputedStyle(accessGraph)
+        .getPropertyValue('--canvas-grid-line')
+        .trim(),
+    ).toBe('rgba(20, 32, 54, 0.07)')
     clearThemePreview()
     expect(getComputedStyle(root).getPropertyValue('--accent').trim()).toBe(
       'light-dark(#1a6fc7, #6ea8ff)',

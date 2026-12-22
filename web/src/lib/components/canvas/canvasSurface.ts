@@ -495,6 +495,9 @@ export function observeCanvasSurface(
     if (!disposed) onThemeChange?.()
   }
   schemeQuery?.addEventListener('change', handleTheme)
+  if (onThemeChange && typeof window !== 'undefined') {
+    window.addEventListener('planrs:theme-change', handleTheme)
+  }
 
   let rootObserver: MutationObserver | null = null
   let headObserver: MutationObserver | null = null
@@ -591,6 +594,9 @@ export function observeCanvasSurface(
         fontSet?.removeEventListener?.('loadingdone', handleFontLoad)
       }
       schemeQuery?.removeEventListener('change', handleTheme)
+      if (onThemeChange && typeof window !== 'undefined') {
+        window.removeEventListener('planrs:theme-change', handleTheme)
+      }
       rootObserver?.disconnect()
       headObserver?.disconnect()
       if (onVisibilityChange && typeof document !== 'undefined') {

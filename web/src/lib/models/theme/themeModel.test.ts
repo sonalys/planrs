@@ -208,7 +208,7 @@ describe('theme model validation, contrast, and compiler', () => {
     expect(compiled.css).toContain(`--shell-bg-image: url("${safeSvgUri}");`)
     expect(compiled.css).toContain('--accent: #facc15;')
     expect(compiled.css).toContain('--on-accent: #0f172a;')
-    expect(compiled.css).toContain('.canvas-root, .map-card')
+    expect(compiled.css).toContain('.canvas-root, .map-card, .access-graph-viewport')
     expect(compiled.css).toContain('--canvas-paper: #0f172a;')
     expect(compiled.themeColor).toBe('#0b1220')
 
@@ -341,7 +341,9 @@ describe('theme model validation, contrast, and compiler', () => {
     const compiled = compileThemeCss(manifest, 'dark')
     expect(compiled.canvasTokens['--map-style']).toBe('dark')
     expect(compiled.canvasTokens['--map-bg']).toBe('#121720')
-    expect(compiled.css).toContain('.canvas-root, .map-card {')
+    expect(compiled.css).toContain(
+      '.canvas-root, .map-card, .access-graph-viewport {',
+    )
     expect(compiled.css).toContain('--map-style: dark;')
     expect(compiled.css).toContain('--map-water: #1b2636;')
 

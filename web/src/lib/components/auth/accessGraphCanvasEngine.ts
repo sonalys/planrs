@@ -34,7 +34,6 @@ interface AccessGraphSceneInput {
 
 interface AccessGraphPalette {
   canvas: CanvasBlockTheme
-  bg: string
   page: string
   sidebar: string
   border: string
@@ -207,7 +206,6 @@ function resolveAccessGraphPalette(host: HTMLElement | null): AccessGraphPalette
   const isDark = canvas.isDark
 
   const probed = resolveCssColors(host, [
-    ['--card-bg', isDark ? '#2b2b29' : '#fafaf8'],
     ['--page', isDark ? '#252525' : '#ffffff'],
     ['--sidebar', isDark ? '#1d1d1d' : '#f7f7f5'],
     ['--border', isDark ? '#363633' : '#e5e5e1'],
@@ -224,7 +222,6 @@ function resolveAccessGraphPalette(host: HTMLElement | null): AccessGraphPalette
     ['--warn', isDark ? '#f0c374' : '#8c580a'],
   ])
 
-  const bg = probed['--card-bg']
   const page = probed['--page']
   const sidebar = probed['--sidebar']
   const border = probed['--border']
@@ -239,7 +236,6 @@ function resolveAccessGraphPalette(host: HTMLElement | null): AccessGraphPalette
 
   return {
     canvas,
-    bg,
     page,
     sidebar,
     border,
@@ -702,7 +698,7 @@ export class AccessGraphCanvasEngine extends CanvasSurfaceEngine {
 
     ctx.save()
     ctx.setTransform(1, 0, 0, 1, 0, 0)
-    ctx.fillStyle = palette.bg
+    ctx.fillStyle = palette.canvas.paper
     ctx.fillRect(0, 0, pixelWidth, pixelHeight)
 
     this.drawSurfaceGrid(ctx, viewport, palette.canvas.gridLine, 20)
