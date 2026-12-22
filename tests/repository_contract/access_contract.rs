@@ -231,11 +231,11 @@ pub(crate) async fn inheritance_breaks_and_workspace_members_contract(
         .await
         .unwrap();
     access
-        .set_relation(&SubjectId::user(u3.id), "folder", "ws", "owner")
+        .set_relation(&SubjectId::user(u3.id), "folder", "ws/owned", "owner")
         .await
         .unwrap();
     access
-        .set_relation(&SubjectId::user(u3.id), "folder", "ws/sub", "none")
+        .set_relation(&SubjectId::user(u4.id), "folder", "ws/sub", "none")
         .await
         .unwrap();
     access
@@ -247,7 +247,7 @@ pub(crate) async fn inheritance_breaks_and_workspace_members_contract(
         .await
         .unwrap();
 
-    let mut expected = vec![u1.id, u2.id];
+    let mut expected = vec![u1.id, u2.id, u3.id];
     expected.sort();
     let members = access.list_workspace_member_ids("ws").await.unwrap();
     assert_eq!(members, expected);
