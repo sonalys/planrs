@@ -75,7 +75,7 @@
   ),
 .page
   .map-section.page-block:not(
-    :has(.map-card-slot:is([data-custom-width], [data-full-width]))
+    :has(:is(.canvas-slot, .map-card-slot):is([data-custom-width], [data-full-width]))
   ) {
   max-inline-size: var(--page-opaque-max-width);
 }
@@ -84,7 +84,10 @@
   :is(.canvas-block, .view-block.canvas-view-block).page-block:not(
     :has(.canvas-slot[data-align])
   ),
-.page .map-section.page-block:not(:has(.map-card-slot[data-align])) {
+.page
+  .map-section.page-block:not(
+    :has(:is(.canvas-slot, .map-card-slot)[data-align])
+  ) {
   margin-inline: auto;
 }
 
