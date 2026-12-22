@@ -609,6 +609,15 @@ class PlanrsBridgePlugin : Plugin() {
                         put("size", item.size)
                         put("isImage", item.isImage)
                         if (!item.error.isNullOrBlank()) put("error", item.error)
+                        if (item.coordinates != null) {
+                            put(
+                                "coordinates",
+                                JSObject().apply {
+                                    put("lat", item.coordinates.lat)
+                                    put("lng", item.coordinates.lng)
+                                }
+                            )
+                        }
                     }
                 )
             }

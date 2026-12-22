@@ -118,6 +118,7 @@ describe('androidBridge', () => {
             mimeType: 'image/png',
             size: 13,
             isImage: true,
+            coordinates: { lat: 48.8583704, lng: 2.2944813 },
           },
         ],
         skippedCount: 1,
@@ -168,6 +169,7 @@ describe('androidBridge', () => {
           mimeType: 'image/png',
           size: 13,
           isImage: true,
+          coordinates: { lat: 48.85837, lng: 2.294481 },
         },
       ],
       skippedCount: 1,
@@ -214,6 +216,49 @@ describe('androidBridge', () => {
       createdAtMs: 100,
       items: [],
       error: 'Only images and files can be shared to planrs.',
+    })
+    expect(
+      parseAndroidIncomingShare({
+        id: 'invalid-gps',
+        createdAtMs: 200,
+        items: [
+          {
+            id: 'item_0',
+            name: 'null-island.jpg',
+            mimeType: 'image/jpeg',
+            size: 50,
+            isImage: true,
+            coordinates: { lat: 0, lng: 0 },
+          },
+          {
+            id: 'item_1',
+            name: 'out-of-range.jpg',
+            mimeType: 'image/jpeg',
+            size: 50,
+            isImage: true,
+            coordinates: { lat: 95, lng: 10 },
+          },
+        ],
+      }),
+    ).toEqual({
+      id: 'invalid-gps',
+      createdAtMs: 200,
+      items: [
+        {
+          id: 'item_0',
+          name: 'null-island.jpg',
+          mimeType: 'image/jpeg',
+          size: 50,
+          isImage: true,
+        },
+        {
+          id: 'item_1',
+          name: 'out-of-range.jpg',
+          mimeType: 'image/jpeg',
+          size: 50,
+          isImage: true,
+        },
+      ],
     })
   })
 })

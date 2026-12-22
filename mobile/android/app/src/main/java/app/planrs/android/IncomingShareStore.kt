@@ -19,6 +19,13 @@ import java.io.InputStream
 import java.io.RandomAccessFile
 import java.util.Base64
 import java.util.UUID
+import kotlin.math.abs
+import kotlin.math.round
+
+data class IncomingShareCoordinates(
+    val lat: Double,
+    val lng: Double
+)
 
 data class IncomingShareItem(
     val id: String,
@@ -27,7 +34,8 @@ data class IncomingShareItem(
     val size: Long,
     val isImage: Boolean,
     val diskName: String? = null,
-    val error: String? = null
+    val error: String? = null,
+    val coordinates: IncomingShareCoordinates? = null
 )
 
 data class IncomingShareBatch(
@@ -328,6 +336,15 @@ object IncomingShareStore {
                         put("isImage", item.isImage)
                         if (!item.diskName.isNullOrBlank()) put("diskName", item.diskName)
                         if (!item.error.isNullOrBlank()) put("error", item.error)
+                        if (item.coordinates != null) {
+                            put(
+                                "coordinates",
+                                JSONObject().apply {
+                                    put("lat", item.coordinates.lat)
+                                    put("lng", item.coordinates.lng)
+                                }
+                            )
+                        }
                     }
                 )
             }
@@ -359,6 +376,15 @@ object IncomingShareStore {
                     .trim()
                     .takeIf { it.isNotEmpty() && SAFE_DISK_NAME_PATTERN.matches(it) }
                 val itemError = entry.optString("error", "").takeIf { it.isNotBlank() }
+                val coordsObj = entry.optJSONObject("coordinates")
+                val coordinates = if (coordsObj != null && coordsObj.has("lat") && coordsObj.has("lng")) {
+                    normalizeGpsCoordinates(
+                        coordsObj.optDouble("lat", Double.NaN),
+                        coordsObj.optDouble("lng", Double.NaN)
+                    )
+                } else {
+                    null
+                }
                 items.add(
                     IncomingShareItem(
                         id = itemId,
@@ -367,7 +393,8 @@ object IncomingShareStore {
                         size = size,
                         isImage = isImage,
                         diskName = diskName,
-                        error = itemError
+                        error = itemError,
+                        coordinates = coordinates
                     )
                 )
             }
@@ -525,6 +552,11 @@ object IncomingShareStore {
                             )
                         )
                     } else {
+                        val coordinates = if (isImage && !mimeType.equals("image/svg+xml", ignoreCase = true)) {
+                            readExifCoordinates(targetFile)
+                        } else {
+                            null
+                        }
                         items.add(
                             IncomingShareItem(
                                 id = itemId,
@@ -533,7 +565,8 @@ object IncomingShareStore {
                                 size = copiedBytes,
                                 isImage = isImage,
                                 diskName = diskName,
-                                error = null
+                                error = null,
+                                coordinates = coordinates
                             )
                         )
                     }
@@ -728,6 +761,96 @@ object IncomingShareStore {
             halfH /= 2
         }
         return sample
+    }
+
+    private fun roundCoordinate(value: Double): Double {
+        val rounded = round(value * 1_000_000.0) / 1_000_000.0
+        return if (rounded == 0.0) 0.0 else rounded
+    }
+
+    fun normalizeGpsCoordinates(lat: Double, lng: Double): IncomingShareCoordinates? {
+        if (!lat.isFinite() || !lng.isFinite()) return null
+        if (lat < -90.0 || lat > 90.0 || lng < -180.0 || lng > 180.0) return null
+        if (abs(lat) < 1e-6 && abs(lng) < 1e-6) return null
+        val roundedLat = roundCoordinate(lat)
+        val roundedLng = roundCoordinate(lng)
+        if (abs(roundedLat) < 1e-6 && abs(roundedLng) < 1e-6) return null
+        return IncomingShareCoordinates(lat = roundedLat, lng = roundedLng)
+    }
+
+    private fun parseExifRational(token: String): Double? {
+        val clean = token.trim { it <= ' ' || it == '\u0000' }
+        if (clean.isEmpty()) return null
+        val slash = clean.indexOf('/')
+        if (slash < 0) {
+            val parsed = clean.toDoubleOrNull() ?: return null
+            return if (parsed.isFinite() && parsed >= 0.0) parsed else null
+        }
+        if (clean.indexOf('/', slash + 1) >= 0) return null
+        val numerator = clean.substring(0, slash).trim().toDoubleOrNull() ?: return null
+        val denominator = clean.substring(slash + 1).trim().toDoubleOrNull() ?: return null
+        if (!numerator.isFinite() || !denominator.isFinite() || numerator < 0.0 || denominator <= 0.0) {
+            return null
+        }
+        val value = numerator / denominator
+        return if (value.isFinite() && value >= 0.0) value else null
+    }
+
+    private fun parseExifDms(raw: String?): Double? {
+        val clean = raw?.trim { it <= ' ' || it == '\u0000' }.orEmpty()
+        if (clean.isEmpty()) return null
+        val parts = clean.split(',')
+        if (parts.isEmpty() || parts.size > 3) return null
+        val values = DoubleArray(parts.size)
+        for (i in parts.indices) {
+            val parsed = parseExifRational(parts[i]) ?: return null
+            values[i] = parsed
+        }
+        val degrees = values[0]
+        val minutes = if (values.size > 1) values[1] else 0.0
+        val seconds = if (values.size > 2) values[2] else 0.0
+        if (minutes > 60.0 || seconds > 60.0) return null
+        return degrees + (minutes / 60.0) + (seconds / 3600.0)
+    }
+
+    fun parseExifGpsCoordinates(
+        latRaw: String?,
+        latRef: String?,
+        lngRaw: String?,
+        lngRef: String?
+    ): IncomingShareCoordinates? {
+        val cleanLatRef = latRef?.trim { it <= ' ' || it == '\u0000' }?.uppercase().orEmpty()
+        val cleanLngRef = lngRef?.trim { it <= ' ' || it == '\u0000' }?.uppercase().orEmpty()
+        if (cleanLatRef != "N" && cleanLatRef != "S") return null
+        if (cleanLngRef != "E" && cleanLngRef != "W") return null
+        val latMag = parseExifDms(latRaw) ?: return null
+        val lngMag = parseExifDms(lngRaw) ?: return null
+        val lat = if (cleanLatRef == "S") -latMag else latMag
+        val lng = if (cleanLngRef == "W") -lngMag else lngMag
+        return normalizeGpsCoordinates(lat, lng)
+    }
+
+    fun readExifCoordinates(file: File): IncomingShareCoordinates? {
+        return try {
+            val exif = ExifInterface(file.absolutePath)
+            val fromTags = parseExifGpsCoordinates(
+                exif.getAttribute(ExifInterface.TAG_GPS_LATITUDE),
+                exif.getAttribute(ExifInterface.TAG_GPS_LATITUDE_REF),
+                exif.getAttribute(ExifInterface.TAG_GPS_LONGITUDE),
+                exif.getAttribute(ExifInterface.TAG_GPS_LONGITUDE_REF)
+            )
+            if (fromTags != null) return fromTags
+            readExifLatLongFallback(exif)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun readExifLatLongFallback(exif: ExifInterface): IncomingShareCoordinates? {
+        val latLong = FloatArray(2)
+        if (!exif.getLatLong(latLong)) return null
+        return normalizeGpsCoordinates(latLong[0].toDouble(), latLong[1].toDouble())
     }
 
     private fun readExifOrientation(file: File): Int {

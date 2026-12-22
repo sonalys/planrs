@@ -30,6 +30,23 @@
     sharePlacementMode?: boolean;
     onShareSlot?: (index: number) => void;
     onShareCanvasPlace?: (sectionId: string, at: { x: number; y: number }) => void;
+    onShareMapPlace?: (
+      sectionId: string,
+      atScreen: { x: number; y: number },
+      toStoredRect: (rect: {
+        x: number;
+        y: number;
+        width: number;
+        height: number;
+      }) => {
+        x: number;
+        y: number;
+        width: number;
+        height: number;
+        ref_zoom: number;
+      },
+      zoom: number,
+    ) => void;
     onDiscardViewDraft?: (sectionId: string) => void;
     onRemoveEmptyTextSection?: (sectionId: string) => void;
     onRemoveCoveredSections?: ComponentProps<
@@ -154,6 +171,7 @@
     sharePlacementMode = false,
     onShareSlot,
     onShareCanvasPlace,
+    onShareMapPlace,
     onDiscardViewDraft,
     onRemoveEmptyTextSection,
     onRemoveCoveredSections,
@@ -443,6 +461,9 @@
         columnX: null,
       })}
     onblockend={() => focusBlockEnd(section.id, 1)}
+    sharePlacementActive={sharePlacementMode}
+    onshareplace={(atScreen, toStoredRect, zoom) =>
+      onShareMapPlace?.(section.id, atScreen, toStoredRect, zoom)}
   />
 {/snippet}
 {#snippet viewCanvasBlock(section: PageSectionEntry, _canvas: PageSectionEntry)}

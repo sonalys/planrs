@@ -45,7 +45,9 @@ const fake = vi.hoisted(() => ({
     sectionId: string
     value: unknown
     rect: { x: number; y: number; width: number; height: number }
+    init?: { ref_zoom?: number }
   }>,
+  fileBytesByItemId: {} as Record<string, Uint8Array<ArrayBuffer>>,
   canvasRevealed: [] as Array<{ sectionId: string; ids: CanvasObjectId[] }>,
   canvasCreateNextIds: [] as Array<CanvasObjectId | null>,
   initializedPages: [] as Array<{
@@ -83,8 +85,9 @@ vi.mock('@/lib/app/canvas/canvas.svelte', () => ({
     sectionId: string,
     value: unknown,
     rect: { x: number; y: number; width: number; height: number },
+    init?: { ref_zoom?: number },
   ) => {
-    fake.canvasCreated.push({ sectionId, value, rect })
+    fake.canvasCreated.push({ sectionId, value, rect, ...(init ? { init } : {}) })
     if (fake.canvasCreateNextIds.length > 0) {
       return fake.canvasCreateNextIds.shift() ?? null
     }
@@ -385,8 +388,11 @@ vi.mock('@/lib/utils/androidBridge', async (importOriginal) => {
     },
     readAndroidIncomingShareFile: async (
       _shareId: string,
-      item: { name: string; mimeType: string },
-    ) => new File(['payload'], item.name, { type: item.mimeType }),
+      item: { id: string; name: string; mimeType: string },
+    ) => {
+      const custom = fake.fileBytesByItemId[item.id]
+      return new File([custom ?? 'payload'], item.name, { type: item.mimeType })
+    },
   }
 })
 
@@ -398,6 +404,7 @@ import {
   placeIncomingShare,
   placeIncomingShareAtPageSlot,
   placeIncomingShareInCanvas,
+  placeIncomingShareInMap,
   receiveIncomingShare,
   removeIncomingShareItem,
   resetIncomingShareStateForTests,
@@ -485,6 +492,7 @@ beforeEach(() => {
   fake.insertedCalls = []
   fake.removedSections = []
   fake.canvasCreated = []
+  fake.fileBytesByItemId = {}
   fake.canvasRevealed = []
   fake.canvasCreateNextIds = []
   fake.initializedPages = []
@@ -730,5 +738,176 @@ describe('incomingShare workspace flow', () => {
     expect(incomingShareState.pending?.id).toBe('offline-share')
     expect(incomingShareState.placementStage).toBe('pick-destination')
     expect(fake.clearedShares).toEqual([])
+  })
+
+  it('places GPS-tagged images at their EXIF coordinates inside a map block and falls back to viewport center for unlocated items', async () => {
+    const { mapWorldSize, mercatorToLngLat } = await import('@/lib/models/map/map')
+    setupWorkspace()
+    const mapId = newSectionId()
+    fake.pageSections = [{ id: mapId, type: 'map', height: 420 }]
+    receiveIncomingShare({
+      id: 'share-map-gps',
+      createdAtMs: 1_700_000_000_000,
+      items: [
+        {
+          id: 'item_0',
+          name: 'eiffel.jpg',
+          mimeType: 'image/jpeg',
+          size: 320,
+          isImage: true,
+          coordinates: { lat: 48.85837, lng: 2.294481 },
+        },
+        {
+          id: 'item_1',
+          name: 'notes.pdf',
+          mimeType: 'application/pdf',
+          size: 640,
+          isImage: false,
+        },
+      ],
+    })
+
+    expect(await placeIncomingShare()).toBe(true)
+    const fallbackRectCalls: Array<{ x: number; y: number; width: number; height: number }> = []
+    const toStoredRect = (rect: { x: number; y: number; width: number; height: number }) => {
+      fallbackRectCalls.push(rect)
+      return {
+        x: 0.51,
+        y: 0.33,
+        width: rect.width,
+        height: rect.height,
+        ref_zoom: 11,
+      }
+    }
+
+    const placed = await placeIncomingShareInMap(mapId, { x: 200, y: 160 }, toStoredRect, 4)
+    expect(placed).toBe(true)
+    expect(fake.canvasCreated).toHaveLength(2)
+
+    const photoObj = fake.canvasCreated[0]
+    expect(photoObj.sectionId).toBe(mapId)
+    expect(photoObj.init?.ref_zoom).toBe(15)
+    const world15 = mapWorldSize(15)
+    const photoCenter = mercatorToLngLat(
+      photoObj.rect.x + photoObj.rect.width / (2 * world15),
+      photoObj.rect.y + photoObj.rect.height / (2 * world15),
+    )
+    expect(photoCenter.lat).toBeCloseTo(48.85837, 5)
+    expect(photoCenter.lng).toBeCloseTo(2.294481, 5)
+
+    const pdfObj = fake.canvasCreated[1]
+    expect(fallbackRectCalls).toHaveLength(1)
+    expect(pdfObj.rect.x).toBe(0.51)
+    expect(pdfObj.rect.y).toBe(0.33)
+    expect(pdfObj.init?.ref_zoom).toBe(11)
+
+    expect(fake.canvasRevealed).toEqual([
+      { sectionId: mapId, ids: [CANVAS_OBJ_1, CANVAS_OBJ_2] },
+    ])
+    expect(fake.clearedShares).toEqual(['share-map-gps'])
+    expect(fake.notices[0]).toBe(
+      'Added 2 files to map on Daily Notes (1 placed at photo location).',
+    )
+  })
+
+  it('extracts EXIF GPS from shared JPEG bytes on device when native coordinates are absent', async () => {
+    const { mapWorldSize, mercatorToLngLat } = await import('@/lib/models/map/map')
+    setupWorkspace()
+    const mapId = newSectionId()
+    fake.pageSections = [{ id: mapId, type: 'map', height: 420 }]
+
+    const tiff = new Uint8Array(160)
+    const view = new DataView(tiff.buffer)
+    tiff[0] = 0x49
+    tiff[1] = 0x49
+    view.setUint16(2, 0x002a, true)
+    view.setUint32(4, 8, true)
+    view.setUint16(8, 1, true)
+    view.setUint16(10, 0x8825, true)
+    view.setUint16(12, 4, true)
+    view.setUint32(14, 1, true)
+    view.setUint32(18, 26, true)
+    view.setUint16(26, 4, true)
+    view.setUint16(28, 0x0001, true)
+    view.setUint16(30, 2, true)
+    view.setUint32(32, 2, true)
+    tiff[36] = 'N'.charCodeAt(0)
+    view.setUint16(40, 0x0002, true)
+    view.setUint16(42, 5, true)
+    view.setUint32(44, 3, true)
+    view.setUint32(48, 80, true)
+    view.setUint16(52, 0x0003, true)
+    view.setUint16(54, 2, true)
+    view.setUint32(56, 2, true)
+    tiff[60] = 'E'.charCodeAt(0)
+    view.setUint16(64, 0x0004, true)
+    view.setUint16(66, 5, true)
+    view.setUint32(68, 3, true)
+    view.setUint32(72, 104, true)
+    view.setUint32(80, 35, true)
+    view.setUint32(84, 1, true)
+    view.setUint32(88, 40, true)
+    view.setUint32(92, 1, true)
+    view.setUint32(96, 3432, true)
+    view.setUint32(100, 100, true)
+    view.setUint32(104, 139, true)
+    view.setUint32(108, 1, true)
+    view.setUint32(112, 39, true)
+    view.setUint32(116, 1, true)
+    view.setUint32(120, 108, true)
+    view.setUint32(124, 100, true)
+
+    const segLen = 2 + 6 + tiff.length
+    const jpeg = new Uint8Array(new ArrayBuffer(2 + 2 + segLen + 2))
+    const jView = new DataView(jpeg.buffer)
+    jpeg[0] = 0xff
+    jpeg[1] = 0xd8
+    jpeg[2] = 0xff
+    jpeg[3] = 0xe1
+    jView.setUint16(4, segLen, false)
+    jpeg.set([0x45, 0x78, 0x69, 0x66, 0x00, 0x00], 6)
+    jpeg.set(tiff, 12)
+    jpeg[jpeg.length - 2] = 0xff
+    jpeg[jpeg.length - 1] = 0xd9
+
+    fake.fileBytesByItemId = { item_0: jpeg }
+
+    receiveIncomingShare({
+      id: 'share-map-exif-fallback',
+      createdAtMs: 1_700_000_000_000,
+      items: [
+        {
+          id: 'item_0',
+          name: 'tokyo.jpg',
+          mimeType: 'image/jpeg',
+          size: jpeg.byteLength,
+          isImage: true,
+        },
+      ],
+    })
+
+    expect(await placeIncomingShare()).toBe(true)
+    const fallbackUsed = vi.fn(() => ({
+      x: 0.5,
+      y: 0.5,
+      width: 240,
+      height: 180,
+      ref_zoom: 12,
+    }))
+    const placed = await placeIncomingShareInMap(mapId, { x: 100, y: 100 }, fallbackUsed, 17)
+    expect(placed).toBe(true)
+    expect(fallbackUsed).not.toHaveBeenCalled()
+    expect(fake.canvasCreated).toHaveLength(1)
+    expect(fake.canvasCreated[0].init?.ref_zoom).toBe(17)
+    const world17 = mapWorldSize(17)
+    const center = mercatorToLngLat(
+      fake.canvasCreated[0].rect.x + fake.canvasCreated[0].rect.width / (2 * world17),
+      fake.canvasCreated[0].rect.y + fake.canvasCreated[0].rect.height / (2 * world17),
+    )
+    expect(center.lat).toBeCloseTo(35.6762, 4)
+    expect(center.lng).toBeCloseTo(139.6503, 4)
+    expect(fake.notices[0]).toBe(
+      'Added “tokyo.jpg” to map on Daily Notes at its photo location.',
+    )
   })
 })

@@ -11,6 +11,7 @@ import {
   isMapCamera3dOrGlobe,
   lngLatToMercator,
   mapBoundsForCanvasObjects,
+  mapCanvasObjectAtCoordinates,
   mapCanvasObjectAtScreenCenter,
   mapLinkToCanvasObject,
   mapPinRectAtTip,
@@ -448,5 +449,18 @@ describe('mapProjection', () => {
     expect(storedRect.x).toBeCloseTo(centered.x, 7)
     expect(storedRect.y).toBeCloseTo(centered.y, 7)
     expect(mapWorldSize(0)).toBe(512)
+
+    const eiffel = { lat: 48.85837, lng: 2.294481 }
+    const atCoords = mapCanvasObjectAtCoordinates(eiffel, 480, 360, 15)
+    expect(atCoords.ref_zoom).toBe(15)
+    expect(atCoords.width).toBe(480)
+    expect(atCoords.height).toBe(360)
+    const world15 = mapWorldSize(15)
+    const placedCenter = mercatorToLngLat(
+      atCoords.x + atCoords.width / (2 * world15),
+      atCoords.y + atCoords.height / (2 * world15),
+    )
+    expect(placedCenter.lat).toBeCloseTo(eiffel.lat, 5)
+    expect(placedCenter.lng).toBeCloseTo(eiffel.lng, 5)
   })
 })

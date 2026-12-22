@@ -170,4 +170,21 @@ describe('IncomingShareDialog', () => {
     await fireEvent.click(cancelBtn)
     expect(props.onCancel).not.toHaveBeenCalled()
   })
+
+  it('displays formatted EXIF GPS coordinates when present on a shared image', () => {
+    const props = makeProps({
+      items: [
+        {
+          id: 'item_0',
+          name: 'paris.jpg',
+          mimeType: 'image/jpeg',
+          size: 320_000,
+          isImage: true,
+          coordinates: { lat: 48.8584, lng: 2.2945 },
+        },
+      ],
+    })
+    render(IncomingShareDialog, props)
+    expect(screen.getByText('48.8584° N, 2.2945° E')).toBeTruthy()
+  })
 })
