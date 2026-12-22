@@ -31,8 +31,10 @@ import {
   CANVAS_INKS,
   CANVAS_MAX_SCALE,
   CANVAS_MIN_SCALE,
+  CANVAS_MIN_SIZE,
   clampCanvasScale,
   scaleBlockRect,
+  scaleBlockSideRect,
   canvasLink,
   canvasLinkValue,
   canvasObjectAt,
@@ -2341,5 +2343,40 @@ describe('hover border connectors, curved/straight arrows, and text sizing', () 
       },
     )
     expect(steady).toBe(restored)
+  })
+
+  it('scales aspect-locked blocks proportionally from any side handle while anchoring the opposite edge', () => {
+    const rect: Rect = { x: 100, y: 80, width: 240, height: 160 }
+
+    const east = scaleBlockSideRect(rect, 'e', 60, 0, [1])
+    expect(east.factor).toBeCloseTo(1.25, 6)
+    expect(east.box).toEqual({ x: 100, y: 60, width: 300, height: 200 })
+
+    const west = scaleBlockSideRect(rect, 'w', 60, 0, [1])
+    expect(west.factor).toBeCloseTo(0.75, 6)
+    expect(west.box).toEqual({ x: 160, y: 100, width: 180, height: 120 })
+
+    const south = scaleBlockSideRect(rect, 's', 0, 80, [1])
+    expect(south.factor).toBeCloseTo(1.5, 6)
+    expect(south.box).toEqual({ x: 40, y: 80, width: 360, height: 240 })
+
+    const north = scaleBlockSideRect(rect, 'n', 0, 40, [1])
+    expect(north.factor).toBeCloseTo(0.75, 6)
+    expect(north.box).toEqual({ x: 130, y: 120, width: 180, height: 120 })
+
+    const minClamped = scaleBlockSideRect(
+      { x: 0, y: 0, width: 80, height: 40 },
+      'e',
+      -500,
+      0,
+      [1],
+    )
+    expect(minClamped.box.height).toBeCloseTo(
+      Math.max(CANVAS_MIN_SIZE, 40 * CANVAS_MIN_SCALE),
+      6,
+    )
+
+    const maxClamped = scaleBlockSideRect(rect, 'e', 5000, 0, [2])
+    expect(maxClamped.factor).toBeCloseTo(CANVAS_MAX_SCALE / 2, 6)
   })
 })

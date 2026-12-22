@@ -192,4 +192,68 @@ describe('CanvasImageEmbed', () => {
     expect(screen.queryByRole('group', { name: 'Image fit' })).toBeNull()
     expect(fake.fits).toEqual([])
   })
+  it('sizes the inner image stage to the contained image in fit mode and keeps overlay actions inside it', async () => {
+    const view = render(CanvasImageEmbed, {
+      ctx: context({
+        width: 360,
+        height: 388,
+        block: {
+          type: 'image',
+          image: { blob: BLOB, width: 500, height: 500, alt: 'Square' },
+        },
+      }),
+    })
+    await until(() =>
+      expect(screen.getByRole('img', { name: 'Square' }).tagName).toBe('IMG'),
+    )
+    const stage = view.container.querySelector<HTMLElement>('.canvas-image-stage')
+    expect(stage).not.toBeNull()
+    expect(stage?.style.width).toBe('360px')
+    expect(stage?.style.height).toBe('360px')
+    expect(
+      stage?.contains(screen.getByRole('link', { name: 'Download Square' })),
+    ).toBe(true)
+    expect(
+      stage?.contains(screen.getByRole('group', { name: 'Image fit' })),
+    ).toBe(true)
+
+    await view.rerender({
+      ctx: context({
+        width: 360,
+        height: 388,
+        block: {
+          type: 'image',
+          image: { blob: BLOB, width: 500, height: 500, alt: 'Square' },
+          fit: 'fill',
+        },
+      }),
+    })
+    expect(stage?.style.width).toBe('')
+    expect(stage?.style.height).toBe('')
+  })
+  it('reports natural dimensions on load when stored dimensions are missing', async () => {
+    const onImageNaturalSize = vi.fn()
+    const view = render(CanvasImageEmbed, {
+      ctx: context({
+        width: 360,
+        height: 388,
+        block: {
+          type: 'image',
+          image: { blob: BLOB, alt: 'Unmeasured' },
+        },
+        onImageNaturalSize,
+      }),
+    })
+    await until(() =>
+      expect(screen.getByRole('img', { name: 'Unmeasured' }).tagName).toBe('IMG'),
+    )
+    const img = screen.getByRole('img', { name: 'Unmeasured' }) as HTMLImageElement
+    Object.defineProperty(img, 'naturalWidth', { value: 600, configurable: true })
+    Object.defineProperty(img, 'naturalHeight', { value: 600, configurable: true })
+    await fireEvent.load(img)
+    expect(onImageNaturalSize).toHaveBeenCalledWith(600, 600)
+    const stage = view.container.querySelector<HTMLElement>('.canvas-image-stage')
+    expect(stage?.style.width).toBe('360px')
+    expect(stage?.style.height).toBe('360px')
+  })
 })

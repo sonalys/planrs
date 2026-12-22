@@ -106,6 +106,7 @@ export {
   routeArrow,
   routeSimplifiedElbowArrow,
   scaleBlockRect,
+  scaleBlockSideRect,
   scaleRectInto,
   snapRectToTargets,
   stepZoom,

@@ -64,6 +64,7 @@
     type CanvasImageFit,
     type CanvasLinkConfig,
     canvasImageFit,
+    canvasImageNaturalSize,
     canvasLinkLayout,
     isFramelessCanvasBlock,
   } from "@/lib/models/canvas/canvasBlock";
@@ -114,6 +115,9 @@
     onApplyStyle: (values: Partial<CanvasStyle>) => void;
     onChange: (changes: CanvasChange[], options?: { fit?: boolean }) => void;
     onImageFit?: (objectId: CanvasObjectId, fit: CanvasImageFit) => void;
+    getImageNaturalSize?: (
+      object: CanvasObject,
+    ) => { width: number; height: number } | null;
     onLinkLayout?: (
       objectId: CanvasObjectId,
       link: CanvasLinkConfig,
@@ -183,6 +187,7 @@
     onApplyStyle,
     onChange,
     onImageFit,
+    getImageNaturalSize,
     onLinkLayout,
     onLink,
     onUnlink,
@@ -272,6 +277,7 @@
 
   let panelEl = $state<HTMLDivElement | null>(null);
   let menuEl = $state<HTMLDivElement | null>(null);
+  let pinNameInputEl = $state<HTMLInputElement | null>(null);
   let fallbackLeft = $state<number | null>(null);
   let fallbackTop = $state<number | null>(null);
   let fallbackVisible = $state(true);
@@ -286,6 +292,13 @@
 
   export function focusPanel(): void {
     panelEl?.focus({ preventScroll: true });
+  }
+
+  export function focusPinName(): boolean {
+    if (!pinNameInputEl || pinNameInputEl.disabled) return false;
+    pinNameInputEl.focus({ preventScroll: true });
+    pinNameInputEl.select();
+    return true;
   }
   function viewportMinTop(isExpanded = expanded): number {
     return isExpanded ? 8 : topbarMinTop(0, 8);
@@ -998,19 +1011,52 @@
     }
     let next = roundCanvas(parsed);
     const logicalScale = single.scale / (single.visualScale ?? 1);
+    const natural =
+      single.block?.type === "image" && canvasImageFit(single.block) === "fit"
+        ? (getImageNaturalSize?.(single) ??
+          canvasImageNaturalSize(single.block))
+        : null;
     if (property === "width") {
-      const min = isBlockObject(single)
-        ? CANVAS_BLOCK_MIN_SIZE.width * logicalScale
-        : CANVAS_MIN_SIZE;
+      const min =
+        natural !== null
+          ? CANVAS_MIN_SIZE
+          : isBlockObject(single)
+            ? CANVAS_BLOCK_MIN_SIZE.width * logicalScale
+            : CANVAS_MIN_SIZE;
       next = Math.max(min, next);
     } else if (property === "height") {
-      const min = isBlockObject(single)
-        ? CANVAS_BLOCK_MIN_SIZE.height * logicalScale
-        : CANVAS_MIN_SIZE;
+      const min =
+        natural !== null
+          ? CANVAS_MIN_SIZE
+          : isBlockObject(single)
+            ? CANVAS_BLOCK_MIN_SIZE.height * logicalScale
+            : CANVAS_MIN_SIZE;
       next = Math.max(min, next);
     }
     input.value = String(Math.round(next));
     if (next === roundCanvas(currentDisplay)) return;
+    if (
+      natural &&
+      (property === "width" || property === "height") &&
+      !isLocked(single, property === "width" ? "height" : "width")
+    ) {
+      const paired = property === "width" ? "height" : "width";
+      const ratio =
+        property === "width"
+          ? natural.height / natural.width
+          : natural.width / natural.height;
+      const pairedNext = Math.max(CANVAS_MIN_SIZE, roundCanvas(next * ratio));
+      onChange([
+        {
+          id: single.id,
+          values: {
+            [property]: roundCanvas(next * vs),
+            [paired]: roundCanvas(pairedNext * vs),
+          },
+        },
+      ]);
+      return;
+    }
     onChange([{ id: single.id, values: { [property]: roundCanvas(next * vs) } }]);
   }
 
@@ -1784,6 +1830,7 @@
                 {@render pinInlineLink(singlePin, "name", pinMeta.links.name)}
               </div>
               <input
+                bind:this={pinNameInputEl}
                 id={nameInputId}
                 type="text"
                 class="map-panel-input"

@@ -1,6 +1,7 @@
 import type { NewPageBlock } from '@/lib/collab/pageBlocks'
 import { isColumnBlock, isRowBlock } from '@/lib/models/page/blockFields'
 import { type FileBlockConfig, parseFileConfig } from '@/lib/models/page/file'
+import { imageDimension } from '@/lib/models/page/image'
 import type { CanvasObjectId, ColumnId, TableRowKey } from '@/lib/models/ids'
 import type {
   CoreBlock,
@@ -37,6 +38,42 @@ export const CANVAS_IMAGE_FITS: ReadonlyArray<{
 
 export function canvasImageFit(block: { fit?: unknown }): CanvasImageFit {
   return block.fit === 'fill' ? 'fill' : 'fit'
+}
+
+export function canvasImageNaturalSize(
+  block?: CanvasBlockValue | null,
+): { width: number; height: number } | null {
+  if (block?.type !== 'image') return null
+  const width = imageDimension(block.image.width)
+  const height = imageDimension(block.image.height)
+  if (width === undefined || height === undefined) return null
+  return { width, height }
+}
+
+export function fittedCanvasImageRect(
+  rect: { x: number; y: number; width: number; height: number },
+  natural: { width: number; height: number },
+): { x: number; y: number; width: number; height: number } {
+  if (
+    rect.width <= 0 ||
+    rect.height <= 0 ||
+    natural.width <= 0 ||
+    natural.height <= 0
+  ) {
+    return { ...rect }
+  }
+  const scale = Math.min(
+    rect.width / natural.width,
+    rect.height / natural.height,
+  )
+  const width = natural.width * scale
+  const height = natural.height * scale
+  return {
+    x: rect.x + (rect.width - width) / 2,
+    y: rect.y + (rect.height - height) / 2,
+    width,
+    height,
+  }
 }
 
 const CANVAS_LINK_STACKED_RATIO = 0.7
@@ -303,4 +340,5 @@ export interface CanvasEmbedContext {
   zoom: number
   selected: boolean
   inViewport?: boolean
+  onImageNaturalSize?: (width: number, height: number) => void
 }

@@ -65,6 +65,8 @@
     onBlobDownloaded?: (id: DocumentId, data: Blob) => void;
 
     restoreMissingBlob?: (id: DocumentId) => Promise<boolean>;
+
+    onNaturalSize?: (width: number, height: number) => void;
   }
 
   let {
@@ -81,6 +83,7 @@
     watchBlobQueue,
     onBlobDownloaded,
     restoreMissingBlob,
+    onNaturalSize,
   }: Props = $props();
 
   const uid = $props.id();
@@ -125,6 +128,16 @@
 
   function focusTarget(): HTMLElement | null {
     return figure?.querySelector<HTMLElement>(".image-block-focus") ?? null;
+  }
+
+  function emitNaturalSize(node: HTMLImageElement): void {
+    if (node.naturalWidth > 0 && node.naturalHeight > 0) {
+      onNaturalSize?.(node.naturalWidth, node.naturalHeight);
+    }
+  }
+
+  function trackNaturalSize(node: HTMLImageElement): void {
+    if (node.complete) emitNaturalSize(node);
   }
 
   const loader = createImageLoader({
@@ -255,6 +268,12 @@
       decoding="async"
       draggable="false"
       tabindex="-1"
+      use:trackNaturalSize
+      onload={(event) => {
+        if (event.currentTarget instanceof HTMLImageElement) {
+          emitNaturalSize(event.currentTarget);
+        }
+      }}
       onerror={() => loader.undrawable(url)}
     />
     {#if queued}

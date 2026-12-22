@@ -69,6 +69,11 @@
     onTitleKeydown: (event: KeyboardEvent) => void;
     onCommitEditing: () => void;
     onCollapseExpanded: () => void;
+    onImageNaturalSize?: (
+      id: CanvasObjectId,
+      width: number,
+      height: number,
+    ) => void;
   }
 
   let {
@@ -97,6 +102,7 @@
     onTitleKeydown,
     onCommitEditing,
     onCollapseExpanded,
+    onImageNaturalSize,
   }: Props = $props();
 
   const canvasInverse = $derived(1 / viewportZoom);
@@ -151,6 +157,12 @@
       zoom: viewportZoom * object.scale,
       selected,
       inViewport: inViewportIds === null ? true : inViewportIds.has(object.id),
+      ...(block.type === "image" && onImageNaturalSize
+        ? {
+            onImageNaturalSize: (width: number, height: number) =>
+              onImageNaturalSize(object.id, width, height),
+          }
+        : {}),
     };
   }
 

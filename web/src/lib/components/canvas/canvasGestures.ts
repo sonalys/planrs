@@ -30,6 +30,7 @@ import {
   resizeRect,
   roundCanvas,
   scaleBlockRect,
+  scaleBlockSideRect,
   scaleRectInto,
   snapRectToTargets,
   toCanvasPoint,
@@ -39,6 +40,9 @@ import {
 } from '@/lib/models/canvas/canvas'
 import {
   CANVAS_BLOCK_MIN_SIZE,
+  canvasImageFit,
+  canvasImageNaturalSize,
+  fittedCanvasImageRect,
   inCanvasBlockContent,
   isFramelessCanvasBlock,
 } from '@/lib/models/canvas/canvasBlock'
@@ -106,6 +110,7 @@ export type Gesture =
         {
           id: CanvasObjectId
           block: boolean
+          natural: { width: number; height: number } | null
           scale: number
           visualScale: number
         } & Rect
@@ -305,6 +310,9 @@ export interface CanvasGestureContext {
   canTiltRotate?: () => boolean
   rotatePitchCameraBy?: (dx: number, dy: number) => void
   isMapMode?: () => boolean
+  getImageNaturalSize?: (
+    object: CanvasObject,
+  ) => { width: number; height: number } | null
 }
 
 export function createCanvasGestureController(ctx: CanvasGestureContext) {
@@ -1092,8 +1100,16 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
       ctx.setDrafts(next)
       return
     }
-    const scaling = active.handle.length === 2 && active.blockScales.length > 0
-    const { box, factor } = scaling
+    const allAspectLocked =
+      active.origins.length > 0 &&
+      active.origins.every((origin) => origin.natural !== null)
+    const scalingCorner =
+      active.handle.length === 2 && active.blockScales.length > 0
+    const scalingSide =
+      active.handle.length === 1 &&
+      allAspectLocked &&
+      active.blockScales.length > 0
+    const { box, factor } = scalingCorner
       ? scaleBlockRect(
           active.bounds,
           active.handle,
@@ -1101,23 +1117,33 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
           dy,
           active.blockScales,
         )
-      : {
-          box: resizeRect(
+      : scalingSide
+        ? scaleBlockSideRect(
             active.bounds,
-            active.handle,
+            active.handle as 'n' | 'e' | 's' | 'w',
             dx,
             dy,
-            sample.shiftKey,
-          ),
-          factor: 1,
-        }
+            active.blockScales,
+          )
+        : {
+            box: resizeRect(
+              active.bounds,
+              active.handle,
+              dx,
+              dy,
+              sample.shiftKey,
+            ),
+            factor: 1,
+          }
     const next: Record<string, Draft> = {}
     for (const origin of active.origins) {
       const rect = rounded(scaleRectInto(origin, active.bounds, box))
       if (!origin.block) next[origin.id] = rect
-      else if (scaling) {
+      else if (scalingCorner || scalingSide) {
         const scale = Math.round(origin.scale * factor * 10000) / 10000
         next[origin.id] = { ...rect, scale }
+      } else if (origin.natural) {
+        next[origin.id] = rounded(fittedCanvasImageRect(rect, origin.natural))
       } else {
         const min = {
           width: CANVAS_BLOCK_MIN_SIZE.width * origin.scale,
@@ -1260,6 +1286,7 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
     if (event.button !== 0) return
     const tool = ctx.getTool()
     if (tool === 'pin' && canWrite && ctx.placePin) {
+      event.preventDefault()
       ctx.placePin(screen, point)
       return
     }
@@ -1402,6 +1429,13 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
         .map((object) => ({
           id: object.id,
           block: object.shape === 'block',
+          natural:
+            object.shape === 'block' &&
+            object.block?.type === 'image' &&
+            canvasImageFit(object.block) === 'fit'
+              ? (ctx.getImageNaturalSize?.(object) ??
+                canvasImageNaturalSize(object.block))
+              : null,
           scale: object.scale,
           visualScale: object.visualScale ?? 1,
           x: object.x,

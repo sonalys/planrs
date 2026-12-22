@@ -192,6 +192,9 @@
     type CanvasImageFit,
     type CanvasLinkConfig,
     canvasBlockBarHeight,
+    canvasImageFit,
+    canvasImageNaturalSize,
+    fittedCanvasImageRect,
     isFramelessCanvasBlock,
   } from "@/lib/models/canvas/canvasBlock";
   import {
@@ -647,17 +650,67 @@
     );
   }
 
+  function normalizeFittedImageChanges(
+    changes: readonly CanvasChange[],
+  ): CanvasChange[] {
+    const offsets = fittedProjection.offsets;
+    if (offsets.size === 0) return changes as CanvasChange[];
+    let changed = false;
+    const next = changes.map((change) => {
+      const entry = offsets.get(change.id);
+      if (!entry) return change;
+      const hasSize =
+        change.values.width !== undefined || change.values.height !== undefined;
+      const hasPos =
+        change.values.x !== undefined || change.values.y !== undefined;
+      if (!hasSize && hasPos) {
+        changed = true;
+        return {
+          ...change,
+          values: {
+            ...change.values,
+            ...(change.values.x !== undefined
+              ? { x: roundCanvas(change.values.x - entry.dx) }
+              : {}),
+            ...(change.values.y !== undefined
+              ? { y: roundCanvas(change.values.y - entry.dy) }
+              : {}),
+          },
+        };
+      }
+      if (hasSize && !hasPos) {
+        const raw = rawObjectsById.get(change.id);
+        const canX = raw ? !isLocked(raw, "x") : true;
+        const canY = raw ? !isLocked(raw, "y") : true;
+        if (canX || canY) {
+          changed = true;
+          return {
+            ...change,
+            values: {
+              ...change.values,
+              ...(canX ? { x: entry.x } : {}),
+              ...(canY ? { y: entry.y } : {}),
+            },
+          };
+        }
+      }
+      return change;
+    });
+    return changed ? next : (changes as CanvasChange[]);
+  }
+
   function emitChanges(
     changes: CanvasChange[],
     options?: { fit?: boolean },
   ): void {
-    if (changes.length === 0) return;
+    const normalized = normalizeFittedImageChanges(changes);
+    if (normalized.length === 0) return;
     if (!isMapMode || !mapFrame) {
-      onchange(changes);
+      onchange(normalized);
       return;
     }
     const stored = frameChangesToStoredMapChanges(
-      changes,
+      normalized,
       rawObjectsById,
       mapFrame,
       {
@@ -722,7 +775,10 @@
     return `[data-canvas="${CSS.escape(sectionId)}"] [data-map-link="${property}"]`;
   }
 
-  function openPinProperties(pin: CanvasObject): void {
+  function openPinProperties(
+    pin: CanvasObject,
+    options?: { focusName?: boolean },
+  ): void {
     entered = true;
     tool = "select";
     nextPanelCollapsed = true;
@@ -741,7 +797,10 @@
       y: Math.round(Math.max(toolbarClearTop(), cy)),
     };
     void tick().then(() => {
-      if (!destroyed && menuOpen) popoverRef?.focusPanel();
+      if (!destroyed && menuOpen) {
+        if (options?.focusName && popoverRef?.focusPinName()) return;
+        popoverRef?.focusPanel();
+      }
     });
   }
 
@@ -770,7 +829,7 @@
     await tick();
     if (destroyed || gen !== createGeneration) return;
     const placed = shownIndex.byId.get(id) ?? rawObjectsById.get(id);
-    if (placed) openPinProperties(placed);
+    if (placed) openPinProperties(placed, { focusName: true });
   }
 
   function zoomMapByWheel(event: WheelEvent, screen: Point): void {
@@ -1949,7 +2008,76 @@
     );
   });
 
-  const projectedObjects = $derived.by(() => {
+  let measuredImageSizes = $state.raw<
+    ReadonlyMap<string, { blob: string; width: number; height: number }>
+  >(new Map());
+
+  function reportImageNaturalSize(
+    id: CanvasObjectId,
+    width: number,
+    height: number,
+  ): void {
+    if (width <= 0 || height <= 0) return;
+    const raw = rawObjectsById.get(id);
+    const blob = raw?.block?.type === "image" ? raw.block.image.blob : null;
+    if (!blob) return;
+    const prev = measuredImageSizes.get(id);
+    if (
+      prev &&
+      prev.blob === blob &&
+      prev.width === width &&
+      prev.height === height
+    ) {
+      return;
+    }
+    const next = new Map(measuredImageSizes);
+    next.set(id, { blob, width, height });
+    measuredImageSizes = next;
+  }
+
+  function imageNaturalSizeOf(
+    object: CanvasObject,
+  ): { width: number; height: number } | null {
+    const stored = canvasImageNaturalSize(object.block);
+    if (stored) return stored;
+    if (object.block?.type !== "image") return null;
+    const measured = measuredImageSizes.get(object.id);
+    return measured && measured.blob === object.block.image.blob
+      ? { width: measured.width, height: measured.height }
+      : null;
+  }
+
+  function tightenFittedImage(
+    object: CanvasObject,
+    natural: { width: number; height: number } | null,
+  ): CanvasObject {
+    if (
+      object.shape !== "block" ||
+      object.block?.type !== "image" ||
+      canvasImageFit(object.block) !== "fit" ||
+      !natural
+    ) {
+      return object;
+    }
+    const fitted = fittedCanvasImageRect(object, natural);
+    if (
+      Math.abs(fitted.x - object.x) < 0.01 &&
+      Math.abs(fitted.y - object.y) < 0.01 &&
+      Math.abs(fitted.width - object.width) < 0.01 &&
+      Math.abs(fitted.height - object.height) < 0.01
+    ) {
+      return object;
+    }
+    return {
+      ...object,
+      x: roundCanvas(fitted.x),
+      y: roundCanvas(fitted.y),
+      width: roundCanvas(fitted.width),
+      height: roundCanvas(fitted.height),
+    };
+  }
+
+  const projectedBase = $derived.by(() => {
     if (!isMapMode || !mapFrame) return objects;
     const projectLngLat = mapFrame.is3dOrGlobe
       ? (coords: { lat: number; lng: number }) => mapBgRef?.project(coords) ?? null
@@ -1978,6 +2106,31 @@
     }
     return out;
   });
+
+  const fittedProjection = $derived.by(() => {
+    const list: CanvasObject[] = [];
+    const offsets = new Map<
+      string,
+      { dx: number; dy: number; x: number; y: number }
+    >();
+    let tightenedAny = false;
+    for (const object of projectedBase) {
+      const tightened = tightenFittedImage(object, imageNaturalSizeOf(object));
+      if (tightened !== object) {
+        tightenedAny = true;
+        offsets.set(object.id, {
+          dx: tightened.x - object.x,
+          dy: tightened.y - object.y,
+          x: tightened.x,
+          y: tightened.y,
+        });
+      }
+      list.push(tightened);
+    }
+    return { list: tightenedAny ? list : projectedBase, offsets };
+  });
+
+  const projectedObjects = $derived(fittedProjection.list);
 
   const projectedPointers = $derived.by<AwarenessPointer[]>(() => {
     if (!isMapMode || !mapFrame || pointers.length === 0) return pointers;
@@ -3199,6 +3352,7 @@
       mapBgRef?.rotatePitchBy(dx * 0.45, -dy * 0.35);
     },
     isMapMode: () => isMapMode,
+    getImageNaturalSize: imageNaturalSizeOf,
   });
 
   const keyboard = createCanvasKeyboardController({
@@ -4567,6 +4721,7 @@
               onCollapseExpanded={() => {
                 if (expanded) expanded = false;
               }}
+              onImageNaturalSize={reportImageNaturalSize}
             />
           </div>
         {/if}
@@ -4753,6 +4908,7 @@
       onApplyStyle={applyStyle}
       onChange={emitChanges}
       onImageFit={onimagefit}
+      getImageNaturalSize={imageNaturalSizeOf}
       onLinkLayout={onlinklayout}
       onLink={(objectId, property, anchor, at) =>
         onlink(objectId, property, anchor, at)}

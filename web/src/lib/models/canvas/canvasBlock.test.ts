@@ -8,9 +8,11 @@ import {
   canvasBlockBarHeight,
   canvasBlockRect,
   canvasBlockStoredValue,
+  canvasImageNaturalSize,
   canvasLinkLayout,
   canvasObjectBlockType,
   canvasTableCopy,
+  fittedCanvasImageRect,
   inCanvasBlockContent,
   isCanvasObjectBlock,
   isFramelessCanvasBlock,
@@ -297,5 +299,36 @@ describe('the frame of a block object', () => {
         28,
       ),
     ).toBe(false)
+  })
+  it('reads natural image dimensions and fits a contained image rect tightly inside its box', () => {
+    expect(
+      canvasImageNaturalSize({
+        type: 'image',
+        image: { blob, width: 500, height: 500 },
+      }),
+    ).toEqual({ width: 500, height: 500 })
+    expect(canvasImageNaturalSize({ type: 'image', image: { blob } })).toBeNull()
+    expect(canvasImageNaturalSize({ type: 'table' })).toBeNull()
+
+    expect(
+      fittedCanvasImageRect(
+        { x: 100, y: 100, width: 360, height: 388 },
+        { width: 500, height: 500 },
+      ),
+    ).toEqual({ x: 100, y: 114, width: 360, height: 360 })
+
+    expect(
+      fittedCanvasImageRect(
+        { x: 20, y: 40, width: 300, height: 100 },
+        { width: 100, height: 200 },
+      ),
+    ).toEqual({ x: 145, y: 40, width: 50, height: 100 })
+
+    expect(
+      fittedCanvasImageRect(
+        { x: 10, y: 20, width: 100, height: 80 },
+        { width: 0, height: 100 },
+      ),
+    ).toEqual({ x: 10, y: 20, width: 100, height: 80 })
   })
 })

@@ -2863,6 +2863,160 @@ describe('block objects', () => {
       }),
     )
   })
+  it('tightens legacy fit-mode image bounds without move jump, keeps side resize proportional in fit mode, and allows free side crop in fill mode', async () => {
+    const square: CanvasBlockValue = {
+      type: 'image',
+      image: { blob: page, width: 500, height: 500 },
+    }
+    const view = setupBlocks({
+      objects: [
+        blockObject(blockId, {
+          x: 100,
+          y: 100,
+          width: 360,
+          height: 388,
+          block: square,
+        }),
+      ],
+    })
+    view.surface.setPointerCapture = vi.fn()
+
+    expect(view.frame()?.style.left).toBe('100px')
+    expect(view.frame()?.style.top).toBe('114px')
+    expect(view.frame()?.style.width).toBe('360px')
+    expect(view.frame()?.style.height).toBe('360px')
+
+    await fireEvent(
+      view.embed(),
+      new MouseEvent('pointerdown', {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        clientX: 250,
+        clientY: 250,
+      }),
+    )
+    expect(view.debug().selectionBounds).toEqual({
+      x: 100,
+      y: 114,
+      width: 360,
+      height: 360,
+    })
+    await view.pointer('pointermove', 290, 270)
+    await nextFrame()
+    await view.pointer('pointerup', 290, 270)
+    expect(view.onchange).toHaveBeenLastCalledWith([
+      { id: blockId, values: { x: 140, y: 120 } },
+    ])
+
+    await view.pointer('pointerdown', 464, 294)
+    await view.pointer('pointermove', 504, 294)
+    await view.pointer('pointerup', 504, 294)
+    expect(view.onchange).toHaveBeenLastCalledWith([
+      {
+        id: blockId,
+        values: {
+          x: 100,
+          y: 94,
+          width: 400,
+          height: 400,
+          scale: 1.1111,
+        },
+      },
+    ])
+
+    await view.properties(250, 250)
+    const widthInput = screen.getByLabelText('Width') as HTMLInputElement
+    widthInput.value = '200'
+    await fireEvent.change(widthInput)
+    expect(view.onchange).toHaveBeenLastCalledWith([
+      {
+        id: blockId,
+        values: {
+          x: 100,
+          y: 114,
+          width: 200,
+          height: 200,
+        },
+      },
+    ])
+
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Close properties' }),
+    )
+
+    const filled: CanvasBlockValue = {
+      type: 'image',
+      image: { blob: page, width: 500, height: 500 },
+      fit: 'fill',
+    }
+    await view.rerender({
+      objects: [
+        blockObject(blockId, {
+          x: 100,
+          y: 100,
+          width: 360,
+          height: 360,
+          block: filled,
+        }),
+      ],
+    })
+    await tick()
+    await fireEvent(
+      view.embed(),
+      new MouseEvent('pointerdown', {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        clientX: 250,
+        clientY: 250,
+      }),
+    )
+    await view.pointer('pointerup', 250, 250)
+    expect(view.selectedIds()).toEqual([blockId])
+    expect(view.debug().selectionBounds).toEqual({
+      x: 100,
+      y: 100,
+      width: 360,
+      height: 360,
+    })
+    const vp = view.vp()
+    const eastX = 464 * vp.zoom + vp.x
+    const eastY = 280 * vp.zoom + vp.y
+    await view.pointer('pointerdown', eastX, eastY)
+    await view.pointer('pointermove', eastX + 40 * vp.zoom, eastY)
+    await view.pointer('pointerup', eastX + 40 * vp.zoom, eastY)
+    expect(view.onchange).toHaveBeenLastCalledWith([
+      {
+        id: blockId,
+        values: {
+          x: 100,
+          y: 100,
+          width: 400,
+          height: 360,
+        },
+      },
+    ])
+  })
+  it('tightens an unmeasured fit-mode image once natural dimensions are reported', async () => {
+    const view = setupBlocks({
+      objects: [
+        blockObject(blockId, {
+          x: 100,
+          y: 100,
+          width: 360,
+          height: 388,
+          block: { type: 'image', image: { blob: page } },
+        }),
+      ],
+    })
+    expect(view.frame()?.style.height).toBe('388px')
+    view.context(blockId)?.onImageNaturalSize?.(500, 500)
+    await tick()
+    expect(view.frame()?.style.top).toBe('114px')
+    expect(view.frame()?.style.width).toBe('360px')
+    expect(view.frame()?.style.height).toBe('360px')
+  })
   it('offers fit for multiple selected images and skips frame styles on images in mixed selections', async () => {
     const onimagefit = vi.fn()
     const imageA: CanvasBlockValue = { type: 'image', image: { blob: page } }
