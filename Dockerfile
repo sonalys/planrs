@@ -1,4 +1,4 @@
-FROM rust:1.100-bookworm AS rust-manifests
+FROM rust:1.100-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS rust-manifests
 
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
@@ -62,7 +62,7 @@ COPY wit ./wit
 
 RUN cargo build --release --locked --bin planrs
 
-FROM --platform=$BUILDPLATFORM rust:1.100-bookworm AS wasm
+FROM --platform=$BUILDPLATFORM rust:1.100-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS wasm
 
 WORKDIR /app
 RUN binaryen_version=133 \
@@ -119,7 +119,7 @@ RUN cargo build -p planrs-wasm --profile wasm-release --locked --target wasm32-u
     && chmod 644 /wasm/* \
     && touch -d '@0' /wasm/*
 
-FROM --platform=$BUILDPLATFORM oven/bun:1 AS web
+FROM --platform=$BUILDPLATFORM oven/bun:1@sha256:01967713f1169462f5d7a800801b3371a1061262bb44b9425a9049cee5d8eed8 AS web
 
 WORKDIR /web
 COPY web/package.json web/bun.lock ./
@@ -143,7 +143,7 @@ RUN set -eu; \
     fi; \
     PLANRS_BUILD_VERSION="$version" bun run build
 
-FROM --platform=$BUILDPLATFORM eclipse-temurin:24-jdk-noble AS android
+FROM --platform=$BUILDPLATFORM eclipse-temurin:24-jdk-noble@sha256:dacac8e9a0df0d2bd24e702b4431132875c249930b70555ebd7ca285b5bee684 AS android
 
 ENV ANDROID_HOME=/opt/android-sdk \
     ANDROID_SDK_ROOT=/opt/android-sdk
@@ -162,7 +162,7 @@ RUN apt-get update \
     && (yes || true) | sdkmanager --licenses >/dev/null \
     && sdkmanager "platforms;android-37.0" "platforms;android-37.2" "build-tools;37.0.0" "build-tools;36.0.0"
 
-COPY --from=oven/bun:1 /usr/local/bin/bun /usr/local/bin/bun
+COPY --from=oven/bun:1@sha256:01967713f1169462f5d7a800801b3371a1061262bb44b9425a9049cee5d8eed8 /usr/local/bin/bun /usr/local/bin/bun
 
 WORKDIR /mobile
 COPY mobile/package.json mobile/bun.lock ./
@@ -224,7 +224,7 @@ COPY --from=web /web/dist /web/dist
 FROM scratch AS android-export
 COPY --from=android /android-dist /android-dist
 
-FROM debian:bookworm-slim AS runtime
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS runtime
 
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends ca-certificates \

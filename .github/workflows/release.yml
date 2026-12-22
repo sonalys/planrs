@@ -36,7 +36,7 @@ jobs:
       draft: ${{ steps.meta.outputs.draft }}
     steps:
       - name: Checkout tag
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ inputs.tag || github.ref_name }}
           fetch-depth: 0
@@ -131,12 +131,12 @@ jobs:
       attestations: write
     steps:
       - name: Checkout release commit
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ needs.prepare.outputs.commit }}
 
       - name: Download Android release assets
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: android-ctx
           path: ${{ runner.temp }}/android-ctx
@@ -168,7 +168,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Attest Android APK provenance
-        uses: actions/attest-build-provenance@v4
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
         with:
           subject-path: ${{ steps.assets.outputs.apk_path }}
 
