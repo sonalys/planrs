@@ -1,5 +1,7 @@
 import {
+  boundsOf,
   CANVAS_DEFAULTS,
+  CANVAS_TILE_GAP,
   type CanvasChange,
   type CanvasInk,
   type CanvasObject,
@@ -8,7 +10,10 @@ import {
   type Rect,
   type Viewport,
   clampCanvasScale,
+  rectsOverlapWithGap,
   roundCanvas,
+  shiftRectsAvoidingObstacles,
+  tileRects,
 } from '@/lib/models/canvas/canvas'
 import type { CanvasObjectId } from '@/lib/models/ids'
 import { isGlobePointOccluded, type MapProjection } from './mapDisplay'
@@ -695,26 +700,275 @@ export function mapBoundsForCanvasObjects(
   }
 }
 
-export function mapCanvasObjectAtCoordinates(
-  coords: MapCoordinates,
-  width: number,
-  height: number,
-  refZoom: number = FIT_MAX_MAP_ZOOM,
-): { x: number; y: number; width: number; height: number; ref_zoom: number } {
-  const safeZoom = Number.isFinite(refZoom)
-    ? Math.round(
-        Math.min(MAX_MAP_ZOOM, Math.max(MIN_MAP_ZOOM, refZoom)) * 100,
-      ) / 100
-    : FIT_MAX_MAP_ZOOM
-  const world = mapWorldSize(safeZoom)
-  const centerMerc = lngLatToMercator(coords)
-  const mx = roundMapMercator(
-    (((centerMerc.mx - width / (2 * world)) % 1) + 1) % 1,
+export interface MapStoredRect {
+  x: number
+  y: number
+  width: number
+  height: number
+  ref_zoom: number
+}
+
+export interface MapTilePlacementInput {
+  readonly width: number
+  readonly height: number
+  readonly coordinates?: MapCoordinates | null
+}
+
+const MAX_MAP_OBSTACLE_ZOOM_DIFF = 3
+const MAX_MAP_OBSTACLE_PX = 4096
+const MAX_MAP_OBSTACLE_DISTANCE_PX = 100_000
+
+function clampMapRefZoom(zoom: number, fallback: number): number {
+  const value = Number.isFinite(zoom) ? zoom : fallback
+  return (
+    Math.round(Math.min(MAX_MAP_ZOOM, Math.max(MIN_MAP_ZOOM, value)) * 100) /
+    100
   )
-  const my = roundMapMercator(
-    Math.min(1, Math.max(0, centerMerc.my - height / (2 * world))),
+}
+
+function projectObstaclesNearAnchor(
+  obstacles: readonly MapStoredRect[],
+  anchor: MercatorPoint,
+  targetZoom: number,
+  world: number,
+): Rect[] {
+  const anchorPxX = anchor.mx * world
+  const anchorPxY = anchor.my * world
+  const out: Rect[] = []
+  for (const obs of obstacles) {
+    if (Math.abs(obs.ref_zoom - targetZoom) > MAX_MAP_OBSTACLE_ZOOM_DIFF) {
+      continue
+    }
+    const scale = 2 ** (targetZoom - obs.ref_zoom)
+    const width = obs.width * scale
+    const height = obs.height * scale
+    if (
+      !Number.isFinite(width) ||
+      !Number.isFinite(height) ||
+      width <= 0 ||
+      height <= 0 ||
+      width > MAX_MAP_OBSTACLE_PX ||
+      height > MAX_MAP_OBSTACLE_PX
+    ) {
+      continue
+    }
+    const obsWorld = mapWorldSize(obs.ref_zoom)
+    const obsCenterMx = obs.x + obs.width / (2 * obsWorld)
+    const dxPx = wrapMercatorDeltaX(obsCenterMx - anchor.mx) * world
+    const py = obs.y * world
+    if (
+      Math.abs(dxPx) > MAX_MAP_OBSTACLE_DISTANCE_PX ||
+      Math.abs(py - anchorPxY) > MAX_MAP_OBSTACLE_DISTANCE_PX
+    ) {
+      continue
+    }
+    out.push({
+      x: anchorPxX + dxPx - width / 2,
+      y: py,
+      width,
+      height,
+    })
+  }
+  return out
+}
+
+function pixelRectToStoredMapRect(
+  rect: Rect,
+  world: number,
+  refZoom: number,
+): MapStoredRect {
+  const mx = roundMapMercator((((rect.x / world) % 1) + 1) % 1)
+  const my = roundMapMercator(Math.min(1, Math.max(0, rect.y / world)))
+  return {
+    x: mx,
+    y: my,
+    width: rect.width,
+    height: rect.height,
+    ref_zoom: refZoom,
+  }
+}
+
+export function layoutMapTilePlacements(
+  items: readonly MapTilePlacementInput[],
+  options: {
+    refZoom: number
+    fallbackCenterMercator: MercatorPoint
+    fallbackZoom?: number
+    existingRects?: readonly MapStoredRect[]
+    gap?: number
+  },
+): MapStoredRect[] {
+  if (items.length === 0) return []
+  const gap = options.gap ?? CANVAS_TILE_GAP
+  const gpsZoom = clampMapRefZoom(options.refZoom, FIT_MAX_MAP_ZOOM)
+  const gpsWorld = mapWorldSize(gpsZoom)
+  const fallbackZoom = clampMapRefZoom(
+    options.fallbackZoom ?? gpsZoom,
+    DEFAULT_MAP_ZOOM,
   )
-  return { x: mx, y: my, width, height, ref_zoom: safeZoom }
+  const fallbackWorld = mapWorldSize(fallbackZoom)
+
+  interface GpsCluster {
+    members: number[]
+    centroid: MercatorPoint
+    rects: Rect[]
+    bounds: Rect
+  }
+
+  const mercByIndex = new Map<number, MercatorPoint>()
+  const unlocatedIndices: number[] = []
+  const clusters: GpsCluster[] = []
+
+  const buildCluster = (members: number[]): GpsCluster => {
+    const firstIndex = members[0]
+    const first =
+      firstIndex !== undefined
+        ? (mercByIndex.get(firstIndex) ?? { mx: 0.5, my: 0.5 })
+        : { mx: 0.5, my: 0.5 }
+    let sumDx = 0
+    let sumMy = 0
+    for (const index of members) {
+      const m = mercByIndex.get(index)
+      if (!m) continue
+      sumDx += wrapMercatorDeltaX(m.mx - first.mx)
+      sumMy += m.my
+    }
+    const denom = members.length || 1
+    const centroid: MercatorPoint = {
+      mx: (((first.mx + sumDx / denom) % 1) + 1) % 1,
+      my: Math.min(1, Math.max(0, sumMy / denom)),
+    }
+    const rects = tileRects(
+      { x: centroid.mx * gpsWorld, y: centroid.my * gpsWorld },
+      members.map((index) => {
+        const item = items[index]
+        return {
+          width: item?.width ?? 0,
+          height: item?.height ?? 0,
+        }
+      }),
+      gap,
+    )
+    const bounds = boundsOf(rects) ?? {
+      x: centroid.mx * gpsWorld,
+      y: centroid.my * gpsWorld,
+      width: 0,
+      height: 0,
+    }
+    return { members, centroid, rects, bounds }
+  }
+
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index]
+    if (!item) continue
+    if (item.coordinates) {
+      mercByIndex.set(index, lngLatToMercator(item.coordinates))
+      clusters.push(buildCluster([index]))
+    } else {
+      unlocatedIndices.push(index)
+    }
+  }
+
+  const clustersOverlap = (a: GpsCluster, b: GpsCluster): boolean => {
+    const wrappedDeltaX =
+      wrapMercatorDeltaX(b.centroid.mx - a.centroid.mx) * gpsWorld
+    const shiftX =
+      a.centroid.mx * gpsWorld + wrappedDeltaX - b.centroid.mx * gpsWorld
+    const bLocal: Rect = {
+      x: b.bounds.x + shiftX,
+      y: b.bounds.y,
+      width: b.bounds.width,
+      height: b.bounds.height,
+    }
+    return rectsOverlapWithGap(a.bounds, bLocal, gap)
+  }
+
+  let merged = true
+  while (merged && clusters.length > 1) {
+    merged = false
+    for (let left = 0; left < clusters.length && !merged; left += 1) {
+      const leftCluster = clusters[left]
+      if (!leftCluster) continue
+      for (let right = left + 1; right < clusters.length; right += 1) {
+        const rightCluster = clusters[right]
+        if (!rightCluster) continue
+        if (clustersOverlap(leftCluster, rightCluster)) {
+          const combined = [
+            ...leftCluster.members,
+            ...rightCluster.members,
+          ].sort((a, b) => a - b)
+          clusters[left] = buildCluster(combined)
+          clusters.splice(right, 1)
+          merged = true
+          break
+        }
+      }
+    }
+  }
+
+  const result = new Array<MapStoredRect>(items.length)
+  const obstacles: MapStoredRect[] = [...(options.existingRects ?? [])]
+
+  for (const cluster of clusters) {
+    const localObstacles = projectObstaclesNearAnchor(
+      obstacles,
+      cluster.centroid,
+      gpsZoom,
+      gpsWorld,
+    )
+    const placed = shiftRectsAvoidingObstacles(
+      cluster.rects,
+      localObstacles,
+      gap,
+    )
+    for (let idx = 0; idx < cluster.members.length; idx += 1) {
+      const memberIndex = cluster.members[idx]
+      const placedRect = placed[idx]
+      if (memberIndex === undefined || !placedRect) continue
+      const stored = pixelRectToStoredMapRect(placedRect, gpsWorld, gpsZoom)
+      result[memberIndex] = stored
+      obstacles.push(stored)
+    }
+  }
+
+  if (unlocatedIndices.length > 0) {
+    const anchor: MercatorPoint = {
+      mx: ((options.fallbackCenterMercator.mx % 1) + 1) % 1,
+      my: Math.min(1, Math.max(0, options.fallbackCenterMercator.my)),
+    }
+    const tiled = tileRects(
+      { x: anchor.mx * fallbackWorld, y: anchor.my * fallbackWorld },
+      unlocatedIndices.map((index) => {
+        const item = items[index]
+        return {
+          width: item?.width ?? 0,
+          height: item?.height ?? 0,
+        }
+      }),
+      gap,
+    )
+    const localObstacles = projectObstaclesNearAnchor(
+      obstacles,
+      anchor,
+      fallbackZoom,
+      fallbackWorld,
+    )
+    const placed = shiftRectsAvoidingObstacles(tiled, localObstacles, gap)
+    for (let idx = 0; idx < unlocatedIndices.length; idx += 1) {
+      const memberIndex = unlocatedIndices[idx]
+      const placedRect = placed[idx]
+      if (memberIndex === undefined || !placedRect) continue
+      const stored = pixelRectToStoredMapRect(
+        placedRect,
+        fallbackWorld,
+        fallbackZoom,
+      )
+      result[memberIndex] = stored
+      obstacles.push(stored)
+    }
+  }
+
+  return result
 }
 
 export function mapCanvasObjectAtScreenCenter(

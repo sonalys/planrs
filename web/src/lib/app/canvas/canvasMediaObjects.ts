@@ -6,7 +6,11 @@ import {
   pickAnyFiles,
   pickImageFiles,
 } from '@/lib/editor/imageFiles'
-import { type Point, roundCanvas } from '@/lib/models/canvas/canvas'
+import {
+  type Point,
+  shiftRectsAvoidingObstacles,
+  tileRects,
+} from '@/lib/models/canvas/canvas'
 import {
   CANVAS_BLOCK_DEFAULT_SIZE,
   CANVAS_BLOCK_MIN_SIZE,
@@ -24,7 +28,11 @@ import {
   linkHref,
 } from '@/lib/models/page/link'
 import { accessState, requirePageWrite } from '@/lib/app/core/access.svelte'
-import { canvasBlockObjects, saveCanvasBlock } from './canvas.svelte'
+import {
+  canvasBlockObjects,
+  canvasObstacleRects,
+  saveCanvasBlock,
+} from './canvas.svelte'
 import { connectionState, workspace } from '@/lib/app/core/connection.svelte'
 import {
   type UploadedFileBlock,
@@ -40,10 +48,6 @@ import { showError } from '@/lib/app/core/notices.svelte'
 import { routingState } from '@/lib/app/core/routing.svelte'
 
 export const CANVAS_IMAGE_FIT = { width: 480, height: 360 } as const
-
-export const CANVAS_CASCADE_STEP = 32
-
-type Rect = { x: number; y: number; width: number; height: number }
 
 function offline(): boolean {
   return (
@@ -68,21 +72,6 @@ export function canvasImageSize(
   return {
     width: Math.max(CANVAS_BLOCK_MIN_SIZE.width, Math.round(width * scale)),
     height: Math.max(CANVAS_BLOCK_MIN_SIZE.height, Math.round(height * scale)),
-  }
-}
-
-export function cascadeRect(
-  at: Point,
-  size: { width: number; height: number },
-  index = 0,
-  count = 1,
-): Rect {
-  const offset = (index - (count - 1) / 2) * CANVAS_CASCADE_STEP
-  return {
-    x: roundCanvas(at.x + offset - size.width / 2),
-    y: roundCanvas(at.y + offset - size.height / 2),
-    width: size.width,
-    height: size.height,
   }
 }
 
@@ -119,7 +108,7 @@ async function dropUnshownFiles(
 }
 
 export async function insertCanvasFiles(
-  _sectionId: string,
+  sectionId: string,
   files: File[],
   at: Point,
   create: CreateCanvasBlock,
@@ -140,18 +129,31 @@ export async function insertCanvasFiles(
       await dropUnshownFiles(uploaded)
     } else {
       const refused: UploadedFileBlock[] = []
-      for (const [index, entry] of uploaded.entries()) {
+      const ready: Array<{
+        entry: UploadedFileBlock
+        config: Extract<CanvasBlockValue, { type: 'file' }>['file']
+      }> = []
+      for (const entry of uploaded) {
         const config = entry.block.type === 'file' ? entry.block.file : null
         if (!config) {
           refused.push(entry)
           continue
         }
-        const rect = cascadeRect(
+        ready.push({ entry, config })
+      }
+      const rects = shiftRectsAvoidingObstacles(
+        tileRects(
           at,
-          CANVAS_BLOCK_DEFAULT_SIZE.file,
-          index,
-          uploaded.length,
-        )
+          ready.map(() => CANVAS_BLOCK_DEFAULT_SIZE.file),
+        ),
+        canvasObstacleRects(sectionId),
+      )
+      for (const [index, { entry, config }] of ready.entries()) {
+        const rect = rects[index]
+        if (!rect) {
+          refused.push(entry)
+          continue
+        }
         const id = await create({ type: 'file', file: config }, rect).catch(
           () => null,
         )
@@ -188,7 +190,7 @@ async function dropUnshown(
 }
 
 export async function insertCanvasImages(
-  _sectionId: string,
+  sectionId: string,
   files: File[],
   at: Point,
   create: CreateCanvasBlock,
@@ -210,13 +212,19 @@ export async function insertCanvasImages(
       await dropUnshown(uploaded)
     } else {
       const refused: UploadedImageFile[] = []
-      for (const [index, image] of uploaded.entries()) {
-        const rect = cascadeRect(
+      const rects = shiftRectsAvoidingObstacles(
+        tileRects(
           at,
-          canvasImageSize(image.image),
-          index,
-          uploaded.length,
-        )
+          uploaded.map((image) => canvasImageSize(image.image)),
+        ),
+        canvasObstacleRects(sectionId),
+      )
+      for (const [index, image] of uploaded.entries()) {
+        const rect = rects[index]
+        if (!rect) {
+          refused.push(image)
+          continue
+        }
         const id = await create(
           { type: 'image', image: image.image },
           rect,
@@ -382,9 +390,11 @@ export async function insertCanvasLink(
   const link = href === null ? null : linkHref(href)
   if (href !== null && link === null) return
   if (!requirePageWrite()) return
+  const [rect] = tileRects(at, [CANVAS_BLOCK_DEFAULT_SIZE.link])
+  if (!rect) return
   const id = await create(
     linkBlockValue(link ? { href: link } : null),
-    cascadeRect(at, CANVAS_BLOCK_DEFAULT_SIZE.link),
+    rect,
   ).catch(() => null)
   if (id && link) void requestCanvasLinkPreview(id, link)
 }

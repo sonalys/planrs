@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { CANVAS_DEFAULTS, type CanvasObject } from '@/lib/models/canvas/canvas'
+import {
+  CANVAS_DEFAULTS,
+  CANVAS_TILE_GAP,
+  type CanvasObject,
+  rectsOverlapWithGap,
+} from '@/lib/models/canvas/canvas'
 import { canvasObjectId, mapObjectId } from '@/lib/models/ids'
 import {
   buildMapProjectionFrame,
@@ -9,9 +14,9 @@ import {
   framePointToLngLat,
   framePointToMercator,
   isMapCamera3dOrGlobe,
+  layoutMapTilePlacements,
   lngLatToMercator,
   mapBoundsForCanvasObjects,
-  mapCanvasObjectAtCoordinates,
   mapCanvasObjectAtScreenCenter,
   mapLinkToCanvasObject,
   mapPinRectAtTip,
@@ -451,16 +456,120 @@ describe('mapProjection', () => {
     expect(mapWorldSize(0)).toBe(512)
 
     const eiffel = { lat: 48.85837, lng: 2.294481 }
-    const atCoords = mapCanvasObjectAtCoordinates(eiffel, 480, 360, 15)
-    expect(atCoords.ref_zoom).toBe(15)
-    expect(atCoords.width).toBe(480)
-    expect(atCoords.height).toBe(360)
+    const [singlePlaced] = layoutMapTilePlacements(
+      [{ width: 480, height: 360, coordinates: eiffel }],
+      { refZoom: 15, fallbackCenterMercator: { mx: 0.5, my: 0.5 } },
+    )
+    expect(singlePlaced!.ref_zoom).toBe(15)
+    expect(singlePlaced!.width).toBe(480)
+    expect(singlePlaced!.height).toBe(360)
     const world15 = mapWorldSize(15)
     const placedCenter = mercatorToLngLat(
-      atCoords.x + atCoords.width / (2 * world15),
-      atCoords.y + atCoords.height / (2 * world15),
+      singlePlaced!.x + singlePlaced!.width / (2 * world15),
+      singlePlaced!.y + singlePlaced!.height / (2 * world15),
     )
     expect(placedCenter.lat).toBeCloseTo(eiffel.lat, 5)
     expect(placedCenter.lng).toBeCloseTo(eiffel.lng, 5)
+  })
+
+  it('tiles nearby GPS photos into non-overlapping clusters, keeps distant clusters separate, and avoids existing blocks', () => {
+    const eiffel = { lat: 48.85837, lng: 2.294481 }
+    const eiffelNear = { lat: 48.85845, lng: 2.29455 }
+    const rome = { lat: 41.89021, lng: 12.492231 }
+    const romeNear = { lat: 41.89025, lng: 12.49228 }
+
+    const placed = layoutMapTilePlacements(
+      [
+        { width: 480, height: 360, coordinates: eiffel },
+        { width: 480, height: 360, coordinates: eiffelNear },
+        { width: 320, height: 360, coordinates: eiffel },
+        { width: 480, height: 360, coordinates: rome },
+        { width: 480, height: 360, coordinates: romeNear },
+      ],
+      { refZoom: 15, fallbackCenterMercator: { mx: 0.5, my: 0.5 } },
+    )
+    expect(placed).toHaveLength(5)
+    const world15 = mapWorldSize(15)
+    const pixelRects = placed.map((entry) => ({
+      x: entry.x * world15,
+      y: entry.y * world15,
+      width: entry.width,
+      height: entry.height,
+    }))
+    for (let left = 0; left < pixelRects.length; left += 1) {
+      for (let right = left + 1; right < pixelRects.length; right += 1) {
+        expect(
+          rectsOverlapWithGap(
+            pixelRects[left]!,
+            pixelRects[right]!,
+            CANVAS_TILE_GAP - 0.5,
+          ),
+        ).toBe(false)
+      }
+    }
+
+    const parisCenter = mercatorToLngLat(
+      (placed[0]!.x + placed[1]!.x + placed[2]!.x) / 3,
+      (placed[0]!.y + placed[1]!.y + placed[2]!.y) / 3,
+    )
+    const romeCenter = mercatorToLngLat(
+      (placed[3]!.x + placed[4]!.x) / 2,
+      (placed[3]!.y + placed[4]!.y) / 2,
+    )
+    expect(Math.abs(parisCenter.lat - eiffel.lat)).toBeLessThan(0.05)
+    expect(Math.abs(romeCenter.lat - rome.lat)).toBeLessThan(0.05)
+
+    const existing = [placed[0]!, placed[1]!, placed[2]!]
+    const secondBatch = layoutMapTilePlacements(
+      [
+        { width: 480, height: 360, coordinates: eiffel },
+        { width: 480, height: 360, coordinates: eiffel },
+      ],
+      {
+        refZoom: 15,
+        fallbackCenterMercator: { mx: 0.5, my: 0.5 },
+        existingRects: [
+          ...existing,
+          { x: 0.49, y: 0.34, width: 480, height: 360, ref_zoom: 3 },
+        ],
+      },
+    )
+    const allParis = [...existing, ...secondBatch].map((entry) => ({
+      x: entry.x * world15,
+      y: entry.y * world15,
+      width: entry.width,
+      height: entry.height,
+    }))
+    for (let left = 0; left < allParis.length; left += 1) {
+      for (let right = left + 1; right < allParis.length; right += 1) {
+        expect(
+          rectsOverlapWithGap(
+            allParis[left]!,
+            allParis[right]!,
+            CANVAS_TILE_GAP - 0.5,
+          ),
+        ).toBe(false)
+      }
+    }
+    const shiftedCenter = mercatorToLngLat(secondBatch[0]!.x, secondBatch[0]!.y)
+    expect(Math.abs(shiftedCenter.lat - eiffel.lat)).toBeLessThan(0.05)
+  })
+
+  it('clusters antimeridian-straddling GPS photos without jumping across the globe', () => {
+    const west = { lat: -16.5, lng: 179.9995 }
+    const east = { lat: -16.5, lng: -179.9995 }
+    const placed = layoutMapTilePlacements(
+      [
+        { width: 480, height: 360, coordinates: west },
+        { width: 480, height: 360, coordinates: east },
+      ],
+      { refZoom: 15, fallbackCenterMercator: { mx: 0.5, my: 0.5 } },
+    )
+    expect(placed).toHaveLength(2)
+    for (const item of placed) {
+      const loc = mercatorToLngLat(item.x, item.y)
+      expect(Math.abs(loc.lng)).toBeGreaterThan(179)
+      expect(loc.lat).toBeCloseTo(-16.5, 1)
+    }
   })
 })

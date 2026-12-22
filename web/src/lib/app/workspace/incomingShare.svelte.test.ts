@@ -1,10 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  CANVAS_TILE_GAP,
+  type Rect,
+  rectsOverlapWithGap,
+} from '@/lib/models/canvas/canvas'
+import {
   type CanvasObjectId,
   canvasObjectId,
   documentId,
   newSectionId,
 } from '@/lib/models/ids'
+import type { MapStoredRect } from '@/lib/models/map/map'
 import type { DocumentSummary, PageSectionEntry } from '@/lib/models/types'
 import type { ResolvedFolder } from '@/lib/models/workspace/folders'
 
@@ -47,6 +53,8 @@ const fake = vi.hoisted(() => ({
     rect: { x: number; y: number; width: number; height: number }
     init?: { ref_zoom?: number }
   }>,
+  canvasObstacles: [] as Rect[],
+  mapObstacles: [] as MapStoredRect[],
   fileBytesByItemId: {} as Record<string, Uint8Array<ArrayBuffer>>,
   canvasRevealed: [] as Array<{ sectionId: string; ids: CanvasObjectId[] }>,
   canvasCreateNextIds: [] as Array<CanvasObjectId | null>,
@@ -81,6 +89,8 @@ vi.mock('@/lib/app/automations/automations.svelte', () => ({
 }))
 
 vi.mock('@/lib/app/canvas/canvas.svelte', () => ({
+  canvasObstacleRects: () => fake.canvasObstacles,
+  mapObstacleRects: () => fake.mapObstacles,
   createCanvasBlockObject: async (
     sectionId: string,
     value: unknown,
@@ -492,6 +502,8 @@ beforeEach(() => {
   fake.insertedCalls = []
   fake.removedSections = []
   fake.canvasCreated = []
+  fake.canvasObstacles = []
+  fake.mapObstacles = []
   fake.fileBytesByItemId = {}
   fake.canvasRevealed = []
   fake.canvasCreateNextIds = []
@@ -594,7 +606,13 @@ describe('incomingShare workspace flow', () => {
         size: 7,
       },
     })
-    expect(fake.canvasCreated[1].rect.x).not.toBe(fake.canvasCreated[0].rect.x)
+    expect(
+      rectsOverlapWithGap(
+        fake.canvasCreated[0].rect,
+        fake.canvasCreated[1].rect,
+        CANVAS_TILE_GAP,
+      ),
+    ).toBe(false)
     expect(fake.canvasRevealed).toEqual([
       { sectionId: canvasId, ids: [CANVAS_OBJ_1, CANVAS_OBJ_2] },
     ])
@@ -797,8 +815,15 @@ describe('incomingShare workspace flow', () => {
 
     const pdfObj = fake.canvasCreated[1]
     expect(fallbackRectCalls).toHaveLength(1)
-    expect(pdfObj.rect.x).toBe(0.51)
-    expect(pdfObj.rect.y).toBe(0.33)
+    const world11 = mapWorldSize(11)
+    expect(pdfObj.rect.x + pdfObj.rect.width / (2 * world11)).toBeCloseTo(
+      0.51,
+      5,
+    )
+    expect(pdfObj.rect.y + pdfObj.rect.height / (2 * world11)).toBeCloseTo(
+      0.33,
+      5,
+    )
     expect(pdfObj.init?.ref_zoom).toBe(11)
 
     expect(fake.canvasRevealed).toEqual([
@@ -908,6 +933,101 @@ describe('incomingShare workspace flow', () => {
     expect(center.lng).toBeCloseTo(139.6503, 4)
     expect(fake.notices[0]).toBe(
       'Added “tokyo.jpg” to map on Daily Notes at its photo location.',
+    )
+  })
+
+  it('tiles multiple co-located GPS photos on a map without overlapping each other or existing blocks', async () => {
+    const { lngLatToMercator, mapWorldSize } = await import(
+      '@/lib/models/map/map'
+    )
+    setupWorkspace()
+    const mapId = newSectionId()
+    fake.pageSections = [{ id: mapId, type: 'map', height: 420 }]
+    const spot = { lat: 48.85837, lng: 2.294481 }
+    const world15 = mapWorldSize(15)
+    const spotMerc = lngLatToMercator(spot)
+    const existing: MapStoredRect = {
+      x: spotMerc.mx - 240 / world15,
+      y: spotMerc.my - 180 / world15,
+      width: 480,
+      height: 360,
+      ref_zoom: 15,
+    }
+    fake.mapObstacles = [existing]
+    fake.canvasCreateNextIds = [
+      canvasObjectId('0190b000-0000-7000-8000-000000000301'),
+      canvasObjectId('0190b000-0000-7000-8000-000000000302'),
+      canvasObjectId('0190b000-0000-7000-8000-000000000303'),
+    ]
+
+    receiveIncomingShare({
+      id: 'share-map-cluster',
+      createdAtMs: 1_700_000_000_000,
+      items: [
+        {
+          id: 'item_0',
+          name: 'p1.jpg',
+          mimeType: 'image/jpeg',
+          size: 300,
+          isImage: true,
+          coordinates: spot,
+        },
+        {
+          id: 'item_1',
+          name: 'p2.jpg',
+          mimeType: 'image/jpeg',
+          size: 300,
+          isImage: true,
+          coordinates: { lat: 48.8584, lng: 2.2945 },
+        },
+        {
+          id: 'item_2',
+          name: 'p3.jpg',
+          mimeType: 'image/jpeg',
+          size: 300,
+          isImage: true,
+          coordinates: spot,
+        },
+      ],
+    })
+
+    expect(await placeIncomingShare()).toBe(true)
+    const placed = await placeIncomingShareInMap(
+      mapId,
+      { x: 200, y: 160 },
+      () => ({ x: 0.5, y: 0.5, width: 0, height: 0, ref_zoom: 12 }),
+      13,
+    )
+    expect(placed).toBe(true)
+    expect(fake.canvasCreated).toHaveLength(3)
+
+    const allRects: Rect[] = [
+      {
+        x: existing.x * world15,
+        y: existing.y * world15,
+        width: existing.width,
+        height: existing.height,
+      },
+      ...fake.canvasCreated.map((entry) => ({
+        x: entry.rect.x * world15,
+        y: entry.rect.y * world15,
+        width: entry.rect.width,
+        height: entry.rect.height,
+      })),
+    ]
+    for (let left = 0; left < allRects.length; left += 1) {
+      for (let right = left + 1; right < allRects.length; right += 1) {
+        expect(
+          rectsOverlapWithGap(
+            allRects[left]!,
+            allRects[right]!,
+            CANVAS_TILE_GAP - 0.5,
+          ),
+        ).toBe(false)
+      }
+    }
+    expect(fake.notices[0]).toBe(
+      'Added 3 images to map on Daily Notes at their photo locations.',
     )
   })
 })

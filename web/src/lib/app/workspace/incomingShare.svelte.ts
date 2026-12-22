@@ -1,14 +1,13 @@
 import { dropQueuedUpload } from '@/lib/api/blobQueue'
 import { automationsShown } from '@/lib/app/automations/automations.svelte'
 import {
+  canvasObstacleRects,
   createCanvasBlockObject,
+  mapObstacleRects,
   revealCanvasObjects,
 } from '@/lib/app/canvas/canvas.svelte'
 import type { MapRectConverter } from '@/lib/app/canvas/canvasBlocks'
-import {
-  canvasImageSize,
-  cascadeRect,
-} from '@/lib/app/canvas/canvasMediaObjects'
+import { canvasImageSize } from '@/lib/app/canvas/canvasMediaObjects'
 import {
   accessState,
   canCreateFolderKey,
@@ -50,7 +49,11 @@ import {
   removeSection,
 } from '@/lib/app/page/pageSectionMutations'
 import { pageSectionsState } from '@/lib/app/page/pageSections.svelte'
-import type { Point } from '@/lib/models/canvas/canvas'
+import {
+  type Point,
+  shiftRectsAvoidingObstacles,
+  tileRects,
+} from '@/lib/models/canvas/canvas'
 import {
   CANVAS_BLOCK_DEFAULT_SIZE,
   type CanvasBlockValue,
@@ -63,9 +66,9 @@ import {
 import {
   DEFAULT_MAP_ZOOM,
   FIT_MAX_MAP_ZOOM,
+  layoutMapTilePlacements,
   MAX_MAP_ZOOM,
   type MapCoordinates,
-  mapCanvasObjectAtCoordinates,
 } from '@/lib/models/map/map'
 import type { PageSectionEntry } from '@/lib/models/types'
 import {
@@ -855,9 +858,18 @@ export async function placeIncomingShareInCanvas(
     const refusedQueuedBlobs: DocumentId[] = []
     let refusedCount = 0
 
+    const rects = shiftRectsAvoidingObstacles(
+      tileRects(
+        at,
+        uploaded.entries.map((entry) => entry.size),
+      ),
+      canvasObstacleRects(sectionId),
+    )
+
     for (let index = 0; index < uploaded.entries.length; index += 1) {
       const entry = uploaded.entries[index]
-      const rect = cascadeRect(at, entry.size, index, uploaded.entries.length)
+      const rect = rects[index]
+      if (!entry || !rect) continue
       const id = await createCanvasBlockObject(
         sectionId,
         entry.value,
@@ -995,25 +1007,36 @@ export async function placeIncomingShareInMap(
     let refusedCount = 0
     let locatedCount = 0
 
-    const unlocatedCount = uploaded.entries.filter(
-      (entry) => !entry.coordinates,
-    ).length
-    let unlocatedIndex = 0
     const gpsZoom = Number.isFinite(zoom)
       ? Math.min(MAX_MAP_ZOOM, Math.max(FIT_MAX_MAP_ZOOM, zoom))
       : FIT_MAX_MAP_ZOOM
+    const hasUnlocated = uploaded.entries.some((entry) => !entry.coordinates)
+    const fallbackAnchor = hasUnlocated
+      ? toStoredRect({
+          x: atScreen.x,
+          y: atScreen.y,
+          width: 0,
+          height: 0,
+        })
+      : { x: 0.5, y: 0.5, width: 0, height: 0, ref_zoom: gpsZoom }
+    const placements = layoutMapTilePlacements(
+      uploaded.entries.map((entry) => ({
+        width: entry.size.width,
+        height: entry.size.height,
+        coordinates: entry.coordinates,
+      })),
+      {
+        refZoom: gpsZoom,
+        fallbackCenterMercator: { mx: fallbackAnchor.x, my: fallbackAnchor.y },
+        fallbackZoom: fallbackAnchor.ref_zoom,
+        existingRects: mapObstacleRects(sectionId),
+      },
+    )
 
-    for (const entry of uploaded.entries) {
-      const stored = entry.coordinates
-        ? mapCanvasObjectAtCoordinates(
-            entry.coordinates,
-            entry.size.width,
-            entry.size.height,
-            gpsZoom,
-          )
-        : toStoredRect(
-            cascadeRect(atScreen, entry.size, unlocatedIndex++, unlocatedCount),
-          )
+    for (let index = 0; index < uploaded.entries.length; index += 1) {
+      const entry = uploaded.entries[index]
+      const stored = placements[index]
+      if (!entry || !stored) continue
       const id = await createCanvasBlockObject(
         sectionId,
         entry.value,

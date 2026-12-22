@@ -140,3 +140,10 @@ export {
   resolveShapeTextHidden,
   writeCanvasLodBit,
 } from './canvasLod'
+
+export {
+  CANVAS_TILE_GAP,
+  rectsOverlapWithGap,
+  shiftRectsAvoidingObstacles,
+  tileRects,
+} from './canvasTile'
