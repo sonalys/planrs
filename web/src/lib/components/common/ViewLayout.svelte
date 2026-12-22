@@ -9,10 +9,12 @@
 
   export type ViewLayoutMode = "standard" | "full-bleed" | "centered";
   export type ViewLayoutWidth = "narrow" | "standard" | "wide";
+  export type ViewLayoutHeaderAlign = "start" | "center";
 
   interface Props {
     layout?: ViewLayoutMode;
     width?: ViewLayoutWidth;
+    headerAlign?: ViewLayoutHeaderAlign;
 
     title?: string;
 
@@ -65,6 +67,7 @@
   let {
     layout = "standard",
     width = "standard",
+    headerAlign = "start",
     title,
     titleId,
     titleLabel,
@@ -173,7 +176,10 @@
       aria-labelledby={ariaLabelledBy}
     >
       {#if hasHeader}
-        <div class="view-layout-header">
+        <div
+          class="view-layout-header"
+          data-align={headerAlign === "center" ? "center" : undefined}
+        >
           <div class="view-layout-header-main">
             {#if leading}
               <div class="view-layout-leading">
@@ -372,6 +378,37 @@
     gap: 8px;
   }
 
+  .view-layout-header[data-align="center"] {
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    text-align: center;
+  }
+
+  .view-layout-header[data-align="center"]:has(> .view-layout-actions) {
+    padding-block-end: 10px;
+  }
+
+  .view-layout-header[data-align="center"] .view-layout-header-main {
+    justify-content: center;
+    inline-size: 100%;
+  }
+
+  .view-layout-header[data-align="center"] .view-layout-title-row {
+    justify-content: center;
+  }
+
+  .view-layout-header[data-align="center"] .view-layout-title {
+    text-wrap: balance;
+  }
+
+  .view-layout-header[data-align="center"] .view-layout-actions {
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-inline: auto;
+  }
+
   .view-layout-tabs {
     min-inline-size: 0;
   }
@@ -413,6 +450,10 @@
 
     .view-layout-actions {
       margin-inline-start: auto;
+    }
+
+    .view-layout-header[data-align="center"] .view-layout-actions {
+      margin-inline: auto;
     }
   }
 </style>

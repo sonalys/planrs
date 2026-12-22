@@ -1,6 +1,7 @@
 <script lang="ts">
   import TabList from '@/lib/components/common/TabList.svelte'
   import ViewLayout, {
+    type ViewLayoutHeaderAlign,
     type ViewLayoutMode,
     type ViewLayoutWidth,
   } from '@/lib/components/common/ViewLayout.svelte'
@@ -16,6 +17,8 @@
     activeView?: 'first' | 'second' | 'none'
     layout?: ViewLayoutMode
     width?: ViewLayoutWidth
+    headerAlign?: ViewLayoutHeaderAlign
+    showHeaderActions?: boolean
     showTabs?: boolean
     showFooter?: boolean
     focusHeading?: boolean
@@ -31,6 +34,8 @@
     activeView = 'first',
     layout = 'standard',
     width = 'standard',
+    headerAlign = 'start',
+    showHeaderActions = false,
     showTabs = false,
     showFooter = false,
     focusHeading = false,
@@ -85,15 +90,22 @@
   <span>Footer note</span>
 {/snippet}
 
+{#snippet demoHeaderActions()}
+  <button type="button" class="icon-button borderless" aria-label="Share">S</button>
+  <button type="button" class="icon-button borderless" aria-label="Copy">C</button>
+{/snippet}
+
 {#if activeView === 'first'}
   <ViewLayout
     {layout}
     {width}
+    {headerAlign}
     title="Primary view"
     subtitle="Standardized subtitle"
     {focusHeading}
     {focusKey}
     {back}
+    headerActions={showHeaderActions ? demoHeaderActions : undefined}
     topbarActions={firstTopbarActions}
     topbarPresence={firstTopbarPresence}
     tabs={showTabs ? demoTabs : undefined}

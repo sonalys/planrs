@@ -542,6 +542,102 @@ describe('FolderView', () => {
     expect(screen.getAllByText('@bob')[0]).toBeVisible()
   })
 
+  it('renders folder and collection action icons in the centered header in document order instead of the topbar, with New page in the Documents bar', async () => {
+    const onToggleFolderFavorite = vi.fn()
+    const oncopyfolderlink = vi.fn()
+    const onsharefolder = vi.fn()
+    const ondeletefolder = vi.fn()
+    const onnewpage = vi.fn()
+    const baseProps = {
+      folder: childFolder,
+      showNewPage: true,
+      creatingPage: false,
+      canCreatePage: true,
+      canEditFolder: true,
+      canShareFolder: true,
+      canFavorite: true,
+      folderFavorited: false,
+      onToggleFolderFavorite,
+      oncopyfolderlink,
+      onsharefolder,
+      ondeletefolder,
+      indexError: '',
+      treeError: '',
+      pageTitle: (id: DocumentId) => `Title ${id.slice(-4)}`,
+      onnewpage,
+      onopenfolder: vi.fn(),
+      onopenfoldericonpicker: vi.fn(),
+      onopenpage: vi.fn(),
+      onkeydown: vi.fn(),
+    }
+    const { container, rerender } = render(FolderViewChromeHarness, baseProps)
+
+    expect(screen.queryByTestId('topbar-actions')).toBeNull()
+
+    const header = container.querySelector<HTMLElement>('.view-layout-header')
+    expect(header?.dataset.align).toBe('center')
+    const heading = screen.getByRole('heading', { level: 1, name: '🚀 Projects' })
+    const actionsGroup = screen.getByRole('group', { name: 'Folder actions' })
+    expect(header?.contains(actionsGroup)).toBe(true)
+    expect(
+      heading.compareDocumentPosition(actionsGroup) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+
+    const actionLabels = [...actionsGroup.querySelectorAll('button')].map(
+      (btn) => btn.getAttribute('aria-label'),
+    )
+    expect(actionLabels).toEqual([
+      'Add to Favorites',
+      'Copy link to folder',
+      'Share folder',
+      'Delete folder',
+    ])
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Add to Favorites' }))
+    expect(onToggleFolderFavorite).toHaveBeenCalledWith(childFolder)
+    await fireEvent.click(screen.getByRole('button', { name: 'Copy link to folder' }))
+    expect(oncopyfolderlink).toHaveBeenCalledWith(childFolder)
+    await fireEvent.click(screen.getByRole('button', { name: 'Share folder' }))
+    expect(onsharefolder).toHaveBeenCalledWith(childFolder)
+    await fireEvent.click(screen.getByRole('button', { name: 'Delete folder' }))
+    expect(ondeletefolder).toHaveBeenCalledWith(childFolder)
+
+    const newPageBtn = screen.getByRole('button', { name: '+ New page' })
+    expect(header?.contains(newPageBtn)).toBe(false)
+    expect(newPageBtn.closest('.folder-documents-bar')).not.toBeNull()
+    expect(newPageBtn.closest('.folder-toolbar')).toBeNull()
+    await fireEvent.click(newPageBtn)
+    expect(onnewpage).toHaveBeenCalledOnce()
+
+    const collectionFolder = folder({
+      id: 'collection:tasks',
+      blockId: 'collection:tasks',
+      kind: 'collection',
+      name: '📌 Tasks',
+      filter: {},
+      collectionFilter: { match: 'all', rules: [] },
+    })
+    await rerender({
+      ...baseProps,
+      folder: collectionFolder,
+    })
+    expect(screen.queryByTestId('topbar-actions')).toBeNull()
+    const collectionActions = screen.getByRole('group', {
+      name: 'Collection actions',
+    })
+    expect(
+      [...collectionActions.querySelectorAll('button')].map((btn) =>
+        btn.getAttribute('aria-label'),
+      ),
+    ).toEqual([
+      'Add to Favorites',
+      'Copy link to collection',
+      'Delete collection',
+    ])
+    expect(screen.queryByRole('button', { name: '+ New page' })).toBeNull()
+  })
+
   it('shows the Share folder button based on canShareFolder independently of canEditFolder', async () => {
     const onsharefolder = vi.fn()
     const baseProps = {

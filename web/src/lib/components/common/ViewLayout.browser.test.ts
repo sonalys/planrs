@@ -88,4 +88,50 @@ describe('ViewLayout Chromium geometry (DR-0109)', () => {
       'solid',
     )
   })
+  it('centers title, subtitle, and header actions across wide and narrow containers when headerAlign is center', async () => {
+    host = document.createElement('div')
+    host.style.width = '900px'
+    document.body.appendChild(host)
+
+    const { container } = render(ViewLayoutHarness, {
+      target: host,
+      props: {
+        width: 'wide',
+        headerAlign: 'center',
+        showHeaderActions: true,
+      },
+    })
+
+    const header = container.querySelector<HTMLElement>('.view-layout-header')
+    const heading = container.querySelector<HTMLElement>('.view-layout-title')
+    const subtitle = container.querySelector<HTMLElement>(
+      '.view-layout-subtitle-text',
+    )
+    const actions = container.querySelector<HTMLElement>('.view-layout-actions')
+    if (!header || !heading || !subtitle || !actions) {
+      throw new Error('missing centered header elements')
+    }
+
+    const assertCentered = () => {
+      const headerRect = header.getBoundingClientRect()
+      const headingRect = heading.getBoundingClientRect()
+      const subtitleRect = subtitle.getBoundingClientRect()
+      const actionsRect = actions.getBoundingClientRect()
+      const headerCenter = headerRect.left + headerRect.width / 2
+      expect(
+        Math.abs(headingRect.left + headingRect.width / 2 - headerCenter),
+      ).toBeLessThanOrEqual(2)
+      expect(
+        Math.abs(actionsRect.left + actionsRect.width / 2 - headerCenter),
+      ).toBeLessThanOrEqual(2)
+      expect(actionsRect.top).toBeGreaterThanOrEqual(subtitleRect.bottom - 1)
+      expect(getComputedStyle(header).borderBottomWidth).toBe('1px')
+    }
+
+    assertCentered()
+
+    host.style.width = '390px'
+    await new Promise((resolve) => requestAnimationFrame(resolve))
+    assertCentered()
+  })
 })
