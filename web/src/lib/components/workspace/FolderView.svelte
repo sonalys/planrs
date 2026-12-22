@@ -86,6 +86,7 @@
     creatingPage: boolean
     canCreatePage: boolean
     canEditFolder?: boolean
+    canShareFolder?: boolean
     indexError: string
     treeError: string
     pageTitle: (id: DocumentId) => string
@@ -154,6 +155,7 @@
     creatingPage,
     canCreatePage,
     canEditFolder = false,
+    canShareFolder,
     indexError,
     treeError,
     pageTitle,
@@ -214,6 +216,7 @@
   let statusAnnouncement = $state('')
 
   const isCollection = $derived(isCollectionNode(folder))
+  const canShareCurrentFolder = $derived(canShareFolder ?? canEditFolder)
   function folderHasDocuments(node: ResolvedFolder): boolean {
     if (node.pages.length > 0) return true
     return node.children.some(
@@ -1222,7 +1225,7 @@
         <Icon name={folderFavorited ? 'star-filled' : 'star'} />
       </button>
     {/if}
-    {#if !isCollection && canEditFolder && onsharefolder}
+    {#if !isCollection && canShareCurrentFolder && onsharefolder}
       <button
         type="button"
         class="icon-button borderless"
@@ -1656,9 +1659,9 @@
       ? folder.name
       : undefined}
     subtitle={subtitleText}
-    topbarActions={onsharefolder ||
+    topbarActions={(!isCollection && canShareCurrentFolder && onsharefolder) ||
     oncopyfolderlink ||
-    ondeletefolder ||
+    (canEditFolder && ondeletefolder) ||
     (canFavorite && onToggleFolderFavorite)
       ? folderTopbarActions
       : undefined}

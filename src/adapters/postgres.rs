@@ -304,6 +304,7 @@ impl PostgresRepository {
                                 pages_by_id: PAGES_BY_ID,
                                 history_archive_interval: DEFAULT_HISTORY_ARCHIVE_INTERVAL,
                                 search_debouncer: Arc::clone(&search_debouncer),
+                                access_cache: Arc::clone(&access_cache),
                             },
                             document_cache::DEFAULT_CAPACITY,
                         ),
@@ -342,7 +343,69 @@ impl PostgresRepository {
         if let Err(error) = self.backfill_document_triggers().await {
             tracing::warn!(%error, "Failed to backfill document triggers");
         }
+        if let Err(error) = self.backfill_folder_owners().await {
+            tracing::warn!(%error, "Failed to backfill folder owners");
+        }
         Ok(())
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    pub async fn backfill_folder_owners(&self) -> RepositoryResult<u64> {
+        let inserted = sqlx::query(
+            "WITH ownerless_private AS ( \
+                 SELECT DISTINCT r.object_id \
+                 FROM access_relations r \
+                 WHERE r.object_type = 'folder' \
+                   AND r.subject_id = 'inherit' \
+                   AND r.relation = 'none' \
+                   AND r.object_id <> $1 \
+                   AND NOT EXISTS ( \
+                       SELECT 1 FROM access_relations existing \
+                       WHERE existing.object_type = 'folder' \
+                         AND existing.object_id = r.object_id \
+                         AND existing.relation = 'owner' \
+                   ) \
+             ), \
+             fallback_owner AS ( \
+                 SELECT subject_id FROM ( \
+                     SELECT r.subject_id, 0 AS prio, u.created_at \
+                     FROM documents d \
+                     JOIN access_relations r \
+                       ON r.object_type = 'document' \
+                      AND r.object_id = d.id::text \
+                      AND r.relation = 'owner' \
+                     JOIN users u \
+                       ON u.id::text = r.subject_id \
+                      AND u.deleted_at IS NULL \
+                     WHERE d.deleted_at IS NULL \
+                       AND d.properties->>'content_type' = 'workspace-index' \
+                     UNION ALL \
+                     SELECT u.id::text AS subject_id, 1 AS prio, u.created_at \
+                     FROM users u \
+                     JOIN user_groups g ON g.user_id = u.id \
+                     WHERE u.deleted_at IS NULL \
+                       AND g.group_name = 'admin' \
+                 ) candidates \
+                 ORDER BY prio ASC, created_at ASC \
+                 LIMIT 1 \
+             ) \
+             INSERT INTO access_relations (subject_id, object_type, object_id, relation) \
+             SELECT fallback_owner.subject_id, 'folder', ownerless_private.object_id, 'owner' \
+             FROM ownerless_private, fallback_owner \
+             ON CONFLICT (subject_id, object_type, object_id) \
+             DO UPDATE SET relation = 'owner'",
+        )
+        .bind(crate::auth::WORKSPACE_FOLDER)
+        .execute(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to backfill private folder owners",
+        ))?;
+        let backfilled = inserted.rows_affected();
+        if backfilled > 0 {
+            self.access_cache.note_local_access_change();
+        }
+        Ok(backfilled)
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
@@ -600,6 +663,7 @@ impl PostgresRepository {
                     pages_by_id: self.pages_by_id,
                     history_archive_interval: self.history_archive_interval,
                     search_debouncer: Arc::clone(&self.search_debouncer),
+                    access_cache: Arc::clone(&self.access_cache),
                 },
                 capacity,
             ),
@@ -624,6 +688,7 @@ impl PostgresRepository {
                     pages_by_id,
                     history_archive_interval: self.history_archive_interval,
                     search_debouncer: Arc::clone(&self.search_debouncer),
+                    access_cache: Arc::clone(&self.access_cache),
                 },
                 self.documents.capacity(),
             ),
@@ -648,6 +713,7 @@ impl PostgresRepository {
                     pages_by_id: self.pages_by_id,
                     history_archive_interval: interval,
                     search_debouncer: Arc::clone(&self.search_debouncer),
+                    access_cache: Arc::clone(&self.access_cache),
                 },
                 self.documents.capacity(),
             ),

@@ -273,6 +273,84 @@ fn owner_cannot_be_demoted_to_viewer_or_editor() {
     assert!(stored.contains("\"subjectId\":\"user-1\""), "{stored}");
     assert!(stored.contains("\"relation\":\"owner\""), "{stored}");
 }
+
+#[test]
+fn folders_support_ownership_transfer_and_protect_folder_owners() {
+    let local = LocalGraphql::new();
+    let execute = |query: &str, variables: &str| local.execute(query, variables, None);
+    let root = "0190a000-0000-7000-8000-000000000001";
+    let projects = "0190a000-0000-7000-8000-000000000001/0190a000-0000-7000-8000-000000000002";
+
+    let root_owner = execute(
+        &format!(
+            "mutation {{ setRelation(subjectId: \"user-1\", objectType: \"folder\", objectId: \"{root}\", relation: \"owner\") }}"
+        ),
+        "",
+    );
+    assert!(
+        root_owner.contains("The workspace root folder cannot have an owner"),
+        "{root_owner}"
+    );
+    let group_owner = execute(
+        &format!(
+            "mutation {{ setRelation(subjectId: \"group:admin\", objectType: \"folder\", objectId: \"{projects}\", relation: \"owner\") }}"
+        ),
+        "",
+    );
+    assert!(
+        group_owner.contains("A folder owner must be a user"),
+        "{group_owner}"
+    );
+
+    let set_owner = execute(
+        &format!(
+            "mutation {{ setRelation(subjectId: \"user-1\", objectType: \"folder\", objectId: \"{projects}\", relation: \"owner\") }}"
+        ),
+        "",
+    );
+    assert!(set_owner.contains("\"setRelation\":true"), "{set_owner}");
+    let demote = execute(
+        &format!(
+            "mutation {{ setRelation(subjectId: \"user-1\", objectType: \"folder\", objectId: \"{projects}\", relation: \"viewer\") }}"
+        ),
+        "",
+    );
+    assert!(demote.contains("Transfer ownership"), "{demote}");
+    let remove = execute(
+        &format!(
+            "mutation {{ setRelation(subjectId: \"user-1\", objectType: \"folder\", objectId: \"{projects}\", relation: \"\") }}"
+        ),
+        "",
+    );
+    assert!(remove.contains("Transfer ownership"), "{remove}");
+    let transfer = execute(
+        &format!(
+            "mutation {{ setRelation(subjectId: \"user-2\", objectType: \"folder\", objectId: \"{projects}\", relation: \"owner\") }}"
+        ),
+        "",
+    );
+    assert!(transfer.contains("\"setRelation\":true"), "{transfer}");
+    let stored = execute(
+        &format!(
+            "{{ relations(objectType: \"folder\", objectId: \"{projects}\") {{ subjectId relation }} }}"
+        ),
+        "",
+    );
+    assert!(!stored.contains("\"user-1\""), "{stored}");
+    assert!(stored.contains("\"user-2\""), "{stored}");
+    assert!(stored.contains("\"relation\":\"owner\""), "{stored}");
+
+    let replaced = execute(
+        "mutation($relations: [RelationInput!]!) { replaceRelations(relations: $relations) }",
+        &json!({
+            "relations": [
+                { "subjectId": "user-2", "objectType": "folder", "objectId": projects, "relation": "owner" }
+            ]
+        })
+        .to_string(),
+    );
+    assert!(replaced.contains("\"replaceRelations\":true"), "{replaced}");
+}
 #[test]
 fn folder_relations_and_mutations_validate_uuid_folder_keys() {
     let local = LocalGraphql::new();

@@ -86,6 +86,9 @@
   const canToggleInheritance = $derived(
     shareTarget.kind === "document" || shareTarget.id.includes("/"),
   );
+  const hasOwner = $derived(
+    shareTarget.kind === "document" || shareTarget.id !== WORKSPACE_FOLDER_KEY,
+  );
   const isolated = $derived(relations[INHERIT_SUBJECT] === "none");
   const hasDirectPositiveGrant = $derived(
     Object.entries(relations).some(
@@ -95,10 +98,52 @@
     ),
   );
 
-  const owner = $derived(safeUsers.find((user) => user.id === ownerId) ?? null);
+  const inheritedOwner = $derived.by(() => {
+    if (isolated || shareTarget.kind !== "folder" || ownerId !== null) {
+      return null;
+    }
+    const candidates = inherited.filter(
+      (entry) =>
+        entry.relation === "owner" &&
+        !isGroupSubject(entry.subject_id) &&
+        !isInheritSubject(entry.subject_id) &&
+        entry.subject_id !== "*" &&
+        !(entry.subject_id in relations),
+    );
+    candidates.sort((left, right) => right.folder.length - left.folder.length);
+    return candidates[0] ?? null;
+  });
+  const pendingPrivateOwner = $derived(
+    isolated && shareTarget.kind === "folder" && ownerId === null
+      ? currentUserId
+      : null,
+  );
+  const effectiveOwnerId = $derived(
+    ownerId ??
+      (inheritedOwner ? tryUserId(inheritedOwner.subject_id) : null) ??
+      pendingPrivateOwner,
+  );
+  const owner = $derived(
+    safeUsers.find((user) => user.id === effectiveOwnerId) ?? null,
+  );
   const ownerName = $derived(
     (owner ? memberDisplayName(owner) || owner.username : null) ??
-      (ownerId ? `Unknown user ${ownerId.slice(0, 8)}` : "Unassigned"),
+      (effectiveOwnerId
+        ? `Unknown user ${effectiveOwnerId.slice(0, 8)}`
+        : shareTarget.kind === "folder"
+          ? "Workspace admins"
+          : "Unassigned"),
+  );
+  const ownerSubtitle = $derived(
+    shareTarget.kind === "document"
+      ? "Always can edit. Transfer ownership to another member."
+      : ownerId !== null
+        ? "Always can create and edit. Transfer ownership to another member."
+        : pendingPrivateOwner !== null
+          ? "Will become owner when saved as private."
+          : inheritedOwner !== null
+            ? `Inherited from ${inheritedOwner.folderLabel ?? "parent folder"}. Assign an owner to override.`
+            : "Inherited from Workspace. Assign an owner or make private to take ownership.",
   );
   const ownerOptions = $derived(
     activeUsers.filter((user) => user.id !== ownerId).map(memberSearchOption),
@@ -121,6 +166,9 @@
   }
 
   function accessLabel(relation: string): string {
+    if (relation === "owner") {
+      return "Owner";
+    }
     if (relation === "editor") {
       return shareTarget.kind === "folder" ? "Can create and edit" : "Can edit";
     }
@@ -157,7 +205,7 @@
               entry.subject_id !== "*" &&
               !isInheritSubject(entry.subject_id) &&
               !(
-                shareTarget.kind === "document" &&
+                hasOwner &&
                 ownerId !== null &&
                 entry.subject_id === ownerId
               ) &&
@@ -234,7 +282,7 @@
       <h2>Share “{shareTarget.label}”</h2>
       <p class="muted small">
         {shareTarget.kind === "folder"
-          ? "Folder access is inherited by subfolders and pages. Editors can create new pages and edit existing ones."
+          ? "Folder access is inherited by subfolders and pages. Owners and editors can create new pages and edit existing ones."
           : "Owners always keep write access. Disable folder inheritance to make this page private."}
       </p>
     </div>
@@ -254,21 +302,21 @@
     {#if notice}
       <p class="muted small">{notice}</p>
     {/if}
-    {#if shareTarget.kind === "document"}
+    {#if hasOwner}
       <section class="access-section" aria-labelledby="access-owner-title">
         <h3 id="access-owner-title">Owner</h3>
         <div class="access-row">
           <div class="user-identity">
             <strong>{ownerName}</strong>
             <span class="muted small">
-              Always can edit. Transfer ownership to another member.
+              {ownerSubtitle}
             </span>
           </div>
           <div class="access-owner-picker">
             <SearchPicker
               value={null}
               options={ownerOptions}
-              placeholder="Transfer owner…"
+              placeholder={ownerId !== null ? "Transfer owner…" : "Assign owner…"}
               searchPlaceholder="Search by name"
               ariaLabel="Transfer owner"
               emptyLabel="No matching people."
@@ -293,7 +341,9 @@
             <span class="muted small">
               {isolated
                 ? shareTarget.kind === "folder"
-                  ? "Only people and groups listed below can open this folder."
+                  ? ownerId !== null || pendingPrivateOwner !== null
+                    ? "Only the owner and people or groups listed below can open this folder."
+                    : "Only people and groups listed below can open this folder."
                   : "Only the owner and people or groups listed below can open this page."
                 : "Parent folder permissions apply unless overridden below."}
             </span>
@@ -309,7 +359,7 @@
             onchange={(mode) => onInheritChange(mode === "inherit")}
           />
         </div>
-        {#if isolated && shareTarget.kind === "folder" && !hasDirectPositiveGrant}
+        {#if isolated && shareTarget.kind === "folder" && ownerId === null && pendingPrivateOwner === null && !hasDirectPositiveGrant}
           <p class="muted small access-hint" role="status">
             Add at least one person or group below so someone retains access to
             this folder.
@@ -360,7 +410,7 @@
       {relations}
       targetKind={shareTarget.kind}
       {groups}
-      ownerId={shareTarget.kind === "document" ? ownerId : null}
+      ownerId={hasOwner ? ownerId : null}
       inheritedDisabled={isolated}
       {inheritedPublic}
       {inheritedSubjects}

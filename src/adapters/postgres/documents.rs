@@ -23,8 +23,9 @@ use sqlx::{PgPool, QueryBuilder, postgres::PgRow, types::Json};
 use uuid::Uuid;
 
 use super::{
-    PostgresRepository, allow_long_statements, column, commit_transaction, document_insert_error,
-    document_write_error,
+    PostgresRepository,
+    access::AccessCache,
+    allow_long_statements, column, commit_transaction, document_insert_error, document_write_error,
     rows::{
         RawStoredDocument, client_owners_json, document_summary_from_row, every_minutes_from_row,
         optional_user_id_from_row, raw_stored_document, restore_stored_document,
@@ -43,11 +44,11 @@ use crate::{
         DeletedDocuments, DocumentActivity, DocumentCommand, DocumentComment, DocumentId,
         DocumentMention, DocumentRepository, DocumentSnapshot, DocumentSnapshotHistory,
         DocumentSnapshotHistorySummary, DocumentSnapshotSummary, DocumentSummary, DocumentUpdate,
-        DueAutomation, IndexedRecurringTaskTrigger, KnownDocumentState, LoadedDocument, NextRun,
-        RepoDocumentQuery, RepoDocumentSearchCandidate, RepoDocumentSearchQuery,
-        RepoTriggerInvocation, RepositoryError, RepositoryResult, RestoredDocumentSnapshot,
-        ScheduledAutomation, ScheduledRun, ScheduledTriggerCandidate, UpdateOutcome,
-        UploadedBlobSummary, UploadedBlobsQuery, UserDocumentActivity, UserId,
+        DueAutomation, FolderAccessChange, IndexedRecurringTaskTrigger, KnownDocumentState,
+        LoadedDocument, NextRun, RepoDocumentQuery, RepoDocumentSearchCandidate,
+        RepoDocumentSearchQuery, RepoTriggerInvocation, RepositoryError, RepositoryResult,
+        RestoredDocumentSnapshot, ScheduledAutomation, ScheduledRun, ScheduledTriggerCandidate,
+        UpdateOutcome, UploadedBlobSummary, UploadedBlobsQuery, UserDocumentActivity, UserId,
     },
     services::{
         planning::{
@@ -2556,6 +2557,7 @@ pub(super) struct PgDocumentStore {
     pub(super) pages_by_id: bool,
     pub(super) history_archive_interval: Duration,
     pub(super) search_debouncer: Arc<SearchChunkDebouncer>,
+    pub(super) access_cache: Arc<AccessCache>,
 }
 
 #[async_trait::async_trait]
@@ -2711,16 +2713,43 @@ impl DocumentStore for PgDocumentStore {
         } else {
             None
         };
+        let modifies_access_relations =
+            !append.rekeyed_index_folders.is_empty() || !append.removed_index_folders.is_empty();
         let needs_tx = append.automations.is_some()
             || append.triggers.is_some()
             || append.properties.is_some()
             || sync_search
             || !append.moved_index_folders.is_empty()
-            || !append.removed_index_folders.is_empty();
+            || modifies_access_relations;
+        let mut folder_access_change = FolderAccessChange::None;
         let row = if needs_tx {
             let mut transaction = self.pool.begin().await.map_err(RepositoryError::storage(
                 "Failed to begin document update transaction",
             ))?;
+            if modifies_access_relations {
+                if let Some(expected_generation) = append.expected_permission_generation {
+                    let current_generation: i64 = sqlx::query_scalar(
+                        "SELECT generation FROM access_generation WHERE id = TRUE FOR NO KEY UPDATE",
+                    )
+                    .fetch_one(&mut *transaction)
+                    .await
+                    .map_err(RepositoryError::storage(
+                        "Failed to lock access generation for folder update",
+                    ))?;
+                    if current_generation != expected_generation {
+                        return Ok(Appended::PermissionChanged);
+                    }
+                } else {
+                    sqlx::query(
+                        "SELECT 1 FROM access_generation WHERE id = TRUE FOR NO KEY UPDATE",
+                    )
+                    .execute(&mut *transaction)
+                    .await
+                    .map_err(RepositoryError::storage(
+                        "Failed to lock access generation for folder update",
+                    ))?;
+                }
+            }
             if !append.moved_index_folders.is_empty() {
                 let records = load_all_folder_property_schemas_in_tx(&mut transaction).await?;
                 for moved in append.moved_index_folders {
@@ -2744,7 +2773,8 @@ impl DocumentStore for PgDocumentStore {
                 .partition(|&id| id < self_uuid);
             let locks_docs_before_append =
                 !before_sources.is_empty() || !after_sources.is_empty() || needs_self_source;
-            if locks_docs_before_append
+            if !modifies_access_relations
+                && locks_docs_before_append
                 && let Some(expected_generation) = append.expected_permission_generation
             {
                 let current_generation: i64 = sqlx::query_scalar(
@@ -2829,6 +2859,62 @@ impl DocumentStore for PgDocumentStore {
                 {
                     source_props.insert(append.id, self_props.0);
                 }
+                if !append.rekeyed_index_folders.is_empty() {
+                    let old_keys: Vec<&str> = append
+                        .rekeyed_index_folders
+                        .iter()
+                        .map(|(old, _)| old.as_str())
+                        .collect();
+                    let new_keys: Vec<&str> = append
+                        .rekeyed_index_folders
+                        .iter()
+                        .map(|(_, new)| new.as_str())
+                        .collect();
+                    let moved_rows = sqlx::query(
+                        "DELETE FROM access_relations r \
+                         USING unnest($1::text[], $2::text[]) AS m(old_key, new_key) \
+                         WHERE r.object_type = 'folder' \
+                           AND r.object_id = m.old_key \
+                         RETURNING r.subject_id, m.new_key, r.relation, r.created_at",
+                    )
+                    .bind(&old_keys)
+                    .bind(&new_keys)
+                    .fetch_all(&mut *transaction)
+                    .await
+                    .map_err(RepositoryError::storage(
+                        "Failed to move folder access relations",
+                    ))?;
+                    if !moved_rows.is_empty() {
+                        let mut subject_ids = Vec::with_capacity(moved_rows.len());
+                        let mut object_ids = Vec::with_capacity(moved_rows.len());
+                        let mut relations = Vec::with_capacity(moved_rows.len());
+                        let mut created_ats = Vec::with_capacity(moved_rows.len());
+                        for moved in &moved_rows {
+                            subject_ids.push(column::<String>(moved, "subject_id")?);
+                            object_ids.push(column::<String>(moved, "new_key")?);
+                            relations.push(column::<String>(moved, "relation")?);
+                            created_ats.push(column::<DateTime<Utc>>(moved, "created_at")?);
+                        }
+                        sqlx::query(
+                            "INSERT INTO access_relations \
+                                 (subject_id, object_type, object_id, relation, created_at) \
+                             SELECT subject_id, 'folder', object_id, relation, created_at \
+                             FROM unnest($1::text[], $2::text[], $3::text[], $4::timestamptz[]) \
+                                  AS moved(subject_id, object_id, relation, created_at) \
+                             ON CONFLICT DO NOTHING",
+                        )
+                        .bind(&subject_ids)
+                        .bind(&object_ids)
+                        .bind(&relations)
+                        .bind(&created_ats)
+                        .execute(&mut *transaction)
+                        .await
+                        .map_err(RepositoryError::storage(
+                            "Failed to restore moved folder access relations",
+                        ))?;
+                        folder_access_change = FolderAccessChange::BroadcastAll;
+                    }
+                }
                 if !append.removed_index_folders.is_empty() {
                     sqlx::query("DELETE FROM folder_property_schemas WHERE folder_key = ANY($1)")
                         .bind(append.removed_index_folders)
@@ -2837,6 +2923,20 @@ impl DocumentStore for PgDocumentStore {
                         .map_err(RepositoryError::storage(
                             "Failed to delete removed folder property schemas",
                         ))?;
+                    let deleted = sqlx::query(
+                        "DELETE FROM access_relations \
+                         WHERE object_type = 'folder' \
+                           AND object_id = ANY($1)",
+                    )
+                    .bind(append.removed_index_folders)
+                    .execute(&mut *transaction)
+                    .await
+                    .map_err(RepositoryError::storage(
+                        "Failed to delete removed folder access relations",
+                    ))?;
+                    if deleted.rows_affected() > 0 {
+                        folder_access_change = FolderAccessChange::BroadcastAll;
+                    }
                 }
                 if let Some(automations) = append.automations {
                     sync_automation_trigger_subscriptions(&mut transaction, append.id, automations)
@@ -2909,6 +3009,9 @@ impl DocumentStore for PgDocumentStore {
                     .map_err(RepositoryError::storage(
                         "Failed to commit document update transaction",
                     ))?;
+                if folder_access_change != FolderAccessChange::None {
+                    self.access_cache.note_local_access_change();
+                }
                 if let Some(mut guard) = pending_guard.take() {
                     guard.disarm();
                 }
@@ -2963,6 +3066,7 @@ impl DocumentStore for PgDocumentStore {
             return Ok(Appended::Stored {
                 event_id: column(&row, "id")?,
                 created_at: column(&row, "created_at")?,
+                folder_access_change,
             });
         }
         let inspect = sqlx::query(
@@ -4095,6 +4199,7 @@ impl DocumentRepository for PostgresRepository {
                 section_changes: Vec::new(),
                 detected_notifications: Vec::new(),
                 removed_recurring_task_ids: Vec::new(),
+                folder_access_change: FolderAccessChange::None,
             });
         }
         Ok(Some(updates))

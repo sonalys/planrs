@@ -163,6 +163,46 @@ pub(crate) fn diff_removed_index_folders(
     removed
 }
 
+pub(crate) fn diff_rekeyed_index_folders(
+    before: &HashMap<String, IndexFolderNode>,
+    after: &HashMap<String, IndexFolderNode>,
+) -> Vec<(String, String)> {
+    let kept_unchanged_keys: HashSet<&str> = after
+        .iter()
+        .filter_map(|(block_id, after_node)| {
+            let unchanged = before
+                .get(block_id)
+                .is_some_and(|before_node| before_node.folder_key == after_node.folder_key);
+            unchanged.then_some(after_node.folder_key.as_str())
+        })
+        .collect();
+    let mut rekeyed = Vec::new();
+    let mut seen_old: HashSet<&str> = HashSet::new();
+    let mut seen_new: HashSet<&str> = HashSet::new();
+    for (block_id, before_node) in before {
+        let Some(after_node) = after.get(block_id) else {
+            continue;
+        };
+        let old_key = before_node.folder_key.as_str();
+        let new_key = after_node.folder_key.as_str();
+        if old_key == new_key
+            || old_key == WORKSPACE_FOLDER
+            || new_key == WORKSPACE_FOLDER
+            || kept_unchanged_keys.contains(old_key)
+            || !seen_old.insert(old_key)
+            || !seen_new.insert(new_key)
+        {
+            continue;
+        }
+        rekeyed.push((
+            before_node.folder_key.clone(),
+            after_node.folder_key.clone(),
+        ));
+    }
+    rekeyed.sort();
+    rekeyed
+}
+
 pub(crate) fn validate_moved_index_folder(
     moved: &MovedIndexFolder,
     subtree_has_documents: bool,

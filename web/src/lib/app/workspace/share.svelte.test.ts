@@ -12,13 +12,17 @@ import { authState } from '@/lib/app/core/auth.svelte'
 import { connectionState, workspace } from '@/lib/app/core/connection.svelte'
 import { documentsState } from '@/lib/app/core/documents.svelte'
 import {
+  canShareFolder,
   canSharePage,
   closeShare,
+  requestOwnerTransfer,
   saveShareChanges,
   setShareDraft,
+  shareFolder,
   sharePageById,
   shareState,
 } from './share.svelte'
+import { dialogsState, runConfirm } from '@/lib/app/core/dialogs.svelte'
 import { workspaceIndexState } from './workspaceIndex.svelte'
 
 vi.mock('./members.svelte', () => ({
@@ -26,6 +30,11 @@ vi.mock('./members.svelte', () => ({
   membersState: {
     groups: [],
     managedUsers: [],
+    userDirectory: [
+      { id: '0190a000-0000-7000-8000-000000000801', username: 'owner', groups: ['member'] },
+      { id: '0190a000-0000-7000-8000-000000000802', username: 'admin', groups: ['admin'] },
+      { id: '0190a000-0000-7000-8000-000000000803', username: 'member', groups: ['member'] },
+    ],
     usersLoading: false,
     usersError: '',
   },
@@ -41,6 +50,9 @@ const member = userId('0190a000-0000-7000-8000-000000000803')
 const pageId = documentId('0190a000-0000-7000-8000-000000000810')
 const projectsFolder = folderKey(
   `${WORKSPACE_FOLDER_KEY}/0190a000-0000-7000-8000-000000000811`,
+)
+const projectsSubFolder = folderKey(
+  `${projectsFolder}/0190a000-0000-7000-8000-000000000812`,
 )
 
 describe('share orchestration', () => {
@@ -283,5 +295,132 @@ describe('share orchestration', () => {
       )
     })
     expect(shareState.shareInherited).toEqual([])
+  })
+
+  it('gates canShareFolder on folder ownership or admin write access and supports folder owner transfer', async () => {
+    authState.session = {
+      user_id: owner,
+      username: 'owner',
+      groups: ['member'],
+    }
+    accessState.accessRelations = [
+      {
+        subject_id: owner,
+        object_type: 'folder',
+        object_id: projectsFolder,
+        relation: 'owner',
+      },
+      {
+        subject_id: INHERIT_SUBJECT,
+        object_type: 'folder',
+        object_id: projectsFolder,
+        relation: 'none',
+      },
+    ]
+    rebuildAccessControl()
+    expect(canShareFolder(projectsFolder)).toBe(true)
+    expect(canShareFolder(projectsSubFolder)).toBe(true)
+    expect(canSharePage(pageId)).toBe(true)
+    expect(canShareFolder(WORKSPACE_FOLDER_KEY)).toBe(false)
+
+    accessState.accessRelations = [
+      ...accessState.accessRelations,
+      {
+        subject_id: INHERIT_SUBJECT,
+        object_type: 'document',
+        object_id: pageId,
+        relation: 'none',
+      },
+    ]
+    rebuildAccessControl()
+    expect(canSharePage(pageId)).toBe(false)
+
+    authState.session = {
+      user_id: admin,
+      username: 'admin',
+      groups: ['admin'],
+    }
+    accessState.accessRelations = [
+      {
+        subject_id: 'group:admin',
+        object_type: 'system',
+        object_id: 'workspace',
+        relation: 'admin',
+      },
+      {
+        subject_id: INHERIT_SUBJECT,
+        object_type: 'folder',
+        object_id: projectsFolder,
+        relation: 'none',
+      },
+    ]
+    rebuildAccessControl()
+    expect(canShareFolder(WORKSPACE_FOLDER_KEY)).toBe(true)
+    expect(canShareFolder(projectsFolder)).toBe(false)
+
+    authState.session = {
+      user_id: owner,
+      username: 'owner',
+      groups: ['member'],
+    }
+    accessState.accessRelations = [
+      {
+        subject_id: owner,
+        object_type: 'folder',
+        object_id: projectsFolder,
+        relation: 'owner',
+      },
+      {
+        subject_id: INHERIT_SUBJECT,
+        object_type: 'folder',
+        object_id: projectsFolder,
+        relation: 'none',
+      },
+    ]
+    rebuildAccessControl()
+
+    const objectRelationsSpy = vi
+      .spyOn(workspace, 'objectRelations')
+      .mockResolvedValue([
+        {
+          subject_id: owner,
+          object_type: 'folder',
+          object_id: projectsFolder,
+          relation: 'owner',
+        },
+        {
+          subject_id: INHERIT_SUBJECT,
+          object_type: 'folder',
+          object_id: projectsFolder,
+          relation: 'none',
+        },
+      ])
+    vi.spyOn(workspace, 'inheritedRelations').mockResolvedValue([])
+    const setRelationSpy = vi
+      .spyOn(workspace, 'setRelation')
+      .mockResolvedValue()
+    const relationsSpy = vi.spyOn(workspace, 'relations').mockResolvedValue([])
+
+    const projectsNode = workspaceIndexState.pageTree[0]?.children[0]
+    expect(projectsNode).toBeDefined()
+    shareFolder(projectsNode!)
+    await vi.waitFor(() => {
+      expect(shareState.shareOwnerId).toBe(owner)
+    })
+
+    objectRelationsSpy.mockClear()
+    requestOwnerTransfer(member)
+    expect(dialogsState.confirmDialog).not.toBeNull()
+    await runConfirm()
+
+    expect(setRelationSpy).toHaveBeenCalledWith(
+      member,
+      'folder',
+      projectsFolder,
+      'owner',
+    )
+    expect(relationsSpy).toHaveBeenCalledTimes(1)
+    expect(objectRelationsSpy).not.toHaveBeenCalled()
+    expect(shareState.shareTarget).toBeNull()
   })
 })

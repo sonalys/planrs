@@ -279,11 +279,11 @@ pub(crate) async fn can_manage_workspace(
     }
     compute_can_manage_workspace(state, principal).await
 }
-async fn targeted_document_access(
+async fn targeted_document_permissions(
     state: &AppState,
     principal: &AccessPrincipal,
     summary: &DocumentSummary,
-) -> RepositoryResult<AccessLevel> {
+) -> RepositoryResult<(AccessLevel, bool)> {
     let meta = DocumentMeta::from_properties(summary.id, &summary.properties);
     let known = KnownDocuments::prefetch(
         state,
@@ -343,7 +343,10 @@ async fn targeted_document_access(
         })
         .collect();
     let control = AccessControl::for_principal(principal.auth_principal(), relations, chain);
-    Ok(control.document_access(&meta))
+    Ok((
+        control.document_access(&meta),
+        control.is_document_owner(&meta),
+    ))
 }
 async fn compute_can_manage_document_relations(
     state: &AppState,
@@ -377,21 +380,24 @@ async fn compute_can_manage_document_relations(
     if direct.as_deref() == Some("owner") {
         return Ok(true);
     }
-    if !is_admin {
-        return Ok(false);
-    }
     let Ok(document_id) = DocumentId::parse(object_id) else {
-        return Ok(true);
+        return Ok(is_admin);
     };
     if let Some(memo) = &principal.relations_memo
         && let MemoLookup::Hit(loaded) = memo.loaded_document_with_access(document_id)
     {
         return match loaded {
-            None => Ok(true),
-            Some((summary, access)) if summary.deleted_at.is_none() => Ok(access.can_write()),
-            Some((summary, _)) => Ok(targeted_document_access(state, principal, &summary)
-                .await?
-                .can_write()),
+            None => Ok(is_admin),
+            Some((summary, access))
+                if is_admin && summary.deleted_at.is_none() && access.can_write() =>
+            {
+                Ok(true)
+            }
+            Some((summary, _)) => {
+                let (access, is_owner) =
+                    targeted_document_permissions(state, principal, &summary).await?;
+                Ok(is_owner || (is_admin && access.can_write()))
+            }
         };
     }
     let Some(summary) = state
@@ -400,11 +406,87 @@ async fn compute_can_manage_document_relations(
         .get_document_summary(document_id)
         .await?
     else {
-        return Ok(true);
+        return Ok(is_admin);
     };
-    Ok(targeted_document_access(state, principal, &summary)
-        .await?
-        .can_write())
+    let (access, is_owner) = targeted_document_permissions(state, principal, &summary).await?;
+    Ok(is_owner || (is_admin && access.can_write()))
+}
+
+async fn targeted_folder_permissions(
+    state: &AppState,
+    principal: &AccessPrincipal,
+    folder_key: &str,
+) -> RepositoryResult<(AccessLevel, bool)> {
+    let Some(normalized) = normalize_folder_key(folder_key) else {
+        return Ok((AccessLevel::None, false));
+    };
+    let chain = AccessControl::folder_chain(&normalized);
+    let (folder_relations, system_relations) = tokio::try_join!(
+        state
+            .dependencies
+            .access_repository
+            .list_object_relations_for("folder", &chain),
+        state
+            .dependencies
+            .access_repository
+            .list_object_relations("system", crate::auth::WORKSPACE_SYSTEM),
+    )?;
+    let subjects: HashSet<SubjectId> =
+        principal_subjects(&principal.subject_id, &principal.principal)
+            .into_iter()
+            .collect();
+    let relations: Vec<crate::auth::AccessRelation> = folder_relations
+        .into_iter()
+        .chain(system_relations)
+        .filter(|relation| {
+            relation.subject_id.is_inherit() || subjects.contains(&relation.subject_id)
+        })
+        .collect();
+    let control = AccessControl::for_principal(principal.auth_principal(), relations, []);
+    Ok((
+        control.folder_access(&normalized),
+        control.is_folder_owner(&normalized),
+    ))
+}
+
+async fn compute_can_manage_folder_relations(
+    state: &AppState,
+    principal: &AccessPrincipal,
+    object_id: &str,
+) -> RepositoryResult<bool> {
+    let Some(folder_key) = normalize_folder_key(object_id) else {
+        return Ok(false);
+    };
+    let direct_from_memo = principal.relations_memo.as_ref().and_then(|memo| {
+        let snapshot = memo.current();
+        snapshot.relations.get().map(|relations| {
+            relations
+                .iter()
+                .find(|relation| {
+                    relation.subject_id == principal.subject_id
+                        && relation.object_type == crate::auth::object::FOLDER
+                        && normalize_folder_key(relation.object_id.as_str()).as_deref()
+                            == Some(folder_key.as_str())
+                })
+                .map(|relation| relation.relation.clone())
+        })
+    });
+    let (is_admin, direct) = match direct_from_memo {
+        Some(direct) => (can_manage_workspace(state, principal).await?, direct),
+        None => tokio::try_join!(
+            can_manage_workspace(state, principal),
+            state.dependencies.access_repository.get_relation(
+                &principal.subject_id,
+                crate::auth::object::FOLDER,
+                &folder_key,
+            ),
+        )?,
+    };
+    if direct.as_deref() == Some("owner") {
+        return Ok(true);
+    }
+    let (access, is_owner) = targeted_folder_permissions(state, principal, &folder_key).await?;
+    Ok(is_owner || (is_admin && access.can_write()))
 }
 
 pub(crate) async fn can_manage_relations(
@@ -416,17 +498,33 @@ pub(crate) async fn can_manage_relations(
     if principal.is_public() {
         return Ok(false);
     }
-    if object_type != "document" {
-        return can_manage_workspace(state, principal).await;
+    match object_type {
+        "document" => {
+            if let Some(memo) = &principal.relations_memo {
+                let cell = memo.can_manage_relations_cell(object_type, object_id);
+                return cell
+                    .get_or_try_init(|| {
+                        compute_can_manage_document_relations(state, principal, object_id)
+                    })
+                    .await
+                    .copied();
+            }
+            compute_can_manage_document_relations(state, principal, object_id).await
+        }
+        "folder" => {
+            if let Some(memo) = &principal.relations_memo {
+                let cell = memo.can_manage_relations_cell(object_type, object_id);
+                return cell
+                    .get_or_try_init(|| {
+                        compute_can_manage_folder_relations(state, principal, object_id)
+                    })
+                    .await
+                    .copied();
+            }
+            compute_can_manage_folder_relations(state, principal, object_id).await
+        }
+        _ => can_manage_workspace(state, principal).await,
     }
-    if let Some(memo) = &principal.relations_memo {
-        let cell = memo.can_manage_relations_cell(object_type, object_id);
-        return cell
-            .get_or_try_init(|| compute_can_manage_document_relations(state, principal, object_id))
-            .await
-            .copied();
-    }
-    compute_can_manage_document_relations(state, principal, object_id).await
 }
 pub(crate) fn direct_readable_document_ids(
     relations: &[crate::auth::AccessRelation],

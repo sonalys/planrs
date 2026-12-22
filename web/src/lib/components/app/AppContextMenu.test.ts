@@ -188,4 +188,23 @@ describe('AppContextMenu New submenu', () => {
     expect(dynamicProps.onClose).toHaveBeenCalledOnce()
     expect(props.onStartCreateFolder).toHaveBeenCalledWith('0.0')
   })
+
+  it('gates Share folder menu item with canShareFolder for non-admin folder owners and private folders', async () => {
+    const nonAdminOwner = baseProps({
+      isAdmin: false,
+      canShareFolder: (key) => key === 'projects',
+    })
+    const { unmount } = render(AppContextMenu, nonAdminOwner)
+    const shareItem = screen.getByRole('menuitem', { name: 'Share folder' })
+    await userEvent.click(shareItem)
+    expect(nonAdminOwner.onShareFolder).toHaveBeenCalledOnce()
+    unmount()
+
+    const adminWithoutWrite = baseProps({
+      isAdmin: true,
+      canShareFolder: () => false,
+    })
+    render(AppContextMenu, adminWithoutWrite)
+    expect(screen.queryByRole('menuitem', { name: 'Share folder' })).toBeNull()
+  })
 })

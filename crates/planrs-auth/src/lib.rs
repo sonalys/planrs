@@ -25,6 +25,7 @@ pub mod relation {
     pub const CAN_READ: &str = "can_read";
     pub const CAN_WRITE: &str = "can_write";
     pub const CAN_CREATE: &str = "can_create";
+    pub const IS_OWNER: &str = "is_owner";
     pub const PARENT: &str = "parent";
     pub const FOLDER: &str = "folder";
     pub const REFERRER: &str = "referrer";
@@ -53,21 +54,24 @@ type folder
   relations
     define parent: [folder]
     define workspace: [system]
+    define owner: [user]
     define viewer: [user]
     define editor: [user]
     define none: [user]
     define user_override: [user]
     define user_blocked: [user]
-    define direct: viewer or editor or none or user_override
-    define direct_read: viewer or editor or workspace->admin
-    define direct_write: editor or workspace->admin
-    define direct_create: editor or workspace->admin
+    define direct: owner or viewer or editor or none or user_override
+    define direct_read: owner or viewer or editor or workspace->admin
+    define direct_write: owner or editor or workspace->admin
+    define direct_create: owner or editor or workspace->admin
     define inherited_read: parent->can_read
     define inherited_write: parent->can_write
     define inherited_create: parent->can_create
+    define inherited_owner: parent->is_owner
     define can_read: (direct_read or (inherited_read but not direct)) but not (none or user_blocked)
     define can_write: (direct_write or (inherited_write but not direct)) but not (none or user_blocked)
     define can_create: (direct_create or (inherited_create but not direct)) but not (none or user_blocked)
+    define is_owner: (owner or (inherited_owner but not direct)) but not (none or user_blocked)
 
 type document
   relations
@@ -88,13 +92,17 @@ type document
     define direct_write: owner or editor or legacy or index_admin
     define folder_read: folder->can_read
     define folder_write: folder->can_write
+    define folder_owner: folder->is_owner
     define parent_read: parent->can_read
     define parent_write: parent->can_write
+    define parent_owner: parent->is_owner
     define referrer_read: referrer->can_read
     define inherited_read: folder_read or parent_read
     define inherited_write: folder_write or parent_write
+    define inherited_owner: folder_owner or parent_owner
     define can_read: (direct_read or (inherited_read but not direct) or referrer_read) but not (none or user_blocked)
     define can_write: (direct_write or (inherited_write but not direct)) but not (none or user_blocked)
+    define is_owner: (owner or (inherited_owner but not direct)) but not (none or user_blocked)
 ";
 pub const MAX_ANCESTORS: usize = 25;
 const PRINCIPAL_TYPE: &str = "user";
@@ -486,6 +494,36 @@ impl AccessControl {
         self.documents
             .get(&id)
             .is_some_and(|document| self.can_write_document(document))
+    }
+
+    pub fn is_document_owner(&self, document: &DocumentMeta) -> bool {
+        if self.principal.is_public() || document.content_type == BLOB_CONTENT_TYPE {
+            return false;
+        }
+        let object = AuthzObject::new(object::DOCUMENT, document.id.to_string());
+        let context = self.document_context(document);
+        self.check_any(relation::IS_OWNER, &object, &context)
+    }
+
+    pub fn is_document_owner_by_id(&self, id: DocumentId) -> bool {
+        self.documents
+            .get(&id)
+            .is_some_and(|document| self.is_document_owner(document))
+    }
+
+    pub fn is_folder_owner(&self, key: &str) -> bool {
+        if self.principal.is_public() {
+            return false;
+        }
+        let Some(key) = valid_folder_key(key) else {
+            return false;
+        };
+        let context = self.folder_context(&key);
+        self.check_any(
+            relation::IS_OWNER,
+            &AuthzObject::new(object::FOLDER, folder_id(&key)),
+            &context,
+        )
     }
 
     pub fn can_read_folder(&self, key: &str) -> bool {
@@ -1194,12 +1232,20 @@ pub fn resolve_inherited_relations(
                 }
                 continue;
             }
-            if row.relation == relation::OWNER || resolved.contains_key(&row.subject_id) {
+            if resolved.contains_key(&row.subject_id) {
                 continue;
             }
             match row.relation.as_str() {
                 relation::NONE => {
                     resolved.insert(row.subject_id.clone(), None);
+                }
+                relation::OWNER => {
+                    if !row.subject_id.is_public() {
+                        resolved.insert(
+                            row.subject_id.clone(),
+                            Some((folder.clone(), relation::OWNER.to_string())),
+                        );
+                    }
                 }
                 relation::VIEWER | relation::EDITOR => {
                     let effective = if row.subject_id.is_public() {
@@ -1307,7 +1353,7 @@ pub fn principal_relevant_folder_breaks(
         if relation.object_type == object::FOLDER
             && matches!(
                 relation.relation.as_str(),
-                relation::VIEWER | relation::EDITOR
+                relation::OWNER | relation::VIEWER | relation::EDITOR
             )
             && let Some(folder) = valid_folder_key(relation.object_id.as_str())
         {

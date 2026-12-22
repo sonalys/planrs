@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/svelte'
 import { describe, expect, it, vi } from 'vitest'
 import FolderView from './FolderView.svelte'
+import FolderViewChromeHarness from '@/test/FolderViewChromeHarness.svelte'
 import type { ResolvedFolder } from '@/lib/models/workspace/folders'
 import { resolveFolderPropertySchema } from '@/lib/models/workspace/propertySchemas'
 import { documentId, type DocumentId } from '@/lib/models/ids'
@@ -539,5 +540,38 @@ describe('FolderView', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Card' }))
     expect(screen.getAllByText('@alice')[0]).toBeVisible()
     expect(screen.getAllByText('@bob')[0]).toBeVisible()
+  })
+
+  it('shows the Share folder button based on canShareFolder independently of canEditFolder', async () => {
+    const onsharefolder = vi.fn()
+    const baseProps = {
+      folder: childFolder,
+      showNewPage: true,
+      creatingPage: false,
+      canCreatePage: true,
+      canEditFolder: false,
+      canShareFolder: true,
+      indexError: '',
+      treeError: '',
+      pageTitle: (id: DocumentId) => `Title ${id.slice(-4)}`,
+      onnewpage: vi.fn(),
+      onopenfolder: vi.fn(),
+      onopenfoldericonpicker: vi.fn(),
+      onopenpage: vi.fn(),
+      onsharefolder,
+      onkeydown: vi.fn(),
+    }
+    const { rerender } = render(FolderViewChromeHarness, baseProps)
+
+    const shareButton = screen.getByRole('button', { name: 'Share folder' })
+    await fireEvent.click(shareButton)
+    expect(onsharefolder).toHaveBeenCalledWith(childFolder)
+
+    await rerender({
+      ...baseProps,
+      canEditFolder: true,
+      canShareFolder: false,
+    })
+    expect(screen.queryByRole('button', { name: 'Share folder' })).toBeNull()
   })
 })

@@ -1,5 +1,8 @@
 import { errorText } from '@/lib/api/wasm'
-import type { RelationMutation } from '@/lib/api/workspaceQueue'
+import {
+  type RelationMutation,
+  updateObjectRelationsCache,
+} from '@/lib/api/workspaceQueue'
 import { createDraft, sameRecord } from '@/lib/utils/draft.svelte'
 import {
   findFolderByFilterKey,
@@ -17,6 +20,7 @@ import {
   tryFolderKey,
   tryUserId,
   type UserId,
+  WORKSPACE_FOLDER_KEY,
 } from '@/lib/models/ids'
 import type { AccessRelation, InheritedAccess } from '@/lib/models/types'
 import {
@@ -28,6 +32,10 @@ import {
   accessState,
   applyAccessRelations,
   cachedWriteAccess,
+  canWriteFolderKey,
+  isDocumentOwnerId,
+  isFolderOwnerKey,
+  refreshAccessRelations,
 } from '@/lib/app/core/access.svelte'
 import { authState, handleUnauthorized } from '@/lib/app/core/auth.svelte'
 import { connectionState, workspace } from '@/lib/app/core/connection.svelte'
@@ -69,21 +77,32 @@ export const shareState = new ShareState()
 
 let shareRelations = $state<Record<string, string>>({})
 
-function isDocumentOwner(pageId: DocumentId): boolean {
+export function canSharePage(pageId: DocumentId): boolean {
+  return (
+    isDocumentOwnerId(pageId) ||
+    (authState.isAdmin && cachedWriteAccess(pageId))
+  )
+}
+
+function isDirectFolderOwner(folderKey: FolderKey): boolean {
   const userId = authState.session?.user_id
   if (!userId) return false
   return accessState.accessRelations.some(
     (relation) =>
-      relation.object_type === 'document' &&
-      relation.object_id === pageId &&
+      relation.object_type === 'folder' &&
+      relation.object_id === folderKey &&
       relation.subject_id === userId &&
       relation.relation === 'owner',
   )
 }
 
-export function canSharePage(pageId: DocumentId): boolean {
+export function canShareFolder(key: string | null | undefined): boolean {
+  const normalized = tryFolderKey(key)
+  if (!normalized) return false
   return (
-    isDocumentOwner(pageId) || (authState.isAdmin && cachedWriteAccess(pageId))
+    isFolderOwnerKey(normalized) ||
+    isDirectFolderOwner(normalized) ||
+    (authState.isAdmin && canWriteFolderKey(normalized))
   )
 }
 
@@ -102,12 +121,14 @@ export function sharePageById(pageId: DocumentId): void {
 }
 
 export function shareFolder(folder: ResolvedFolder): void {
-  if (!authState.isAdmin) return
   const key = tryFolderKey(folder.filter.folder)
   if (!key) {
-    showWarning('This folder has no folder key to share.')
+    if (authState.isAdmin) {
+      showWarning('This folder has no folder key to share.')
+    }
     return
   }
+  if (!canShareFolder(key)) return
   void openShare({ kind: 'folder', id: key, label: folder.name })
 }
 
@@ -153,7 +174,9 @@ async function loadInheritedAccess(target: {
         { object_type: 'document' | 'folder' }
       > =>
         relation.object_type === 'folder' &&
-        (relation.relation === 'viewer' || relation.relation === 'editor'),
+        (relation.relation === 'owner' ||
+          relation.relation === 'viewer' ||
+          relation.relation === 'editor'),
     )
     .map((relation) => ({
       subject_id: relation.subject_id,
@@ -168,7 +191,7 @@ async function openShare(target: {
   id: DocumentId | FolderKey
   label: string
 }): Promise<void> {
-  if (target.kind === 'folder' && !authState.isAdmin) return
+  if (target.kind === 'folder' && !canShareFolder(target.id)) return
   if (target.kind === 'document' && !canSharePage(target.id as DocumentId)) {
     return
   }
@@ -269,37 +292,57 @@ export function setShareDraft(subject: string, relation: string): void {
 
 export function requestOwnerTransfer(id: UserId): void {
   const target = shareState.shareTarget
-  if (target?.kind !== 'document' || shareState.shareSaving) return
+  if (!target || shareState.shareSaving) return
+  if (target.kind === 'folder' && target.id === WORKSPACE_FOLDER_KEY) return
   if (id === shareState.shareOwnerId) return
   const name =
+    membersState.userDirectory.find((user) => user.id === id)?.username ??
     membersState.managedUsers.find((user) => user.id === id)?.username ??
     'this member'
   requestConfirm({
     title: 'Transfer ownership?',
     message: `${name} will own “${target.label}” and can manage its sharing. Make sure you still have access through a folder or direct grant.`,
     confirmLabel: 'Transfer owner',
-    action: () => transferShareOwner(target.id as DocumentId, id, name),
+    action: () => transferShareOwner(target.kind, target.id, id, name),
   })
 }
 
 async function transferShareOwner(
-  documentId: DocumentId,
+  objectType: 'document' | 'folder',
+  objectId: DocumentId | FolderKey,
   ownerId: UserId,
   ownerName: string,
 ): Promise<void> {
   shareState.shareSaving = true
   shareState.shareError = ''
   try {
-    await workspace.setRelation(ownerId, 'document', documentId, 'owner')
-    const [relations, ownRelations] = await Promise.all([
-      workspace.objectRelations('document', documentId),
-      workspace.relations(),
-    ])
-    if (shareState.shareTarget?.id === documentId)
-      applyShareRelations(relations)
+    await workspace.setRelation(ownerId, objectType, objectId, 'owner')
+    const ownRelations = await workspace.relations()
     applyAccessRelations(ownRelations)
+    const stillCanShare =
+      objectType === 'document'
+        ? canSharePage(objectId as DocumentId)
+        : canShareFolder(objectId)
+    if (
+      shareState.shareTarget?.kind === objectType &&
+      shareState.shareTarget?.id === objectId
+    ) {
+      if (stillCanShare) {
+        const relations = await workspace.objectRelations(objectType, objectId)
+        if (
+          shareState.shareTarget?.kind === objectType &&
+          shareState.shareTarget?.id === objectId
+        ) {
+          applyShareRelations(relations)
+        }
+      } else {
+        closeShare()
+      }
+    }
     if (routingState.selectedId) void loadPageWriters(routingState.selectedId)
-    showNotice(`${ownerName} is now the owner of this document.`)
+    showNotice(
+      `${ownerName} is now the owner of this ${objectType === 'folder' ? 'folder' : 'document'}.`,
+    )
   } catch (error) {
     if (handleUnauthorized(error)) {
       closeShare()
@@ -373,7 +416,46 @@ export async function saveShareChanges(): Promise<void> {
       }
     }
     shareRelations = applied
+    const pinnedPrivateOwner =
+      target.kind === 'folder' &&
+      shareState.shareOwnerId === null &&
+      mutations.some(
+        (mutation) =>
+          mutation.kind === 'set_relation' &&
+          isInheritSubject(mutation.subject_id) &&
+          mutation.relation === 'none',
+      )
     const pending = workspace.pendingMutations() > 0
+    if (pinnedPrivateOwner && authState.session?.user_id) {
+      if (pending) {
+        const ownerMutation: RelationMutation = {
+          kind: 'set_relation',
+          subject_id: authState.session.user_id,
+          object_type: 'folder',
+          object_id: target.id,
+          relation: 'owner',
+        }
+        updateObjectRelationsCache(ownerMutation)
+        applyAccessRelations([
+          ...accessState.accessRelations.filter(
+            (entry) =>
+              !(
+                entry.object_type === 'folder' &&
+                entry.object_id === target.id &&
+                entry.subject_id === authState.session?.user_id
+              ),
+          ),
+          {
+            subject_id: authState.session.user_id,
+            object_type: 'folder',
+            object_id: target.id,
+            relation: 'owner',
+          },
+        ])
+      } else {
+        void refreshAccessRelations(true)
+      }
+    }
     closeShare()
     if (routingState.selectedId) void loadPageWriters(routingState.selectedId)
     if (pending) {

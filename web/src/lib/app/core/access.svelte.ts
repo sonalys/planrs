@@ -750,6 +750,53 @@ export function canWriteFolderKey(key: string | null | undefined): boolean {
   }
 }
 
+export function isFolderOwnerKey(key: string | null | undefined): boolean {
+  if (!key || !isUuidFolderPath(key)) return false
+  const control = folderAccessControl
+  if (!control || typeof control.isFolderOwner !== 'function') return false
+  try {
+    return control.isFolderOwner(key)
+  } catch {
+    return false
+  }
+}
+
+export function isDocumentOwnerId(documentId: DocumentId): boolean {
+  const userId = authState.session?.user_id
+  if (!userId) return false
+  if (
+    accessState.accessRelations.some(
+      (relation) =>
+        relation.object_type === 'document' &&
+        relation.object_id === documentId &&
+        relation.subject_id === userId &&
+        relation.relation === 'owner',
+    )
+  ) {
+    return true
+  }
+  const summary = documentSummary(documentId)
+  if (!summary) return false
+  const control = createAccessControl()
+  if (!control) return false
+  try {
+    if (
+      typeof control.isDocumentOwnerById === 'function' &&
+      control.hasDocument(summary.id)
+    ) {
+      return control.isDocumentOwnerById(summary.id)
+    }
+    if (typeof control.isDocumentOwner === 'function') {
+      return control.isDocumentOwner(
+        JSON.stringify(documentMeta(summary.id, summary.properties)),
+      )
+    }
+    return false
+  } catch {
+    return false
+  }
+}
+
 export function filterReadableDocuments(
   source: DocumentSummary[],
 ): DocumentSummary[] {

@@ -796,7 +796,7 @@ impl AccessRepository for PostgresRepository {
                AND subject_id <> '*' \
                AND subject_id <> 'inherit' \
                AND subject_id NOT LIKE 'group:%' \
-               AND relation IN ('viewer', 'editor') \
+               AND relation IN ('owner', 'viewer', 'editor') \
              ORDER BY subject_id ASC",
         )
         .bind(workspace_folder)
@@ -991,6 +991,7 @@ impl AccessRepository for PostgresRepository {
     async fn apply_non_owner_relation_changes(
         &self,
         changes: &[BatchRelationChange],
+        private_folder_owner: Option<&SubjectId>,
     ) -> RepositoryResult<BatchRelationOutcome> {
         if changes.is_empty() {
             return Ok(BatchRelationOutcome::Applied {
@@ -1189,13 +1190,50 @@ impl AccessRepository for PostgresRepository {
             deleted_keys.push((subject_id, object_type, object_id));
         }
 
+        let mut pinned_owners = false;
+        if let Some(owner) = private_folder_owner {
+            let mut private_folders: Vec<&str> = Vec::new();
+            for change in &collapsed {
+                if change.object_type == "folder"
+                    && change.subject_id.is_inherit()
+                    && change.relation.as_deref() == Some("none")
+                    && !private_folders.contains(&change.object_id.as_str())
+                {
+                    private_folders.push(change.object_id.as_str());
+                }
+            }
+            if !private_folders.is_empty() {
+                let inserted = sqlx::query(
+                    "INSERT INTO access_relations (subject_id, object_type, object_id, relation) \
+                     SELECT $1, 'folder', key, 'owner' \
+                     FROM unnest($2::text[]) AS key \
+                     WHERE NOT EXISTS ( \
+                         SELECT 1 FROM access_relations existing \
+                         WHERE existing.object_type = 'folder' \
+                           AND existing.object_id = key \
+                           AND existing.relation = 'owner' \
+                     ) \
+                     ON CONFLICT (subject_id, object_type, object_id) \
+                     DO UPDATE SET relation = 'owner'",
+                )
+                .bind(owner.as_str())
+                .bind(&private_folders)
+                .execute(&mut *transaction)
+                .await
+                .map_err(RepositoryError::storage(
+                    "Failed to pin owner on private folder",
+                ))?;
+                pinned_owners = inserted.rows_affected() > 0;
+            }
+        }
+
         commit_transaction(transaction)
             .await
             .map_err(RepositoryError::storage(
                 "Failed to commit batched access relation changes",
             ))?;
 
-        if !deleted_keys.is_empty() || !ins_subjects.is_empty() {
+        if !deleted_keys.is_empty() || !ins_subjects.is_empty() || pinned_owners {
             self.access_cache.note_local_access_change();
         }
         Ok(BatchRelationOutcome::Applied { deleted_keys })

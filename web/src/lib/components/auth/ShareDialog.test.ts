@@ -2,7 +2,7 @@ import { fireEvent, render, screen, within } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import ShareDialog from './ShareDialog.svelte'
-import { folderKey, userId } from '@/lib/models/ids'
+import { folderKey, userId, WORKSPACE_FOLDER_KEY } from '@/lib/models/ids'
 
 const alice = userId('0190a000-0000-7000-8000-000000000601')
 const bob = userId('0190a000-0000-7000-8000-000000000602')
@@ -71,7 +71,7 @@ describe('ShareDialog', () => {
       }),
     ).toBeInTheDocument()
     expect(
-      screen.getByText(/Editors can create new pages and edit existing ones/),
+      screen.getByText(/Owners and editors can create new pages and edit existing ones/),
     ).toBeInTheDocument()
     expect(
       screen.queryByRole('group', { name: 'Folder inheritance' }),
@@ -331,6 +331,8 @@ describe('ShareDialog', () => {
     expect(onInheritChange).toHaveBeenCalledWith(false)
     setup({
       shareTarget: { kind: 'folder', id: PROJECTS, label: 'Projects' },
+      ownerId: null,
+      currentUserId: null,
       relations: { inherit: 'none' },
       inherited: [
         {
@@ -516,5 +518,112 @@ describe('ShareDialog', () => {
       'former',
     )
     expect(await screen.findAllByText('No matching people.')).toBeTruthy()
+  })
+  it('shows owner section and hides owner from grants and warnings for non-root folders, while hiding owner on workspace root', async () => {
+    const { onOwnerChange } = setup({
+      shareTarget: { kind: 'folder', id: PROJECTS, label: 'Projects' },
+      ownerId: alice,
+      relations: { inherit: 'none' },
+      inherited: [
+        {
+          subject_id: alice,
+          relation: 'editor',
+          folder: PARENT,
+          folderLabel: 'Parent',
+        },
+      ],
+    })
+    expect(
+      screen.getByRole('heading', { level: 3, name: 'Owner' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        'Always can create and edit. Transfer ownership to another member.',
+      ),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        'Only the owner and people or groups listed below can open this folder.',
+      ),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByText(
+        /Add at least one person or group below so someone retains access/,
+      ),
+    ).not.toBeInTheDocument()
+
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Transfer owner' }),
+    )
+    await userEvent.click(
+      await screen.findByRole('option', { name: /bob/ }),
+    )
+    expect(onOwnerChange).toHaveBeenCalledWith(bob)
+
+    setup({
+      shareTarget: {
+        kind: 'folder',
+        id: WORKSPACE_FOLDER_KEY,
+        label: 'Workspace',
+      },
+      ownerId: null,
+      relations: {},
+    })
+    const dialogs = screen.getAllByRole('dialog')
+    const rootDialog = dialogs.at(-1) as HTMLElement
+    expect(
+      within(rootDialog).queryByRole('heading', { level: 3, name: 'Owner' }),
+    ).not.toBeInTheDocument()
+  })
+
+  it('displays inherited folder ownership and previews actor ownership when marking an ownerless folder private', () => {
+    setup({
+      shareTarget: { kind: 'folder', id: PROJECTS, label: 'Projects' },
+      ownerId: null,
+      currentUserId: bob,
+      relations: {},
+      inherited: [
+        {
+          subject_id: alice,
+          relation: 'owner',
+          folder: PARENT,
+          folderLabel: 'Parent',
+        },
+      ],
+    })
+    expect(
+      screen.getByText('Inherited from Parent. Assign an owner to override.'),
+    ).toBeInTheDocument()
+    const aliceInheritedSelect = screen.getByRole('combobox', {
+      name: 'Access for alice',
+    })
+    expect(
+      within(aliceInheritedSelect).getByRole('option', {
+        name: 'Inherited (Owner)',
+      }),
+    ).toBeInTheDocument()
+
+    setup({
+      shareTarget: { kind: 'folder', id: PROJECTS, label: 'Projects' },
+      ownerId: null,
+      currentUserId: bob,
+      relations: { inherit: 'none' },
+      inherited: [],
+    })
+    const dialogs = screen.getAllByRole('dialog')
+    const privateDialog = dialogs.at(-1) as HTMLElement
+    expect(
+      within(privateDialog).getByText('Will become owner when saved as private.'),
+    ).toBeInTheDocument()
+    expect(
+      within(privateDialog).getByText(
+        'Only the owner and people or groups listed below can open this folder.',
+      ),
+    ).toBeInTheDocument()
+    expect(
+      within(privateDialog).queryByText(
+        /Add at least one person or group below so someone retains access/,
+      ),
+    ).not.toBeInTheDocument()
   })
 })

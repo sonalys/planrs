@@ -19,7 +19,8 @@ use serde_json::Value;
 use tokio::sync::Mutex;
 
 use super::{
-    InMemoryAccessRepository, InMemoryUserRepository, LiveDocumentSet, NotificationStore, rejected,
+    InMemoryAccessRepository, InMemoryUserRepository, LiveDocumentSet, NotificationStore,
+    RelationStore, rejected,
 };
 use crate::{
     crdt::{CrdtDocument, PAGES_BY_ID, SearchTextUpdate, TriggerInvocation},
@@ -29,11 +30,11 @@ use crate::{
         DocumentBatchWriter, DocumentCommand, DocumentComment, DocumentId, DocumentMention,
         DocumentRepository, DocumentSectionChange, DocumentSnapshot, DocumentSnapshotHistory,
         DocumentSnapshotHistorySummary, DocumentSnapshotSummary, DocumentSummary, DocumentUpdate,
-        DueAutomation, IndexedRecurringTaskTrigger, KnownDocumentState, LoadedDocument,
-        NotificationAction, PlannedDocument, RepoDocumentSearchCandidate, RepoDocumentSearchQuery,
-        RepoTriggerInvocation, RepositoryError, RepositoryResult, RestoredDocumentSnapshot,
-        ScheduledRun, ScheduledTriggerCandidate, UpdateOutcome, UploadedBlobIndex,
-        UploadedBlobSummary, UploadedBlobsQuery, UserDocumentActivity, UserId,
+        DueAutomation, FolderAccessChange, IndexedRecurringTaskTrigger, KnownDocumentState,
+        LoadedDocument, NotificationAction, PlannedDocument, RepoDocumentSearchCandidate,
+        RepoDocumentSearchQuery, RepoTriggerInvocation, RepositoryError, RepositoryResult,
+        RestoredDocumentSnapshot, ScheduledRun, ScheduledTriggerCandidate, UpdateOutcome,
+        UploadedBlobIndex, UploadedBlobSummary, UploadedBlobsQuery, UserDocumentActivity, UserId,
     },
     services::{
         planning::{
@@ -43,8 +44,8 @@ use crate::{
             scheduled_automations, tagged_members,
         },
         property_schemas::{
-            MovedIndexFolder, diff_moved_index_folders, diff_removed_index_folders,
-            index_folder_snapshot, validate_moved_index_folder,
+            MovedIndexFolder, diff_moved_index_folders, diff_rekeyed_index_folders,
+            diff_removed_index_folders, index_folder_snapshot, validate_moved_index_folder,
         },
     },
 };
@@ -538,6 +539,7 @@ pub struct InMemoryDocumentRepository {
     fail_next_apply_command: std::sync::Mutex<Option<RepositoryError>>,
     pages_by_id: bool,
     permission_generation: std::sync::OnceLock<std::sync::Arc<std::sync::atomic::AtomicI64>>,
+    relations: std::sync::OnceLock<RelationStore>,
     notifications: std::sync::OnceLock<NotificationStore>,
     live_documents: std::sync::OnceLock<LiveDocumentSet>,
 }
@@ -560,6 +562,7 @@ impl Default for InMemoryDocumentRepository {
             fail_next_apply_command: std::sync::Mutex::default(),
             pages_by_id: PAGES_BY_ID,
             permission_generation: std::sync::OnceLock::new(),
+            relations: std::sync::OnceLock::new(),
             notifications: std::sync::OnceLock::new(),
             live_documents: std::sync::OnceLock::new(),
         }
@@ -596,6 +599,10 @@ impl InMemoryDocumentRepository {
     }
 
     pub fn attach_users(&self, users: &InMemoryUserRepository) {
+        let _ = self.relations.set(users.relations.clone());
+        let _ = self
+            .permission_generation
+            .set(users.permission_generation.clone());
         let _ = self.notifications.set(users.notifications.clone());
         let _ = self.live_documents.set(users.live_documents.clone());
         let mut live_guard = users.live_documents.lock().unwrap();
@@ -607,6 +614,76 @@ impl InMemoryDocumentRepository {
                 }
             }
         }
+    }
+
+    async fn apply_memory_index_folder_access(
+        &self,
+        rekeyed: &[(String, String)],
+        removed: &[String],
+    ) -> FolderAccessChange {
+        if rekeyed.is_empty() && removed.is_empty() {
+            return FolderAccessChange::None;
+        }
+        let Some(relations_store) = self.relations.get() else {
+            return FolderAccessChange::None;
+        };
+        let mut relations = relations_store.lock().await;
+        let mut change = FolderAccessChange::None;
+        if !rekeyed.is_empty() {
+            let rekey_map: HashMap<&str, &str> = rekeyed
+                .iter()
+                .map(|(old, new)| (old.as_str(), new.as_str()))
+                .collect();
+            let mut moved: Vec<((String, String, String), String)> = Vec::new();
+            relations.retain(|(subject, object_type, object_id), relation| {
+                if object_type == "folder"
+                    && let Some(&new_key) = rekey_map.get(object_id.as_str())
+                {
+                    moved.push((
+                        (subject.clone(), object_type.clone(), new_key.to_string()),
+                        relation.clone(),
+                    ));
+                    false
+                } else {
+                    true
+                }
+            });
+            if !moved.is_empty() {
+                for ((subject, object_type, object_id), relation) in moved {
+                    if relation == "owner"
+                        && relations.iter().any(
+                            |((_, existing_type, existing_id), existing_rel)| {
+                                existing_type == "folder"
+                                    && existing_id == &object_id
+                                    && existing_rel == "owner"
+                            },
+                        )
+                    {
+                        continue;
+                    }
+                    relations
+                        .entry((subject, object_type, object_id))
+                        .or_insert(relation);
+                }
+                change = FolderAccessChange::BroadcastAll;
+            }
+        }
+        if !removed.is_empty() {
+            let removed_set: HashSet<&str> = removed.iter().map(String::as_str).collect();
+            let before_len = relations.len();
+            relations.retain(|(_, object_type, object_id), _| {
+                !(object_type == "folder" && removed_set.contains(object_id.as_str()))
+            });
+            if relations.len() != before_len {
+                change = FolderAccessChange::BroadcastAll;
+            }
+        }
+        if change != FolderAccessChange::None
+            && let Some(generation) = self.permission_generation.get()
+        {
+            generation.fetch_add(1, Ordering::AcqRel);
+        }
+        change
     }
 
     fn mark_live(&self, ids: impl IntoIterator<Item = DocumentId>) {
@@ -882,6 +959,7 @@ impl InMemoryDocumentRepository {
             section_changes,
             detected_notifications,
             removed_recurring_task_ids: Vec::new(),
+            folder_access_change: FolderAccessChange::None,
         };
         document.mentions = mentions_since(crdt, &document.mentions, event.created_at);
         document.commenters = commenters_since(crdt, &document.commenters, event.created_at);
@@ -1367,12 +1445,14 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 last_event_id: document.last_event_id(),
             }));
         };
+        let mut rekeyed_index_folders = Vec::new();
         let mut removed_index_folders = Vec::new();
         if let Some(before_folders) = before_index_folders {
             let after_folders = index_folder_snapshot(&crdt);
             let moved = diff_moved_index_folders(&before_folders, &after_folders);
             self.validate_moved_workspace_index_folders(&documents, &moved)
                 .await?;
+            rekeyed_index_folders = diff_rekeyed_index_folders(&before_folders, &after_folders);
             removed_index_folders = diff_removed_index_folders(&before_folders, &after_folders);
         }
         let source_props = collect_live_source_props(&documents, None);
@@ -1388,7 +1468,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 &mut document.seen_notification_keys,
             )
         });
-        let (outcome, stored_at, updated_props) = self
+        let (mut outcome, stored_at, updated_props) = self
             .store_change(
                 id,
                 document,
@@ -1407,6 +1487,12 @@ impl DocumentRepository for InMemoryDocumentRepository {
             for key in &removed_index_folders {
                 store.schemas.remove(key);
             }
+        }
+        let folder_access_change = self
+            .apply_memory_index_folder_access(&rekeyed_index_folders, &removed_index_folders)
+            .await;
+        if let UpdateOutcome::Stored(ref mut update) = outcome {
+            update.folder_access_change = folder_access_change;
         }
         refresh_memory_dependent_triggers_for_source(
             &mut documents,
@@ -1476,12 +1562,14 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 return Err(RepositoryError::InvalidCommand(error.to_string()));
             }
         };
+        let mut rekeyed_index_folders = Vec::new();
         let mut removed_index_folders = Vec::new();
         if let Some(before_folders) = before_index_folders {
             let after_folders = index_folder_snapshot(&crdt);
             let moved = diff_moved_index_folders(&before_folders, &after_folders);
             self.validate_moved_workspace_index_folders(&documents, &moved)
                 .await?;
+            rekeyed_index_folders = diff_rekeyed_index_folders(&before_folders, &after_folders);
             removed_index_folders = diff_removed_index_folders(&before_folders, &after_folders);
         }
         let source_props = collect_live_source_props(&documents, None);
@@ -1497,7 +1585,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 &mut document.seen_notification_keys,
             )
         });
-        let (outcome, stored_at, updated_props) = self
+        let (mut outcome, stored_at, updated_props) = self
             .store_change(
                 id,
                 document,
@@ -1515,6 +1603,12 @@ impl DocumentRepository for InMemoryDocumentRepository {
             for key in &removed_index_folders {
                 store.schemas.remove(key);
             }
+        }
+        let folder_access_change = self
+            .apply_memory_index_folder_access(&rekeyed_index_folders, &removed_index_folders)
+            .await;
+        if let UpdateOutcome::Stored(ref mut update) = outcome {
+            update.folder_access_change = folder_access_change;
         }
         refresh_memory_dependent_triggers_for_source(
             &mut documents,
@@ -1867,6 +1961,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
             section_changes: section_changes.clone(),
             detected_notifications: Vec::new(),
             removed_recurring_task_ids: Vec::new(),
+            folder_access_change: FolderAccessChange::None,
         });
         document.mentions = mentions_since(&crdt, &document.mentions, now);
         document.commenters = commenters_since(&crdt, &document.commenters, now);
@@ -3538,6 +3633,7 @@ impl DocumentBatchWriter for InMemoryDocumentBatchWriter {
                         section_changes: Vec::new(),
                         detected_notifications: Vec::new(),
                         removed_recurring_task_ids: Vec::new(),
+                        folder_access_change: FolderAccessChange::None,
                     }
                 })
                 .collect::<Vec<_>>();

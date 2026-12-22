@@ -1408,3 +1408,132 @@ fn resolve_inherited_relations_and_folder_break_filtering_match_model() {
         Some(ROOT_FOLDER)
     );
 }
+
+#[test]
+fn folder_owners_keep_write_and_create_access_when_folder_is_private() {
+    let owner_id = SubjectId::user(UserId::new());
+    let doc_id = DocumentId::new();
+    let doc = document(doc_id, "page", Some(PROJECTS_FOLDER), None);
+    let sub_doc = document(
+        DocumentId::new(),
+        "page",
+        Some(PROJECTS_ARCHIVE_FOLDER),
+        None,
+    );
+    let child_page = document(
+        DocumentId::new(),
+        "page",
+        Some(PROJECTS_FOLDER),
+        Some(doc_id),
+    );
+    let private_doc = document(DocumentId::new(), "page", Some(PROJECTS_FOLDER), None);
+    let downgraded_doc = document(DocumentId::new(), "page", Some(PROJECTS_FOLDER), None);
+    let owner_rel = AccessRelation {
+        subject_id: owner_id.clone(),
+        object_type: "folder".to_string(),
+        object_id: ObjectId::folder(PROJECTS_FOLDER),
+        relation: "owner".to_string(),
+    };
+    let owner_control = AccessControl::new(
+        &groups(&[MEMBER_GROUP]),
+        vec![
+            owner_rel.clone(),
+            inherit_break("folder", PROJECTS_FOLDER),
+            inherit_break("document", &private_doc.id.to_string()),
+            AccessRelation {
+                subject_id: owner_id.clone(),
+                object_type: "document".to_string(),
+                object_id: ObjectId::document(downgraded_doc.id),
+                relation: "viewer".to_string(),
+            },
+        ],
+        vec![
+            doc.clone(),
+            sub_doc.clone(),
+            child_page.clone(),
+            private_doc.clone(),
+            downgraded_doc.clone(),
+        ],
+    );
+    assert_eq!(
+        owner_control.folder_access(PROJECTS_FOLDER),
+        AccessLevel::Write
+    );
+    assert!(owner_control.can_write_folder(PROJECTS_FOLDER));
+    assert!(owner_control.can_create_folder(PROJECTS_FOLDER));
+    assert!(owner_control.is_folder_owner(PROJECTS_FOLDER));
+    assert_eq!(
+        owner_control.folder_access(PROJECTS_ARCHIVE_FOLDER),
+        AccessLevel::Write
+    );
+    assert!(owner_control.can_create_folder(PROJECTS_ARCHIVE_FOLDER));
+    assert!(owner_control.is_folder_owner(PROJECTS_ARCHIVE_FOLDER));
+    assert!(!owner_control.is_folder_owner(ROOT_FOLDER));
+    assert_eq!(owner_control.document_access(&doc), AccessLevel::Write);
+    assert_eq!(owner_control.document_access(&sub_doc), AccessLevel::Write);
+    assert!(owner_control.is_document_owner(&doc));
+    assert!(owner_control.is_document_owner(&sub_doc));
+    assert!(owner_control.is_document_owner(&child_page));
+    assert!(!owner_control.is_document_owner(&private_doc));
+    assert_eq!(
+        owner_control.document_access(&private_doc),
+        AccessLevel::None
+    );
+    assert!(!owner_control.is_document_owner(&downgraded_doc));
+    assert_eq!(
+        owner_control.document_access(&downgraded_doc),
+        AccessLevel::Read
+    );
+
+    let isolated_sub_owner = AccessControl::new(
+        &groups(&[MEMBER_GROUP]),
+        vec![
+            owner_rel.clone(),
+            inherit_break("folder", PROJECTS_ARCHIVE_FOLDER),
+        ],
+        vec![sub_doc.clone()],
+    );
+    assert!(isolated_sub_owner.is_folder_owner(PROJECTS_FOLDER));
+    assert!(!isolated_sub_owner.is_folder_owner(PROJECTS_ARCHIVE_FOLDER));
+    assert!(!isolated_sub_owner.is_document_owner(&sub_doc));
+
+    let mut admin_rels = admin_relations();
+    admin_rels.push(inherit_break("folder", PROJECTS_FOLDER));
+    let other_admin = AccessControl::new(
+        &groups(&[ADMIN_GROUP]),
+        admin_rels,
+        vec![doc.clone(), sub_doc.clone()],
+    );
+    assert_eq!(
+        other_admin.folder_access(PROJECTS_FOLDER),
+        AccessLevel::None
+    );
+    assert!(!other_admin.can_write_folder(PROJECTS_FOLDER));
+    assert!(!other_admin.can_create_folder(PROJECTS_FOLDER));
+    assert!(!other_admin.is_folder_owner(PROJECTS_FOLDER));
+    assert!(!other_admin.is_folder_owner(PROJECTS_ARCHIVE_FOLDER));
+    assert!(!other_admin.is_document_owner(&doc));
+    assert_eq!(other_admin.document_access(&doc), AccessLevel::None);
+    assert_eq!(other_admin.document_access(&sub_doc), AccessLevel::None);
+
+    let inherited = resolve_inherited_relations(
+        &AccessControl::folder_chain(PROJECTS_FOLDER),
+        &[owner_rel.clone(), inherit_break("folder", PROJECTS_FOLDER)],
+        &admin_relations(),
+    );
+    assert_eq!(inherited.len(), 1);
+    assert_eq!(inherited[0].subject_id, owner_id);
+    assert_eq!(inherited[0].object_id.as_str(), PROJECTS_FOLDER);
+    assert_eq!(inherited[0].relation, "owner");
+
+    let breaks = principal_relevant_folder_breaks(
+        &Principal::authenticated([MEMBER_GROUP]),
+        &[owner_rel],
+        &[
+            inherit_break("folder", PROJECTS_ARCHIVE_FOLDER),
+            inherit_break("folder", NOTES_FOLDER),
+        ],
+    );
+    assert_eq!(breaks.len(), 1);
+    assert_eq!(breaks[0].object_id.as_str(), PROJECTS_ARCHIVE_FOLDER);
+}

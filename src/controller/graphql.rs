@@ -2491,7 +2491,11 @@ impl GraphqlMutation {
             .await
             .map_err(graphql_repository_error)?
             .ok_or_else(graphql_not_found)?;
-        let _ = publish_outcome(&context.state, document_id, outcome);
+        let persisted = publish_outcome(&context.state, document_id, outcome);
+        if let crate::controller::ws_session::Persisted::Stored(ref published) = persisted {
+            crate::controller::ws_session::publish_folder_access_change(&context.state, published)
+                .await;
+        }
         context.principal.invalidate_relations();
         Ok(GraphqlDocumentSnapshotHistorySummary {
             id: archived.id.to_string(),

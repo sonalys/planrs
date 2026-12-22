@@ -170,6 +170,39 @@ export class WasmAccessControl {
         return ret !== 0;
     }
     /**
+     * @param {string} id
+     * @returns {boolean}
+     */
+    isDocumentOwnerById(id) {
+        const ptr0 = passStringToWasm0(id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.wasmaccesscontrol_isDocumentOwnerById(this.__wbg_ptr, ptr0, len0);
+        return ret !== 0;
+    }
+    /**
+     * @param {string} document_json
+     * @returns {boolean}
+     */
+    isDocumentOwner(document_json) {
+        const ptr0 = passStringToWasm0(document_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.wasmaccesscontrol_isDocumentOwner(this.__wbg_ptr, ptr0, len0);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return ret[0] !== 0;
+    }
+    /**
+     * @param {string} key
+     * @returns {boolean}
+     */
+    isFolderOwner(key) {
+        const ptr0 = passStringToWasm0(key, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.wasmaccesscontrol_isFolderOwner(this.__wbg_ptr, ptr0, len0);
+        return ret !== 0;
+    }
+    /**
      * @param {string} groups_json
      * @param {string} relations_json
      * @param {string} documents_json

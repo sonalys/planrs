@@ -159,8 +159,10 @@ pub trait AccessRepository: Sync + Send {
     async fn apply_non_owner_relation_changes(
         &self,
         changes: &[BatchRelationChange],
+        private_folder_owner: Option<&SubjectId>,
     ) -> RepositoryResult<BatchRelationOutcome> {
         let mut deleted_keys = Vec::new();
+        let mut private_folders = Vec::new();
         for change in changes {
             match &change.relation {
                 Some(relation) => {
@@ -174,6 +176,13 @@ pub trait AccessRepository: Sync + Send {
                         .await?
                     {
                         return Ok(BatchRelationOutcome::ProtectedOwner);
+                    }
+                    if change.object_type == "folder"
+                        && change.subject_id.is_inherit()
+                        && relation == "none"
+                        && !private_folders.contains(&change.object_id)
+                    {
+                        private_folders.push(change.object_id.clone());
                     }
                 }
                 None => match self
@@ -196,6 +205,15 @@ pub trait AccessRepository: Sync + Send {
                     }
                     DeleteRelationOutcome::NotFound => {}
                 },
+            }
+        }
+        if let Some(owner) = private_folder_owner {
+            for folder_key in private_folders {
+                let existing = self.list_object_relations("folder", &folder_key).await?;
+                if !existing.iter().any(|relation| relation.relation == "owner") {
+                    self.set_relation(owner, "folder", &folder_key, "owner")
+                        .await?;
+                }
             }
         }
         Ok(BatchRelationOutcome::Applied { deleted_keys })

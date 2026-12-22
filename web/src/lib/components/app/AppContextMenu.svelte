@@ -48,6 +48,7 @@
     canCreateFolderKey: (key: string | null | undefined) => boolean
     canWriteReference: (id: DocumentId | null | undefined) => boolean
     canSharePage: (id: DocumentId) => boolean
+    canShareFolder?: (key: string | null | undefined) => boolean
     isFavorited?: (
       targetType: UserFavoriteTargetType,
       targetId: string,
@@ -99,6 +100,7 @@
     canCreateFolderKey,
     canWriteReference,
     canSharePage,
+    canShareFolder,
     isFavorited,
     offlinePolicyFor,
     onClose,
@@ -646,6 +648,10 @@
       creatingCollectionParentId !== target.folderId}
     {@const canRenameFolder =
       isAdmin && !!folder && renamingFolderId !== target.folderId}
+    {@const canShareThisFolder =
+      !!folder &&
+      !isCollection &&
+      (canShareFolder ? canShareFolder(folder.filter.folder) : isAdmin)}
     {@const canDeleteFolder =
       isAdmin &&
       !!folder &&
@@ -725,10 +731,10 @@
         : []),
     ]}
     {@render newSubmenu(folderNewActions)}
-    {#if (isAdmin && !isCollection) || canDeleteFolder}
+    {#if canShareThisFolder || canDeleteFolder}
       <hr />
     {/if}
-    {#if isAdmin && !isCollection}
+    {#if canShareThisFolder}
       <button
         role="menuitem"
         onclick={() => {
