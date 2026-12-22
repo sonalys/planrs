@@ -2,7 +2,7 @@
 set -eu
 
 INSTALL_URL='https://raw.githubusercontent.com/sonalys/planrs/main/scripts/install.sh'
-DEFAULT_IMAGE='ghcr.io/sonalys/planrs:dev'
+DEFAULT_IMAGE='ghcr.io/sonalys/planrs:latest'
 DEFAULT_PORT=3000
 START_TIMEOUT=120
 
@@ -1392,7 +1392,7 @@ x-logging: &logging
 
 services:
   app:
-    image: ${PLANRS_IMAGE:-ghcr.io/sonalys/planrs:dev}
+    image: ${PLANRS_IMAGE:-ghcr.io/sonalys/planrs:latest}
     environment:
       DATABASE_URL: postgres://planrs:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/planrs
       # Sign-in cookies are Secure by default (HTTPS or localhost). Change in .env.

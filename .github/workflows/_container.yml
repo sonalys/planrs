@@ -1,0 +1,372 @@
+name: container
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        required: true
+        type: string
+      tags:
+        required: true
+        type: string
+      version_name:
+        required: false
+        type: string
+        default: ""
+      attest:
+        required: false
+        type: boolean
+        default: false
+    secrets:
+      PLANRS_ANDROID_KEYSTORE_B64:
+        required: false
+      PLANRS_ANDROID_KEYSTORE_PASSWORD:
+        required: false
+      PLANRS_ANDROID_KEY_ALIAS:
+        required: false
+      PLANRS_ANDROID_KEY_PASSWORD:
+        required: false
+    outputs:
+      image_digest:
+        value: ${{ jobs.merge.outputs.digest }}
+      image_name:
+        value: ${{ jobs.merge.outputs.image_name }}
+      android_signed:
+        value: ${{ jobs.assets.outputs.android_signed }}
+      android_version_code:
+        value: ${{ jobs.assets.outputs.android_version_code }}
+      android_version_name:
+        value: ${{ jobs.assets.outputs.android_version_name }}
+
+permissions:
+  contents: read
+
+jobs:
+  assets:
+    name: Build web and Android assets
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      android_signed: ${{ steps.signing.outputs.android_signed }}
+      android_version_code: ${{ steps.version.outputs.android_version_code }}
+      android_version_name: ${{ steps.version.outputs.android_version_name }}
+      revision: ${{ steps.version.outputs.revision }}
+      created: ${{ steps.version.outputs.created }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+
+      - name: Resolve version metadata
+        id: version
+        env:
+          INPUT_VERSION_NAME: ${{ inputs.version_name }}
+        run: |
+          android_commit="$(git log -n 1 -m --first-parent --format=%H -- mobile/ 2>/dev/null || true)"
+          if [ -z "$android_commit" ]; then
+            android_commit="$(git rev-parse HEAD)"
+          fi
+          version_code="$(git rev-list --count "$android_commit" 2>/dev/null || echo 1)"
+          if [ -n "$INPUT_VERSION_NAME" ]; then
+            version_name="$INPUT_VERSION_NAME"
+          else
+            exact_tag="$(git describe --tags --exact-match 2>/dev/null || true)"
+            if [ -n "$exact_tag" ]; then
+              version_name="${exact_tag#v}"
+            else
+              short_sha="$(git rev-parse --short=7 "$android_commit")"
+              version_name="0.1.0+${version_code}.${short_sha}"
+            fi
+          fi
+          version_name="$(printf '%s' "$version_name" | sed 's/[^0-9A-Za-z._+-]/-/g')"
+          revision="$(git rev-parse HEAD)"
+          created="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+          {
+            echo "android_version_code=${version_code}"
+            echo "android_version_name=${version_name}"
+            echo "revision=${revision}"
+            echo "created=${created}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Prepare Android signing secrets
+        id: signing
+        env:
+          PLANRS_ANDROID_KEYSTORE_B64: ${{ secrets.PLANRS_ANDROID_KEYSTORE_B64 }}
+          PLANRS_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.PLANRS_ANDROID_KEYSTORE_PASSWORD }}
+          PLANRS_ANDROID_KEY_ALIAS: ${{ secrets.PLANRS_ANDROID_KEY_ALIAS }}
+          PLANRS_ANDROID_KEY_PASSWORD: ${{ secrets.PLANRS_ANDROID_KEY_PASSWORD }}
+        run: |
+          set_count=0
+          for value in \
+            "${PLANRS_ANDROID_KEYSTORE_B64:-}" \
+            "${PLANRS_ANDROID_KEYSTORE_PASSWORD:-}" \
+            "${PLANRS_ANDROID_KEY_ALIAS:-}" \
+            "${PLANRS_ANDROID_KEY_PASSWORD:-}"; do
+            [ -n "$value" ] && set_count=$((set_count + 1))
+          done
+          if [ "$set_count" -gt 0 ] && [ "$set_count" -lt 4 ]; then
+            echo "::error::Incomplete Android signing secrets: configure all 4 secrets (PLANRS_ANDROID_KEYSTORE_B64, PLANRS_ANDROID_KEYSTORE_PASSWORD, PLANRS_ANDROID_KEY_ALIAS, PLANRS_ANDROID_KEY_PASSWORD) or none."
+            exit 1
+          fi
+          secret_dir="${RUNNER_TEMP}/android-secrets"
+          mkdir -p "$secret_dir"
+          chmod 700 "$secret_dir"
+          ks_file="${secret_dir}/release.keystore"
+          env_file="${secret_dir}/signing.env"
+          : > "$ks_file"
+          : > "$env_file"
+          chmod 600 "$ks_file" "$env_file"
+          signed="false"
+          if [ "$set_count" -eq 4 ]; then
+            printf '%s' "$PLANRS_ANDROID_KEYSTORE_B64" | base64 -d > "$ks_file"
+            {
+              printf 'PLANRS_ANDROID_KEYSTORE_PASSWORD=%q\n' "$PLANRS_ANDROID_KEYSTORE_PASSWORD"
+              printf 'PLANRS_ANDROID_KEY_ALIAS=%q\n' "$PLANRS_ANDROID_KEY_ALIAS"
+              printf 'PLANRS_ANDROID_KEY_PASSWORD=%q\n' "$PLANRS_ANDROID_KEY_PASSWORD"
+            } > "$env_file"
+            signed="true"
+          fi
+          {
+            echo "android_signed=${signed}"
+            echo "keystore_file=${ks_file}"
+            echo "signing_env_file=${env_file}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build web bundle
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: web-export
+          outputs: type=local,dest=${{ runner.temp }}/web-ctx
+          cache-from: type=gha,scope=web-assets
+          cache-to: type=gha,scope=web-assets,mode=max
+
+      - name: Build Android APK
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: android-export
+          build-args: |
+            PLANRS_ANDROID_VERSION_CODE=${{ steps.version.outputs.android_version_code }}
+            PLANRS_ANDROID_VERSION_NAME=${{ steps.version.outputs.android_version_name }}
+          secret-files: |
+            android_keystore=${{ steps.signing.outputs.keystore_file }}
+            android_signing_env=${{ steps.signing.outputs.signing_env_file }}
+          outputs: type=local,dest=${{ runner.temp }}/android-ctx
+          cache-from: type=gha,scope=android-assets
+          cache-to: type=gha,scope=android-assets,mode=max
+
+      - name: Verify exported assets
+        run: |
+          test -f "${RUNNER_TEMP}/web-ctx/web/dist/index.html"
+          test -f "${RUNNER_TEMP}/android-ctx/android-dist/planrs.apk"
+          test -f "${RUNNER_TEMP}/android-ctx/android-dist/metadata.json"
+          expected_sha="$(jq -r '.sha256' "${RUNNER_TEMP}/android-ctx/android-dist/metadata.json")"
+          actual_sha="$(sha256sum "${RUNNER_TEMP}/android-ctx/android-dist/planrs.apk" | awk '{print $1}')"
+          test -n "$expected_sha"
+          test "$expected_sha" = "$actual_sha"
+
+      - name: Upload web context
+        uses: actions/upload-artifact@v7
+        with:
+          name: web-ctx
+          path: ${{ runner.temp }}/web-ctx
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload Android context
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-ctx
+          path: ${{ runner.temp }}/android-ctx
+          if-no-files-found: error
+          retention-days: 1
+
+  build:
+    name: Build container (${{ matrix.arch }})
+    needs: [assets]
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Download web context
+        uses: actions/download-artifact@v8
+        with:
+          name: web-ctx
+          path: ${{ runner.temp }}/web-ctx
+
+      - name: Download Android context
+        uses: actions/download-artifact@v8
+        with:
+          name: android-ctx
+          path: ${{ runner.temp }}/android-ctx
+
+      - name: Resolve image name
+        id: image
+        run: |
+          image_name="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          echo "name=${image_name}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push by digest
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          build-contexts: |
+            web=${{ runner.temp }}/web-ctx
+            android=${{ runner.temp }}/android-ctx
+          labels: |
+            org.opencontainers.image.title=planrs
+            org.opencontainers.image.description=A private workspace for notes, tables, canvases, and maps
+            org.opencontainers.image.url=https://github.com/${{ github.repository }}
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ needs.assets.outputs.revision }}
+            org.opencontainers.image.created=${{ needs.assets.outputs.created }}
+            org.opencontainers.image.version=${{ needs.assets.outputs.android_version_name }}
+          outputs: type=image,name=${{ steps.image.outputs.name }},push-by-digest=true,name-canonical=true,push=true
+          provenance: false
+          sbom: false
+          cache-from: type=gha,scope=server-${{ matrix.arch }}
+          cache-to: type=gha,scope=server-${{ matrix.arch }},mode=max
+
+      - name: Export platform digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          if [ -z "$DIGEST" ]; then
+            echo "::error::Missing image digest from build step."
+            exit 1
+          fi
+          mkdir -p "${RUNNER_TEMP}/digests"
+          touch "${RUNNER_TEMP}/digests/${DIGEST#sha256:}"
+
+      - name: Upload platform digest
+        uses: actions/upload-artifact@v7
+        with:
+          name: digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  merge:
+    name: Publish multi-arch manifest
+    needs: [assets, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    outputs:
+      digest: ${{ steps.publish.outputs.digest }}
+      image_name: ${{ steps.publish.outputs.image_name }}
+    steps:
+      - name: Download platform digests
+        uses: actions/download-artifact@v8
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: digest-*
+          merge-multiple: true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create and push multi-arch manifest
+        id: publish
+        env:
+          INPUT_TAGS: ${{ inputs.tags }}
+          REVISION: ${{ needs.assets.outputs.revision }}
+          CREATED: ${{ needs.assets.outputs.created }}
+          VERSION_NAME: ${{ needs.assets.outputs.android_version_name }}
+        run: |
+          image_name="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          tag_args=()
+          first_tag=""
+          while IFS= read -r tag; do
+            [ -n "$tag" ] || continue
+            tag_args+=(-t "$tag")
+            if [ -z "$first_tag" ]; then
+              first_tag="$tag"
+            fi
+          done <<< "$INPUT_TAGS"
+          if [ "${#tag_args[@]}" -eq 0 ]; then
+            echo "::error::No container image tags provided."
+            exit 1
+          fi
+          digest_refs=()
+          for file in "${RUNNER_TEMP}/digests"/*; do
+            [ -f "$file" ] || continue
+            digest_refs+=("${image_name}@sha256:$(basename "$file")")
+          done
+          if [ "${#digest_refs[@]}" -eq 0 ]; then
+            echo "::error::No platform digests found."
+            exit 1
+          fi
+          docker buildx imagetools create \
+            --annotation "index:org.opencontainers.image.title=planrs" \
+            --annotation "index:org.opencontainers.image.description=A private workspace for notes, tables, canvases, and maps" \
+            --annotation "index:org.opencontainers.image.url=https://github.com/${GITHUB_REPOSITORY}" \
+            --annotation "index:org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --annotation "index:org.opencontainers.image.revision=${REVISION}" \
+            --annotation "index:org.opencontainers.image.created=${CREATED}" \
+            --annotation "index:org.opencontainers.image.version=${VERSION_NAME}" \
+            "${tag_args[@]}" \
+            "${digest_refs[@]}"
+          docker buildx imagetools inspect "$first_tag"
+          manifest_digest="$(docker buildx imagetools inspect "$first_tag" --format '{{json .Manifest}}' | jq -r '.digest')"
+          if [ -z "$manifest_digest" ] || [ "$manifest_digest" = "null" ]; then
+            echo "::error::Failed to resolve multi-arch manifest digest."
+            exit 1
+          fi
+          {
+            echo "image_name=${image_name}"
+            echo "digest=${manifest_digest}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Attest container image provenance
+        if: inputs.attest == true
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-name: ${{ steps.publish.outputs.image_name }}
+          subject-digest: ${{ steps.publish.outputs.digest }}
+          push-to-registry: true

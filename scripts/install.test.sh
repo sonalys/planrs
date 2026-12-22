@@ -377,7 +377,7 @@ check "FR-INSTALL-030 compose.yml wires cookie, link previews, web push, and OID
 check "FR-INSTALL-008 the port defaults to 3000" test "$(env_value "$dir" PLANRS_PORT)" = 3000
 check "FR-INSTALL-008 the port is bound to loopback" test "$(env_value "$dir" PLANRS_BIND)" = 127.0.0.1
 check "FR-INSTALL-005 the image is the published planrs image" \
-  test "$(env_value "$dir" PLANRS_IMAGE)" = ghcr.io/sonalys/planrs:dev
+  test "$(env_value "$dir" PLANRS_IMAGE)" = ghcr.io/sonalys/planrs:latest
 check "FR-INSTALL-005 the project is named after the folder" grep -qx 'name: planrs' "$dir/compose.yml"
 check "FR-INSTALL-005 both services restart unless stopped" \
   test "$(grep -c 'restart: unless-stopped' "$dir/compose.yml")" -eq 2

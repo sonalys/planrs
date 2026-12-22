@@ -239,7 +239,7 @@ check_key() {
           Makefile \
           Dockerfile \
           .dockerignore \
-          .gitea/workflows/ci.yml \
+          .github/workflows/_checks.yml \
           scripts/worktree-target.sh \
           scripts/worktree-env.sh \
           scripts/worktree-new.sh \
@@ -488,7 +488,7 @@ affected_checks() {
       scripts/agent-otel.test.sh | scripts/agent-debugger.mjs)
         add_checks script-test
         ;;
-      Dockerfile | .dockerignore | .gitea/*)
+      Dockerfile | .dockerignore | .github/*)
         add_checks script-test
         ;;
       *.md | docs/* | .gitignore | .gitattributes | plugins/*)

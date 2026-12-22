@@ -1,11 +1,11 @@
-name: ci
+name: checks
 
 on:
-  push:
-    branches: [main]
-    tags: ["v*"]
-  pull_request:
-  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -14,12 +14,14 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  backend:
+  rust:
     name: Rust
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     services:
       postgres:
         image: postgres:19-alpine
+        ports:
+          - 5432:5432
         env:
           POSTGRES_USER: planrs
           POSTGRES_PASSWORD: planrs_ci
@@ -30,11 +32,20 @@ jobs:
           --health-timeout 5s
           --health-retries 12
     env:
-      PLANRS_TEST_DATABASE_URL: postgres://planrs:planrs_ci@postgres:5432/planrs_test
-      AUTHZ_POSTGRES_URL: postgres://planrs:planrs_ci@postgres:5432/planrs_test
+      PLANRS_TEST_DATABASE_URL: postgres://planrs:planrs_ci@127.0.0.1:5432/planrs_test
+      AUTHZ_POSTGRES_URL: postgres://planrs:planrs_ci@127.0.0.1:5432/planrs_test
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Install native linker
+        run: |
+          if ! command -v clang >/dev/null 2>&1 || ! command -v ld.lld >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends clang lld
+          fi
 
       - name: Install Rust 1.100
         run: |
@@ -52,7 +63,7 @@ jobs:
           rustup target add wasm32-unknown-unknown
 
       - name: Cache Cargo dependencies and tools
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry/index
@@ -69,6 +80,7 @@ jobs:
 
       - name: Lint
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
       - name: Lint the WASM build
         run: |
           cargo clippy \
@@ -96,51 +108,56 @@ jobs:
 
   web:
     name: Web
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
 
-      - name: Install Bun
-        run: |
-          if ! command -v bun >/dev/null 2>&1; then
-            curl -fsSL https://bun.sh/install | bash
-          fi
-          echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
 
       - name: Cache Bun packages
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.bun/install/cache
-          key: ${{ runner.os }}-bun-${{ hashFiles('web/bun.lock', 'web/package.json', 'web/patches/**') }}
+          key: ${{ runner.os }}-bun-${{ hashFiles('web/bun.lock', 'web/package.json') }}
           restore-keys: |
             ${{ runner.os }}-bun-
 
       - name: Install dependencies
-        working-directory: web
-        run: bun install --frozen-lockfile --prefer-offline
+        run: make web-install
 
       - name: Cache WASM bindings
         id: wasm-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: web/src/wasm
           key: ${{ runner.os }}-wasm-0.2.130-${{ hashFiles('Cargo.toml', 'Cargo.lock', '.cargo/config.toml', 'scripts/session-build.sh', 'crates/authz/Cargo.toml', 'crates/authz/src/**', 'crates/planrs-api/Cargo.toml', 'crates/planrs-api/src/**', 'crates/planrs-auth/Cargo.toml', 'crates/planrs-auth/src/**', 'crates/planrs-automation/Cargo.toml', 'crates/planrs-automation/src/**', 'crates/planrs-crdt/Cargo.toml', 'crates/planrs-crdt/src/**', 'crates/planrs-local-graphql/Cargo.toml', 'crates/planrs-local-graphql/src/**', 'crates/planrs-richtext/Cargo.toml', 'crates/planrs-richtext/src/**', 'crates/planrs-themes/Cargo.toml', 'crates/planrs-themes/src/**', 'crates/planrs-wasm/Cargo.toml', 'crates/planrs-wasm/src/**') }}
 
       - name: Cache Cargo WASM build
         if: steps.wasm-cache.outputs.cache-hit != 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             ~/.cargo/bin/wasm-bindgen
+            target/wasm-target
             target/wasm32-unknown-unknown
-            target/wasm-release
           key: ${{ runner.os }}-cargo-wasm-0.2.130-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml') }}
           restore-keys: |
             ${{ runner.os }}-cargo-wasm-0.2.130-
+
+      - name: Install native linker
+        if: steps.wasm-cache.outputs.cache-hit != 'true'
+        run: |
+          if ! command -v clang >/dev/null 2>&1 || ! command -v ld.lld >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends clang lld
+          fi
 
       - name: Install Rust toolchain
         run: |
@@ -172,8 +189,16 @@ jobs:
         if: steps.wasm-cache.outputs.cache-hit == 'true'
         run: touch web/src/wasm/planrs_bg.wasm
 
+      - name: Upload WASM bindings
+        uses: actions/upload-artifact@v7
+        with:
+          name: web-wasm
+          path: web/src/wasm
+          if-no-files-found: error
+          retention-days: 1
+
       - name: Cache Svelte typecheck forms
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             web/.svelte-check
@@ -206,112 +231,147 @@ jobs:
         working-directory: web
         run: bun run build
 
-  checks:
-    name: Checks
-    runs-on: ubuntu-latest
+  web-browser:
+    name: Web browser
+    needs: [web]
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
-      - name: Install jq
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Cache Bun packages
+        uses: actions/cache@v6
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('web/bun.lock', 'web/package.json') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
+
+      - name: Install dependencies
+        run: make web-install
+
+      - name: Download WASM bindings
+        uses: actions/download-artifact@v8
+        with:
+          name: web-wasm
+          path: web/src/wasm
+
+      - name: Refresh WASM timestamp
+        run: touch web/src/wasm/planrs_bg.wasm
+
+      - name: Cache Playwright Chromium
+        id: playwright-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('web/bun.lock') }}
+
+      - name: Install Playwright Chromium
+        working-directory: web
         run: |
-          if ! command -v jq >/dev/null; then
-            as_root=""
-            [ "$(id -u)" -eq 0 ] || as_root=sudo
-            $as_root apt-get update
-            $as_root apt-get install -y jq
+          if [ "${{ steps.playwright-cache.outputs.cache-hit }}" != "true" ]; then
+            ./node_modules/.bin/playwright install chromium
           fi
+          ./node_modules/.bin/playwright install-deps chromium
+
+      - name: Test in Chromium
+        run: make web-browser-test
+
+  android:
+    name: Android
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Cache mobile Bun packages
+        uses: actions/cache@v6
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-mobile-${{ hashFiles('mobile/bun.lock', 'mobile/package.json') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-mobile-
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-home-cache-cleanup: true
+
+      - name: Ensure Android SDK 35
+        run: |
+          sdkmanager="$(command -v sdkmanager || echo "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager")"
+          (yes || true) | "$sdkmanager" --licenses >/dev/null
+          "$sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Run Android unit tests
+        run: make android-test
+
+  checks:
+    name: Checks
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Cache Bun packages
+        uses: actions/cache@v6
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('web/bun.lock', 'web/package.json') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
+
       - name: Fetch main
         run: git fetch --no-tags origin main
 
       - name: Check fixtures
-        env:
-          FIXTURES_BASE: origin/main
-        run: make fixtures-check
+        run: |
+          base_ref="origin/main"
+          if ! git merge-base --is-ancestor origin/main HEAD 2>/dev/null; then
+            mb="$(git merge-base HEAD origin/main 2>/dev/null || true)"
+            if [ -n "$mb" ]; then
+              base_ref="$mb"
+            fi
+          fi
+          FIXTURES_BASE="$base_ref" make fixtures-check
+
       - name: Check no comments
         run: make no-comments
-      - name: Test the installer
-        run: make install-test
-
-      - name: Test build and merge scripts
-        run: make script-test
-
-  image:
-    name: Container image
-    runs-on: ubuntu-latest
-    needs: [backend, web, checks]
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: Validate compose file
         run: docker compose config --quiet
 
-      - name: Resolve image name and tags
-        id: meta
+      - name: Test the installer with bash
         env:
-          REGISTRY_OVERRIDE: ${{ vars.REGISTRY }}
-        run: |
-          registry="${REGISTRY_OVERRIDE:-${GITHUB_SERVER_URL#https://}}"
-          image="$(printf '%s/%s' "$registry" "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
-          short_sha="$(printf '%s' "$GITHUB_SHA" | cut -c1-12)"
-          sha_tag="$image:sha-$short_sha"
+          INSTALL_SHELL: bash
+        run: make install-test
 
-          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
-            tag="$GITHUB_REF_NAME"
-            extra_tags=""
-          elif [[ "$GITHUB_REF_NAME" == "main" ]]; then
-            tag="latest"
-            extra_tags="$image:main"
-          else
-            tag="sha-$short_sha"
-            extra_tags=""
-          fi
-
-          {
-            echo "image=$image"
-            echo "tag=$tag"
-            echo "sha_tag=$sha_tag"
-            echo "extra_tags=$extra_tags"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Build image
+      - name: Test the installer with dash
         env:
-          PLANRS_ANDROID_KEYSTORE_B64: ${{ secrets.PLANRS_ANDROID_KEYSTORE_B64 }}
-          PLANRS_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.PLANRS_ANDROID_KEYSTORE_PASSWORD }}
-          PLANRS_ANDROID_KEY_ALIAS: ${{ secrets.PLANRS_ANDROID_KEY_ALIAS }}
-          PLANRS_ANDROID_KEY_PASSWORD: ${{ secrets.PLANRS_ANDROID_KEY_PASSWORD }}
-        run: make image IMAGE="${{ steps.meta.outputs.image }}" TAG="${{ steps.meta.outputs.tag }}"
+          INSTALL_SHELL: dash
+        run: make install-test
 
-      - name: Log in to the registry
-        if: gitea.event_name != 'pull_request'
-        env:
-          REGISTRY_OVERRIDE: ${{ vars.REGISTRY }}
-          REGISTRY_TOKEN: ${{ secrets.GITEA_TOKEN }}
-        run: |
-          registry="${REGISTRY_OVERRIDE:-${GITHUB_SERVER_URL#https://}}"
-          printf '%s' "$REGISTRY_TOKEN" \
-            | docker login "$registry" --username "${{ gitea.actor }}" --password-stdin
-
-      - name: Push image
-        if: gitea.event_name != 'pull_request'
-        env:
-          IMAGE: ${{ steps.meta.outputs.image }}
-          TAG: ${{ steps.meta.outputs.tag }}
-          SHA_TAG: ${{ steps.meta.outputs.sha_tag }}
-          EXTRA_TAGS: ${{ steps.meta.outputs.extra_tags }}
-        run: |
-          primary="$IMAGE:$TAG"
-          tags="$primary"
-          for extra in "$SHA_TAG" $EXTRA_TAGS; do
-            [ "$extra" = "$primary" ] && continue
-            docker tag "$primary" "$extra"
-            tags="$tags $extra"
-          done
-          for tag in $tags; do
-            docker push "$tag"
-          done
+      - name: Test build and merge scripts
+        run: make script-test

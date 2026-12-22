@@ -1,0 +1,58 @@
+name: publish-dev
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: publish-dev
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Prepare dev image tags
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-24.04
+    outputs:
+      commit: ${{ steps.meta.outputs.commit }}
+      tags: ${{ steps.meta.outputs.tags }}
+    steps:
+      - name: Compute tags
+        id: meta
+        env:
+          TARGET_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+        run: |
+          image_name="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          short_sha="$(printf '%s' "$TARGET_SHA" | cut -c1-12)"
+          {
+            echo "commit=${TARGET_SHA}"
+            echo "tags<<EOF"
+            echo "${image_name}:dev"
+            echo "${image_name}:main"
+            echo "${image_name}:sha-${short_sha}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+  publish:
+    name: Publish dev image
+    needs: [prepare]
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/_container.yml
+    with:
+      ref: ${{ needs.prepare.outputs.commit }}
+      tags: ${{ needs.prepare.outputs.tags }}
+      attest: false
+    secrets: inherit

@@ -469,15 +469,15 @@ cache_affected_wasm=$(
 )
 ci_clippy_wasm=$(
   awk '/name: Lint the WASM build/ { inside=1; next } inside && /^[[:space:]]*- name:/ { exit } inside { print }' \
-    "$repo_root/.gitea/workflows/ci.yml" |
+    "$repo_root/.github/workflows/_checks.yml" |
     grep -oE -- '-p [a-z0-9-]+' | awk '{ print $2 }' | LC_ALL=C sort -u
 )
 ci_cache_src_wasm=$(
-  grep -E 'key:.*-wasm-.*hashFiles' "$repo_root/.gitea/workflows/ci.yml" |
+  grep -E 'key:.*-wasm-.*hashFiles' "$repo_root/.github/workflows/_checks.yml" |
     grep -oE 'crates/[a-z0-9-]+/src/\*\*' | sed 's|^crates/||; s|/src/\*\*$||' | LC_ALL=C sort
 )
 ci_cache_toml_wasm=$(
-  grep -E 'key:.*-wasm-.*hashFiles' "$repo_root/.gitea/workflows/ci.yml" |
+  grep -E 'key:.*-wasm-.*hashFiles' "$repo_root/.github/workflows/_checks.yml" |
     grep -oE 'crates/[a-z0-9-]+/Cargo\.toml' | sed 's|^crates/||; s|/Cargo\.toml$||' | LC_ALL=C sort
 )
 dockerfile_wasm=$(

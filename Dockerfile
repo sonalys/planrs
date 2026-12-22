@@ -62,7 +62,7 @@ COPY wit ./wit
 
 RUN cargo build --release --locked --bin planrs
 
-FROM rust:1.100-bookworm AS wasm
+FROM --platform=$BUILDPLATFORM rust:1.100-bookworm AS wasm
 
 WORKDIR /app
 RUN binaryen_version=133 \
@@ -119,7 +119,7 @@ RUN cargo build -p planrs-wasm --profile wasm-release --locked --target wasm32-u
     && chmod 644 /wasm/* \
     && touch -d '@0' /wasm/*
 
-FROM oven/bun:1 AS web
+FROM --platform=$BUILDPLATFORM oven/bun:1 AS web
 
 WORKDIR /web
 COPY web/package.json web/bun.lock ./
@@ -143,7 +143,7 @@ RUN set -eu; \
     fi; \
     PLANRS_BUILD_VERSION="$version" bun run build
 
-FROM eclipse-temurin:21-jdk-noble AS android
+FROM --platform=$BUILDPLATFORM eclipse-temurin:21-jdk-noble AS android
 
 ENV ANDROID_HOME=/opt/android-sdk \
     ANDROID_SDK_ROOT=/opt/android-sdk
@@ -217,6 +217,12 @@ RUN --mount=type=secret,id=android_keystore,target=/run/secrets/android_keystore
         "${sha}" \
         "${size}" \
         "${published_at}" > /android-dist/metadata.json
+
+FROM scratch AS web-export
+COPY --from=web /web/dist /web/dist
+
+FROM scratch AS android-export
+COPY --from=android /android-dist /android-dist
 
 FROM debian:bookworm-slim AS runtime
 

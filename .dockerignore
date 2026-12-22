@@ -1,6 +1,5 @@
 .git
 .github
-.gitea
 .worktrees
 .env
 .env.*
