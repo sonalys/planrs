@@ -4279,6 +4279,76 @@ async fn folder_owners_keep_access_when_private_support_transfer_and_block_demot
             .await,
         Err(WorkspaceError::Unauthorized)
     ));
+
+    bob_backend
+        .delete_relation(DeleteRelationInput {
+            subject_id: SubjectId::inherit(),
+            object_type: "folder".to_string(),
+            object_id: ObjectId::folder(PROJECTS_ARCHIVE_FOLDER),
+        })
+        .await
+        .unwrap();
+    bob_backend
+        .set_relation(SetRelationInput {
+            subject_id: SubjectId::inherit(),
+            object_type: "folder".to_string(),
+            object_id: ObjectId::folder(PROJECTS_ARCHIVE_FOLDER),
+            relation: "owner".to_string(),
+        })
+        .await
+        .unwrap();
+    let archive_after_clear = carol_backend
+        .object_relations("folder", PROJECTS_ARCHIVE_FOLDER)
+        .await
+        .unwrap();
+    assert!(
+        !archive_after_clear
+            .iter()
+            .any(|rel| rel.relation == "owner")
+    );
+
+    carol_backend
+        .set_relation(SetRelationInput {
+            subject_id: SubjectId::inherit(),
+            object_type: "document".to_string(),
+            object_id: ObjectId::document(carol_page.id),
+            relation: "owner".to_string(),
+        })
+        .await
+        .unwrap();
+    let doc_after_clear = carol_backend
+        .object_relations("document", &carol_page.id.to_string())
+        .await
+        .unwrap();
+    assert!(!doc_after_clear.iter().any(|rel| rel.relation == "owner"));
+
+    carol_backend
+        .set_relation(SetRelationInput {
+            subject_id: SubjectId::inherit(),
+            object_type: "document".to_string(),
+            object_id: ObjectId::document(carol_page.id),
+            relation: "none".to_string(),
+        })
+        .await
+        .unwrap();
+    let doc_after_private = carol_backend
+        .object_relations("document", &carol_page.id.to_string())
+        .await
+        .unwrap();
+    assert!(doc_after_private.iter().any(|rel| {
+        rel.subject_id == SubjectId::user(carol_user.id) && rel.relation == "owner"
+    }));
+    assert!(matches!(
+        carol_backend
+            .set_relation(SetRelationInput {
+                subject_id: SubjectId::inherit(),
+                object_type: "document".to_string(),
+                object_id: ObjectId::document(carol_page.id),
+                relation: "owner".to_string(),
+            })
+            .await,
+        Err(WorkspaceError::Invalid { .. })
+    ));
 }
 
 #[tokio::test]

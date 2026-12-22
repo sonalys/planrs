@@ -8,8 +8,8 @@ use std::{
 
 use super::{InMemoryUserRepository, RelationStore};
 use crate::ports::repository::{
-    AccessRelation, AccessRepository, DeleteRelationOutcome, DocumentId, RepositoryResult,
-    SubjectId, UserId,
+    AccessRelation, AccessRepository, ClearOwnerOutcome, DeleteRelationOutcome, DocumentId,
+    RepositoryResult, SubjectId, UserId,
     access::{BatchRelationChange, BatchRelationOutcome},
 };
 
@@ -317,6 +317,42 @@ impl AccessRepository for InMemoryAccessRepository {
         Ok(previous)
     }
 
+    async fn clear_owner(
+        &self,
+        object_type: &str,
+        object_id: &str,
+    ) -> RepositoryResult<ClearOwnerOutcome> {
+        let mut relations = self.relations.lock().await;
+        if relations
+            .get(&(
+                SubjectId::INHERIT.to_string(),
+                object_type.to_string(),
+                object_id.to_string(),
+            ))
+            .map(String::as_str)
+            == Some("none")
+        {
+            return Ok(ClearOwnerOutcome::Isolated);
+        }
+        let mut previous = Vec::new();
+        relations.retain(|(existing_subject, kind, id), relation| {
+            if kind == object_type && id == object_id && relation == "owner" {
+                previous.push(
+                    existing_subject
+                        .parse()
+                        .expect("stored subject id is valid"),
+                );
+                false
+            } else {
+                true
+            }
+        });
+        if !previous.is_empty() {
+            self.bump_permission_generation();
+        }
+        Ok(ClearOwnerOutcome::Cleared(previous))
+    }
+
     async fn delete_relation(
         &self,
         subject_id: &SubjectId,
@@ -365,7 +401,7 @@ impl AccessRepository for InMemoryAccessRepository {
     async fn apply_non_owner_relation_changes(
         &self,
         changes: &[BatchRelationChange],
-        private_folder_owner: Option<&SubjectId>,
+        private_owner: Option<&SubjectId>,
     ) -> RepositoryResult<BatchRelationOutcome> {
         if changes.is_empty() {
             return Ok(BatchRelationOutcome::Applied {
@@ -384,7 +420,7 @@ impl AccessRepository for InMemoryAccessRepository {
             }
         }
         let mut deleted_keys = Vec::new();
-        let mut private_folders = Vec::new();
+        let mut private_targets: Vec<(String, String)> = Vec::new();
         let mut mutated = false;
         for change in changes {
             let key = (
@@ -396,12 +432,14 @@ impl AccessRepository for InMemoryAccessRepository {
                 Some(relation) => {
                     relations.insert(key, relation.clone());
                     mutated = true;
-                    if change.object_type == "folder"
+                    if matches!(change.object_type.as_str(), "folder" | "document")
                         && change.subject_id.is_inherit()
                         && relation == "none"
-                        && !private_folders.contains(&change.object_id)
                     {
-                        private_folders.push(change.object_id.clone());
+                        let target = (change.object_type.clone(), change.object_id.clone());
+                        if !private_targets.contains(&target) {
+                            private_targets.push(target);
+                        }
                     }
                 }
                 None => {
@@ -416,16 +454,18 @@ impl AccessRepository for InMemoryAccessRepository {
                 }
             }
         }
-        if let Some(owner) = private_folder_owner {
-            for folder_key in private_folders {
+        if let Some(owner) = private_owner {
+            for (target_type, target_id) in private_targets {
                 let has_owner = relations
                     .iter()
                     .any(|((_, object_type, object_id), relation)| {
-                        object_type == "folder" && object_id == &folder_key && relation == "owner"
+                        object_type == &target_type
+                            && object_id == &target_id
+                            && relation == "owner"
                     });
                 if !has_owner {
                     relations.insert(
-                        (owner.to_string(), "folder".to_string(), folder_key),
+                        (owner.to_string(), target_type, target_id),
                         "owner".to_string(),
                     );
                     mutated = true;

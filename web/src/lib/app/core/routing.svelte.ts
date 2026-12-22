@@ -10,7 +10,7 @@ import {
 } from '@/lib/models/workspace/folders'
 import { isCollectionNode } from '@/lib/models/workspace/indexTree'
 import type { DocumentId, UserId } from '@/lib/models/ids'
-import { tryUuid } from '@/lib/models/ids'
+import { tryFolderKey, tryUuid } from '@/lib/models/ids'
 import {
   LINK_UNAVAILABLE,
   parseTableCellReferenceSection,
@@ -159,6 +159,7 @@ class RoutingState {
     }
     if (pageId) {
       const automationsOpen = Boolean(coreLifecycle.getAutomationsRoute())
+      const shareOpen = Boolean(coreLifecycle.getShareRoute())
       const snapshotId = coreLifecycle.getViewingSnapshotId()
       const snapshotCounter = coreLifecycle.getViewingSnapshotCounter()
       items.push({
@@ -166,9 +167,11 @@ class RoutingState {
         label: pageTitle(pageId),
         ...(automationsOpen
           ? { onSelect: () => coreLifecycle.closeAutomations() }
-          : snapshotId
-            ? { onSelect: () => void coreLifecycle.exitSnapshotView() }
-            : {}),
+          : shareOpen
+            ? { onSelect: () => coreLifecycle.exitShare() }
+            : snapshotId
+              ? { onSelect: () => void coreLifecycle.exitSnapshotView() }
+              : {}),
       })
       if (snapshotId) {
         items.push({
@@ -187,7 +190,17 @@ class RoutingState {
         for (const crumb of coreLifecycle.getAutomationBreadcrumbs()) {
           items.push(crumb)
         }
+      } else if (shareOpen) {
+        items.push({
+          id: 'share',
+          label: 'Sharing',
+        })
       }
+    } else if (coreLifecycle.getShareRoute()) {
+      items.push({
+        id: 'share',
+        label: 'Sharing',
+      })
     } else if (items.length === 0) {
       items.push({ id: 'pages', label: 'Pages' })
     }
@@ -313,6 +326,7 @@ export function currentRouteHash(): string {
       coreLifecycle.getAutomationsRoute(),
       null,
       coreLifecycle.getViewingSnapshotId(),
+      coreLifecycle.getShareRoute(),
     )
   }
   const folder = findFolderById(
@@ -322,7 +336,15 @@ export function currentRouteHash(): string {
   if (folder && isCollectionNode(folder)) {
     return routeHash(null, null, null, null, folder.blockId)
   }
-  return routeHash(folderRouteKey(folder), null)
+  return routeHash(
+    folderRouteKey(folder),
+    null,
+    null,
+    null,
+    null,
+    null,
+    coreLifecycle.getShareRoute(),
+  )
 }
 
 export function pushCurrentRoute(): void {
@@ -350,6 +372,7 @@ export function pushRoute(
   routingState.profileUserId = null
   routingState.profileReturnHash = null
   coreLifecycle.showAutomations(null)
+  coreLifecycle.closeShare()
   const folder = findFolderById(coreLifecycle.getPageTree(), folderId)
   const hash =
     !pageId && folder && isCollectionNode(folder)
@@ -369,6 +392,7 @@ export function openUserProfile(userId: UserId | null | undefined): void {
   coreLifecycle.closeSettings()
   coreLifecycle.closeTrash()
   coreLifecycle.closeNotifications()
+  coreLifecycle.closeShare()
   if (routingState.selectedId) closeOpenPage()
   routingState.profileUserId = userId
   routingState.focusedSectionKey = null
@@ -425,6 +449,7 @@ export async function applyRoute(
     if (!authState.session) return false
     coreLifecycle.closeTrash()
     coreLifecycle.closeNotifications()
+    coreLifecycle.closeShare()
     routingState.profileUserId = null
     routingState.profileReturnHash = null
     coreLifecycle.openSettings(
@@ -439,6 +464,7 @@ export async function applyRoute(
   if (route.trash) {
     if (!authState.session) return false
     coreLifecycle.closeNotifications()
+    coreLifecycle.closeShare()
     routingState.profileUserId = null
     routingState.profileReturnHash = null
     coreLifecycle.showAutomations(null)
@@ -448,6 +474,7 @@ export async function applyRoute(
   coreLifecycle.closeTrash()
   if (route.notifications) {
     if (!authState.session) return false
+    coreLifecycle.closeShare()
     routingState.profileUserId = null
     routingState.profileReturnHash = null
     coreLifecycle.showAutomations(null)
@@ -456,6 +483,7 @@ export async function applyRoute(
   }
   coreLifecycle.closeNotifications()
   if (!route.automations) coreLifecycle.showAutomations(null)
+  if (!route.share) coreLifecycle.closeShare()
   if (authState.publicMode && !authState.session) {
     if (route.profileId) {
       coreLifecycle.leavePublicModeWithoutReturn()
@@ -523,10 +551,12 @@ export async function applyRoute(
   }
 
   let folderId: string | null = null
+  let matchedFolder: ResolvedFolder | null = null
   if (route.folderKey) {
     const folder = findFolderByRouteKey(route.folderKey)
     if (folder) {
       folderId = folder.id
+      matchedFolder = folder
       routingState.selectedFolderId = folder.id
     } else if (!route.pageId) {
       return false
@@ -538,6 +568,20 @@ export async function applyRoute(
     routingState.profileReturnHash = null
     if (routingState.selectedId) closeOpenPage()
     routingState.focusedSectionKey = null
+    if (
+      route.share &&
+      authState.session &&
+      matchedFolder &&
+      !isCollectionNode(matchedFolder)
+    ) {
+      const key = tryFolderKey(matchedFolder.filter.folder)
+      if (key) {
+        coreLifecycle.showShareRoute(
+          { kind: 'folder', id: key, label: matchedFolder.name },
+          route.share,
+        )
+      }
+    }
     return folderId !== null
   }
 
@@ -612,10 +656,28 @@ export async function applyRoute(
     !documentsState.selectedDeletedAt &&
     routingState.selectedId === route.pageId
   ) {
+    coreLifecycle.closeShare()
     coreLifecycle.showAutomations(route.automations)
     return true
   }
   coreLifecycle.showAutomations(null)
+  if (
+    route.share &&
+    authState.session &&
+    !documentsState.selectedDeletedAt &&
+    routingState.selectedId === route.pageId
+  ) {
+    coreLifecycle.showShareRoute(
+      {
+        kind: 'document',
+        id: route.pageId,
+        label: pageTitle(route.pageId),
+      },
+      route.share,
+    )
+    return true
+  }
+  coreLifecycle.closeShare()
   coreLifecycle.restoreFocusKey(route.focus)
   return true
 }

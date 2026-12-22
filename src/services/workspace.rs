@@ -14,8 +14,8 @@ use crate::{
         router::AppState,
     },
     ports::repository::{
-        DeleteRelationOutcome, DocumentComment, DocumentId, DocumentMention, DocumentSummary,
-        RepoDocumentQuery, RepoDocumentSearchQuery, SubjectId,
+        ClearOwnerOutcome, DeleteRelationOutcome, DocumentComment, DocumentId, DocumentMention,
+        DocumentSummary, RepoDocumentQuery, RepoDocumentSearchQuery, SubjectId,
         UploadedBlobsQuery as RepoUploadedBlobsQuery, UserId,
         access::{BatchRelationChange, BatchRelationOutcome},
     },
@@ -294,7 +294,7 @@ impl ServerWorkspaceBackend<'_> {
             return Err(workspace_invalid("Invalid relation"));
         }
         if input.subject_id.is_inherit() {
-            if input.relation != "none" {
+            if !matches!(input.relation.as_str(), "none" | "owner") {
                 return Err(workspace_invalid(
                     "Inheritance override only accepts 'none'",
                 ));
@@ -315,6 +315,69 @@ impl ServerWorkspaceBackend<'_> {
             return Err(WorkspaceError::Unauthorized);
         }
         if input.relation == "owner" {
+            if input.subject_id.is_inherit() {
+                let mut affected_document = None;
+                if input.object_type == "folder" {
+                    if object_id == WORKSPACE_FOLDER {
+                        return Err(workspace_invalid(
+                            "The workspace root folder has no parent folder to inherit from",
+                        ));
+                    }
+                } else if input.object_type == "document" {
+                    let document_id = DocumentId::parse(&object_id)
+                        .map_err(|_| workspace_invalid("Invalid document id"))?;
+                    let Some(document) = self
+                        .state
+                        .dependencies
+                        .document_repository
+                        .get_document_summary(document_id)
+                        .await
+                        .map_err(workspace_backend_error)?
+                    else {
+                        return Err(workspace_invalid("Document not found"));
+                    };
+                    if document
+                        .properties
+                        .get("content_type")
+                        .and_then(serde_json::Value::as_str)
+                        == Some(crate::auth::USER_PROFILE_CONTENT_TYPE)
+                    {
+                        return Err(WorkspaceError::Unauthorized);
+                    }
+                    affected_document = Some(document_id);
+                } else {
+                    return Err(workspace_invalid("Only documents and folders have owners"));
+                }
+                let previous_owners = match self
+                    .state
+                    .dependencies
+                    .access_repository
+                    .clear_owner(&input.object_type, &object_id)
+                    .await
+                    .map_err(workspace_backend_error)?
+                {
+                    ClearOwnerOutcome::Isolated => {
+                        return Err(workspace_invalid(
+                            "Private items must have an explicit owner; switch to Inherit first",
+                        ));
+                    }
+                    ClearOwnerOutcome::Cleared(previous) => previous,
+                };
+                self.principal.invalidate_relations();
+                tracing::info!(
+                    target: "audit",
+                    event = "access.owner_cleared",
+                    actor_id = %self.principal.subject_id,
+                    object_type = %input.object_type,
+                    object_id = %object_id,
+                    "Cleared explicit owner to inherit"
+                );
+                return Ok(RelationChangeEffect {
+                    subjects: previous_owners,
+                    inheritance_changed: true,
+                    affected_document,
+                });
+            }
             if input.object_type == "folder" {
                 if object_id == WORKSPACE_FOLDER {
                     return Err(workspace_invalid(
@@ -426,7 +489,7 @@ impl ServerWorkspaceBackend<'_> {
                 affected_document = Some(document_id);
             }
         }
-        if input.object_type == "folder"
+        if matches!(input.object_type.as_str(), "folder" | "document")
             && input.subject_id.is_inherit()
             && input.relation == "none"
         {

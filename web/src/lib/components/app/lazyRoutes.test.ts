@@ -12,7 +12,7 @@ import {
   lazyFolderView,
   lazyNotificationsView,
   lazySettingsPage,
-  lazyShareDialog,
+  lazySharePage,
   lazyTrashView,
   lazyUserProfile,
   lazyViewSourceEditorPanel,
@@ -28,7 +28,7 @@ describe('lazyRoutes offline prefetch', () => {
       lazyTrashView,
       lazyNotificationsView,
       lazyEmptyWorkspace,
-      lazyShareDialog,
+      lazySharePage,
       lazyEmojiPicker,
       lazyViewSourceEditorPanel,
     ]

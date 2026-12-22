@@ -2272,6 +2272,37 @@ impl LocalDatabase {
             return Err("Invalid relation".to_string());
         }
         if subject_id == SubjectId::INHERIT {
+            if relation == "owner" {
+                if object_type == "folder" && object_id == WORKSPACE_FOLDER {
+                    return Err(
+                        "The workspace root folder has no parent folder to inherit from"
+                            .to_string(),
+                    );
+                }
+                let inherit_key = (
+                    SubjectId::INHERIT.to_owned(),
+                    object_type.to_owned(),
+                    object_id.clone(),
+                );
+                if self
+                    .store
+                    .relations
+                    .get(&inherit_key)
+                    .is_some_and(|existing| existing == "none")
+                {
+                    return Err(
+                        "Private items must have an explicit owner; switch to Inherit first"
+                            .to_string(),
+                    );
+                }
+                self.store.relations.retain(|(_, otype, oid), rel| {
+                    !(otype == object_type && oid == &object_id && rel == "owner")
+                });
+                self.access_dirty = true;
+                self.relations_dirty = true;
+                self.core_dirty = true;
+                return Ok(());
+            }
             if !matches!(relation, "" | "none") {
                 return Err("Inheritance override only accepts 'none'".to_string());
             }

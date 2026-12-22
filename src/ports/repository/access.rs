@@ -7,6 +7,12 @@ pub enum DeleteRelationOutcome {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClearOwnerOutcome {
+    Cleared(Vec<SubjectId>),
+    Isolated,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BatchRelationChange {
     pub subject_id: SubjectId,
     pub object_type: String,
@@ -127,6 +133,32 @@ pub trait AccessRepository: Sync + Send {
         object_id: &str,
         subject_id: &SubjectId,
     ) -> RepositoryResult<Vec<SubjectId>>;
+    async fn clear_owner(
+        &self,
+        object_type: &str,
+        object_id: &str,
+    ) -> RepositoryResult<ClearOwnerOutcome> {
+        if self
+            .get_relation(&SubjectId::inherit(), object_type, object_id)
+            .await?
+            .as_deref()
+            == Some("none")
+        {
+            return Ok(ClearOwnerOutcome::Isolated);
+        }
+        let existing = self.list_object_relations(object_type, object_id).await?;
+        let mut previous = Vec::new();
+        for relation in existing {
+            if relation.relation == "owner"
+                && self
+                    .delete_relation(&relation.subject_id, object_type, object_id)
+                    .await?
+            {
+                previous.push(relation.subject_id);
+            }
+        }
+        Ok(ClearOwnerOutcome::Cleared(previous))
+    }
     async fn delete_relation(
         &self,
         subject_id: &SubjectId,
@@ -159,10 +191,10 @@ pub trait AccessRepository: Sync + Send {
     async fn apply_non_owner_relation_changes(
         &self,
         changes: &[BatchRelationChange],
-        private_folder_owner: Option<&SubjectId>,
+        private_owner: Option<&SubjectId>,
     ) -> RepositoryResult<BatchRelationOutcome> {
         let mut deleted_keys = Vec::new();
-        let mut private_folders = Vec::new();
+        let mut private_targets: Vec<(String, String)> = Vec::new();
         for change in changes {
             match &change.relation {
                 Some(relation) => {
@@ -177,12 +209,14 @@ pub trait AccessRepository: Sync + Send {
                     {
                         return Ok(BatchRelationOutcome::ProtectedOwner);
                     }
-                    if change.object_type == "folder"
+                    if matches!(change.object_type.as_str(), "folder" | "document")
                         && change.subject_id.is_inherit()
                         && relation == "none"
-                        && !private_folders.contains(&change.object_id)
                     {
-                        private_folders.push(change.object_id.clone());
+                        let target = (change.object_type.clone(), change.object_id.clone());
+                        if !private_targets.contains(&target) {
+                            private_targets.push(target);
+                        }
                     }
                 }
                 None => match self
@@ -207,11 +241,11 @@ pub trait AccessRepository: Sync + Send {
                 },
             }
         }
-        if let Some(owner) = private_folder_owner {
-            for folder_key in private_folders {
-                let existing = self.list_object_relations("folder", &folder_key).await?;
+        if let Some(owner) = private_owner {
+            for (object_type, object_id) in private_targets {
+                let existing = self.list_object_relations(&object_type, &object_id).await?;
                 if !existing.iter().any(|relation| relation.relation == "owner") {
-                    self.set_relation(owner, "folder", &folder_key, "owner")
+                    self.set_relation(owner, &object_type, &object_id, "owner")
                         .await?;
                 }
             }

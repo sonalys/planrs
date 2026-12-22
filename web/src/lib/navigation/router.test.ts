@@ -569,4 +569,76 @@ describe('Settings -> Appearance routes (FR-NAV-019)', () => {
     expect(parseRoute(`#/p/${pageId}/snapshots/abc`)).toBeNull()
     expect(parseRoute(`#/p/${pageId}/snapshots/42/extra`)).toBeNull()
   })
+
+  it('round-trips page and folder share routes, strips them in cacheRoute, and rejects malformed share paths', () => {
+    const pageId = documentId('0190a000-0000-7000-8000-00000000e001')
+    const projectsFolder = `${WORKSPACE_FOLDER_KEY}/0190a000-0000-7000-8000-00000000e002` as typeof WORKSPACE_FOLDER_KEY
+
+    const pageShare = routeHash(null, pageId, null, null, null, null, {
+      tab: 'permissions',
+    })
+    expect(pageShare).toBe(`#/p/${pageId}/share`)
+    expect(parseRoute(pageShare)).toEqual({
+      folderKey: null,
+      pageId,
+      focus: null,
+      share: { tab: 'permissions' },
+    })
+    expect(parseRoute(`${pageShare}/`)?.share).toEqual({ tab: 'permissions' })
+
+    const pageGraph = routeHash(null, pageId, null, null, null, null, {
+      tab: 'graph',
+    })
+    expect(pageGraph).toBe(`#/p/${pageId}/share/graph`)
+    expect(parseRoute(pageGraph)).toEqual({
+      folderKey: null,
+      pageId,
+      focus: null,
+      share: { tab: 'graph' },
+    })
+
+    const folderShare = routeHash(
+      projectsFolder,
+      null,
+      null,
+      null,
+      null,
+      null,
+      { tab: 'permissions' },
+    )
+    expect(folderShare).toBe(`#/w/${projectsFolder}/share`)
+    expect(parseRoute(folderShare)).toEqual({
+      folderKey: projectsFolder,
+      pageId: null,
+      focus: null,
+      share: { tab: 'permissions' },
+    })
+
+    const folderGraph = routeHash(
+      projectsFolder,
+      null,
+      null,
+      null,
+      null,
+      null,
+      { tab: 'graph' },
+    )
+    expect(folderGraph).toBe(`#/w/${projectsFolder}/share/graph`)
+    expect(parseRoute(folderGraph)).toEqual({
+      folderKey: projectsFolder,
+      pageId: null,
+      focus: null,
+      share: { tab: 'graph' },
+    })
+
+    cacheRoute(pageGraph)
+    expect(readCachedRoute()).toBe(`#/p/${pageId}`)
+    cacheRoute(folderGraph)
+    expect(readCachedRoute()).toBe(`#/w/${projectsFolder}`)
+
+    expect(parseRoute(`#/p/${pageId}/share/unknown`)).toBeNull()
+    expect(parseRoute(`#/p/${pageId}/share/graph/extra`)).toBeNull()
+    expect(parseRoute(`#/w/${projectsFolder}/share/unknown`)).toBeNull()
+    expect(parseRoute('#/w/share')).toBeNull()
+  })
 })

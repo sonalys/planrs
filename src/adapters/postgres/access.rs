@@ -13,8 +13,8 @@ use super::{
     rows::access_relation_from_row,
 };
 use crate::ports::repository::{
-    AccessRelation, AccessRepository, DeleteRelationOutcome, DocumentId, RepositoryError,
-    RepositoryResult, SubjectId, UserId,
+    AccessRelation, AccessRepository, ClearOwnerOutcome, DeleteRelationOutcome, DocumentId,
+    RepositoryError, RepositoryResult, SubjectId, UserId,
     access::{BatchRelationChange, BatchRelationOutcome},
 };
 
@@ -915,6 +915,62 @@ impl AccessRepository for PostgresRepository {
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn clear_owner(
+        &self,
+        object_type: &str,
+        object_id: &str,
+    ) -> RepositoryResult<ClearOwnerOutcome> {
+        let mut transaction = self
+            .pool
+            .begin()
+            .await
+            .map_err(RepositoryError::storage("Failed to start owner clear"))?;
+        let isolated = sqlx::query_scalar::<_, String>(
+            "SELECT relation FROM access_relations \
+             WHERE subject_id = $1 AND object_type = $2 AND object_id = $3 \
+             FOR UPDATE",
+        )
+        .bind(SubjectId::INHERIT)
+        .bind(object_type)
+        .bind(object_id)
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to inspect inheritance state",
+        ))?;
+        if isolated.as_deref() == Some("none") {
+            rollback_transaction(transaction)
+                .await
+                .map_err(RepositoryError::storage("Failed to roll back owner clear"))?;
+            return Ok(ClearOwnerOutcome::Isolated);
+        }
+        let previous_rows = sqlx::query_scalar::<_, String>(
+            "DELETE FROM access_relations \
+             WHERE object_type = $1 AND object_id = $2 AND relation = 'owner' \
+             RETURNING subject_id",
+        )
+        .bind(object_type)
+        .bind(object_id)
+        .fetch_all(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage("Failed to clear owner"))?;
+        let previous = previous_rows
+            .into_iter()
+            .map(|value| {
+                SubjectId::parse(&value)
+                    .map_err(RepositoryError::corrupt("Invalid access subject id"))
+            })
+            .collect::<RepositoryResult<Vec<_>>>()?;
+        commit_transaction(transaction)
+            .await
+            .map_err(RepositoryError::storage("Failed to commit owner clear"))?;
+        if !previous.is_empty() {
+            self.access_cache.note_local_access_change();
+        }
+        Ok(ClearOwnerOutcome::Cleared(previous))
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn delete_relation(
         &self,
         subject_id: &SubjectId,
@@ -1192,36 +1248,41 @@ impl AccessRepository for PostgresRepository {
 
         let mut pinned_owners = false;
         if let Some(owner) = private_folder_owner {
-            let mut private_folders: Vec<&str> = Vec::new();
+            let mut private_types: Vec<&str> = Vec::new();
+            let mut private_ids: Vec<&str> = Vec::new();
             for change in &collapsed {
-                if change.object_type == "folder"
+                if matches!(change.object_type.as_str(), "folder" | "document")
                     && change.subject_id.is_inherit()
                     && change.relation.as_deref() == Some("none")
-                    && !private_folders.contains(&change.object_id.as_str())
+                    && !private_types.iter().zip(&private_ids).any(|(kind, id)| {
+                        *kind == change.object_type.as_str() && *id == change.object_id.as_str()
+                    })
                 {
-                    private_folders.push(change.object_id.as_str());
+                    private_types.push(change.object_type.as_str());
+                    private_ids.push(change.object_id.as_str());
                 }
             }
-            if !private_folders.is_empty() {
+            if !private_ids.is_empty() {
                 let inserted = sqlx::query(
                     "INSERT INTO access_relations (subject_id, object_type, object_id, relation) \
-                     SELECT $1, 'folder', key, 'owner' \
-                     FROM unnest($2::text[]) AS key \
+                     SELECT $1, t.object_type, t.object_id, 'owner' \
+                     FROM unnest($2::text[], $3::text[]) AS t(object_type, object_id) \
                      WHERE NOT EXISTS ( \
                          SELECT 1 FROM access_relations existing \
-                         WHERE existing.object_type = 'folder' \
-                           AND existing.object_id = key \
+                         WHERE existing.object_type = t.object_type \
+                           AND existing.object_id = t.object_id \
                            AND existing.relation = 'owner' \
                      ) \
                      ON CONFLICT (subject_id, object_type, object_id) \
                      DO UPDATE SET relation = 'owner'",
                 )
                 .bind(owner.as_str())
-                .bind(&private_folders)
+                .bind(&private_types)
+                .bind(&private_ids)
                 .execute(&mut *transaction)
                 .await
                 .map_err(RepositoryError::storage(
-                    "Failed to pin owner on private folder",
+                    "Failed to pin owner on private item",
                 ))?;
                 pinned_owners = inserted.rows_affected() > 0;
             }

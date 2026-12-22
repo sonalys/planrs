@@ -169,6 +169,12 @@ import {
   saveProfilePassword,
 } from '@/lib/app/workspace/members.svelte'
 import {
+  closeShare,
+  exitShare,
+  shareRoute,
+  showShareRoute,
+} from '@/lib/app/workspace/share.svelte'
+import {
   closeSettings,
   getSettingsBreadcrumbs,
   openSettings,
@@ -281,6 +287,7 @@ export function registerAppLifecycle(): () => void {
     leavePublicModeWithoutReturn: () => leavePublicModeWithoutReturn(),
     onSessionClear: () => {
       closeBlobPicker()
+      closeShare()
       clearIncomingShareOnSessionEnd()
       clearTrashState()
       clearNotificationsState()
@@ -379,6 +386,11 @@ export function registerAppLifecycle(): () => void {
     showAutomations: (route) => showAutomations(route),
     closeAutomations: () => closeAutomations(),
     showAutomationList: () => showAutomationList(),
+
+    getShareRoute: () => shareRoute(),
+    showShareRoute: (target, route) => showShareRoute(target, route),
+    closeShare: () => closeShare(),
+    exitShare: () => exitShare(),
 
     getViewingSnapshotId: () => pageSnapshotsState.viewing?.snapshot.id ?? null,
     getViewingSnapshotCounter: () =>
@@ -522,6 +534,7 @@ export function startApp() {
         }
       } else {
         closeSettings()
+        closeShare()
         clearTrashState()
         clearNotificationsState()
       }
