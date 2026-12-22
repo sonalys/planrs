@@ -1800,6 +1800,7 @@
             }
             pickers.closeAllPickers();
             codeBlockAnchor = null;
+            if (editor === current) flowSync.blurEmptySection(current);
           });
           bubbleMenu.scheduleToolbarRelease();
         }

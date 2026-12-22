@@ -274,7 +274,7 @@ function handleHeadingBackspace(schema: Schema): Command {
   }
 }
 
-function handleHeadingShiftEnter(schema: Schema): Command {
+export function handleHeadingShiftEnter(schema: Schema): Command {
   const headingType = schema.nodes[HEADING_NODE]
   const paraType = schema.nodes[PARAGRAPH_NODE]
   if (!headingType || !paraType) return () => false

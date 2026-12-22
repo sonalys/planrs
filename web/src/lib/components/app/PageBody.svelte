@@ -1,6 +1,8 @@
 <script lang="ts">
   import '@/styles/incoming-share.css'
+  import { untrack } from 'svelte'
   import type { CellContext, HeaderContext } from '@tanstack/svelte-table'
+  import type { WasmCrdtDocument } from '@/lib/api/wasm'
   import Icon from '@/lib/components/common/Icon.svelte'
   import PageCanvas from './PageCanvas.svelte'
   import PageMap from './PageMap.svelte'
@@ -129,11 +131,13 @@
     addSectionAfter,
     addSectionBefore,
     confirmRemoveSection,
+    discardEmptySection,
     focusAdjacentPageSection,
     handleMovedPageBlocks,
     pageSectionLabel,
     pageSectionsState,
     pastePageBlocks,
+    pruneEmptyPageSections,
     removeBlockAtEnd,
     removeCoveredSections,
     removeEmptyTextSection,
@@ -215,6 +219,25 @@
   setTableBodyEventHandlers(createPageTableCellHandlers())
 
   const sharePlacementActive = $derived(isIncomingShareSlotPickingOnPage())
+
+  let prunedCrdt: WasmCrdtDocument | null = null
+
+  $effect(() => {
+    const crdt = pageDocumentState.crdt
+    const ready =
+      crdt !== null &&
+      pageDocumentState.initialLoaded &&
+      pageDocumentState.socket !== null &&
+      pageSectionsState.isTemplatePage &&
+      accessState.pageCanWrite &&
+      !accessState.pageSnapshotReadOnly &&
+      !arrangeState.pageReorderMode
+    if (!ready || crdt === prunedCrdt) return
+    prunedCrdt = crdt
+    untrack(() => {
+      void pruneEmptyPageSections()
+    })
+  })
 </script>
 
 {#snippet tableHeaderSnippet(args: {
@@ -475,6 +498,7 @@
   {commitChecklistDraft}
   {setChecklistDraftLabel}
   {commitNewSection}
+  {discardEmptySection}
   {removeEmptyTextSection}
   {removeCoveredSections}
   {dragOverChecklistSlot}

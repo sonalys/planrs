@@ -12,6 +12,7 @@ import {
   saveCanvasSection,
 } from '@/lib/app/canvas/canvasSections.svelte'
 import {
+  accessState,
   requireLocalWrite,
   requirePageWrite,
 } from '@/lib/app/core/access.svelte'
@@ -28,7 +29,10 @@ import {
   type PageClipboardBlock,
   pageSectionsFromClipboard,
 } from '@/lib/editor/pageClipboard'
-import { isBlankTextOrHeadingSection } from '@/lib/editor/sectionContent'
+import {
+  isBlankTextOrHeadingSection,
+  redundantEmptySectionIds,
+} from '@/lib/editor/sectionContent'
 import type { SerializedFlowSection } from '@/lib/editor/virtualSections'
 import { newCanvasObjectId, newSectionId } from '@/lib/models/ids'
 import { tableInsideCellValues } from '@/lib/models/page/tableView'
@@ -167,6 +171,14 @@ export async function addSectionAfter(
       void focusTextSection(nextSection.id)
       return
     }
+    const currentSection = pageSectionsState.pageSections[afterIndex]
+    if (
+      currentSection?.type === 'text' &&
+      isSectionContentEmpty(currentSection)
+    ) {
+      void focusTextSection(currentSection.id)
+      return
+    }
   }
   const id = newSectionId()
   const saved = await insertPageSection(
@@ -184,7 +196,25 @@ export async function addSectionBefore(
   value = '',
 ): Promise<void> {
   if (!requirePageWrite()) return
-  if (pageSectionIndex(beforeKey) < 0) return
+  const beforeIndex = pageSectionIndex(beforeKey)
+  if (beforeIndex < 0) return
+  if (value === '') {
+    if (beforeIndex > 0) {
+      const prevSection = pageSectionsState.pageSections[beforeIndex - 1]
+      if (prevSection?.type === 'text' && isSectionContentEmpty(prevSection)) {
+        void focusTextSection(prevSection.id)
+        return
+      }
+    }
+    const currentSection = pageSectionsState.pageSections[beforeIndex]
+    if (
+      currentSection?.type === 'text' &&
+      isSectionContentEmpty(currentSection)
+    ) {
+      void focusTextSection(currentSection.id)
+      return
+    }
+  }
   const id = newSectionId()
   const saved = await insertPageSection(
     { before: beforeKey },
@@ -204,6 +234,88 @@ export function removeEmptyTextSection(id: string): void {
   const section = findPageSection(id)
   if (section?.type !== 'text') return
   void removeSection(section)
+}
+
+function activeProtectedSectionIds(leavingSectionId?: string): Set<string> {
+  const protectedIds = new Set<string>()
+  for (const [sectionId, selections] of Object.entries(
+    pageDocumentState.remoteSelections,
+  )) {
+    if (selections.length > 0) protectedIds.add(sectionId)
+  }
+  if (typeof document !== 'undefined') {
+    const activeEl = document.activeElement
+    const activeSection =
+      activeEl instanceof Element
+        ? activeEl.closest<HTMLElement>('[data-section-id], [data-page-section]')
+        : null
+    const activeId =
+      activeSection?.dataset.sectionId ?? activeSection?.dataset.pageSection
+    if (activeId && activeId !== leavingSectionId) {
+      protectedIds.add(activeId)
+    }
+    const selection = window.getSelection?.()
+    const anchorNode = selection?.anchorNode
+    const anchorEl =
+      anchorNode instanceof Element ? anchorNode : anchorNode?.parentElement
+    const anchorSection = anchorEl?.closest<HTMLElement>('[data-section-id]')
+    const anchorId = anchorSection?.dataset.sectionId
+    if (
+      anchorId &&
+      anchorId !== leavingSectionId &&
+      activeEl instanceof Element &&
+      activeEl.closest('[data-flow-editor]') !== null
+    ) {
+      protectedIds.add(anchorId)
+    }
+  }
+  return protectedIds
+}
+
+export async function pruneEmptyPageSections(
+  options: {
+    leavingSectionId?: string
+    knownEmptyIds?: ReadonlySet<string>
+  } = {},
+): Promise<boolean> {
+  if (!accessState.pageCanWrite || accessState.pageSnapshotReadOnly) {
+    return false
+  }
+  if (!activePageCrdt() || !pageDocumentState.socket) return false
+  const sections = pageSectionsState.pageSections
+  if (sections.length <= 1) return false
+  const protectedIds = activeProtectedSectionIds(options.leavingSectionId)
+  const redundantIds = redundantEmptySectionIds(
+    sections,
+    (section) => {
+      if (section.type !== 'text' && section.type !== 'heading') return false
+      if (options.knownEmptyIds?.has(section.id)) return true
+      return isSectionContentEmpty(section)
+    },
+    protectedIds,
+  )
+  if (redundantIds.length === 0) return false
+  for (const id of redundantIds) {
+    const section = findPageSection(id)
+    if (section) forgetSectionState(section)
+  }
+  const removed = await applyPageSectionUpdate([
+    { op: 'removeTrees', ids: redundantIds },
+  ])
+  if (removed) pageSectionsState.flowRevision += 1
+  return removed
+}
+
+export function discardEmptySection(id: string): void {
+  if (!accessState.pageCanWrite || accessState.pageSnapshotReadOnly) return
+  const section = findPageSection(id)
+  if (!section || (section.type !== 'text' && section.type !== 'heading')) {
+    return
+  }
+  void pruneEmptyPageSections({
+    leavingSectionId: id,
+    knownEmptyIds: new Set([id]),
+  })
 }
 
 export function removeCoveredSections(
@@ -358,6 +470,7 @@ export async function removeSection(section: PageSectionEntry): Promise<void> {
   }
   if (await removePageSection(section.id)) {
     pageSectionsState.flowRevision += 1
+    await pruneEmptyPageSections()
   }
 }
 

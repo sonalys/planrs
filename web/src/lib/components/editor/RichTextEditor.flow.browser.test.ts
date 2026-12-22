@@ -277,6 +277,78 @@ describe('RichTextEditor flow mode', () => {
     )
   })
 
+  it('reports an empty middle section when the caret leaves it or the editor blurs', async () => {
+    const onDiscardEmptySection = vi.fn()
+    const outsideButton = document.createElement('button')
+    outsideButton.type = 'button'
+    outsideButton.textContent = 'Outside'
+    document.body.append(outsideButton)
+    try {
+      const result = render(RichTextEditor, {
+        value: '',
+        flowSections: [
+          {
+            id: '0190a000-0000-7000-8000-000000000121',
+            type: 'text',
+            value: '<p>Top</p>',
+          },
+          {
+            id: '0190a000-0000-7000-8000-000000000122',
+            type: 'text',
+            value: '',
+          },
+          {
+            id: '0190a000-0000-7000-8000-000000000123',
+            type: 'text',
+            value: '<p>Bottom</p>',
+          },
+        ],
+        onDiscardEmptySection,
+        onFlowSectionsChange: vi.fn(),
+        onchange: () => {},
+        onOpenReference: () => {},
+      })
+      const editor = result.container.querySelector<HTMLElement>(
+        '[role="textbox"][aria-label="Rich text"]',
+      )
+      if (!editor) throw new Error('editor missing')
+      await waitFor(() => expect(editor.textContent).toContain('Bottom'))
+      await userEvent.click(editor)
+
+      const focusSection = (id: string) => {
+        editor.dispatchEvent(
+          new CustomEvent('planrs-focus-section', {
+            bubbles: true,
+            detail: { id, atEnd: true },
+          }),
+        )
+      }
+
+      focusSection('0190a000-0000-7000-8000-000000000122')
+      await waitFor(() => expect(window.getSelection()?.isCollapsed).toBe(true))
+      focusSection('0190a000-0000-7000-8000-000000000121')
+
+      await waitFor(() =>
+        expect(onDiscardEmptySection).toHaveBeenCalledWith(
+          '0190a000-0000-7000-8000-000000000122',
+        ),
+      )
+
+      onDiscardEmptySection.mockClear()
+      focusSection('0190a000-0000-7000-8000-000000000122')
+      await waitFor(() => expect(window.getSelection()?.isCollapsed).toBe(true))
+      outsideButton.focus()
+
+      await waitFor(() =>
+        expect(onDiscardEmptySection).toHaveBeenCalledWith(
+          '0190a000-0000-7000-8000-000000000122',
+        ),
+      )
+    } finally {
+      outsideButton.remove()
+    }
+  })
+
   it('changes a virtual heading level through its menu', async () => {
     const { editor, onFlowSectionsChange } = renderFlow()
     const heading = editor.querySelector<HTMLElement>(
@@ -2660,5 +2732,211 @@ describe('first-focus heading caret placement', () => {
       disposeCrdtChannel(doc)
       doc.free()
     }
+  })
+
+  it('inserts hard-break lines within the same empty block when pressing Enter multiple times instead of creating extra empty blocks', async () => {
+    const pageId = '0190a000-0000-7000-8000-000000000891'
+    const s1 = '0190a000-0000-7000-8000-000000000892'
+    const s2 = '0190a000-0000-7000-8000-000000000893'
+    const s3 = '0190a000-0000-7000-8000-000000000894'
+    const doc = new WasmCrdtDocument()
+    doc.declarePage(pageId)
+    const awareness = new Awareness(doc)
+    let sections: Array<{ id: string; type: 'text' | 'heading'; value: string }> =
+      [{ id: s1, type: 'text', value: '<p></p>' }]
+    let revision = 1
+    const addedIds = [s2, s3]
+    const onEnterAtEnd = vi.fn((afterId?: string) => {
+      const nextId = addedIds.shift()
+      if (!nextId) return
+      const idx = sections.findIndex((entry) => entry.id === afterId)
+      const insertAt = idx >= 0 ? idx + 1 : sections.length
+      sections = [
+        ...sections.slice(0, insertAt),
+        { id: nextId, type: 'text', value: '' },
+        ...sections.slice(insertAt),
+      ]
+      revision += 1
+      void rendered.rerender({
+        flowSections: sections,
+        flowRevision: revision,
+      })
+      queueMicrotask(() => {
+        const flow = rendered.container.querySelector<HTMLElement>(
+          '[data-flow-editor]',
+        )
+        flow?.dispatchEvent(
+          new CustomEvent('planrs-focus-section', {
+            bubbles: true,
+            detail: { id: nextId },
+          }),
+        )
+      })
+    })
+    const rendered = render(RichTextEditor, {
+      value: '',
+      flowSections: sections,
+      flowRevision: revision,
+      collaboration: {
+        doc,
+        section: 'body',
+        awareness,
+        user: { name: 'Alice', color: '#ff0000' },
+      },
+      onEnterAtEnd,
+      onFlowSectionsChange: () => {},
+      onchange: () => {},
+    })
+    try {
+      const editorEl = await waitFor(() => {
+        const el = rendered.container.querySelector<
+          HTMLElement & { editor: Editor }
+        >('[data-flow-editor]')
+        if (!el?.editor) throw new Error('editor missing')
+        return el
+      })
+      const p1 = await waitFor(() => {
+        const el = rendered.container.querySelector<HTMLElement>(
+          `[data-section-id="${s1}"] p`,
+        )
+        if (!el) throw new Error('p1 missing')
+        return el
+      })
+      await userEvent.click(p1)
+      await userEvent.keyboard('Hello{Enter}')
+      const p2 = await waitFor(() => {
+        const el = rendered.container.querySelector<HTMLElement>(
+          `[data-section-id="${s2}"] p`,
+        )
+        if (!el) throw new Error('p2 missing')
+        return el
+      })
+      expect(onEnterAtEnd).toHaveBeenCalledTimes(1)
+      expect(onEnterAtEnd).toHaveBeenCalledWith(s1)
+      const view = editorEl.editor.view
+      const lineOneTop = view.coordsAtPos(view.state.selection.head).top
+
+      await userEvent.keyboard('{Enter}{Enter}')
+      await waitFor(() => {
+        expect(
+          p2.querySelectorAll('br:not(.ProseMirror-trailingBreak)'),
+        ).toHaveLength(2)
+      })
+      expect(onEnterAtEnd).toHaveBeenCalledTimes(1)
+      expect(
+        rendered.container.querySelector(`[data-section-id="${s3}"]`),
+      ).toBeNull()
+      const lineThreeTop = view.coordsAtPos(view.state.selection.head).top
+      expect(lineThreeTop).toBeGreaterThan(lineOneTop + 20)
+
+      await userEvent.keyboard('World')
+      await waitFor(() => {
+        expect(p2.textContent).toBe('World')
+        expect(
+          p2.querySelectorAll('br:not(.ProseMirror-trailingBreak)'),
+        ).toHaveLength(2)
+      })
+      expect(editorEl.editor.getHTML()).toContain('<p><br><br>World</p>')
+
+      await userEvent.keyboard('{Enter}')
+      await waitFor(() => {
+        expect(
+          rendered.container.querySelector(`[data-section-id="${s3}"]`),
+        ).not.toBeNull()
+      })
+      expect(onEnterAtEnd).toHaveBeenCalledTimes(2)
+      expect(onEnterAtEnd).toHaveBeenLastCalledWith(s2)
+
+      await userEvent.keyboard('{Enter}{Enter}')
+      const p3 = rendered.container.querySelector<HTMLElement>(
+        `[data-section-id="${s3}"] p`,
+      )
+      await waitFor(() => {
+        expect(
+          p3?.querySelectorAll('br:not(.ProseMirror-trailingBreak)'),
+        ).toHaveLength(2)
+      })
+
+      const snapshot = doc.encodeState()
+      const reloadedDoc = new WasmCrdtDocument()
+      const reloadedAwareness = new Awareness(reloadedDoc)
+      reloadedDoc.loadSnapshot(snapshot)
+      const reloaded = render(RichTextEditor, {
+        value: '',
+        flowSections: sections,
+        collaboration: {
+          doc: reloadedDoc,
+          section: 'body',
+          awareness: reloadedAwareness,
+          user: { name: 'Alice', color: '#ff0000' },
+        },
+        onFlowSectionsChange: () => {},
+        onchange: () => {},
+      })
+      try {
+        await waitFor(() => {
+          const reloadedP2 = reloaded.container.querySelector<HTMLElement>(
+            `[data-section-id="${s2}"] p`,
+          )
+          const reloadedP3 = reloaded.container.querySelector<HTMLElement>(
+            `[data-section-id="${s3}"] p`,
+          )
+          expect(reloadedP2?.textContent).toBe('World')
+          expect(
+            reloadedP2?.querySelectorAll('br:not(.ProseMirror-trailingBreak)'),
+          ).toHaveLength(2)
+          expect(
+            reloadedP3?.querySelectorAll('br:not(.ProseMirror-trailingBreak)'),
+          ).toHaveLength(2)
+        })
+      } finally {
+        reloaded.unmount()
+        reloadedAwareness.destroy()
+        disposeCrdtChannel(reloadedDoc)
+        reloadedDoc.free()
+      }
+    } finally {
+      rendered.unmount()
+      awareness.destroy()
+      disposeCrdtChannel(doc)
+      doc.free()
+    }
+  })
+
+  it('splits an empty inline heading into a paragraph inside the same block on Enter instead of creating a duplicate empty block', async () => {
+    const s1 = '0190a000-0000-7000-8000-000000000895'
+    const onEnterAtEnd = vi.fn()
+    const { container } = render(RichTextEditor, {
+      value: '',
+      flowSections: [{ id: s1, type: 'text', value: '<p></p>' }],
+      onEnterAtEnd,
+      onchange: () => {},
+    })
+    const p1 = await waitFor(() => {
+      const el = container.querySelector<HTMLElement>(
+        `[data-section-id="${s1}"] p`,
+      )
+      if (!el) throw new Error('p1 missing')
+      return el
+    })
+    await userEvent.click(p1)
+    await userEvent.keyboard('## ')
+    await waitFor(() => {
+      expect(container.querySelector(`[data-section-id="${s1}"] h2`)).not.toBeNull()
+    })
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => {
+      expect(container.querySelector(`[data-section-id="${s1}"] p`)).not.toBeNull()
+    })
+    expect(onEnterAtEnd).not.toHaveBeenCalled()
+    await userEvent.keyboard('{Enter}After')
+    await waitFor(() => {
+      const para = container.querySelector(`[data-section-id="${s1}"] p`)
+      expect(para?.textContent).toBe('After')
+      expect(
+        para?.querySelectorAll('br:not(.ProseMirror-trailingBreak)'),
+      ).toHaveLength(1)
+    })
+    expect(onEnterAtEnd).not.toHaveBeenCalled()
   })
 })

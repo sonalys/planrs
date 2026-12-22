@@ -1,5 +1,6 @@
-import { exitCodeBlockAfter } from './pmCommands'
+import { exitCodeBlockAfter, setHardBreakCommand } from './pmCommands'
 import { isCodeBlockFenceTrigger } from './pmInputRules'
+import { handleHeadingShiftEnter } from './pmKeymap'
 import type { PmEditor as Editor } from './pmEditor'
 import { Fragment, type Node as ProseMirrorNode } from '@tiptap/pm/model'
 import {
@@ -970,6 +971,7 @@ export interface FlowSyncController {
     columnX?: number | null,
   ) => boolean
   trackFlowSectionFocus: (current: Editor) => void
+  blurEmptySection: (current: Editor) => void
   setLastSelectionSection: (id: string | null) => void
   allowPruneTemporarily: (durationMs: number) => void
   handleCoveredSectionsUndoKeyDown: (
@@ -1974,9 +1976,24 @@ export function createFlowSyncController(
     if (!previous || previous === id || !onDiscardEmptySection) return
     if (suppressEmptySectionDiscard) return
     const structure = flowSectionStructure(current.state.doc)
-    const last = structure[structure.length - 1]
-    if (!last || last.id !== previous || last.type === 'widget') return
-    if (!isPmFlowSectionEmpty(last.node)) return
+    const prevEntry = structure.find((entry) => entry.id === previous)
+    if (!prevEntry || prevEntry.type === 'widget') return
+    if (!isPmFlowSectionEmpty(prevEntry.node)) return
+    onDiscardEmptySection(previous)
+  }
+
+  function blurEmptySection(current: Editor): void {
+    if (!host.isFlowMode()) return
+    const previous = lastSelectionSection
+    lastSelectionSection = null
+    const onDiscardEmptySection = host.getOnDiscardEmptySection()
+    if (!previous || !onDiscardEmptySection || suppressEmptySectionDiscard) {
+      return
+    }
+    const structure = flowSectionStructure(current.state.doc)
+    const prevEntry = structure.find((entry) => entry.id === previous)
+    if (!prevEntry || prevEntry.type === 'widget') return
+    if (!isPmFlowSectionEmpty(prevEntry.node)) return
     onDiscardEmptySection(previous)
   }
 
@@ -2477,6 +2494,20 @@ export function createFlowSyncController(
     return false
   }
 
+  function insertSameBlockLineBreak(
+    view: EditorView,
+    event: KeyboardEvent,
+    inHeading: boolean,
+  ): boolean {
+    const command = inHeading
+      ? handleHeadingShiftEnter(view.state.schema)
+      : setHardBreakCommand()
+    if (!command(view.state, view.dispatch)) return false
+    event.preventDefault()
+    suppressNextEnterChar()
+    return true
+  }
+
   function handleEnterAtEnd(
     view: EditorView,
     event: KeyboardEvent,
@@ -2485,6 +2516,9 @@ export function createFlowSyncController(
     const onEnterAtEnd = host.getOnEnterAtEnd()
     if (
       !isPlainEnter(event) ||
+      event.isComposing ||
+      event.keyCode === 229 ||
+      !view.editable ||
       singleLine ||
       !onEnterAtEnd ||
       !view.state.selection.empty
@@ -2503,8 +2537,24 @@ export function createFlowSyncController(
     if (host.isFlowMode()) {
       const section = sectionAt(view.state.doc, selection.from)
       const range = section ? sectionRange(view.state.doc, section.id) : null
+      const sectionNode = range ? view.state.doc.nodeAt(range.from) : null
       const atSectionEnd =
         range !== null && selection.from >= range.contentTo - 1
+      const inDirectParagraph =
+        selection.$from.parent.type.name === PARAGRAPH_NODE &&
+        selection.$from.depth >= 1 &&
+        selection.$from.node(selection.$from.depth - 1).type.name ===
+          SECTION_NODE
+      if (
+        section &&
+        section.kind === 'text' &&
+        sectionNode &&
+        isPmFlowSectionEmpty(sectionNode) &&
+        (inHeading || inDirectParagraph) &&
+        insertSameBlockLineBreak(view, event, inHeading)
+      ) {
+        return true
+      }
       if (
         section &&
         section.kind !== 'widget' &&
@@ -2516,6 +2566,16 @@ export function createFlowSyncController(
         return true
       }
       return false
+    }
+    const inDirectParagraph =
+      selection.$from.parent.type.name === PARAGRAPH_NODE &&
+      selection.$from.depth === 1
+    if (
+      isPmFlowSectionEmpty(view.state.doc) &&
+      (inHeading || inDirectParagraph) &&
+      insertSameBlockLineBreak(view, event, inHeading)
+    ) {
+      return true
     }
     const atEndOfDocument = selection.from === view.state.doc.content.size - 1
     if (atEndOfDocument || inHeading) {
@@ -2710,6 +2770,7 @@ export function createFlowSyncController(
     moveAcrossFlowSection,
     focusSection,
     trackFlowSectionFocus,
+    blurEmptySection,
     setLastSelectionSection: (id) => {
       lastSelectionSection = id
     },
