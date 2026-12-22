@@ -198,15 +198,79 @@ export function sharePlacementSummary(
   return allImages ? `${valid.length} images` : `${valid.length} files`
 }
 
+export interface SharePlacementSlot {
+  insertIndex: number
+  prevSectionIndex: number | null
+  nextSectionIndex: number | null
+}
+
+export interface SharePlacementEntry<T> {
+  section: T
+  sectionIndex: number
+  beforeSlot: SharePlacementSlot
+}
+
+export interface SharePlacementLayout<T> {
+  entries: SharePlacementEntry<T>[]
+  trailingSlot: SharePlacementSlot
+}
+
+export function buildSharePlacementLayout<T>(
+  sections: readonly T[],
+  isEmptySection: (section: T) => boolean,
+): SharePlacementLayout<T> {
+  const visible: Array<{ section: T; sectionIndex: number }> = []
+  for (let index = 0; index < sections.length; index += 1) {
+    const section = sections[index]
+    if (!isEmptySection(section)) {
+      visible.push({ section, sectionIndex: index })
+    }
+  }
+  if (visible.length === 0) {
+    return {
+      entries: [],
+      trailingSlot: {
+        insertIndex: 0,
+        prevSectionIndex: null,
+        nextSectionIndex: null,
+      },
+    }
+  }
+  const entries: SharePlacementEntry<T>[] = visible.map((item, visibleIndex) => {
+    const prev = visibleIndex > 0 ? visible[visibleIndex - 1] : null
+    return {
+      section: item.section,
+      sectionIndex: item.sectionIndex,
+      beforeSlot: {
+        insertIndex: prev ? prev.sectionIndex + 1 : item.sectionIndex,
+        prevSectionIndex: prev ? prev.sectionIndex : null,
+        nextSectionIndex: item.sectionIndex,
+      },
+    }
+  })
+  const last = visible[visible.length - 1]
+  return {
+    entries,
+    trailingSlot: {
+      insertIndex: last.sectionIndex + 1,
+      prevSectionIndex: last.sectionIndex,
+      nextSectionIndex: null,
+    },
+  }
+}
+
 export function shareSlotAriaLabel(
-  index: number,
-  sections: readonly { id: string }[],
+  slot: SharePlacementSlot,
   labelOf: (index: number) => string,
 ): string {
-  if (sections.length === 0) return 'Place here'
-  if (index <= 0) return `Place before ${labelOf(0)}`
-  if (index >= sections.length) {
-    return `Place after ${labelOf(sections.length - 1)}`
+  if (slot.prevSectionIndex === null && slot.nextSectionIndex === null) {
+    return 'Place here'
   }
-  return `Place between ${labelOf(index - 1)} and ${labelOf(index)}`
+  if (slot.prevSectionIndex === null && slot.nextSectionIndex !== null) {
+    return `Place before ${labelOf(slot.nextSectionIndex)}`
+  }
+  if (slot.prevSectionIndex !== null && slot.nextSectionIndex === null) {
+    return `Place after ${labelOf(slot.prevSectionIndex)}`
+  }
+  return `Place between ${labelOf(slot.prevSectionIndex as number)} and ${labelOf(slot.nextSectionIndex as number)}`
 }

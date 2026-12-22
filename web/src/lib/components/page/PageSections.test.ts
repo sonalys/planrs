@@ -513,4 +513,110 @@ describe('PageSections command menu binding', () => {
       }),
     )
   })
+  it('omits invisible empty trailing text sections so only one slot appears after the last visible block', async () => {
+    const canvasId = trySectionId(
+      '0190a000-0000-7000-8000-000000000626',
+    ) as PageSectionEntry['id']
+    const empty1 = trySectionId(
+      '0190a000-0000-7000-8000-000000000627',
+    ) as PageSectionEntry['id']
+    const empty2 = trySectionId(
+      '0190a000-0000-7000-8000-000000000628',
+    ) as PageSectionEntry['id']
+    const empty3 = trySectionId(
+      '0190a000-0000-7000-8000-000000000629',
+    ) as PageSectionEntry['id']
+    const onShareSlot = vi.fn()
+
+    renderHarness(0, {
+      sections: [
+        heading,
+        { id: canvasId, type: 'canvas', height: 240 },
+        { id: empty1, type: 'text', value: '' },
+        { id: empty2, type: 'text', value: '<p></p>' },
+        { id: empty3, type: 'text', value: '<p>&nbsp;</p>' },
+      ],
+      newSectionAfterKey: null,
+      pageCanWrite: true,
+      realCanvas: true,
+      sharePlacementMode: true,
+      onShareSlot,
+    })
+
+    const slots = [
+      ...document.querySelectorAll<HTMLButtonElement>('[data-share-slot]'),
+    ]
+    expect(slots.map((el) => el.dataset.shareSlot)).toEqual(['0', '1', '2'])
+    expect(document.querySelector(`[data-page-section="${empty1}"]`)).toBeNull()
+    expect(document.querySelector(`[data-page-section="${empty2}"]`)).toBeNull()
+    expect(document.querySelector(`[data-page-section="${empty3}"]`)).toBeNull()
+
+    await fireEvent.click(slots[2] as HTMLButtonElement)
+    expect(onShareSlot).toHaveBeenCalledWith(2)
+  })
+  it('detects CRDT-backed text content vs empty CRDT trailing sections in sharePlacementMode', () => {
+    const filledCrdtText = trySectionId(
+      '0190a000-0000-7000-8000-000000000630',
+    ) as PageSectionEntry['id']
+    const emptyCrdtText1 = trySectionId(
+      '0190a000-0000-7000-8000-000000000631',
+    ) as PageSectionEntry['id']
+    const emptyCrdtText2 = trySectionId(
+      '0190a000-0000-7000-8000-000000000632',
+    ) as PageSectionEntry['id']
+    const collabDoc = {
+      bodySectionContent: (id: string) => {
+        if (id === filledCrdtText) {
+          return JSON.stringify({
+            kind: 'text',
+            doc: {
+              type: 'doc',
+              content: [
+                {
+                  type: 'p',
+                  content: [{ type: 'text', text: 'Real CRDT paragraph' }],
+                },
+              ],
+            },
+          })
+        }
+        if (id === emptyCrdtText1 || id === emptyCrdtText2) {
+          return JSON.stringify({
+            kind: 'text',
+            doc: {
+              type: 'doc',
+              content: [{ type: 'p', content: [{ type: 'br' }] }],
+            },
+          })
+        }
+        return 'null'
+      },
+    }
+
+    renderHarness(0, {
+      sections: [
+        { id: filledCrdtText, type: 'text', value: '' },
+        { id: emptyCrdtText1, type: 'text', value: '' },
+        { id: emptyCrdtText2, type: 'text', value: '' },
+      ],
+      newSectionAfterKey: null,
+      pageCanWrite: true,
+      collabDoc,
+      sharePlacementMode: true,
+    })
+
+    const slots = [
+      ...document.querySelectorAll<HTMLButtonElement>('[data-share-slot]'),
+    ]
+    expect(slots.map((el) => el.dataset.shareSlot)).toEqual(['0', '1'])
+    expect(
+      document.querySelector(`[data-page-section="${filledCrdtText}"]`),
+    ).not.toBeNull()
+    expect(
+      document.querySelector(`[data-page-section="${emptyCrdtText1}"]`),
+    ).toBeNull()
+    expect(
+      document.querySelector(`[data-page-section="${emptyCrdtText2}"]`),
+    ).toBeNull()
+  })
 })
