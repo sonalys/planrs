@@ -4,6 +4,7 @@ import {
   alignStrokeCenter,
   CanvasSurfaceEngine,
   createCanvasHeroExpander,
+  observeCanvasSurface,
   readDevicePixelRatio,
 } from './canvasSurface'
 
@@ -202,5 +203,27 @@ describe('CanvasSurfaceEngine', () => {
     expect(expanded).toBe(false)
     expect(expander.isAnimating()).toBe(false)
     expander.destroy()
+  })
+
+  it('notifies onThemeChange when planrs:theme-change is dispatched until destroyed', () => {
+    const host = document.createElement('div')
+    const canvas = document.createElement('canvas')
+    host.append(canvas)
+    document.body.append(host)
+    const onThemeChange = vi.fn()
+    const observer = observeCanvasSurface({
+      canvas,
+      host,
+      onResize: () => {},
+      onThemeChange,
+    })
+
+    window.dispatchEvent(new CustomEvent('planrs:theme-change'))
+    expect(onThemeChange).toHaveBeenCalledTimes(1)
+
+    observer.destroy()
+    window.dispatchEvent(new CustomEvent('planrs:theme-change'))
+    expect(onThemeChange).toHaveBeenCalledTimes(1)
+    host.remove()
   })
 })

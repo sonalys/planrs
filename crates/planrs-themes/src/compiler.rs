@@ -569,7 +569,9 @@ pub fn compile_theme_css(
             .map(|(k, v)| format!("    {k}: {};", format_css_value(k, v)))
             .collect::<Vec<_>>()
             .join("\n");
-        blocks.push(format!("  .canvas-root, .map-card {{\n{body}\n  }}"));
+        blocks.push(format!(
+            "  .canvas-root, .map-card, .access-graph-viewport {{\n{body}\n  }}"
+        ));
     }
 
     let css = if blocks.is_empty() {

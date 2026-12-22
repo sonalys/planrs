@@ -325,6 +325,44 @@
   border-top: 2px dashed var(--warn);
 }
 
+@layer tokens {
+  .access-graph-viewport {
+    --canvas-paper: #ffffff;
+    --canvas-grid-line: rgba(0, 0, 0, 0.045);
+  }
+
+  @media (prefers-color-scheme: dark) {
+    .access-graph-viewport {
+      --canvas-paper: #121212;
+      --canvas-grid-line: rgba(255, 255, 255, 0.05);
+    }
+  }
+
+  @supports (color: light-dark(white, black)) {
+    .access-graph-viewport {
+      --canvas-paper: light-dark(#ffffff, #121212);
+      --canvas-grid-line: light-dark(
+        rgba(0, 0, 0, 0.045),
+        rgba(255, 255, 255, 0.05)
+      );
+    }
+  }
+
+  @supports not (color: light-dark(white, black)) {
+    :root:has(> head > meta[name="color-scheme"][content="dark"])
+      .access-graph-viewport {
+      --canvas-paper: #121212;
+      --canvas-grid-line: rgba(255, 255, 255, 0.05);
+    }
+
+    :root:has(> head > meta[name="color-scheme"][content="light"])
+      .access-graph-viewport {
+      --canvas-paper: #ffffff;
+      --canvas-grid-line: rgba(0, 0, 0, 0.045);
+    }
+  }
+}
+
 .access-graph-viewport {
   position: relative;
   flex: 1 1 auto;
@@ -333,7 +371,7 @@
   contain: layout style paint;
   border: 1px solid var(--card-border);
   border-radius: var(--radius-card);
-  background-color: var(--card-bg);
+  background-color: var(--canvas-paper);
   outline: none;
   cursor: grab;
   touch-action: none;
@@ -353,7 +391,7 @@
   block-size: auto;
   border: 0;
   border-radius: 0;
-  background-color: var(--card-bg);
+  background-color: var(--canvas-paper);
 }
 
 .access-graph-canvas {
