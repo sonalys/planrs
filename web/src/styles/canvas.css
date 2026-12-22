@@ -353,6 +353,8 @@
   position: absolute;
   inset: 0;
   display: block;
+  inline-size: 100%;
+  block-size: 100%;
   pointer-events: none;
   content-visibility: auto;
   contain-intrinsic-size: 640px 420px;
@@ -363,6 +365,8 @@
   inset: 0;
   z-index: 1;
   display: block;
+  inline-size: 100%;
+  block-size: 100%;
   pointer-events: none;
 }
 

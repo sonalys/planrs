@@ -10,17 +10,17 @@ import {
 import { nameInitial } from '@/lib/models/workspace/users'
 import { avatarColor } from '@/lib/utils/avatar'
 
-const ACCESS_GRAPH_NODE_WIDTH = 224
-const ACCESS_GRAPH_NODE_HEIGHT = 60
+const ACCESS_GRAPH_NODE_WIDTH = 240
+const ACCESS_GRAPH_NODE_HEIGHT = 62
 
 const ROW_GAP = 16
 const CHAIN_GAP = 28
-const INHERIT_GAP = 54
+const INHERIT_GAP = 56
 const HEADER_HEIGHT = 28
-const HUB_MIN_GAP = 38
-const HUB_PILL_HEIGHT = 22
-const HUB_HORIZONTAL_PAD = 18
-const HUB_MIN_WIDTH = 48
+const HUB_MIN_GAP = 40
+const HUB_PILL_HEIGHT = 24
+const HUB_HORIZONTAL_PAD = 20
+const HUB_MIN_WIDTH = 52
 
 type AccessGraphNodeKind = 'subject' | 'ancestor' | 'target'
 
@@ -303,11 +303,12 @@ export function computeAccessGraphLayout(params: {
     const desiredY = avgSourceY * 0.65 + targetY * 0.35
     const measuredLabelW = measureLabelWidth
       ? measureLabelWidth(builder.relationLabel)
-      : builder.relationLabel.length * 6.4
-    const w = Math.max(
+      : builder.relationLabel.length * 6.5
+    const rawW = Math.max(
       HUB_MIN_WIDTH,
       Math.ceil(measuredLabelW) + HUB_HORIZONTAL_PAD,
     )
+    const w = rawW + (rawW % 2)
     return {
       builder,
       targetY,
@@ -485,10 +486,13 @@ export function computeAccessGraphLayout(params: {
     for (const [nodeId, list] of map) {
       list.sort((left, right) => left.targetY - right.targetY)
       const box = boxes.get(nodeId)
-      const spread = Math.min(18, (box?.h ?? ACCESS_GRAPH_NODE_HEIGHT) * 0.28)
+      const spread = Math.min(
+        18,
+        Math.round((box?.h ?? ACCESS_GRAPH_NODE_HEIGHT) * 0.28),
+      )
       for (let idx = 0; idx < list.length; idx += 1) {
         const frac = list.length === 1 ? 0 : idx / (list.length - 1) - 0.5
-        offsets.set(`${nodeId}|${list[idx].key}`, frac * spread * 2)
+        offsets.set(`${nodeId}|${list[idx].key}`, Math.round(frac * spread * 2))
       }
     }
     return offsets

@@ -268,18 +268,11 @@ const avatarImageCache = new Map<
   { img: HTMLImageElement; loaded: boolean; failed: boolean }
 >()
 
-let gridPatternTile: OffscreenCanvas | HTMLCanvasElement | null = null
-let gridPatternKey = ''
-let gridPatternObj: CanvasPattern | null = null
-
 export function clearCanvasDrawCaches(): void {
   measuredWidthCache.clear()
   wrappedTextCache.clear()
   truncatedTextCache.clear()
   plainTextCache.clear()
-  gridPatternTile = null
-  gridPatternKey = ''
-  gridPatternObj = null
 }
 
 function measureTextWidthCached(
@@ -477,90 +470,6 @@ function traceRoundedRect(
   ctx.lineTo(x, y + radius)
   ctx.quadraticCurveTo(x, y, x + radius, y)
   ctx.closePath()
-}
-
-export function drawCanvasGridLines(
-  ctx: CanvasCtx,
-  viewportX: number,
-  viewportY: number,
-  zoom: number,
-  theme: CanvasBlockTheme,
-  clipMinX: number,
-  clipMinY: number,
-  clipMaxX: number,
-  clipMaxY: number,
-): void {
-  const baseStep = zoom < 0.5 ? 100 : 20
-  const step = Math.max(4, baseStep * zoom)
-  const ox = ((viewportX % step) + step) % step
-  const oy = ((viewportY % step) + step) % step
-  const clipW = clipMaxX - clipMinX
-  const clipH = clipMaxY - clipMinY
-  if (clipW <= 0 || clipH <= 0) return
-
-  const intStep = Math.round(step)
-  if (
-    Math.abs(step - intStep) <= 0.01 &&
-    intStep >= 4 &&
-    intStep <= 256 &&
-    typeof ctx.createPattern === 'function'
-  ) {
-    const tileRepeats = Math.max(1, Math.min(8, Math.floor(200 / intStep)))
-    const tileSize = intStep * tileRepeats
-    const key = `${theme.version}:${tileSize}:${intStep}:${theme.gridLine}`
-    if (gridPatternKey !== key || !gridPatternTile) {
-      const tile =
-        typeof OffscreenCanvas !== 'undefined'
-          ? new OffscreenCanvas(tileSize, tileSize)
-          : (() => {
-              const c = document.createElement('canvas')
-              c.width = tileSize
-              c.height = tileSize
-              return c
-            })()
-      const tctx = tile.getContext('2d')
-      if (tctx) {
-        tctx.clearRect(0, 0, tileSize, tileSize)
-        tctx.fillStyle = theme.gridLine
-        for (let i = 0; i < tileSize; i += intStep) {
-          tctx.fillRect(i, 0, 1, tileSize)
-          tctx.fillRect(0, i, tileSize, 1)
-        }
-        gridPatternTile = tile
-        gridPatternObj = ctx.createPattern(tile, 'repeat')
-        gridPatternKey = key
-      }
-    }
-    if (gridPatternObj) {
-      const tx = Math.round(ox)
-      const ty = Math.round(oy)
-      ctx.save()
-      ctx.translate(tx, ty)
-      ctx.fillStyle = gridPatternObj
-      ctx.fillRect(clipMinX - tx, clipMinY - ty, clipW, clipH)
-      ctx.restore()
-      return
-    }
-  }
-
-  ctx.beginPath()
-  const startX = Math.floor((clipMinX - ox) / step) * step + ox
-  const startY = Math.floor((clipMinY - oy) / step) * step + oy
-  for (let x = startX; x <= clipMaxX; x += step) {
-    if (x < clipMinX - 1) continue
-    const gx = Math.round(x) + 0.5
-    ctx.moveTo(gx, clipMinY)
-    ctx.lineTo(gx, clipMaxY)
-  }
-  for (let y = startY; y <= clipMaxY; y += step) {
-    if (y < clipMinY - 1) continue
-    const gy = Math.round(y) + 0.5
-    ctx.moveTo(clipMinX, gy)
-    ctx.lineTo(clipMaxX, gy)
-  }
-  ctx.strokeStyle = theme.gridLine
-  ctx.lineWidth = 1
-  ctx.stroke()
 }
 
 function getBorderDash(

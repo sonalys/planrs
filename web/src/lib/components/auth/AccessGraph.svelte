@@ -1,5 +1,10 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
+  import {
+    type CanvasSurfaceObserverHandle,
+    type CanvasSurfaceSize,
+    observeCanvasSurface,
+  } from "@/lib/components/canvas/canvasSurface";
   import Icon from "@/lib/components/common/Icon.svelte";
   import ZoomControl from "@/lib/components/common/ZoomControl.svelte";
   import {
@@ -58,7 +63,7 @@
   }: Props = $props();
 
   const MIN_FIT_ZOOM = 0.35;
-  const MAX_FIT_ZOOM = 1.75;
+  const MAX_FIT_ZOOM = 1;
   const DRAG_THRESHOLD_PX = 4;
 
   let searchQuery = $state("");
@@ -214,8 +219,14 @@
     engine?.setViewport(next);
   }
 
+  function surfaceRect(): DOMRect | null {
+    const cRect = canvasEl?.getBoundingClientRect();
+    if (cRect && cRect.width > 0 && cRect.height > 0) return cRect;
+    return viewportEl?.getBoundingClientRect() ?? null;
+  }
+
   function clientToWorld(clientX: number, clientY: number): Point {
-    const rect = viewportEl?.getBoundingClientRect();
+    const rect = surfaceRect();
     if (!rect) return { x: 0, y: 0 };
     return toCanvasPoint(viewport, {
       x: clientX - rect.left,
@@ -224,9 +235,8 @@
   }
 
   function fitToView(): void {
-    const el = viewportEl;
-    const vw = el?.clientWidth ?? 0;
-    const vh = el?.clientHeight ?? 0;
+    const vw = canvasEl?.clientWidth || viewportEl?.clientWidth || 0;
+    const vh = canvasEl?.clientHeight || viewportEl?.clientHeight || 0;
     if (vw <= 0 || vh <= 0) {
       setViewportState({ x: 36, y: 28, zoom: 1 });
       return;
@@ -272,10 +282,12 @@
     fitToView();
   }
 
+  let surfaceObserver: CanvasSurfaceObserverHandle | null = null;
+
   async function toggleExpanded(): Promise<void> {
     expanded = !expanded;
     await tick();
-    syncCanvasSize();
+    surfaceObserver?.syncSizeNow();
     if (!hasUserMovedCamera) fitToView();
   }
 
@@ -464,24 +476,21 @@
 
   let measuredWidth = 0;
   let measuredHeight = 0;
-  function syncCanvasSize(): void {
-    const el = viewportEl;
+  function handleSurfaceResize(size: CanvasSurfaceSize): void {
     const eng = engine;
-    if (!el || !eng) return;
-    const rect = el.getBoundingClientRect();
-    const width = rect.width || el.clientWidth;
-    const height = rect.height || el.clientHeight;
-    if (width <= 0 || height <= 0) return;
-    const dpr =
-      typeof window !== "undefined" && window.devicePixelRatio > 0
-        ? window.devicePixelRatio
-        : 1;
+    if (!eng || size.width <= 0 || size.height <= 0) return;
     const sizeChanged =
-      Math.abs(width - measuredWidth) > 1 ||
-      Math.abs(height - measuredHeight) > 1;
-    measuredWidth = width;
-    measuredHeight = height;
-    eng.setSize(width, height, dpr);
+      Math.abs(size.width - measuredWidth) > 1 ||
+      Math.abs(size.height - measuredHeight) > 1;
+    measuredWidth = size.width;
+    measuredHeight = size.height;
+    eng.setSize(
+      size.width,
+      size.height,
+      size.dpr,
+      size.devicePixelWidth,
+      size.devicePixelHeight,
+    );
     if (sizeChanged && !hasUserMovedCamera && !dragging) {
       fitToView();
     }
@@ -495,7 +504,32 @@
 
     lastTargetKey = `${target.kind}:${target.id}`;
     lastFittedSignature = `${lastTargetKey}:${worldLayout.width}x${worldLayout.height}`;
-    syncCanvasSize();
+
+    let docHidden =
+      typeof document !== "undefined" ? Boolean(document.hidden) : false;
+    let intersecting = true;
+    const syncPaused = () => {
+      inst.setPaused(docHidden || !intersecting);
+    };
+
+    const observer = observeCanvasSurface({
+      canvas: canvasEl,
+      host: viewportEl,
+      observeWindowResize: true,
+      onResize: handleSurfaceResize,
+      onThemeChange: () => inst.refreshTheme(),
+      onVisibilityChange: (hidden) => {
+        docHidden = hidden;
+        syncPaused();
+      },
+      onIntersectingChange: (visible) => {
+        intersecting = visible;
+        syncPaused();
+      },
+    });
+    surfaceObserver = observer;
+
+    observer.syncSizeNow();
     fitToView();
     inst.setScene({
       layout: worldLayout,
@@ -504,63 +538,12 @@
       expanded,
     });
 
-    const handleVisibilityChange = () => {
-      inst.setPaused(typeof document !== "undefined" && document.hidden);
-    };
-    const handleThemeChange = () => {
-      inst.refreshTheme();
-    };
-
-    const resizeObserver =
-      typeof ResizeObserver !== "undefined"
-        ? new ResizeObserver(syncCanvasSize)
-        : null;
-    resizeObserver?.observe(viewportEl);
-
-    const intersectionObserver =
-      typeof IntersectionObserver !== "undefined"
-        ? new IntersectionObserver((entries) => {
-            const entry = entries[entries.length - 1];
-            if (entry) inst.setPaused(!entry.isIntersecting);
-          })
-        : null;
-    intersectionObserver?.observe(viewportEl);
-
-    const mq =
-      typeof window !== "undefined" && typeof window.matchMedia === "function"
-        ? window.matchMedia("(prefers-color-scheme: dark)")
-        : null;
-    mq?.addEventListener("change", handleThemeChange);
-
-    const headObserver =
-      typeof MutationObserver !== "undefined" && typeof document !== "undefined"
-        ? new MutationObserver(handleThemeChange)
-        : null;
-    if (headObserver && typeof document !== "undefined") {
-      headObserver.observe(document.head, {
-        childList: true,
-        subtree: true,
-        attributes: true,
-        attributeFilter: ["content"],
-      });
-      headObserver.observe(document.documentElement, {
-        attributes: true,
-        attributeFilter: ["style", "class", "data-theme"],
-      });
-    }
-
     window.addEventListener("keydown", handleWindowKeyDown);
-    window.addEventListener("resize", syncCanvasSize);
-    document.addEventListener("visibilitychange", handleVisibilityChange);
 
     return () => {
-      resizeObserver?.disconnect();
-      intersectionObserver?.disconnect();
-      headObserver?.disconnect();
-      mq?.removeEventListener("change", handleThemeChange);
+      observer.destroy();
+      if (surfaceObserver === observer) surfaceObserver = null;
       window.removeEventListener("keydown", handleWindowKeyDown);
-      window.removeEventListener("resize", syncCanvasSize);
-      document.removeEventListener("visibilitychange", handleVisibilityChange);
       inst.destroy();
       engine = null;
     };

@@ -9,6 +9,12 @@
     AwarenessFlowSelection,
     AwarenessFlowView,
   } from '@/lib/collab/awareness'
+  import {
+    type CanvasSurfaceObserverHandle,
+    type CanvasSurfaceSize,
+    observeCanvasSurface,
+    readDevicePixelRatio,
+  } from '@/lib/components/canvas/canvasSurface'
   import Chip from '@/lib/components/common/Chip.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
@@ -298,12 +304,6 @@
     return Number.isFinite(parsed) && parsed > 0 ? parsed : 16
   }
 
-  function readDevicePixelRatio(): number {
-    if (typeof window === 'undefined') return 1
-    const dpr = window.devicePixelRatio
-    return Number.isFinite(dpr) && dpr > 0 ? dpr : 1
-  }
-
   let shellEl = $state<HTMLDivElement | null>(null)
   let surface = $state<HTMLDivElement | null>(null)
   let mainCanvasEl = $state<HTMLCanvasElement | null>(null)
@@ -312,6 +312,7 @@
 
   let surfaceSize = $state({ width: 960, height: 560 })
   let hasMeasuredSurfaceSize = false
+  let surfaceObserver: CanvasSurfaceObserverHandle | null = null
   let rootFontSizePx = $state(readRootFontSizePx())
   let devicePixelRatio = $state(readDevicePixelRatio())
   let viewport = $state<Viewport>({ x: 32, y: 40, zoom: 1 })
@@ -1444,19 +1445,34 @@
     const inst = new FlowCanvasEngine(mainCanvasEl, surface)
     engine = inst
 
-    const updateSize = () => {
+    let docHidden =
+      typeof document !== 'undefined' ? Boolean(document.hidden) : false
+    let intersecting = true
+    let cvSkipped = false
+    const syncPaused = () => {
+      const nextPaused = docHidden || !intersecting || cvSkipped
+      if (nextPaused) clearZoomActivity()
+      inst.setPaused(nextPaused)
+    }
+
+    const handleSurfaceResize = (nextSize: CanvasSurfaceSize) => {
       if (!surface) return
       gestures.invalidatePanRect()
       const nextRootFont = readRootFontSizePx()
       if (nextRootFont !== rootFontSizePx) rootFontSizePx = nextRootFont
-      const nextDpr = readDevicePixelRatio()
-      if (nextDpr !== devicePixelRatio) devicePixelRatio = nextDpr
-      const rect = surface.getBoundingClientRect()
-      if (rect.width > 0 && rect.height > 0) {
+      if (nextSize.dpr !== devicePixelRatio) devicePixelRatio = nextSize.dpr
+      if (nextSize.width > 0 && nextSize.height > 0) {
         const prevWidth = surfaceSize.width
         const prevHeight = surfaceSize.height
-        surfaceSize = { width: rect.width, height: rect.height }
-        inst.setSize(rect.width, rect.height, nextDpr, nextRootFont)
+        surfaceSize = { width: nextSize.width, height: nextSize.height }
+        inst.setSize(
+          nextSize.width,
+          nextSize.height,
+          nextSize.dpr,
+          nextRootFont,
+          nextSize.devicePixelWidth,
+          nextSize.devicePixelHeight,
+        )
         hasMeasuredSurfaceSize = true
         if (!hasInitialFit) {
           hasInitialFit = true
@@ -1467,8 +1483,8 @@
           !draggingNode &&
           !wireDrag &&
           !panning &&
-          (Math.abs(rect.width - prevWidth) > 1 ||
-            Math.abs(rect.height - prevHeight) > 1)
+          (Math.abs(nextSize.width - prevWidth) > 1 ||
+            Math.abs(nextSize.height - prevHeight) > 1)
         ) {
           fitToView()
         }
@@ -1477,86 +1493,40 @@
       }
     }
 
-    const handleVisibilityChange = () => {
-      if (typeof document !== 'undefined' && document.hidden) {
-        clearZoomActivity()
-        inst.setPaused(true)
-      } else {
-        inst.setPaused(false)
-      }
-    }
+    const observer = observeCanvasSurface({
+      canvas: mainCanvasEl,
+      host: surface,
+      visibilityTarget: shellEl ?? surface,
+      contentVisibilityTarget: shellEl,
+      onResize: handleSurfaceResize,
+      onThemeChange: () => inst.refreshTheme(),
+      onVisibilityChange: (hidden) => {
+        docHidden = hidden
+        syncPaused()
+      },
+      onIntersectingChange: (visible) => {
+        intersecting = visible
+        syncPaused()
+      },
+      onContentVisibilityChange: (skipped) => {
+        cvSkipped = skipped
+        syncPaused()
+      },
+    })
+    surfaceObserver = observer
 
-    const handleContentVisibility = (ev: Event) => {
-      const skipped = (ev as Event & { skipped?: boolean }).skipped
-      inst.setPaused(Boolean(skipped))
-    }
-
-    const handleThemeChange = () => {
-      inst.refreshTheme()
-    }
-
-    updateSize()
+    observer.syncSizeNow()
     inst.setViewport(viewport, false)
-
-    const resizeObserver =
-      typeof ResizeObserver !== 'undefined'
-        ? new ResizeObserver(updateSize)
-        : null
-    resizeObserver?.observe(surface)
-
-    const intersectionObserver =
-      typeof IntersectionObserver !== 'undefined' && shellEl
-        ? new IntersectionObserver((entries) => {
-            const entry = entries[entries.length - 1]
-            if (entry) inst.setPaused(!entry.isIntersecting)
-          })
-        : null
-    if (shellEl) {
-      intersectionObserver?.observe(shellEl)
-      shellEl.addEventListener(
-        'contentvisibilityautostatechange',
-        handleContentVisibility,
-      )
-    }
-
-    const mq =
-      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-        ? window.matchMedia('(prefers-color-scheme: dark)')
-        : null
-    mq?.addEventListener('change', handleThemeChange)
-
-    const headObserver =
-      typeof MutationObserver !== 'undefined' && typeof document !== 'undefined'
-        ? new MutationObserver(() => {
-            inst.refreshTheme()
-          })
-        : null
-    if (headObserver && typeof document !== 'undefined') {
-      headObserver.observe(document.head, {
-        childList: true,
-        subtree: true,
-        attributes: true,
-        attributeFilter: ['content'],
-      })
-    }
 
     window.addEventListener('keydown', gestures.handleWindowKeyDown)
     window.addEventListener('keyup', gestures.handleWindowKeyUp)
-    document.addEventListener('visibilitychange', handleVisibilityChange)
     window.addEventListener('blur', gestures.handleWindowBlur)
 
     return () => {
-      resizeObserver?.disconnect()
-      intersectionObserver?.disconnect()
-      headObserver?.disconnect()
-      mq?.removeEventListener('change', handleThemeChange)
-      shellEl?.removeEventListener(
-        'contentvisibilityautostatechange',
-        handleContentVisibility,
-      )
+      observer.destroy()
+      if (surfaceObserver === observer) surfaceObserver = null
       window.removeEventListener('keydown', gestures.handleWindowKeyDown)
       window.removeEventListener('keyup', gestures.handleWindowKeyUp)
-      document.removeEventListener('visibilitychange', handleVisibilityChange)
       window.removeEventListener('blur', gestures.handleWindowBlur)
       inst.destroy()
       engine = null
@@ -1695,17 +1665,7 @@
     void tick().then(() => {
       if (!surface || followed || draggingNode || selectedNodeId !== sel) return
       if (!hasMeasuredSurfaceSize) {
-        const box = surface.getBoundingClientRect()
-        if (box.width > 0 && box.height > 0) {
-          surfaceSize = { width: box.width, height: box.height }
-          engine?.setSize(
-            box.width,
-            box.height,
-            devicePixelRatio,
-            rootFontSizePx,
-          )
-          hasMeasuredSurfaceSize = true
-        }
+        surfaceObserver?.syncSizeNow()
       }
       if (surfaceSize.width <= 639 && !addedNode) return
       const rect = layout.nodes[sel]
@@ -1781,13 +1741,23 @@
 
   export function fitToView(): void {
     let size = surfaceSize
-    if (surface) {
-      const box = surface.getBoundingClientRect()
-      if (box.width > 0 && box.height > 0) {
-        size = { width: box.width, height: box.height }
-        surfaceSize = size
-        engine?.setSize(size.width, size.height, devicePixelRatio, rootFontSizePx)
+    const box = (mainCanvasEl ?? surface)?.getBoundingClientRect()
+    if (box && box.width > 0 && box.height > 0) {
+      if (
+        !hasMeasuredSurfaceSize ||
+        Math.abs(box.width - surfaceSize.width) > 0.5 ||
+        Math.abs(box.height - surfaceSize.height) > 0.5
+      ) {
+        surfaceSize = { width: box.width, height: box.height }
+        engine?.setSize(
+          box.width,
+          box.height,
+          devicePixelRatio,
+          rootFontSizePx,
+        )
+        hasMeasuredSurfaceSize = true
       }
+      size = { width: box.width, height: box.height }
     }
     const clearance = bottomBarClearance()
     const usable = {

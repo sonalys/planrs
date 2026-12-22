@@ -314,6 +314,7 @@
   } from "./canvasGestures";
   import { createCanvasKeyboardController } from "./canvasKeyboard";
   import { CanvasBlockRenderEngine } from "./canvasRenderEngine";
+  import { observeCanvasSurface, readDevicePixelRatio } from "./canvasSurface";
 
   type Style = CanvasStyle;
 
@@ -1312,12 +1313,10 @@
         root ?? hostSurface,
         { transparentBackground: transparent },
       );
-      const dpr =
-        typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
       created.setSize(
         hostSurface.clientWidth || viewSize.width || 640,
         hostSurface.clientHeight || viewSize.height || 420,
-        dpr,
+        readDevicePixelRatio(),
       );
       created.setViewport(liveViewport);
       engine = created;
@@ -1326,79 +1325,37 @@
       return created;
     });
 
-    const onCvState = (event: Event) => {
-      const skipped = (event as Event & { skipped?: boolean }).skipped;
-      cvSkipped = Boolean(skipped);
-      syncEnginePause();
-    };
-    canvas.addEventListener("contentvisibilityautostatechange", onCvState);
-
-    const onVisibility = () => {
-      docHidden =
-        typeof document !== "undefined" ? Boolean(document.hidden) : false;
-      syncEnginePause();
-    };
-    document.addEventListener("visibilitychange", onVisibility);
-
-    const media = window.matchMedia?.("(prefers-color-scheme: dark)");
-    const onSchemeChange = () => {
-      darkTheme = readDarkThemeActive();
-      inst.refreshTheme();
-    };
-    media?.addEventListener?.("change", onSchemeChange);
-
-    let rootObserver: MutationObserver | null = null;
-    let headObserver: MutationObserver | null = null;
-    if (typeof MutationObserver === "function") {
-      rootObserver = new MutationObserver(() => {
+    const surfaceObserver = observeCanvasSurface({
+      canvas,
+      host: hostSurface,
+      contentVisibilityTarget: canvas,
+      onResize: (size) => {
+        if (destroyed || size.width <= 0 || size.height <= 0) return;
+        inst.setSize(
+          size.width,
+          size.height,
+          size.dpr,
+          size.devicePixelWidth,
+          size.devicePixelHeight,
+        );
+      },
+      onThemeChange: () => {
         darkTheme = readDarkThemeActive();
         inst.refreshTheme();
-      });
-      rootObserver.observe(document.documentElement, {
-        attributes: true,
-        attributeFilter: ["style", "class", "data-theme"],
-      });
-      if (document.head) {
-        headObserver = new MutationObserver((records) => {
-          for (const rec of records) {
-            if (
-              rec.target instanceof HTMLMetaElement &&
-              rec.target.name === "color-scheme"
-            ) {
-              darkTheme = readDarkThemeActive();
-              inst.refreshTheme();
-              return;
-            }
-            for (const node of [...rec.addedNodes, ...rec.removedNodes]) {
-              if (
-                node instanceof HTMLMetaElement &&
-                node.name === "color-scheme"
-              ) {
-                darkTheme = readDarkThemeActive();
-                inst.refreshTheme();
-                return;
-              }
-            }
-          }
-        });
-        headObserver.observe(document.head, {
-          childList: true,
-          subtree: true,
-          attributes: true,
-          attributeFilter: ["content"],
-        });
-      }
-    }
+      },
+      onVisibilityChange: (hidden) => {
+        docHidden = hidden;
+        syncEnginePause();
+      },
+      onContentVisibilityChange: (skipped) => {
+        cvSkipped = skipped;
+        syncEnginePause();
+      },
+    });
+    surfaceObserver.syncSizeNow();
 
     return () => {
-      canvas.removeEventListener(
-        "contentvisibilityautostatechange",
-        onCvState,
-      );
-      document.removeEventListener("visibilitychange", onVisibility);
-      media?.removeEventListener?.("change", onSchemeChange);
-      rootObserver?.disconnect();
-      headObserver?.disconnect();
+      surfaceObserver.destroy();
       inst.destroy();
       untrack(() => {
         if (engine === inst) engine = null;
@@ -1426,15 +1383,6 @@
     if (!node) return;
     let size = { width: node.clientWidth, height: node.clientHeight };
     viewSize = size;
-    if (size.width > 0 && size.height > 0) {
-      untrack(() =>
-        engine?.setSize(
-          size.width,
-          size.height,
-          typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1,
-        ),
-      );
-    }
     const onScrollOrResize = () => {
       gestures.invalidateSurfaceRect();
     };
@@ -1462,11 +1410,6 @@
         ) {
           setViewport(recenter(liveViewport, from, next));
         }
-        engine?.setSize(
-          next.width,
-          next.height,
-          typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1,
-        );
       });
       observer.observe(node);
     }
