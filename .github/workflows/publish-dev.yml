@@ -1,9 +1,7 @@
 name: publish-dev
 
 on:
-  workflow_run:
-    workflows: [ci]
-    types: [completed]
+  push:
     branches: [develop]
   workflow_dispatch:
 
@@ -15,12 +13,12 @@ permissions:
   contents: read
 
 jobs:
+  checks:
+    uses: ./.github/workflows/_checks.yml
+
   prepare:
     name: Prepare dev image tags
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.event == 'push' &&
-       github.event.workflow_run.conclusion == 'success')
+    needs: [checks]
     runs-on: ubuntu-24.04
     outputs:
       commit: ${{ steps.meta.outputs.commit }}
@@ -29,7 +27,7 @@ jobs:
       - name: Compute tags
         id: meta
         env:
-          TARGET_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+          TARGET_SHA: ${{ github.sha }}
         run: |
           image_name="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
           short_sha="$(printf '%s' "$TARGET_SHA" | cut -c1-12)"
