@@ -618,26 +618,30 @@ async function main(): Promise<void> {
       { key: 'plan', name: 'Plan', type: 'string' },
       { key: 'day', name: 'Date', type: 'date' },
       { key: 'status', name: 'Status', type: 'string' },
+      { key: 'forecast', name: 'Forecast', type: 'string' },
       { key: 'notes', name: 'Notes', type: 'string' },
     ],
     [
       {
         plan: str('Alfama Terrace Loft'),
         day: dateVal(formatUtcDate(tripDay1)),
+        forecast: str('☀️ Clear sky · 17°/11°'),
         status: str('Confirmed'),
-        notes: str('Check-in 15:00 · Keybox by blue tiles'),
+        notes: str('Check-in 15:00 · Keybox'),
       },
       {
         plan: str('Tram 28 & Sintra Train'),
         day: dateVal(formatUtcDate(tripDay2)),
-        status: str('Tickets booked'),
-        notes: str('Rossio Station 09:10 · Bring layers'),
+        forecast: str('⛅ Partly cloudy · 16°/10°'),
+        status: str('Booked'),
+        notes: str('Rossio 09:10 · Layers'),
       },
       {
-        plan: str('Time Out Market & Riverfront'),
+        plan: str('Time Out Market'),
         day: dateVal(formatUtcDate(tripDay3)),
+        forecast: str('🌦️ Light showers · 15°/11°'),
         status: str('Reserved'),
-        notes: str('Meet at Cais do Sodré · 19:30'),
+        notes: str('Cais do Sodré · 19:30'),
       },
     ],
   )
@@ -668,7 +672,7 @@ async function main(): Promise<void> {
         {
           id: newSectionId(),
           type: 'text',
-          value: `<p>Four days in Lisbon with ${mentionHtml(maya.id, 'maya')}, ${mentionHtml(lucas.id, 'lucas')}, and ${mentionHtml(sofia.id, 'sofia')}. Stops live on ${refHtml(mapId, MAP_TITLE)}.</p>`,
+          value: `<p>Four days in Lisbon with ${mentionHtml(maya.id, 'maya')}, ${mentionHtml(lucas.id, 'lucas')}, and ${mentionHtml(sofia.id, 'sofia')}. Stops live on ${refHtml(mapId, MAP_TITLE)}; forecast updated by the Weather plugin.</p>`,
         },
         tripTable.block,
         {

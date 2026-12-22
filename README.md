@@ -6,7 +6,7 @@
 </div>
 
 <p align="center">
-  <img src="docs/screenshots/hero.png" alt="planrs workspace in light and dark mode showing a Lisbon trip page with an itinerary table and a live dinner poll" />
+  <img src="docs/screenshots/hero.png" alt="planrs workspace in light and dark mode showing a Lisbon trip page with an itinerary table, Weather plugin forecasts, and a live dinner poll" />
 </p>
 <p align="center"><em>Shown with the optional Apple Glass theme in light and dark mode.</em></p>
 
@@ -52,7 +52,7 @@ Organize access by folder or group, create public read-only links, and open the 
 
 ### Plugins and automations
 
-Wire visual automations to handle routine updates on a schedule or when a page changes. Turn on optional plugins to pull live data into your pages, such as the Weather plugin fetching a forecast for your trip before you pack.
+Wire visual automations to handle routine updates on a schedule or when a page changes. Turn on optional plugins to pull live data into your pages, such as the Weather plugin keeping the Lisbon forecast up to date in the trip table above.
 
 **Also included:** light and dark modes, customizable colors and installable themes (such as Apple Glass), and offline mobile access. To install the Android app, open your workspace in your Android phone's browser and go to **Settings → Account**.
 
