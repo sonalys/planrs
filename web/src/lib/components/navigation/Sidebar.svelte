@@ -769,7 +769,7 @@
             }}
             disabled={isAdmin ? !indexReady && !canShowCreateDocument : creatingPage}
           >
-            +
+            <Icon name="plus" size={12} />
           </button>
           {#if createMenuOpen}
             <FloatingMenu

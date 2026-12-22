@@ -1997,7 +1997,8 @@
               onclick={onnewpage}
               disabled={creatingPage}
             >
-              + New page
+              <Icon name="plus" size={12} />
+              <span class="folder-view-new-label">New page</span>
             </button>
           {/if}
         </div>

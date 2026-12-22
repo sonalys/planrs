@@ -37,6 +37,10 @@
 }
 
 .folder-view-new {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
   flex: none;
   padding: 7px 12px;
   border: 1px solid var(--border);
@@ -45,7 +49,17 @@
   color: var(--text);
   font: inherit;
   font-size: 0.78125rem;
+  line-height: 1;
   cursor: pointer;
+}
+
+.folder-view-new > svg {
+  display: block;
+  flex: none;
+}
+
+.folder-view-new-label {
+  text-box: trim-both cap alphabetic;
 }
 
 @media (hover: hover) {
