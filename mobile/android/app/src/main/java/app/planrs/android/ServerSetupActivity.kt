@@ -91,7 +91,7 @@ class ServerSetupActivity : ComponentActivity() {
                             IllegalStateException("Server responded with HTTP ${response.code}.")
                         )
                     }
-                    val body = response.body?.string().orEmpty()
+                    val body = response.body.string()
                     val json = JSONObject(body)
                     if (!json.has("password")) {
                         return@withContext Result.failure(

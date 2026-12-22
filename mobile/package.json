@@ -4,16 +4,16 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "cap:sync": "cap sync android",
+    "cap:sync": "bun --bun cap sync android",
     "android:test": "bash ../scripts/android-build.sh test",
     "android:debug": "bash ../scripts/android-build.sh debug",
     "android:release": "bash ../scripts/android-build.sh release"
   },
   "dependencies": {
-    "@capacitor/android": "^7.4.0",
-    "@capacitor/core": "^7.4.0"
+    "@capacitor/android": "^9.2.0",
+    "@capacitor/core": "^9.2.0"
   },
   "devDependencies": {
-    "@capacitor/cli": "^7.4.0"
+    "@capacitor/cli": "^9.2.0"
   }
 }

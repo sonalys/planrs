@@ -135,7 +135,7 @@ class WidgetCompleteTaskAction : ActionCallback {
         val outcome = withContext(Dispatchers.IO) {
             try {
                 httpClient.newCall(request).execute().use { response ->
-                    Pair(response.code, response.body?.string().orEmpty())
+                    Pair(response.code, response.body.string())
                 }
             } catch (_: Exception) {
                 Pair(-1, "")

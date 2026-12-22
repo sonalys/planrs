@@ -286,7 +286,6 @@ export {
   expressionXmlFromPm,
   importExpressionText,
   reconcileTriggersJson,
-  refreshTriggerCatalog,
   resolveAutomation,
   resolvePollDeadlineJson,
   runAutomation,
@@ -302,10 +301,8 @@ export {
   type ExpressionDocumentCompletions,
   type ExpressionImport,
   type ExpressionLabels,
-  type ExpressionPmError,
   type ExpressionPmNode,
   type ExpressionRule,
-  type ExpressionValueRead,
 } from './wasmExpressions'
 
 export function readLabelRichText(

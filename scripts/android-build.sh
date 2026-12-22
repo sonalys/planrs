@@ -36,8 +36,8 @@ if [[ ! -d "$MOBILE_DIR/node_modules/@capacitor/android" ]]; then
   (cd "$MOBILE_DIR" && bun install --frozen-lockfile)
 fi
 
-if [[ ! -f "$ANDROID_DIR/app/src/main/assets/public/index.html" || ! -d "$ANDROID_DIR/capacitor-cordova-android-plugins" ]]; then
-  (cd "$MOBILE_DIR" && bunx cap sync android)
+if [[ ! -f "$ANDROID_DIR/app/src/main/assets/public/index.html" ]]; then
+  (cd "$MOBILE_DIR" && bun run cap:sync)
 fi
 
 ANDROID_COMMIT="$(git -C "$ROOT_DIR" log -n 1 -m --first-parent --format=%H -- mobile/ 2>/dev/null || true)"

@@ -30,6 +30,26 @@ const globals = globalThis as typeof globalThis & {
   [SETUP_STATE]?: WorkerSetupState
 }
 
+const DEFAULT_MATCH_MEDIA = (query: string): MediaQueryList =>
+  ({
+    matches: false,
+    media: query,
+    onchange: null,
+    addListener: () => {},
+    removeListener: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    dispatchEvent: () => false,
+  }) as MediaQueryList
+
+function installDefaultMatchMedia(): void {
+  Object.defineProperty(window, 'matchMedia', {
+    configurable: true,
+    writable: true,
+    value: DEFAULT_MATCH_MEDIA,
+  })
+}
+
 const wasmPath = resolve(import.meta.dirname, '../wasm/planrs_bg.wasm')
 const hasDom = typeof window !== 'undefined' && typeof document !== 'undefined'
 
@@ -204,19 +224,7 @@ function ensureWorkerSetup(): WorkerSetupState {
     if (!document.elementFromPoint) {
       document.elementFromPoint = () => null
     }
-    if (typeof window.matchMedia !== 'function') {
-      window.matchMedia = (query: string) =>
-        ({
-          matches: false,
-          media: query,
-          onchange: null,
-          addListener: () => {},
-          removeListener: () => {},
-          addEventListener: () => {},
-          removeEventListener: () => {},
-          dispatchEvent: () => false,
-        }) as MediaQueryList
-    }
+    installDefaultMatchMedia()
     if (typeof HTMLDialogElement.prototype.showModal !== 'function') {
       HTMLDialogElement.prototype.showModal = function showModal() {
         this.setAttribute('open', '')
@@ -341,5 +349,6 @@ afterAll(async () => {
     localStorage.clear()
     sessionStorage.clear()
     window.history.replaceState(null, '', '/')
+    installDefaultMatchMedia()
   }
 })
