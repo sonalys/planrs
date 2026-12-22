@@ -3063,6 +3063,7 @@ dependencies = [
  "planrs-crdt",
  "planrs-local-graphql",
  "planrs-richtext",
+ "planrs-themes",
  "postcard",
  "serde",
  "serde_json",

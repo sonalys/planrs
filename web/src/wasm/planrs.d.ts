@@ -242,7 +242,11 @@ export class WorkspaceCore {
     updateDocumentPropertiesFast(id: string, properties_json: string): string;
 }
 
+export function accentTokensForHue(hue_deg: number, scheme: string): string;
+
 export function analyzeAutomation(value_json: string, page: string, handles_json: string, labels_json: string, checked_json?: string | null): string;
+
+export function auditThemeContrast(manifest_json: string): string;
 
 export function authModel(): string;
 
@@ -260,13 +264,23 @@ export function checkExpressionDocument(pm_json: string, env_json: string, expec
 
 export function checkRuleExpressionDocument(pm_json: string, env_json: string, expected_json: string, item: string, labels_json: string, rule_json: string): string;
 
+export function compileThemeCss(manifest_json: string, user_resolved_scheme: string, options_json: string, options_only?: boolean | null): string;
+
 export function completeExpression(expression: string, cursor: number, env_json: string, expected_json: string): string;
 
 export function completeExpressionDocument(pm_json: string, position: number, env_json: string, expected_json: string, item: string, labels_json: string): string;
 
 export function completeRuleExpressionDocument(pm_json: string, position: number, env_json: string, expected_json: string, item: string, labels_json: string, rule_json: string): string;
 
+export function contrastRatio(a_json: string, b_json: string): number;
+
+export function createStarterCustomTheme(base_json?: string | null, default_options_json?: string | null): string;
+
 export function defaultSchemaValue(entry_json: string): string;
+
+export function defaultThemeManifest(): string;
+
+export function defaultThemeTokens(scheme: string): string;
 
 export function derivedPropertyId(page_id: string, name: string): string;
 
@@ -286,6 +300,8 @@ export function expressionRhai(pm_json: string, item: string): string;
 
 export function expressionToPm(xml: string): string;
 
+export function extractThemePreview(manifest_json: string): string;
+
 export function filterCollectionIndices(docs_json: string, group_json: string): string;
 
 export function flowCycleNodeIds(node_ids_json: string, edges_json: string): string;
@@ -299,6 +315,8 @@ export function formatRecurringDueBody(task_title: string): string;
 export function formatRecurringScheduleSummary(schedule_json: string): string;
 
 export function fuzzyScoreCandidate(query: string, title: string, extra: string): number;
+
+export function hasCustomDefaultOptions(options_json?: string | null): boolean;
 
 export function highlightQuerySegments(text: string, query: string, extra_terms_json: string): string;
 
@@ -328,11 +346,19 @@ export function parseCollectionFilterGroup(raw_json: string): string;
 
 export function parseEnumOptions(raw: string): string;
 
+export function parseHueOptionValue(raw: string): number | undefined;
+
 export function parsePollConfig(raw_json: string): string;
 
 export function parsePollDeadline(raw: string): string;
 
 export function parsePollDeadlineReference(raw_json: string): string;
+
+export function parseRgba(raw: string): string;
+
+export function parseThemeManifestJson(raw: string): string;
+
+export function pickReadableForeground(background_color: string): string;
 
 export function pollOptionsFromBlocks(blocks_json: string): string;
 
@@ -348,9 +374,15 @@ export function recurringTaskTargetsUser(input_json: string): boolean;
 
 export function resolveAutomation(definition_json: string, page: string, handles_json: string): string;
 
+export function resolveDefaultPreview(options_json?: string | null): string;
+
+export function resolveEffectiveScheme(manifest_json: string | null | undefined, user_resolved_scheme: string): string;
+
 export function resolveFolderPropertySchema(folder_key: string, records_json: string): string;
 
 export function resolveInheritedRelations(chain_json: string, folder_relations_json: string, system_relations_json: string): string;
+
+export function resolveOpaqueThemeColorHex(tokens_json: string, scheme: string, preferred_keys_json: string, backdrop_keys_json: string, fallback_hex: string): string;
 
 export function resolvePollDeadlineJson(poll_config_json: string, properties_by_doc_json: string): string;
 
@@ -361,6 +393,14 @@ export function resolveRecurringEligibleAssignees(input_json: string): string;
 export function resolveRecurringTaskAssignee(input_json: string): string;
 
 export function resolveSearchHighlightTerms(input_json: string): string;
+
+export function resolveStaticColorMixTokens(tokens_json: string, scheme: string): string;
+
+export function resolveThemeColor(tokens_json: string, scheme: string, name: string): string;
+
+export function resolveThemeTokens(manifest_json: string, scheme: string, options_json: string, options_only: boolean): string;
+
+export function resolveWidgetThemeColors(manifest_json: string | null | undefined, scheme: string, options_json: string): string;
 
 export function richTextConform(tree_json: string): string;
 
@@ -408,6 +448,12 @@ export function validateFolderMoveCompatibility(input_json: string): string;
 
 export function validateNewSchemaEntry(input_json: string): string;
 
+export function validateThemeColor(value: string): string | undefined;
+
+export function validateThemeManifest(manifest_json: string): string;
+
+export function validateThemeTokenValue(name: string, value: string): string | undefined;
+
 export function verifyLocalCredential(password: string, salt: string, verifier: string): boolean;
 
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
@@ -422,7 +468,9 @@ export interface InitOutput {
     readonly __wbg_wasmlabelswatcher_free: (a: number, b: number) => void;
     readonly __wbg_wasmyrsdoc_free: (a: number, b: number) => void;
     readonly __wbg_workspacecore_free: (a: number, b: number) => void;
+    readonly accentTokensForHue: (a: number, b: number, c: number) => [number, number, number, number];
     readonly analyzeAutomation: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
+    readonly auditThemeContrast: (a: number, b: number) => [number, number, number, number];
     readonly authModel: () => [number, number];
     readonly automationColumnName: (a: number, b: number) => [number, number];
     readonly automationFunctions: () => [number, number, number, number];
@@ -431,12 +479,17 @@ export interface InitOutput {
     readonly checkExpression: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
     readonly checkExpressionDocument: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
     readonly checkRuleExpressionDocument: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number, number, number];
+    readonly compileThemeCss: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
     readonly completeExpression: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
     readonly completeExpressionDocument: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number, number, number];
     readonly completeRuleExpressionDocument: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number) => [number, number, number, number];
+    readonly contrastRatio: (a: number, b: number, c: number, d: number) => [number, number, number];
+    readonly createStarterCustomTheme: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly createdproperty_id: (a: number) => [number, number];
     readonly createdproperty_update: (a: number) => [number, number];
     readonly defaultSchemaValue: (a: number, b: number) => [number, number, number, number];
+    readonly defaultThemeManifest: () => [number, number, number, number];
+    readonly defaultThemeTokens: (a: number, b: number) => [number, number, number, number];
     readonly derivedPropertyId: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly deterministicRecurringHash: (a: number, b: number) => number;
     readonly documentNameGroup: (a: number, b: number) => [number, number];
@@ -446,6 +499,7 @@ export interface InitOutput {
     readonly expressionFromPm: (a: number, b: number) => [number, number];
     readonly expressionRhai: (a: number, b: number, c: number, d: number) => [number, number];
     readonly expressionToPm: (a: number, b: number) => [number, number];
+    readonly extractThemePreview: (a: number, b: number) => [number, number, number, number];
     readonly filterCollectionIndices: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly flowCycleNodeIds: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly folderAncestorsChain: (a: number, b: number) => [number, number, number, number];
@@ -453,6 +507,7 @@ export interface InitOutput {
     readonly formatRecurringDueBody: (a: number, b: number) => [number, number];
     readonly formatRecurringScheduleSummary: (a: number, b: number) => [number, number, number, number];
     readonly fuzzyScoreCandidate: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
+    readonly hasCustomDefaultOptions: (a: number, b: number) => [number, number, number];
     readonly highlightQuerySegments: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly importExpression: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly isPollClosed: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
@@ -467,9 +522,13 @@ export interface InitOutput {
     readonly pagesById: () => number;
     readonly parseCollectionFilterGroup: (a: number, b: number) => [number, number];
     readonly parseEnumOptions: (a: number, b: number) => [number, number, number, number];
+    readonly parseHueOptionValue: (a: number, b: number) => number;
     readonly parsePollConfig: (a: number, b: number) => [number, number, number, number];
     readonly parsePollDeadline: (a: number, b: number) => [number, number, number, number];
     readonly parsePollDeadlineReference: (a: number, b: number) => [number, number, number, number];
+    readonly parseRgba: (a: number, b: number) => [number, number, number, number];
+    readonly parseThemeManifestJson: (a: number, b: number) => [number, number, number, number];
+    readonly pickReadableForeground: (a: number, b: number) => [number, number];
     readonly pollOptionsFromBlocks: (a: number, b: number) => [number, number, number, number];
     readonly pollTotals: (a: number, b: number) => [number, number, number, number];
     readonly projectPropertyValue: (a: number, b: number) => [number, number, number, number];
@@ -477,13 +536,20 @@ export interface InitOutput {
     readonly reconcileTriggersJson: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
     readonly recurringTaskTargetsUser: (a: number, b: number) => [number, number, number];
     readonly resolveAutomation: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
+    readonly resolveDefaultPreview: (a: number, b: number) => [number, number, number, number];
+    readonly resolveEffectiveScheme: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly resolveFolderPropertySchema: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly resolveInheritedRelations: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
+    readonly resolveOpaqueThemeColorHex: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
     readonly resolvePollDeadlineJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly resolveRecurringCompletions: (a: number, b: number) => [number, number, number, number];
     readonly resolveRecurringEligibleAssignees: (a: number, b: number) => [number, number, number, number];
     readonly resolveRecurringTaskAssignee: (a: number, b: number) => [number, number, number, number];
     readonly resolveSearchHighlightTerms: (a: number, b: number) => [number, number, number, number];
+    readonly resolveStaticColorMixTokens: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly resolveThemeColor: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
+    readonly resolveThemeTokens: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
+    readonly resolveWidgetThemeColors: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly richTextConform: (a: number, b: number) => [number, number];
     readonly richTextFromPmJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly richTextIsCanonicalV1: (a: number, b: number, c: number, d: number) => [number, number, number];
@@ -507,6 +573,9 @@ export interface InitOutput {
     readonly validateEnumOptionDraft: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly validateFolderMoveCompatibility: (a: number, b: number) => [number, number, number, number];
     readonly validateNewSchemaEntry: (a: number, b: number) => [number, number, number, number];
+    readonly validateThemeColor: (a: number, b: number) => [number, number];
+    readonly validateThemeManifest: (a: number, b: number) => [number, number, number, number];
+    readonly validateThemeTokenValue: (a: number, b: number, c: number, d: number) => [number, number];
     readonly verifyLocalCredential: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
     readonly wasmaccesscontrol_canCreateFolder: (a: number, b: number, c: number) => number;
     readonly wasmaccesscontrol_canManageFolders: (a: number) => number;

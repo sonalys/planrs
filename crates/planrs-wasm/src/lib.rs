@@ -10,6 +10,8 @@ pub mod expression;
 pub mod recurring;
 pub mod rich_text;
 #[cfg(target_arch = "wasm32")]
+pub mod themes;
+#[cfg(target_arch = "wasm32")]
 pub mod triggers;
 #[cfg(target_arch = "wasm32")]
 pub mod workspace_api;

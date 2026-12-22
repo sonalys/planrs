@@ -23,8 +23,8 @@
   import { requestConfirm } from "@/lib/app/core/dialogs.svelte";
   import {
     createStarterCustomTheme,
-    DEFAULT_DARK_TOKENS,
-    DEFAULT_LIGHT_TOKENS,
+    defaultDarkTokens,
+    defaultLightTokens,
   } from "@/lib/models/theme/builtins";
   import {
     auditThemeContrast,
@@ -201,12 +201,12 @@
   ): Record<string, string> {
     if (scheme === "light") {
       if (!manifest.variants.light) {
-        manifest.variants.light = { tokens: { ...DEFAULT_LIGHT_TOKENS } };
+        manifest.variants.light = { tokens: { ...defaultLightTokens() } };
       }
       return manifest.variants.light.tokens;
     }
     if (!manifest.variants.dark) {
-      manifest.variants.dark = { tokens: { ...DEFAULT_DARK_TOKENS } };
+      manifest.variants.dark = { tokens: { ...defaultDarkTokens() } };
     }
     return manifest.variants.dark.tokens;
   }
@@ -214,7 +214,7 @@
   function tokenValue(token: string): string {
     if (!draft) return "";
     const defaults =
-      editScheme === "light" ? DEFAULT_LIGHT_TOKENS : DEFAULT_DARK_TOKENS;
+      editScheme === "light" ? defaultLightTokens() : defaultDarkTokens();
     const variant =
       editScheme === "light" ? draft.variants.light : draft.variants.dark;
     return variant?.tokens[token] ?? defaults[token] ?? "";

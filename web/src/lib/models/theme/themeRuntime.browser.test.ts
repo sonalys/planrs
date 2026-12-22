@@ -6,7 +6,7 @@ import {
   setThemePreference,
   setThemePreview,
 } from '@/lib/app/core/theme.svelte'
-import { DEFAULT_THEME_MANIFEST } from './builtins'
+import { defaultThemeManifest } from './builtins'
 import { accentTokensForHue, compileThemeCss } from './compiler'
 import type { ThemeManifest } from './schema'
 
@@ -19,7 +19,8 @@ afterEach(() => {
 })
 
 describe('theme runtime cascade in real Chromium (FR-THEME-001, FR-THEME-002, FR-THEME-022)', () => {
-  it('preserves Default tokens untouched and overrides :root and .canvas-root via @layer theme', () => {
+  it('preserves Default tokens untouched and overrides :root and .canvas-root via @layer theme', async () => {
+    await page.viewport(1280, 800)
     setThemePreference('light')
     const fixture = document.createElement('div')
     fixture.className = 'theme-browser-fixture'
@@ -258,7 +259,7 @@ describe('theme runtime cascade in real Chromium (FR-THEME-001, FR-THEME-002, FR
     const root = document.documentElement
 
     setThemePreview(
-      DEFAULT_THEME_MANIFEST,
+      defaultThemeManifest(),
       {
         accent: 'hue:310',
         surface_tint: 'subtle',
@@ -319,7 +320,7 @@ describe('theme runtime cascade in real Chromium (FR-THEME-001, FR-THEME-002, FR
         ?.content,
     ).toBe('#252525')
 
-    setThemePreview(DEFAULT_THEME_MANIFEST, { surface_tint: 'warm' }, 'dark')
+    setThemePreview(defaultThemeManifest(), { surface_tint: 'warm' }, 'dark')
     expect(getComputedStyle(document.documentElement).backgroundColor).toBe(
       'rgb(40, 36, 31)',
     )
@@ -350,7 +351,7 @@ describe('theme runtime cascade in real Chromium (FR-THEME-001, FR-THEME-002, FR
       'meta[name="theme-color"]',
     )
     setThemePreview(
-      DEFAULT_THEME_MANIFEST,
+      defaultThemeManifest(),
       { accent: 'rose' },
       'dark',
     )
@@ -373,7 +374,7 @@ describe('theme runtime cascade in real Chromium (FR-THEME-001, FR-THEME-002, FR
     )
 
     setThemePreview(
-      DEFAULT_THEME_MANIFEST,
+      defaultThemeManifest(),
       { accent: 'hue:210', surface_tint: 'subtle' },
       'dark',
     )

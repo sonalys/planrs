@@ -1,13 +1,22 @@
 import init, {
+  accentTokensForHue as accentTokensForHueWasm,
+  auditThemeContrast as auditThemeContrastWasm,
+  compileThemeCss as compileThemeCssWasm,
+  contrastRatio as contrastRatioWasm,
+  createStarterCustomTheme as createStarterCustomThemeWasm,
   defaultSchemaValue as defaultSchemaValueWasm,
+  defaultThemeManifest as defaultThemeManifestWasm,
+  defaultThemeTokens as defaultThemeTokensWasm,
   derivedPropertyId,
   documentNameGroup as documentNameGroupWasm,
   effectivePollDeadline as effectivePollDeadlineWasm,
   effectiveSchemaVersionFor as effectiveSchemaVersionForWasm,
+  extractThemePreview as extractThemePreviewWasm,
   filterCollectionIndices as filterCollectionIndicesWasm,
   flowCycleNodeIds as flowCycleNodeIdsWasm,
   folderAncestorsChain as folderAncestorsChainWasm,
   fuzzyScoreCandidate as fuzzyScoreCandidateWasm,
+  hasCustomDefaultOptions as hasCustomDefaultOptionsWasm,
   highlightQuerySegments as highlightQuerySegmentsWasm,
   initSync,
   isPollClosed as isPollClosedWasm,
@@ -21,16 +30,24 @@ import init, {
   normalizeSortName as normalizeSortNameWasm,
   pagesById,
   parseCollectionFilterGroup as parseCollectionFilterGroupWasm,
+  parseHueOptionValue as parseHueOptionValueWasm,
   parsePollConfig as parsePollConfigWasm,
   parsePollDeadline as parsePollDeadlineWasm,
   parsePollDeadlineReference as parsePollDeadlineReferenceWasm,
+  parseRgba as parseRgbaWasm,
+  parseThemeManifestJson as parseThemeManifestJsonWasm,
+  pickReadableForeground as pickReadableForegroundWasm,
   pollOptionsFromBlocks as pollOptionsFromBlocksWasm,
   pollTotals as pollTotalsWasm,
   projectPropertyValue as projectPropertyValueWasm,
   propertyValueMatchesSchemaEntry as propertyValueMatchesSchemaEntryWasm,
+  resolveDefaultPreview as resolveDefaultPreviewWasm,
+  resolveEffectiveScheme as resolveEffectiveSchemeWasm,
   resolveFolderPropertySchema as resolveFolderPropertySchemaWasm,
   resolveInheritedRelations as resolveInheritedRelationsWasm,
   resolveSearchHighlightTerms as resolveSearchHighlightTermsWasm,
+  resolveThemeColor as resolveThemeColorWasm,
+  resolveWidgetThemeColors as resolveWidgetThemeColorsWasm,
   sanitizeFlowGraph as sanitizeFlowGraphWasm,
   sanitizeFlowUi as sanitizeFlowUiWasm,
   scheduleDstShiftNotice as scheduleDstShiftNoticeWasm,
@@ -41,6 +58,9 @@ import init, {
   validateEnumOptionDraft as validateEnumOptionDraftWasm,
   validateFolderMoveCompatibility as validateFolderMoveCompatibilityWasm,
   validateNewSchemaEntry as validateNewSchemaEntryWasm,
+  validateThemeColor as validateThemeColorWasm,
+  validateThemeManifest as validateThemeManifestWasm,
+  validateThemeTokenValue as validateThemeTokenValueWasm,
   verifyLocalCredential,
   WasmAccessControl,
   WasmCrdtDocument,
@@ -122,6 +142,38 @@ function installWasmBridge(): void {
     isPollClosed: (pollJson, nowMs, resolvedDeadline) =>
       isPollClosedWasm(pollJson, nowMs, resolvedDeadline),
     pollTotals: (optionsJson) => pollTotalsWasm(optionsJson),
+    defaultThemeManifest: () => defaultThemeManifestWasm(),
+    defaultThemeTokens: (scheme) => defaultThemeTokensWasm(scheme),
+    validateThemeTokenValue: (name, value) =>
+      validateThemeTokenValueWasm(name, value),
+    validateThemeColor: (value) => validateThemeColorWasm(value),
+    parseHueOptionValue: (raw) => parseHueOptionValueWasm(raw),
+    validateThemeManifest: (manifestJson) =>
+      validateThemeManifestWasm(manifestJson),
+    extractThemePreview: (manifestJson) =>
+      extractThemePreviewWasm(manifestJson),
+    parseThemeManifestJson: (raw) => parseThemeManifestJsonWasm(raw),
+    parseRgba: (raw) => parseRgbaWasm(raw),
+    contrastRatio: (aJson, bJson) => contrastRatioWasm(aJson, bJson),
+    pickReadableForeground: (backgroundColor) =>
+      pickReadableForegroundWasm(backgroundColor),
+    resolveThemeColor: (tokensJson, scheme, name) =>
+      resolveThemeColorWasm(tokensJson, scheme, name),
+    auditThemeContrast: (manifestJson) => auditThemeContrastWasm(manifestJson),
+    accentTokensForHue: (hueDeg, scheme) =>
+      accentTokensForHueWasm(hueDeg, scheme),
+    resolveEffectiveScheme: (manifestJson, userScheme) =>
+      resolveEffectiveSchemeWasm(manifestJson, userScheme),
+    compileThemeCss: (manifestJson, userScheme, optionsJson, optionsOnly) =>
+      compileThemeCssWasm(manifestJson, userScheme, optionsJson, optionsOnly),
+    resolveWidgetThemeColors: (manifestJson, scheme, optionsJson) =>
+      resolveWidgetThemeColorsWasm(manifestJson, scheme, optionsJson),
+    hasCustomDefaultOptions: (optionsJson) =>
+      hasCustomDefaultOptionsWasm(optionsJson),
+    resolveDefaultPreview: (optionsJson) =>
+      resolveDefaultPreviewWasm(optionsJson),
+    createStarterCustomTheme: (baseJson, defaultOptionsJson) =>
+      createStarterCustomThemeWasm(baseJson, defaultOptionsJson),
   })
 }
 

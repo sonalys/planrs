@@ -4,11 +4,23 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use url::Url;
 
-use crate::index::verifying_key;
 use crate::tokens::{
     find_token_spec, validate_color, validate_icon_data_uri, validate_token_value,
 };
 use crate::version::SemVer;
+
+#[cfg(feature = "signing")]
+fn valid_public_key(key: &str) -> bool {
+    crate::index::verifying_key(key).is_ok()
+}
+
+#[cfg(not(feature = "signing"))]
+fn valid_public_key(key: &str) -> bool {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD
+        .decode(key.trim())
+        .is_ok_and(|bytes| bytes.len() == 32)
+}
 pub const THEME_SCHEMA: &str = "planrs:theme@1";
 pub const SUPPORTED_SCHEMAS: &[&str] = &[THEME_SCHEMA];
 pub const MAX_THEME_BYTES: usize = 512 * 1024;
@@ -144,6 +156,11 @@ pub struct ThemeProblem {
     pub field: String,
     pub message: String,
 }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParsedThemeManifest {
+    pub manifest: Option<ThemeManifest>,
+    pub problems: Vec<ThemeProblem>,
+}
 
 impl ThemeManifest {
     #[must_use]
@@ -167,10 +184,11 @@ impl ThemeManifest {
             if !self.supported_schemes().contains(&scheme) {
                 return None;
             }
-            let tokens = self.variant(scheme).map(|v| &v.tokens);
-            let get = |key: &str, fallback_light: &str, fallback_dark: &str| -> String {
-                tokens
-                    .and_then(|map| map.get(key))
+            let variant = self.variant(scheme)?;
+            let tokens = &variant.tokens;
+            let get = |keys: &[&str], fallback_light: &str, fallback_dark: &str| -> String {
+                keys.iter()
+                    .find_map(|key| tokens.get(*key))
                     .cloned()
                     .unwrap_or_else(|| match scheme {
                         ThemeScheme::Light => fallback_light.to_owned(),
@@ -178,12 +196,20 @@ impl ThemeManifest {
                     })
             };
             Some(ThemePreviewSwatches {
-                shell: get("--shell-bg", "#f5f5f2", "#171717"),
-                sidebar: get("--sidebar-bg-opaque", "#f7f7f5", "#1d1d1d"),
-                page: get("--main-bg-opaque", "#ffffff", "#252525"),
-                text: get("--text", "#37352f", "#e9e9e7"),
-                accent: get("--accent", "#1a6fc7", "#6ea8ff"),
-                border: get("--border", "#e5e5e1", "#363633"),
+                shell: get(&["--shell-bg", "--bg"], "#f5f5f2", "#171717"),
+                sidebar: get(
+                    &["--sidebar-bg-opaque", "--sidebar-bg", "--sidebar"],
+                    "#f7f7f5",
+                    "#1d1d1d",
+                ),
+                page: get(
+                    &["--main-bg-opaque", "--main-bg", "--page"],
+                    "#ffffff",
+                    "#252525",
+                ),
+                text: get(&["--text"], "#37352f", "#e9e9e7"),
+                accent: get(&["--accent"], "#1a6fc7", "#6ea8ff"),
+                border: get(&["--border"], "#e5e5e1", "#363633"),
             })
         };
         ThemePreview {
@@ -216,6 +242,35 @@ pub fn parse_and_validate_theme(
         Ok(manifest)
     } else {
         Err(problems)
+    }
+}
+#[must_use]
+pub fn parse_theme_manifest_json(raw: &str) -> ParsedThemeManifest {
+    match parse_and_validate_theme(raw.as_bytes(), false) {
+        Ok(manifest) => ParsedThemeManifest {
+            manifest: Some(manifest),
+            problems: Vec::new(),
+        },
+        Err(problems) => ParsedThemeManifest {
+            manifest: None,
+            problems,
+        },
+    }
+}
+#[must_use]
+pub fn validate_manifest_value(raw: &Value) -> Vec<ThemeProblem> {
+    if !raw.is_object() {
+        return vec![ThemeProblem {
+            field: "manifest".to_owned(),
+            message: "Theme file must be a JSON object.".to_owned(),
+        }];
+    }
+    match serde_json::from_value::<ThemeManifest>(raw.clone()) {
+        Ok(manifest) => validate_manifest(&manifest, false),
+        Err(error) => vec![ThemeProblem {
+            field: "manifest".to_owned(),
+            message: format!("Invalid theme manifest: {error}"),
+        }],
     }
 }
 #[must_use]
@@ -303,7 +358,7 @@ pub fn validate_manifest(manifest: &ThemeManifest, require_public_key: bool) -> 
     }
 
     if (require_public_key || !manifest.public_key.is_empty())
-        && verifying_key(&manifest.public_key).is_err()
+        && !valid_public_key(&manifest.public_key)
     {
         push(
             &mut problems,
