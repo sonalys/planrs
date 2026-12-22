@@ -8,7 +8,7 @@ import {
   withGroups,
 } from '@/lib/models/canvas/canvas'
 import type { CanvasObjectId } from '@/lib/models/ids'
-import { type Draft, isLocked, type Tool } from './canvasGestures'
+import { type Draft, isLocked, type PointerTool, type Tool } from './canvasGestures'
 
 export const TOOLS: Array<{
   tool: Tool
@@ -74,8 +74,8 @@ export interface CanvasKeyboardContext {
   panBy: (dx: number, dy: number) => void
   fitToContent: () => void
   getTool: () => Tool
+  getPreferredTool: () => PointerTool
   setTool: (next: Tool) => void
-  getShapeTool: () => boolean
   getNextPanelCollapsed: () => boolean
   setNextPanelCollapsed: (next: boolean) => void
   setSpaceHeld: (held: boolean) => void
@@ -125,6 +125,15 @@ export interface CanvasKeyboardContext {
 export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
   let nudgeTimer: ReturnType<typeof setTimeout> | null = null
   const prosemirrorPlainEscapes = new WeakSet<KeyboardEvent>()
+
+  function isDrawingTool(tool: Tool): boolean {
+    return tool !== 'hand' && tool !== 'select'
+  }
+
+  function restorePreferredTool(): void {
+    const preferred = ctx.getPreferredTool()
+    if (ctx.getTool() !== preferred) ctx.setTool(preferred)
+  }
 
   function focusedBlockContent(target: EventTarget | null): HTMLElement | null {
     const content =
@@ -261,7 +270,7 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
     }
     if (
       ctx.getCanWrite() &&
-      (ctx.getShapeTool() || ctx.getTool() === 'arrow') &&
+      isDrawingTool(ctx.getTool()) &&
       !ctx.getNextPanelCollapsed()
     ) {
       event.preventDefault()
@@ -276,10 +285,11 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
       flushNudge()
       if (ctx.hasGesture()) {
         ctx.cancelActiveGesture()
-      } else if (ctx.getCanWrite() && ctx.getTool() !== 'select') {
-        ctx.setTool('select')
+      } else if (ctx.getCanWrite() && isDrawingTool(ctx.getTool())) {
+        ctx.setTool(ctx.getPreferredTool())
       } else if (ctx.getSelection().length > 0) {
         ctx.setSelection([])
+        restorePreferredTool()
       } else {
         void ctx.toggleExpanded()
       }
@@ -291,11 +301,13 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
       flushNudge()
       if (ctx.hasGesture()) {
         ctx.cancelActiveGesture()
-      } else if (ctx.getCanWrite() && ctx.getTool() !== 'select') {
-        ctx.setTool('select')
+      } else if (ctx.getCanWrite() && isDrawingTool(ctx.getTool())) {
+        ctx.setTool(ctx.getPreferredTool())
       } else if (ctx.getSelection().length > 0) {
         ctx.setSelection([])
+        restorePreferredTool()
       } else {
+        restorePreferredTool()
         ctx.setEntered(false)
       }
       surface?.focus({ preventScroll: true })
@@ -326,17 +338,17 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
     else if (ctx.hasMenu()) ctx.closeMenu()
     else if (
       ctx.getCanWrite() &&
-      (ctx.getShapeTool() ||
-        ctx.getTool() === 'arrow' ||
-        ctx.getTool() === 'pin') &&
+      isDrawingTool(ctx.getTool()) &&
       !ctx.getNextPanelCollapsed()
     ) {
       ctx.setNextPanelCollapsed(true)
     } else if (ctx.hasGesture()) ctx.cancelActiveGesture()
-    else if (ctx.getCanWrite() && ctx.getTool() !== 'select')
-      ctx.setTool('select')
-    else if (ctx.getSelection().length > 0) ctx.setSelection([])
-    else void ctx.toggleExpanded()
+    else if (ctx.getCanWrite() && isDrawingTool(ctx.getTool()))
+      ctx.setTool(ctx.getPreferredTool())
+    else if (ctx.getSelection().length > 0) {
+      ctx.setSelection([])
+      restorePreferredTool()
+    } else void ctx.toggleExpanded()
   }
 
   function handleKeydown(event: KeyboardEvent): void {
@@ -386,19 +398,21 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
       else if (ctx.hasMenu()) ctx.closeMenu()
       else if (
         ctx.getCanWrite() &&
-        (ctx.getShapeTool() ||
-          ctx.getTool() === 'arrow' ||
-          ctx.getTool() === 'pin') &&
+        isDrawingTool(ctx.getTool()) &&
         !ctx.getNextPanelCollapsed()
       ) {
         ctx.setNextPanelCollapsed(true)
       } else if (ctx.hasGesture()) ctx.cancelActiveGesture()
-      else if (ctx.getCanWrite() && ctx.getTool() !== 'select')
-        ctx.setTool('select')
-      else if (ctx.getSelection().length > 0) ctx.setSelection([])
-      else if (ctx.getExpanded()) void ctx.toggleExpanded()
-      else if (ctx.getEntered()) ctx.setEntered(false)
-      else return
+      else if (ctx.getCanWrite() && isDrawingTool(ctx.getTool()))
+        ctx.setTool(ctx.getPreferredTool())
+      else if (ctx.getSelection().length > 0) {
+        ctx.setSelection([])
+        restorePreferredTool()
+      } else if (ctx.getExpanded()) void ctx.toggleExpanded()
+      else if (ctx.getEntered()) {
+        restorePreferredTool()
+        ctx.setEntered(false)
+      } else return
       handled()
       return
     }

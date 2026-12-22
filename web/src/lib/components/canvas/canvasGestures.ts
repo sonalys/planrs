@@ -49,7 +49,9 @@ import {
 import type { CanvasObjectId } from '@/lib/models/ids'
 import type { CanvasHoveredControl } from './canvasDraw'
 
-export type Tool = 'hand' | 'select' | Exclude<CanvasShape, 'block'>
+export type PointerTool = 'hand' | 'select'
+
+export type Tool = PointerTool | Exclude<CanvasShape, 'block'>
 
 export type Attachment = { id: CanvasObjectId; anchor: CanvasAnchor | null }
 

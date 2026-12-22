@@ -24,6 +24,7 @@ import {
   type MapObject,
   type MapPinObject,
 } from '@/lib/models/map/map'
+import { jsonStorageKey } from '@/lib/storage/jsonCache'
 import CanvasBlock, {
   type CanvasMapConfig,
 } from '@/lib/components/canvas/CanvasBlock.svelte'
@@ -882,5 +883,152 @@ describe('MapBlock unified with CanvasBlock', () => {
     expect(clusterBtn.textContent?.trim()).toBe('3')
     await fireEvent.click(clusterBtn)
     expect(map.fitBounds.mock.calls.length + map.easeTo.mock.calls.length).toBeGreaterThan(0)
+  })
+
+  it('remembers Hand vs Selection separately for maps and restores it on leave, Escape, and remount without affecting canvases', async () => {
+    const outside = document.createElement('button')
+    outside.textContent = 'Outside map block'
+    document.body.append(outside)
+
+    try {
+      const placedId = mapObjectId('0190a000-0000-7000-8000-000000000099')
+      const oncreatepin = vi.fn(async () => placedId)
+      const mapView = render(MapBlock, {
+        sectionId: 'map-pointer-pref',
+        objects: [],
+        canWrite: true,
+        networkOnline: true,
+        oncreatepin,
+      })
+      await waitFor(() => expect(mapMocks.maps).toHaveLength(1))
+      const map = mapMocks.maps[0]!
+      const mapRoot = mapView.container.querySelector<HTMLElement>('.canvas-root')!
+      const mapSurface =
+        mapView.container.querySelector<HTMLElement>('.canvas-surface')!
+      const handBtn = mapView.container.querySelector<HTMLButtonElement>(
+        '[data-canvas-tool="hand"]',
+      )!
+      const selectBtn = mapView.container.querySelector<HTMLButtonElement>(
+        '[data-canvas-tool="select"]',
+      )!
+      const pinBtn = mapView.container.querySelector<HTMLButtonElement>(
+        '[data-canvas-tool="pin"]',
+      )!
+
+      expect(selectBtn.getAttribute('aria-pressed')).toBe('true')
+
+      await fireEvent.click(handBtn)
+      expect(handBtn.getAttribute('aria-pressed')).toBe('true')
+      expect(
+        JSON.parse(
+          localStorage.getItem(jsonStorageKey('mapPointerTool')) ?? 'null',
+        ),
+      ).toBe('hand')
+      expect(localStorage.getItem(jsonStorageKey('canvasPointerTool'))).toBeNull()
+
+      await fireEvent.click(pinBtn)
+      expect(pinBtn.getAttribute('aria-pressed')).toBe('true')
+      await fireEvent.pointerDown(outside)
+      expect(handBtn.getAttribute('aria-pressed')).toBe('true')
+      expect(pinBtn.getAttribute('aria-pressed')).toBe('false')
+      expect(mapRoot.hasAttribute('data-canvas-entered')).toBe(false)
+
+      map.panBy.mockClear()
+      await fireEvent.pointerDown(mapSurface, {
+        button: 0,
+        clientX: 200,
+        clientY: 200,
+      })
+      await fireEvent.pointerMove(mapSurface, {
+        button: 0,
+        clientX: 240,
+        clientY: 230,
+      })
+      await fireEvent.pointerUp(mapSurface, {
+        button: 0,
+        clientX: 240,
+        clientY: 230,
+      })
+      expect(oncreatepin).not.toHaveBeenCalled()
+      expect(map.panBy).toHaveBeenCalledWith([-40, -30], expect.anything())
+
+      await fireEvent.click(pinBtn)
+      await fireEvent.focusOut(mapSurface, { relatedTarget: outside })
+      expect(handBtn.getAttribute('aria-pressed')).toBe('true')
+
+      mapSurface.focus()
+      await fireEvent.keyDown(mapSurface, { key: 'p' })
+      expect(pinBtn.getAttribute('aria-pressed')).toBe('true')
+      await fireEvent.keyDown(mapSurface, { key: 'Escape' })
+      expect(handBtn.getAttribute('aria-pressed')).toBe('true')
+      expect(mapRoot.hasAttribute('data-canvas-entered')).toBe(true)
+      await fireEvent.keyDown(mapSurface, { key: 'Escape' })
+      expect(handBtn.getAttribute('aria-pressed')).toBe('true')
+      expect(mapRoot.hasAttribute('data-canvas-entered')).toBe(false)
+
+      await fireEvent.click(pinBtn)
+      await fireEvent.pointerDown(mapSurface, {
+        button: 0,
+        clientX: 160,
+        clientY: 140,
+      })
+      await fireEvent.pointerUp(mapSurface, {
+        button: 0,
+        clientX: 160,
+        clientY: 140,
+      })
+      await waitFor(() => expect(oncreatepin).toHaveBeenCalledOnce())
+      expect(selectBtn.getAttribute('aria-pressed')).toBe('true')
+      await fireEvent.pointerDown(outside)
+      expect(handBtn.getAttribute('aria-pressed')).toBe('true')
+
+      mapView.unmount()
+
+      const remountedMap = render(MapBlock, {
+        sectionId: 'map-pointer-pref-2',
+        objects: [],
+        canWrite: true,
+        networkOnline: true,
+        oncreatepin,
+      })
+      const canvasView = render(CanvasBlock, {
+        sectionId: 'canvas-alongside-map',
+        objects: [],
+        height: 360,
+        canWrite: true,
+        oncreate: vi.fn(async () => null),
+        onchange: vi.fn(),
+        onremove: vi.fn(),
+        onduplicate: vi.fn(async () => []),
+        onlayer: vi.fn(),
+        onheight: vi.fn(),
+        onlink: vi.fn(),
+        onunlink: vi.fn(),
+      })
+
+      expect(
+        remountedMap.container
+          .querySelector<HTMLButtonElement>('[data-canvas-tool="hand"]')
+          ?.getAttribute('aria-pressed'),
+      ).toBe('true')
+      expect(
+        canvasView.container
+          .querySelector<HTMLButtonElement>('[data-canvas-tool="select"]')
+          ?.getAttribute('aria-pressed'),
+      ).toBe('true')
+
+      await fireEvent.click(
+        remountedMap.container.querySelector<HTMLButtonElement>(
+          '[data-canvas-tool="select"]',
+        )!,
+      )
+      expect(
+        JSON.parse(
+          localStorage.getItem(jsonStorageKey('mapPointerTool')) ?? 'null',
+        ),
+      ).toBe('select')
+    } finally {
+      outside.remove()
+    }
   })
 })

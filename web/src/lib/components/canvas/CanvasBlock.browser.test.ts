@@ -4702,4 +4702,123 @@ describe('CanvasBlock low-zoom thin arrows, magnetic snapping, and Ctrl+C/Ctrl+V
       fetchSpy.mockRestore()
     }
   })
+
+  it('restores last chosen Hand vs Selection on outside click, Escape, and remount in Chromium', async () => {
+    localStorage.clear()
+    const outside = document.createElement('p')
+    outside.textContent = 'Outside canvas block'
+    outside.style.margin = '16px'
+    document.body.prepend(outside)
+    const oncreate = vi.fn(async () => null)
+    block += 1
+    const view = render(CanvasBlock, {
+      props: {
+        sectionId: `canvas-pointer-pref-${block}`,
+        objects: [shape(first, { x: 80, y: 120, width: 100, height: 60 })],
+        height: 360,
+        canWrite: true,
+        oncreate,
+        onchange: vi.fn(),
+        onremove: vi.fn(),
+        onduplicate: vi.fn(async () => []),
+        onlayer: vi.fn(),
+        onheight: vi.fn(),
+        onlink: vi.fn(),
+        onunlink: vi.fn(),
+        onpointer: vi.fn(),
+        onselection: vi.fn(),
+        onview: vi.fn(),
+        onexit: vi.fn(),
+        onvalue: vi.fn(),
+        oninsert: vi.fn(),
+      },
+    })
+
+    try {
+      const rootEl = view.container.querySelector<HTMLElement>('.canvas-root')!
+      const surface =
+        view.container.querySelector<HTMLElement>('.canvas-surface')!
+      const handBtn = screen.getByRole('button', {
+        name: 'Hand (panning tool)',
+      })
+      const selectBtn = screen.getByRole('button', { name: 'Selection' })
+      const rectBtn = screen.getByRole('button', { name: 'Rectangle' })
+
+      surface.focus()
+      await userEvent.click(handBtn)
+      expect(handBtn.getAttribute('aria-pressed')).toBe('true')
+
+      await userEvent.click(rectBtn)
+      expect(rectBtn.getAttribute('aria-pressed')).toBe('true')
+      await userEvent.click(outside)
+      expect(handBtn.getAttribute('aria-pressed')).toBe('true')
+      expect(rectBtn.getAttribute('aria-pressed')).toBe('false')
+      expect(rootEl.hasAttribute('data-canvas-entered')).toBe(false)
+
+      const beforeVp = view.component.getViewport()
+      const box = surface.getBoundingClientRect()
+      await mouse('mousePressed', { x: box.left + 260, y: box.top + 180 })
+      await mouse('mouseMoved', { x: box.left + 310, y: box.top + 210 })
+      await mouse('mouseReleased', { x: box.left + 310, y: box.top + 210 })
+      expect(oncreate).not.toHaveBeenCalled()
+      const afterVp = view.component.getViewport()
+      expect(afterVp.x - beforeVp.x).toBeCloseTo(50, 0)
+      expect(afterVp.y - beforeVp.y).toBeCloseTo(30, 0)
+
+      surface.focus()
+      await userEvent.keyboard('r')
+      expect(rectBtn.getAttribute('aria-pressed')).toBe('true')
+      await userEvent.keyboard('{Escape}')
+      expect(handBtn.getAttribute('aria-pressed')).toBe('true')
+      expect(rootEl.hasAttribute('data-canvas-entered')).toBe(true)
+      await userEvent.keyboard('{Escape}')
+      expect(handBtn.getAttribute('aria-pressed')).toBe('true')
+      expect(rootEl.hasAttribute('data-canvas-entered')).toBe(false)
+
+      view.unmount()
+      block += 1
+      const remounted = render(CanvasBlock, {
+        props: {
+          sectionId: `canvas-pointer-pref-${block}`,
+          objects: [shape(first, { x: 80, y: 120, width: 100, height: 60 })],
+          height: 360,
+          canWrite: true,
+          oncreate,
+          onchange: vi.fn(),
+          onremove: vi.fn(),
+          onduplicate: vi.fn(async () => []),
+          onlayer: vi.fn(),
+          onheight: vi.fn(),
+          onlink: vi.fn(),
+          onunlink: vi.fn(),
+          onpointer: vi.fn(),
+          onselection: vi.fn(),
+          onview: vi.fn(),
+          onexit: vi.fn(),
+          onvalue: vi.fn(),
+          oninsert: vi.fn(),
+        },
+      })
+      try {
+        const remountedHand = remounted.container.querySelector<HTMLButtonElement>(
+          '[data-canvas-tool="hand"]',
+        )!
+        const remountedSelect =
+          remounted.container.querySelector<HTMLButtonElement>(
+            '[data-canvas-tool="select"]',
+          )!
+        expect(remountedHand.getAttribute('aria-pressed')).toBe('true')
+        expect(remountedSelect.getAttribute('aria-pressed')).toBe('false')
+        remounted.container.querySelector<HTMLElement>('.canvas-surface')?.focus()
+        await userEvent.click(remountedSelect)
+        expect(remountedSelect.getAttribute('aria-pressed')).toBe('true')
+        expect(selectBtn).toBeTruthy()
+      } finally {
+        remounted.unmount()
+      }
+    } finally {
+      outside.remove()
+      localStorage.clear()
+    }
+  })
 })

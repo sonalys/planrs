@@ -944,4 +944,93 @@ describe('MapBlock browser behavior (unified Canvas + Map)', () => {
       fetchSpy.mockRestore()
     }
   })
+
+  it('restores last chosen Hand vs Selection on map leave and Escape while keeping canvas separate', async () => {
+    const outside = document.createElement('p')
+    outside.textContent = 'Outside map block'
+    outside.style.margin = '16px'
+    document.body.prepend(outside)
+    const onCreatePin = vi.fn(async () => null)
+    const view = render(CanvasBlock, {
+      sectionId: 'map-pointer-pref-browser',
+      objects: [],
+      height: 360,
+      canWrite: true,
+      map: {
+        display: { ...DEFAULT_MAP_DISPLAY },
+        networkOnline: true,
+        onCreatePin,
+      },
+      oncreate: vi.fn(async () => null),
+      onchange: vi.fn(),
+      onremove: vi.fn(),
+      onduplicate: vi.fn(async () => []),
+      onlayer: vi.fn(),
+      onheight: vi.fn(),
+      onlink: vi.fn(),
+      onunlink: vi.fn(),
+    })
+
+    try {
+      await waitFor(() => expect(mockMaps.length).toBeGreaterThanOrEqual(1))
+      const rootEl = view.container.querySelector<HTMLElement>('.canvas-root')!
+      const surface =
+        view.container.querySelector<HTMLElement>('.canvas-surface')!
+      const handBtn = view.container.querySelector<HTMLButtonElement>(
+        '[data-canvas-tool="hand"]',
+      )!
+      const pinBtn = view.container.querySelector<HTMLButtonElement>(
+        '[data-canvas-tool="pin"]',
+      )!
+
+      surface.focus()
+      await userEvent.click(handBtn)
+      expect(handBtn.getAttribute('aria-pressed')).toBe('true')
+
+      await userEvent.click(pinBtn)
+      expect(pinBtn.getAttribute('aria-pressed')).toBe('true')
+      await userEvent.click(outside)
+      expect(handBtn.getAttribute('aria-pressed')).toBe('true')
+      expect(pinBtn.getAttribute('aria-pressed')).toBe('false')
+      expect(rootEl.hasAttribute('data-canvas-entered')).toBe(false)
+
+      surface.focus()
+      await userEvent.keyboard('p')
+      expect(pinBtn.getAttribute('aria-pressed')).toBe('true')
+      await userEvent.keyboard('{Escape}')
+      expect(handBtn.getAttribute('aria-pressed')).toBe('true')
+      expect(rootEl.hasAttribute('data-canvas-entered')).toBe(true)
+      await userEvent.keyboard('{Escape}')
+      expect(handBtn.getAttribute('aria-pressed')).toBe('true')
+      expect(rootEl.hasAttribute('data-canvas-entered')).toBe(false)
+
+      const canvasView = render(CanvasBlock, {
+        sectionId: 'canvas-pointer-pref-browser-separate',
+        objects: [],
+        height: 300,
+        canWrite: true,
+        oncreate: vi.fn(async () => null),
+        onchange: vi.fn(),
+        onremove: vi.fn(),
+        onduplicate: vi.fn(async () => []),
+        onlayer: vi.fn(),
+        onheight: vi.fn(),
+        onlink: vi.fn(),
+        onunlink: vi.fn(),
+      })
+      try {
+        expect(
+          canvasView.container
+            .querySelector<HTMLButtonElement>('[data-canvas-tool="select"]')
+            ?.getAttribute('aria-pressed'),
+        ).toBe('true')
+      } finally {
+        canvasView.unmount()
+      }
+    } finally {
+      view.unmount()
+      outside.remove()
+      localStorage.clear()
+    }
+  })
 })
