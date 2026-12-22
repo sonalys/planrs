@@ -1,4 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  CANVAS_TILE_GAP,
+  type Rect,
+  rectsOverlapWithGap,
+  tileRects,
+} from '@/lib/models/canvas/canvas'
 import type { CanvasBlockValue } from '@/lib/models/canvas/canvasBlock'
 import { canvasObjectId, documentId } from '@/lib/models/ids'
 
@@ -25,6 +31,7 @@ const fake = vi.hoisted(() => ({
   flushes: 0,
   saves: [] as Array<{ id: string; value: unknown }>,
   objects: [] as Array<{ sectionId: string; objectId: string; block: unknown }>,
+  obstacles: [] as Rect[],
   previews: [] as Array<{ href: string; document: string }>,
   preview: null as unknown,
 
@@ -140,6 +147,7 @@ vi.mock('./canvas.svelte', () => ({
     fake.saves.push({ id, value })
   },
   canvasBlockObjects: () => fake.objects,
+  canvasObstacleRects: () => fake.obstacles,
 }))
 vi.mock('@/lib/app/page/linkPreviews', () => ({
   fetchLinkPreview: async (href: string, document: string) => {
@@ -157,7 +165,6 @@ const {
   canvasLinkAddress,
   canvasLinkAwaitingPreview,
   canvasLinkLoading,
-  cascadeRect,
   insertCanvasFiles,
   insertCanvasImages,
   insertCanvasLink,
@@ -203,6 +210,7 @@ beforeEach(() => {
   fake.flushes = 0
   fake.saves = []
   fake.objects = []
+  fake.obstacles = []
   fake.previews = []
   fake.preview = null
   fake.gate = null
@@ -232,27 +240,7 @@ describe('image object size and place', () => {
     expect(canvasImageSize(null)).toEqual({ width: 320, height: 240 })
     expect(canvasImageSize({ width: 300 })).toEqual({ width: 320, height: 240 })
   })
-  it('centres one object on the point and cascades several around it', () => {
-    const size = { width: 100, height: 60 }
-    expect(cascadeRect({ x: 500, y: 300 }, size)).toEqual({
-      x: 450,
-      y: 270,
-      width: 100,
-      height: 60,
-    })
-    const rects = [0, 1, 2].map((index) =>
-      cascadeRect({ x: 500, y: 300 }, size, index, 3),
-    )
-    expect(rects.map((rect) => [rect.x, rect.y])).toEqual([
-      [418, 238],
-      [450, 270],
-      [482, 302],
-    ])
-  })
-})
-
-describe('adding image objects', () => {
-  it('makes one image object per image, uploaded for the open page, in order', async () => {
+  it('tiles multiple images without overlapping each other or existing obstacles', async () => {
     fake.uploads = {
       'a.png': { blob: BLOB_A, width: 960, height: 720 },
       'b.png': { blob: BLOB_B },
@@ -273,11 +261,35 @@ describe('adding image objects', () => {
       },
       { type: 'image', image: { blob: BLOB_B, alt: 'b.png' } },
     ])
-    expect(calls.map((call) => call.rect)).toEqual([
-      cascadeRect({ x: 0, y: 0 }, { width: 480, height: 360 }, 0, 2),
-      cascadeRect({ x: 0, y: 0 }, { width: 320, height: 240 }, 1, 2),
-    ])
+    expect(calls.map((call) => call.rect)).toEqual(
+      tileRects({ x: 0, y: 0 }, [
+        { width: 480, height: 360 },
+        { width: 320, height: 240 },
+      ]),
+    )
+    expect(
+      rectsOverlapWithGap(
+        calls[0]!.rect as Rect,
+        calls[1]!.rect as Rect,
+        CANVAS_TILE_GAP,
+      ),
+    ).toBe(false)
     expect(fake.errors).toEqual([])
+
+    const existing: Rect = { x: -240, y: -180, width: 480, height: 360 }
+    fake.obstacles = [existing]
+    const second = creator()
+    await insertCanvasImages(
+      'canvas',
+      [png('a.png'), png('b.png')],
+      { x: 0, y: 0 },
+      second.create,
+    )
+    for (const placed of second.calls) {
+      expect(
+        rectsOverlapWithGap(placed.rect as Rect, existing, CANVAS_TILE_GAP),
+      ).toBe(false)
+    }
   })
   it('ignores files that are not images', async () => {
     const { create } = creator()

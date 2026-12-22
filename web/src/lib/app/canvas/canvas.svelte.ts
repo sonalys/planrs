@@ -82,6 +82,7 @@ import {
 } from '@/lib/models/canvas/canvas'
 import {
   DEFAULT_MAP_ZOOM,
+  type MapStoredRect,
   mapWorldSize,
   roundMapMercator,
 } from '@/lib/models/map/map'
@@ -167,6 +168,60 @@ export function canvasBlocks(
 
 export function canvasObjectIds(sectionId: string): CanvasObjectId[] {
   return canvasBlocks(sectionId).map((block) => block.id as CanvasObjectId)
+}
+
+export function canvasObstacleRects(sectionId: string): Rect[] {
+  if (findPageSection(sectionId)?.type !== 'canvas') return []
+  const out: Rect[] = []
+  for (const block of canvasBlocks(sectionId)) {
+    if (block.start !== undefined || block.end !== undefined) continue
+    const x = readCanvasValue('x', block.x)
+    const y = readCanvasValue('y', block.y)
+    const width = readCanvasValue('width', block.width)
+    const height = readCanvasValue('height', block.height)
+    if (
+      typeof x !== 'number' ||
+      typeof y !== 'number' ||
+      typeof width !== 'number' ||
+      typeof height !== 'number' ||
+      width <= 0 ||
+      height <= 0
+    ) {
+      continue
+    }
+    out.push({ x, y, width, height })
+  }
+  return out
+}
+
+export function mapObstacleRects(sectionId: string): MapStoredRect[] {
+  if (findPageSection(sectionId)?.type !== 'map') return []
+  const out: MapStoredRect[] = []
+  for (const block of canvasBlocks(sectionId)) {
+    if (block.start !== undefined || block.end !== undefined) continue
+    const x = readCanvasValue('x', block.x)
+    const y = readCanvasValue('y', block.y)
+    const width = readCanvasValue('width', block.width)
+    const height = readCanvasValue('height', block.height)
+    if (
+      typeof x !== 'number' ||
+      typeof y !== 'number' ||
+      typeof width !== 'number' ||
+      typeof height !== 'number' ||
+      width <= 0 ||
+      height <= 0
+    ) {
+      continue
+    }
+    out.push({
+      x,
+      y,
+      width,
+      height,
+      ref_zoom: readRefZoom(block.ref_zoom) ?? DEFAULT_MAP_ZOOM,
+    })
+  }
+  return out
 }
 
 export function findOpenCanvasObject(
