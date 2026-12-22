@@ -1093,8 +1093,14 @@
 }
 
 @media (hover: hover) {
-  .flow-expand-btn:hover {
-    background: var(--canvas-island-hover, var(--hover));
+  .flow-canvas-shell .flow-expand-btn:hover {
+    background-color: var(--canvas-island, var(--popover-bg, var(--page)));
+    background-image: linear-gradient(
+      var(--canvas-island-hover, var(--hover)),
+      var(--canvas-island-hover, var(--hover))
+    );
+    color: var(--canvas-ink, var(--text));
+    filter: none;
   }
 }
 

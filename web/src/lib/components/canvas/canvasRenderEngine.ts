@@ -655,6 +655,12 @@ export class CanvasBlockRenderEngine extends CanvasSurfaceEngine {
     this.flushFrame(() => this.renderNow())
   }
 
+  flushIfDirty(): void {
+    if (this.rafId !== null || this.staticDirty || this.interactiveDirty) {
+      this.flushSync()
+    }
+  }
+
   private scheduleRender(): void {
     this.scheduleFrame(() => this.renderNow())
   }

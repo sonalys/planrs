@@ -3,6 +3,7 @@
   import {
     type CanvasSurfaceObserverHandle,
     type CanvasSurfaceSize,
+    createCanvasHeroExpander,
     observeCanvasSurface,
   } from "@/lib/components/canvas/canvasSurface";
   import Icon from "@/lib/components/common/Icon.svelte";
@@ -70,6 +71,7 @@
   let expanded = $state(false);
   let hoveredNodeId = $state<string | null>(null);
   let pinnedNodeId = $state<string | null>(null);
+  let slotEl = $state<HTMLElement | null>(null);
   let viewportEl = $state<HTMLDivElement | null>(null);
   let canvasEl = $state<HTMLCanvasElement | null>(null);
   let engine = $state.raw<AccessGraphCanvasEngine | null>(null);
@@ -79,6 +81,8 @@
   let hasUserMovedCamera = false;
   let lastFittedSignature = "";
   let lastEmptyClickAt = 0;
+  let destroyed = false;
+  const heroExpander = createCanvasHeroExpander();
 
   const activePointers = new Map<number, { x: number; y: number }>();
   let panState: {
@@ -234,9 +238,12 @@
     });
   }
 
-  function fitToView(): void {
-    const vw = canvasEl?.clientWidth || viewportEl?.clientWidth || 0;
-    const vh = canvasEl?.clientHeight || viewportEl?.clientHeight || 0;
+  function fitToView(widthOverride?: number, heightOverride?: number): void {
+    const vw =
+      widthOverride ?? (canvasEl?.clientWidth || viewportEl?.clientWidth || 0);
+    const vh =
+      heightOverride ??
+      (canvasEl?.clientHeight || viewportEl?.clientHeight || 0);
     if (vw <= 0 || vh <= 0) {
       setViewportState({ x: 36, y: 28, zoom: 1 });
       return;
@@ -284,15 +291,37 @@
 
   let surfaceObserver: CanvasSurfaceObserverHandle | null = null;
 
-  async function toggleExpanded(): Promise<void> {
-    expanded = !expanded;
-    await tick();
-    surfaceObserver?.syncSizeNow();
-    if (!hasUserMovedCamera) fitToView();
+  async function toggleExpanded(refocus = true): Promise<void> {
+    await heroExpander.toggle({
+      slot: slotEl,
+      target: viewportEl,
+      expanded,
+      isDestroyed: () => destroyed,
+      setExpanded: (next) => {
+        expanded = next;
+      },
+      afterLayout: tick,
+      collapsedBorderRadius: "12px",
+      onAfterEnterLayout: () => {
+        surfaceObserver?.syncSizeNow();
+        if (!hasUserMovedCamera) fitToView();
+      },
+      onAfterEnterFinish: () => {
+        surfaceObserver?.syncSizeNow();
+        if (!hasUserMovedCamera) fitToView();
+      },
+      onAfterExitLayout: () => {
+        surfaceObserver?.syncSizeNow();
+        if (!hasUserMovedCamera) fitToView();
+      },
+      onFinally: () => {
+        if (refocus) viewportEl?.focus({ preventScroll: true });
+      },
+    });
   }
 
   function isEditableTarget(targetNode: EventTarget | null): boolean {
-    if (!(targetNode instanceof HTMLElement)) return false;
+    if (!(targetNode instanceof Element)) return false;
     return Boolean(
       targetNode.closest(
         'input, textarea, select, [contenteditable="true"], [role="combobox"]',
@@ -302,7 +331,7 @@
 
   function isHudTarget(eventTarget: EventTarget | null): boolean {
     return (
-      eventTarget instanceof HTMLElement &&
+      eventTarget instanceof Element &&
       Boolean(
         eventTarget.closest(
           ".access-graph-hud, .access-graph-top-right, .access-graph-legend-island",
@@ -392,7 +421,7 @@
         }
         event.preventDefault();
         event.stopPropagation();
-        void toggleExpanded();
+        void toggleExpanded(false);
         return;
       }
       if (activeEl && activeEl === viewportEl) {
@@ -484,6 +513,9 @@
       Math.abs(size.height - measuredHeight) > 1;
     measuredWidth = size.width;
     measuredHeight = size.height;
+    if (sizeChanged && !hasUserMovedCamera && !dragging) {
+      fitToView(size.width, size.height);
+    }
     eng.setSize(
       size.width,
       size.height,
@@ -491,9 +523,6 @@
       size.devicePixelWidth,
       size.devicePixelHeight,
     );
-    if (sizeChanged && !hasUserMovedCamera && !dragging) {
-      fitToView();
-    }
   }
 
   let lastTargetKey = "";
@@ -541,6 +570,8 @@
     window.addEventListener("keydown", handleWindowKeyDown);
 
     return () => {
+      destroyed = true;
+      heroExpander.destroy();
       observer.destroy();
       if (surfaceObserver === observer) surfaceObserver = null;
       window.removeEventListener("keydown", handleWindowKeyDown);
@@ -792,7 +823,7 @@
   }
 </script>
 
-<section class="access-graph" aria-label="Authorization graph">
+<section bind:this={slotEl} class="access-graph" aria-label="Authorization graph">
   <div
     bind:this={viewportEl}
     class="access-graph-viewport"

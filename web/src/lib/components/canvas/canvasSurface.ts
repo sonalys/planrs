@@ -50,6 +50,176 @@ export interface CanvasSurfaceObserverHandle {
   destroy: () => void
 }
 
+export interface CanvasHeroExpandToggleOptions {
+  slot: HTMLElement | null
+  target: HTMLElement | null
+  expanded: boolean
+  isDestroyed: () => boolean
+  setExpanded: (expanded: boolean) => void
+  afterLayout: () => Promise<void>
+  collapsedBorderRadius?: string
+  onBeforeToggle?: () => void
+  onAfterEnterLayout?: () => void
+  onAfterEnterFinish?: () => void
+  onAfterExitLayout?: () => void
+  onFinally?: () => void
+}
+
+export interface CanvasHeroExpander {
+  toggle: (options: CanvasHeroExpandToggleOptions) => Promise<void>
+  isAnimating: () => boolean
+  destroy: () => void
+}
+
+const HERO_EXPAND_TIMING: KeyframeAnimationOptions = {
+  duration: 280,
+  easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)',
+}
+
+function readHeroBorderRadius(
+  target: HTMLElement | null,
+  fallback: string,
+): string {
+  if (!target || typeof getComputedStyle !== 'function') return fallback
+  const value = getComputedStyle(target).borderRadius.trim()
+  if (!value || value === '0px') return fallback
+  return value
+}
+
+function hasMeasurableRect(rect: DOMRect | undefined): rect is DOMRect {
+  return Boolean(rect && rect.width > 0 && rect.height > 0)
+}
+
+export function createCanvasHeroExpander(): CanvasHeroExpander {
+  let animating = false
+  let activeAnimation: Animation | null = null
+  let savedRect: DOMRect | null = null
+  let savedBorderRadius = '8px'
+
+  function prefersReducedMotion(): boolean {
+    return (
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    )
+  }
+
+  function destroy(): void {
+    if (activeAnimation) {
+      try {
+        activeAnimation.cancel()
+      } catch {}
+      activeAnimation = null
+    }
+    animating = false
+    savedRect = null
+  }
+
+  async function toggle(
+    options: CanvasHeroExpandToggleOptions,
+  ): Promise<void> {
+    if (animating) return
+    const {
+      slot,
+      target,
+      expanded,
+      isDestroyed,
+      setExpanded,
+      afterLayout,
+      collapsedBorderRadius = '8px',
+      onBeforeToggle,
+      onAfterEnterLayout,
+      onAfterEnterFinish,
+      onAfterExitLayout,
+      onFinally,
+    } = options
+
+    const liveSlotRect = slot?.getBoundingClientRect()
+    const liveTargetRect = !expanded ? target?.getBoundingClientRect() : undefined
+    const place = hasMeasurableRect(liveSlotRect)
+      ? liveSlotRect
+      : hasMeasurableRect(liveTargetRect)
+        ? liveTargetRect
+        : savedRect
+
+    if (!expanded) {
+      savedRect = place ?? null
+      savedBorderRadius = readHeroBorderRadius(target, collapsedBorderRadius)
+    }
+
+    const moves =
+      place !== null &&
+      target !== null &&
+      typeof target.animate === 'function' &&
+      !prefersReducedMotion()
+
+    const radius = savedBorderRadius || collapsedBorderRadius
+    const inPlace: Keyframe = {
+      top: `${place?.top ?? 0}px`,
+      left: `${place?.left ?? 0}px`,
+      width: `${place?.width ?? 0}px`,
+      height: `${place?.height ?? 0}px`,
+      borderRadius: radius,
+    }
+    const filling: Keyframe = {
+      top: '0px',
+      left: '0px',
+      width: `${typeof window !== 'undefined' ? window.innerWidth : 0}px`,
+      height: `${typeof window !== 'undefined' ? window.innerHeight : 0}px`,
+      borderRadius: '0px',
+    }
+
+    onBeforeToggle?.()
+
+    if (!expanded) {
+      setExpanded(true)
+      await afterLayout()
+      if (isDestroyed()) return
+      onAfterEnterLayout?.()
+      if (moves && target) {
+        animating = true
+        const animation = target.animate([inPlace, filling], HERO_EXPAND_TIMING)
+        activeAnimation = animation
+        void animation.finished
+          .catch(() => undefined)
+          .finally(() => {
+            if (activeAnimation === animation) activeAnimation = null
+            animating = false
+            if (!isDestroyed()) {
+              onAfterEnterFinish?.()
+            }
+          })
+      }
+    } else {
+      if (moves && target) {
+        animating = true
+        const animation = target.animate([filling, inPlace], HERO_EXPAND_TIMING)
+        activeAnimation = animation
+        try {
+          await animation.finished
+        } catch {
+        } finally {
+          if (activeAnimation === animation) activeAnimation = null
+          animating = false
+        }
+      }
+      if (isDestroyed()) return
+      setExpanded(false)
+      await afterLayout()
+      if (isDestroyed()) return
+      onAfterExitLayout?.()
+    }
+
+    onFinally?.()
+  }
+
+  return {
+    toggle,
+    isAnimating: () => animating,
+    destroy,
+  }
+}
+
 export function readDevicePixelRatio(): number {
   if (typeof window === 'undefined') return 1
   const dpr = window.devicePixelRatio
@@ -199,6 +369,7 @@ export function observeCanvasSurface(
   let lastDpBox: {
     cssW: number
     cssH: number
+    dpr: number
     pixelW: number
     pixelH: number
   } | null = null
@@ -218,14 +389,25 @@ export function observeCanvasSurface(
         ? cRect.height
         : host.clientHeight || host.getBoundingClientRect().height
     const dpr = readDevicePixelRatio()
+    const expectedW = width * dpr
+    const expectedH = height * dpr
     let dpW =
-      devicePixelWidth && devicePixelWidth > 0 ? devicePixelWidth : undefined
+      devicePixelWidth &&
+      devicePixelWidth > 0 &&
+      Math.abs(devicePixelWidth - expectedW) <= 2
+        ? devicePixelWidth
+        : undefined
     let dpH =
-      devicePixelHeight && devicePixelHeight > 0 ? devicePixelHeight : undefined
+      devicePixelHeight &&
+      devicePixelHeight > 0 &&
+      Math.abs(devicePixelHeight - expectedH) <= 2
+        ? devicePixelHeight
+        : undefined
     if (dpW !== undefined && dpH !== undefined) {
-      lastDpBox = { cssW: width, cssH: height, pixelW: dpW, pixelH: dpH }
+      lastDpBox = { cssW: width, cssH: height, dpr, pixelW: dpW, pixelH: dpH }
     } else if (
       lastDpBox &&
+      lastDpBox.dpr === dpr &&
       Math.abs(lastDpBox.cssW - width) < 0.01 &&
       Math.abs(lastDpBox.cssH - height) < 0.01
     ) {
@@ -477,14 +659,20 @@ export abstract class CanvasSurfaceEngine {
     const safeW = Math.max(1, width)
     const safeH = Math.max(1, height)
     const safeDpr = Math.max(1, Math.min(4, dpr || 1))
+    const expectedW = safeW * safeDpr
+    const expectedH = safeH * safeDpr
     const pixelW =
-      devicePixelW && devicePixelW > 0
+      devicePixelW &&
+      devicePixelW > 0 &&
+      Math.abs(devicePixelW - expectedW) <= 2
         ? Math.round(devicePixelW)
-        : Math.max(1, Math.round(safeW * safeDpr))
+        : Math.max(1, Math.round(expectedW))
     const pixelH =
-      devicePixelH && devicePixelH > 0
+      devicePixelH &&
+      devicePixelH > 0 &&
+      Math.abs(devicePixelH - expectedH) <= 2
         ? Math.round(devicePixelH)
-        : Math.max(1, Math.round(safeH * safeDpr))
+        : Math.max(1, Math.round(expectedH))
     const resized =
       this.canvas.width !== pixelW || this.canvas.height !== pixelH
     const changed =

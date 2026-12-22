@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { Viewport } from '@/lib/models/canvas/canvas'
 import {
   alignStrokeCenter,
   CanvasSurfaceEngine,
+  createCanvasHeroExpander,
   readDevicePixelRatio,
 } from './canvasSurface'
 
@@ -75,6 +76,10 @@ describe('CanvasSurfaceEngine', () => {
     expect(canvas.width).toBe(2400)
     expect(canvas.height).toBe(1800)
     expect(engine.getMetrics().hairline).toBe(3)
+
+    engine.sync(1400, 820, 2, 1400, 820)
+    expect(canvas.width).toBe(2800)
+    expect(canvas.height).toBe(1640)
   })
 
   it('snaps viewport origins and pan-blit deltas to exact integer physical pixels', () => {
@@ -100,5 +105,102 @@ describe('CanvasSurfaceEngine', () => {
     expect(alignStrokeCenter(10.6, 3)).toBe(11.5)
     expect(readDevicePixelRatio()).toBeGreaterThanOrEqual(1)
     expect(readDevicePixelRatio()).toBeLessThanOrEqual(4)
+  })
+
+  it('animates hero expand and collapse with matching keyframes and respects reduced motion', async () => {
+    const slot = document.createElement('div')
+    const target = document.createElement('div')
+    const rect = new DOMRect(40, 80, 600, 360)
+    vi.spyOn(slot, 'getBoundingClientRect').mockReturnValue(rect)
+    const calls: Array<{ keyframes: Keyframe[]; options: KeyframeAnimationOptions }> = []
+    const finishers: Array<() => void> = []
+    const cancelSpy = vi.fn()
+    target.animate = vi.fn(
+      (keyframes: Keyframe[] | PropertyIndexedKeyframes | null, options?: number | KeyframeAnimationOptions) => {
+        calls.push({
+          keyframes: Array.isArray(keyframes) ? keyframes : [],
+          options: (options ?? {}) as KeyframeAnimationOptions,
+        })
+        const finished = new Promise<void>((resolve) => {
+          finishers.push(resolve)
+        })
+        return { finished, cancel: cancelSpy } as unknown as Animation
+      },
+    ) as unknown as HTMLElement['animate']
+
+    const expander = createCanvasHeroExpander()
+    let expanded = false
+    const onAfterEnterFinish = vi.fn()
+
+    await expander.toggle({
+      slot,
+      target,
+      expanded,
+      isDestroyed: () => false,
+      setExpanded: (next) => {
+        expanded = next
+      },
+      afterLayout: async () => {},
+      collapsedBorderRadius: '12px',
+      onAfterEnterFinish,
+    })
+
+    expect(expanded).toBe(true)
+    expect(expander.isAnimating()).toBe(true)
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.keyframes[0]).toMatchObject({
+      top: '80px',
+      left: '40px',
+      width: '600px',
+      height: '360px',
+      borderRadius: '12px',
+    })
+    expect(calls[0]?.keyframes[1]).toMatchObject({
+      top: '0px',
+      left: '0px',
+      borderRadius: '0px',
+    })
+    expect(calls[0]?.options).toMatchObject({
+      duration: 280,
+      easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)',
+    })
+
+    finishers.shift()?.()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(expander.isAnimating()).toBe(false)
+    expect(onAfterEnterFinish).toHaveBeenCalledTimes(1)
+
+    const collapsePromise = expander.toggle({
+      slot,
+      target,
+      expanded,
+      isDestroyed: () => false,
+      setExpanded: (next) => {
+        expanded = next
+      },
+      afterLayout: async () => {},
+      collapsedBorderRadius: '12px',
+    })
+    expect(expanded).toBe(true)
+    expect(calls).toHaveLength(2)
+    expect(calls[1]?.keyframes[0]).toMatchObject({
+      top: '0px',
+      left: '0px',
+      borderRadius: '0px',
+    })
+    expect(calls[1]?.keyframes[1]).toMatchObject({
+      top: '80px',
+      left: '40px',
+      width: '600px',
+      height: '360px',
+      borderRadius: '12px',
+    })
+
+    finishers.shift()?.()
+    await collapsePromise
+    expect(expanded).toBe(false)
+    expect(expander.isAnimating()).toBe(false)
+    expander.destroy()
   })
 })

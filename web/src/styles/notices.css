@@ -161,7 +161,12 @@
     transform-origin: 50% 0%;
   }
 
-  :root:has(.canvas-root.expanded, .map-card.expanded) .notice-stack {
+  :root:has(
+      .canvas-root.expanded,
+      .map-card.expanded,
+      .access-graph-viewport.expanded
+    )
+    .notice-stack {
     --notice-top-offset: 14px;
   }
 }

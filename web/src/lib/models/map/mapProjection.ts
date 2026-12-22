@@ -65,6 +65,7 @@ export interface MapCameraState {
   projection: MapProjection
   width: number
   height: number
+  terrain?: boolean
 }
 
 export interface MapFrameAnchor {
@@ -127,10 +128,11 @@ export function wrapMercatorDeltaX(deltaMx: number): number {
 }
 
 export function isMapCamera3dOrGlobe(
-  camera: Pick<MapCameraState, 'bearing' | 'pitch' | 'projection'>,
+  camera: Pick<MapCameraState, 'bearing' | 'pitch' | 'projection' | 'terrain'>,
 ): boolean {
   return (
     camera.projection === 'globe' ||
+    Boolean(camera.terrain) ||
     Math.abs(camera.pitch) > 0.05 ||
     Math.abs(camera.bearing) > 0.05
   )
@@ -154,8 +156,10 @@ export function shouldReanchorMapFrame(
 ): boolean {
   if (Math.abs(camera.zoom - anchor.refZoom) > 3) return true
   const center = lngLatToMercator(camera.center)
+  const rawDeltaMx = Math.abs(wrapMercatorDeltaX(center.mx - anchor.originMx))
+  if (rawDeltaMx > 0.25) return true
   const scale = mapWorldSize(anchor.refZoom)
-  const dx = Math.abs(wrapMercatorDeltaX(center.mx - anchor.originMx) * scale)
+  const dx = rawDeltaMx * scale
   const dy = Math.abs((center.my - anchor.originMy) * scale)
   return dx > 200_000 || dy > 200_000
 }

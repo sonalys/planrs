@@ -1,9 +1,11 @@
 import '@/styles/tokens.css'
 import '@/styles/base.css'
+import '@/styles/controls.css'
 import '@/styles/share-page.css'
 import { render, screen, waitFor } from '@testing-library/svelte'
 import { afterEach, describe, expect, it } from 'vitest'
-import { page } from 'vitest/browser'
+import { page, userEvent } from 'vitest/browser'
+import { cdp } from 'vitest/browser'
 import { folderKey, userId, WORKSPACE_FOLDER_KEY } from '@/lib/models/ids'
 import type { GroupSummary, UserDirectoryEntry } from '@/lib/models/types'
 import AccessGraph from './AccessGraph.svelte'
@@ -113,5 +115,126 @@ describe('AccessGraph crisp HiDPI canvas in a real browser', () => {
       expect(zoom).toBeLessThan(1)
       expect(zoom).toBeGreaterThanOrEqual(0.35)
     })
+  })
+
+  it('animates hero expand and collapse smoothly with zero black frames and opaque expand button hover', async () => {
+    await page.viewport(1080, 720)
+    const session = cdp() as unknown as {
+      send: (method: string, params?: object) => Promise<unknown>
+    }
+    await session.send('Emulation.setEmulatedMedia', {
+      features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }],
+    })
+    await session.send('Emulation.setDeviceMetricsOverride', {
+      width: 1080,
+      height: 720,
+      deviceScaleFactor: 1,
+      mobile: false,
+    })
+    await session.send('Emulation.setTouchEmulationEnabled', { enabled: false })
+    hostEl = document.createElement('div')
+    hostEl.style.cssText =
+      'padding: 40px; width: 760px; height: 420px; display: flex; flex-direction: column;'
+    document.body.appendChild(hostEl)
+
+    const { container } = render(AccessGraph, {
+      target: hostEl,
+      props: {
+        target: { kind: 'document', id: 'doc-hero', label: 'Hero Graph' },
+        ancestors: [
+          { key: WORKSPACE_FOLDER_KEY, label: 'Workspace' },
+          { key: RESOURCES, label: 'Resources' },
+        ],
+        users: USERS,
+        groups: GROUPS,
+        relations: { [bob]: 'none' },
+        ownerId: alice,
+        currentUserId: alice,
+        inherited: [],
+      },
+    })
+
+    const graphSection = container.querySelector<HTMLElement>('.access-graph')
+    if (graphSection) {
+      graphSection.style.flex = '1 1 auto'
+      graphSection.style.minHeight = '0'
+    }
+
+    const canvas = container.querySelector<HTMLCanvasElement>(
+      'canvas.access-graph-canvas',
+    )
+    const expandBtn = screen.getByRole('button', {
+      name: 'Expand graph to full screen',
+    })
+    if (!canvas) throw new Error('expected access graph canvas')
+
+    const observedWidths = new Set<number>()
+    const blackFrames: Array<{ width: number; height: number }> = []
+    let sampling = false
+    let rafId = 0
+
+    const samplePixel = () => {
+      if (canvas.width < 4 || canvas.height < 4) return
+      observedWidths.add(canvas.width)
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return
+      const data = ctx.getImageData(
+        Math.floor(canvas.width / 2),
+        Math.floor(canvas.height / 2),
+        1,
+        1,
+      ).data
+      if ((data[0] ?? 0) === 0 && (data[1] ?? 0) === 0 && (data[2] ?? 0) === 0) {
+        blackFrames.push({ width: canvas.width, height: canvas.height })
+      }
+    }
+    const tickSample = () => {
+      if (!sampling) return
+      samplePixel()
+      rafId = requestAnimationFrame(tickSample)
+    }
+
+    try {
+      await userEvent.hover(expandBtn)
+      const hoverStyle = getComputedStyle(expandBtn)
+      expect(hoverStyle.backgroundColor).not.toBe('rgba(0, 0, 0, 0)')
+      expect(hoverStyle.backgroundImage).toContain('linear-gradient')
+      expect(hoverStyle.filter).toBe('none')
+
+      await waitFor(() => expect(canvas.width).toBeGreaterThan(500))
+      samplePixel()
+      sampling = true
+      rafId = requestAnimationFrame(tickSample)
+
+      await userEvent.click(expandBtn)
+      await waitFor(() => {
+        expect(
+          container.querySelector('.access-graph-viewport.expanded'),
+        ).not.toBeNull()
+      })
+      await new Promise((resolve) => setTimeout(resolve, 340))
+
+      const collapseBtn = screen.getByRole('button', {
+        name: 'Exit full screen',
+      })
+      await userEvent.click(collapseBtn)
+      await waitFor(() => {
+        expect(
+          container.querySelector('.access-graph-viewport.expanded'),
+        ).toBeNull()
+      })
+      await new Promise((resolve) => setTimeout(resolve, 60))
+
+      sampling = false
+      cancelAnimationFrame(rafId)
+      expect(observedWidths.size).toBeGreaterThan(2)
+      expect(blackFrames).toEqual([])
+    } finally {
+      sampling = false
+      cancelAnimationFrame(rafId)
+      await session.send('Emulation.setEmulatedMedia', { features: [] })
+      await session.send('Emulation.clearDeviceMetricsOverride')
+      await session.send('Emulation.setTouchEmulationEnabled', { enabled: true })
+    }
   })
 })

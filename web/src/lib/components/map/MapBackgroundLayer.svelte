@@ -176,6 +176,7 @@
     boundsSignature: string;
     hostEl: HTMLElement | null;
     onCameraChange: (camera: MapCameraState) => void;
+    onRenderFrame?: () => void;
     onReadyChange?: (ready: boolean) => void;
     onWebglUnavailable?: (unavailable: boolean) => void;
   }
@@ -190,6 +191,7 @@
     boundsSignature,
     hostEl,
     onCameraChange,
+    onRenderFrame,
     onReadyChange,
     onWebglUnavailable,
   }: Props = $props();
@@ -225,6 +227,8 @@
   let rememberTimer: ReturnType<typeof setTimeout> | null = null;
   let lastRememberedKey = "";
   let collapseAttributionFn: (() => void) | null = null;
+  let needsRenderFlush = false;
+  let moveEmitCount = 0;
   let destroyed = false;
   let savedCamera: {
     sectionId: string;
@@ -496,8 +500,10 @@
     ) {
       return null;
     }
-    const width = containerEl?.clientWidth || 640;
-    const height = containerEl?.clientHeight || 420;
+    const width = Math.floor(containerEl?.clientWidth ?? 0) || 640;
+    const height = Math.floor(containerEl?.clientHeight ?? 0) || 420;
+    const terrain =
+      Boolean(instance.getTerrain?.()) || untrack(() => display.terrain);
     return {
       center: { lat: clampLat(center.lat), lng: wrapLng(center.lng) },
       zoom,
@@ -506,12 +512,16 @@
       projection: untrack(() => display.projection),
       width,
       height,
+      ...(terrain ? { terrain: true } : {}),
     };
   }
 
   function emitCamera(instance: MapLibreMap | null = mapInstance): void {
     const cam = readCameraState(instance);
-    if (cam) onCameraChange(cam);
+    if (cam) {
+      moveEmitCount += 1;
+      onCameraChange(cam);
+    }
   }
 
   function clearRememberTimer(): void {
@@ -837,13 +847,17 @@
   export function panBy(dx: number, dy: number, animate = false): void {
     const instance = mapInstance;
     if (!instance || typeof instance.panBy !== "function") return;
+    if (dx === 0 && dy === 0) return;
     userControlledViewport = true;
     pendingStepZoom = null;
     collapseAttributionFn?.();
-    instance.panBy([dx, dy], {
-      duration: animate && !prefersReducedMotion() ? 120 : 0,
-    });
-    if (!animate) emitCamera(instance);
+    const duration = animate && !prefersReducedMotion() ? 120 : 0;
+    if (duration === 0) needsRenderFlush = true;
+    const prevEmitCount = moveEmitCount;
+    instance.panBy([dx, dy], { duration });
+    if (duration === 0 && moveEmitCount === prevEmitCount) {
+      emitCamera(instance);
+    }
     scheduleRememberViewport(instance);
   }
 
@@ -867,6 +881,8 @@
       around = instance.unproject([aroundScreen.x, aroundScreen.y]);
     }
     const duration = animate && !prefersReducedMotion() ? 180 : 0;
+    if (duration === 0) needsRenderFlush = true;
+    const prevEmitCount = moveEmitCount;
     if (typeof instance.easeTo === "function") {
       instance.easeTo({
         zoom: clamped,
@@ -876,7 +892,9 @@
     } else {
       instance.jumpTo({ zoom: clamped });
     }
-    if (duration === 0) emitCamera(instance);
+    if (duration === 0 && moveEmitCount === prevEmitCount) {
+      emitCamera(instance);
+    }
     scheduleRememberViewport(instance);
   }
 
@@ -958,8 +976,10 @@
     const nextBearing =
       ((((currentBearing + deltaBearing + 180) % 360) + 360) % 360) - 180;
     const nextPitch = Math.min(60, Math.max(0, currentPitch + deltaPitch));
+    needsRenderFlush = true;
+    const prevEmitCount = moveEmitCount;
     instance.jumpTo({ bearing: nextBearing, pitch: nextPitch });
-    emitCamera(instance);
+    if (moveEmitCount === prevEmitCount) emitCamera(instance);
     scheduleRememberViewport(instance);
   }
 
@@ -987,9 +1007,19 @@
     if (!instance) return;
     userControlledViewport = true;
     pendingStepZoom = null;
+    needsRenderFlush = true;
+    const prevEmitCount = moveEmitCount;
     instance.jumpTo(options);
-    emitCamera(instance);
+    if (moveEmitCount === prevEmitCount) emitCamera(instance);
     scheduleRememberViewport(instance);
+  }
+
+  export function flushFrame(): void {
+    if (!needsRenderFlush) return;
+    needsRenderFlush = false;
+    const instance = mapInstance;
+    if (!instance || typeof instance.redraw !== "function") return;
+    instance.redraw();
   }
 
   export function fitToFit(
@@ -1071,6 +1101,7 @@
       lastResizedWidth = width;
       lastResizedHeight = height;
     }
+    needsRenderFlush = false;
     instance.resize();
     instance.redraw?.();
     emitCamera(instance);
@@ -1275,6 +1306,10 @@
         const handleMove = (): void => {
           emitCamera(instance);
         };
+        const handleRender = (): void => {
+          needsRenderFlush = false;
+          onRenderFrame?.();
+        };
         instance.on("move", handleMove);
         instance.on("zoom", handleMove);
         instance.on("rotate", handleMove);
@@ -1282,6 +1317,7 @@
         instance.on("projectiontransition", handleMove);
         instance.on("terrain", handleMove);
         instance.on("resize", handleMove);
+        instance.on("render", handleRender);
         instance.on("moveend", () => {
           rememberViewport(instance);
           emitCamera(instance);
@@ -1342,6 +1378,7 @@
     return () => {
       cancelled = true;
       destroyed = true;
+      needsRenderFlush = false;
       clearRememberTimer();
       mapReady = false;
       styleReady = false;

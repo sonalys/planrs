@@ -314,7 +314,11 @@
   } from "./canvasGestures";
   import { createCanvasKeyboardController } from "./canvasKeyboard";
   import { CanvasBlockRenderEngine } from "./canvasRenderEngine";
-  import { observeCanvasSurface, readDevicePixelRatio } from "./canvasSurface";
+  import {
+    createCanvasHeroExpander,
+    observeCanvasSurface,
+    readDevicePixelRatio,
+  } from "./canvasSurface";
 
   type Style = CanvasStyle;
 
@@ -943,7 +947,7 @@
   let zoomSettleTimer: ReturnType<typeof setTimeout> | null = null;
   let menu = $state<CanvasMenuState | null>(null);
   let panelTab = $state<PanelTab>("card");
-  let animating = false;
+  const heroExpander = createCanvasHeroExpander();
   let ghosts = $state.raw<Array<{ key: number } & Partial<CanvasValues>>>([]);
   let editing = $state<CanvasEditingState | null>(null);
   let expanded = $state(false);
@@ -3315,7 +3319,8 @@
     },
     groupedIds: grouped,
     onFrameFlush: () => {
-      engine?.flushSync();
+      if (isMapMode) mapBgRef?.flushFrame();
+      engine?.flushIfDirty();
     },
     getHeightDraft: () => heightDraft,
     setHeightDraft: (next) => {
@@ -3822,6 +3827,7 @@
 
   onDestroy(() => {
     destroyed = true;
+    heroExpander.destroy();
     clearZoomActivity();
     gestures.destroy();
     clearPointerInsideRoot();
@@ -4537,68 +4543,37 @@
   }
 
   async function toggleExpanded(): Promise<void> {
-    if (animating) return;
-    const place = slot?.getBoundingClientRect();
-    const moves =
-      place !== undefined &&
-      root !== null &&
-      typeof root.animate === "function" &&
-      !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    const inPlace = {
-      top: `${place?.top ?? 0}px`,
-      left: `${place?.left ?? 0}px`,
-      width: `${place?.width ?? 0}px`,
-      height: `${place?.height ?? 0}px`,
-      borderRadius: "8px",
-    };
-    const filling = {
-      top: "0px",
-      left: "0px",
-      width: `${window.innerWidth}px`,
-      height: `${window.innerHeight}px`,
-      borderRadius: "0px",
-    };
-    const timing = { duration: 280, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" };
-    menu = null;
-    nextPanelCollapsed = true;
-    if (!expanded) {
-      entered = true;
-      expanded = true;
-      await tick();
-      if (destroyed) return;
-      gestures.invalidateSurfaceRect();
-      if (isMapMode) mapBgRef?.resize(true);
-      if (moves && root) {
-        animating = true;
-        const animation = root.animate([inPlace, filling], timing);
-        void animation.finished
-          .catch(() => undefined)
-          .finally(() => {
-            animating = false;
-            if (!destroyed) {
-              gestures.invalidateSurfaceRect();
-              if (isMapMode) mapBgRef?.resize(true);
-            }
-          });
-      }
-    } else {
-      if (moves && root) {
-        animating = true;
-        try {
-          await root.animate([filling, inPlace], timing).finished;
-        } catch {
-        } finally {
-          animating = false;
-        }
-      }
-      if (destroyed) return;
-      expanded = false;
-      await tick();
-      if (destroyed) return;
-      gestures.invalidateSurfaceRect();
-      if (isMapMode) mapBgRef?.resize(true);
-    }
-    surface?.focus({ preventScroll: true });
+    await heroExpander.toggle({
+      slot,
+      target: root,
+      expanded,
+      isDestroyed: () => destroyed,
+      setExpanded: (next) => {
+        if (next) entered = true;
+        expanded = next;
+      },
+      afterLayout: tick,
+      collapsedBorderRadius: "8px",
+      onBeforeToggle: () => {
+        menu = null;
+        nextPanelCollapsed = true;
+      },
+      onAfterEnterLayout: () => {
+        gestures.invalidateSurfaceRect();
+        if (isMapMode) mapBgRef?.resize(true);
+      },
+      onAfterEnterFinish: () => {
+        gestures.invalidateSurfaceRect();
+        if (isMapMode) mapBgRef?.resize(true);
+      },
+      onAfterExitLayout: () => {
+        gestures.invalidateSurfaceRect();
+        if (isMapMode) mapBgRef?.resize(true);
+      },
+      onFinally: () => {
+        surface?.focus({ preventScroll: true });
+      },
+    });
   }
 
   function linkAnchor(property: CanvasProperty): string {
@@ -4791,6 +4766,9 @@
             boundsSignature={mapBoundsSignature}
             hostEl={root}
             onCameraChange={handleMapCameraChange}
+            onRenderFrame={() => {
+              engine?.flushIfDirty();
+            }}
             onReadyChange={(ready) => {
               mapReady = ready;
             }}
