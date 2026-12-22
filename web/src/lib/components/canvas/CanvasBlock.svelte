@@ -314,6 +314,11 @@
   } from "./canvasGestures";
   import { createCanvasKeyboardController } from "./canvasKeyboard";
   import { CanvasBlockRenderEngine } from "./canvasRenderEngine";
+  import {
+    createCanvasHeroExpander,
+    observeCanvasSurface,
+    readDevicePixelRatio,
+  } from "./canvasSurface";
 
   type Style = CanvasStyle;
 
@@ -942,7 +947,7 @@
   let zoomSettleTimer: ReturnType<typeof setTimeout> | null = null;
   let menu = $state<CanvasMenuState | null>(null);
   let panelTab = $state<PanelTab>("card");
-  let animating = false;
+  const heroExpander = createCanvasHeroExpander();
   let ghosts = $state.raw<Array<{ key: number } & Partial<CanvasValues>>>([]);
   let editing = $state<CanvasEditingState | null>(null);
   let expanded = $state(false);
@@ -1312,12 +1317,10 @@
         root ?? hostSurface,
         { transparentBackground: transparent },
       );
-      const dpr =
-        typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
       created.setSize(
         hostSurface.clientWidth || viewSize.width || 640,
         hostSurface.clientHeight || viewSize.height || 420,
-        dpr,
+        readDevicePixelRatio(),
       );
       created.setViewport(liveViewport);
       engine = created;
@@ -1326,79 +1329,37 @@
       return created;
     });
 
-    const onCvState = (event: Event) => {
-      const skipped = (event as Event & { skipped?: boolean }).skipped;
-      cvSkipped = Boolean(skipped);
-      syncEnginePause();
-    };
-    canvas.addEventListener("contentvisibilityautostatechange", onCvState);
-
-    const onVisibility = () => {
-      docHidden =
-        typeof document !== "undefined" ? Boolean(document.hidden) : false;
-      syncEnginePause();
-    };
-    document.addEventListener("visibilitychange", onVisibility);
-
-    const media = window.matchMedia?.("(prefers-color-scheme: dark)");
-    const onSchemeChange = () => {
-      darkTheme = readDarkThemeActive();
-      inst.refreshTheme();
-    };
-    media?.addEventListener?.("change", onSchemeChange);
-
-    let rootObserver: MutationObserver | null = null;
-    let headObserver: MutationObserver | null = null;
-    if (typeof MutationObserver === "function") {
-      rootObserver = new MutationObserver(() => {
+    const surfaceObserver = observeCanvasSurface({
+      canvas,
+      host: hostSurface,
+      contentVisibilityTarget: canvas,
+      onResize: (size) => {
+        if (destroyed || size.width <= 0 || size.height <= 0) return;
+        inst.setSize(
+          size.width,
+          size.height,
+          size.dpr,
+          size.devicePixelWidth,
+          size.devicePixelHeight,
+        );
+      },
+      onThemeChange: () => {
         darkTheme = readDarkThemeActive();
         inst.refreshTheme();
-      });
-      rootObserver.observe(document.documentElement, {
-        attributes: true,
-        attributeFilter: ["style", "class", "data-theme"],
-      });
-      if (document.head) {
-        headObserver = new MutationObserver((records) => {
-          for (const rec of records) {
-            if (
-              rec.target instanceof HTMLMetaElement &&
-              rec.target.name === "color-scheme"
-            ) {
-              darkTheme = readDarkThemeActive();
-              inst.refreshTheme();
-              return;
-            }
-            for (const node of [...rec.addedNodes, ...rec.removedNodes]) {
-              if (
-                node instanceof HTMLMetaElement &&
-                node.name === "color-scheme"
-              ) {
-                darkTheme = readDarkThemeActive();
-                inst.refreshTheme();
-                return;
-              }
-            }
-          }
-        });
-        headObserver.observe(document.head, {
-          childList: true,
-          subtree: true,
-          attributes: true,
-          attributeFilter: ["content"],
-        });
-      }
-    }
+      },
+      onVisibilityChange: (hidden) => {
+        docHidden = hidden;
+        syncEnginePause();
+      },
+      onContentVisibilityChange: (skipped) => {
+        cvSkipped = skipped;
+        syncEnginePause();
+      },
+    });
+    surfaceObserver.syncSizeNow();
 
     return () => {
-      canvas.removeEventListener(
-        "contentvisibilityautostatechange",
-        onCvState,
-      );
-      document.removeEventListener("visibilitychange", onVisibility);
-      media?.removeEventListener?.("change", onSchemeChange);
-      rootObserver?.disconnect();
-      headObserver?.disconnect();
+      surfaceObserver.destroy();
       inst.destroy();
       untrack(() => {
         if (engine === inst) engine = null;
@@ -1426,15 +1387,6 @@
     if (!node) return;
     let size = { width: node.clientWidth, height: node.clientHeight };
     viewSize = size;
-    if (size.width > 0 && size.height > 0) {
-      untrack(() =>
-        engine?.setSize(
-          size.width,
-          size.height,
-          typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1,
-        ),
-      );
-    }
     const onScrollOrResize = () => {
       gestures.invalidateSurfaceRect();
     };
@@ -1462,11 +1414,6 @@
         ) {
           setViewport(recenter(liveViewport, from, next));
         }
-        engine?.setSize(
-          next.width,
-          next.height,
-          typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1,
-        );
       });
       observer.observe(node);
     }
@@ -3372,7 +3319,8 @@
     },
     groupedIds: grouped,
     onFrameFlush: () => {
-      engine?.flushSync();
+      if (isMapMode) mapBgRef?.flushFrame();
+      engine?.flushIfDirty();
     },
     getHeightDraft: () => heightDraft,
     setHeightDraft: (next) => {
@@ -3879,6 +3827,7 @@
 
   onDestroy(() => {
     destroyed = true;
+    heroExpander.destroy();
     clearZoomActivity();
     gestures.destroy();
     clearPointerInsideRoot();
@@ -4594,68 +4543,37 @@
   }
 
   async function toggleExpanded(): Promise<void> {
-    if (animating) return;
-    const place = slot?.getBoundingClientRect();
-    const moves =
-      place !== undefined &&
-      root !== null &&
-      typeof root.animate === "function" &&
-      !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    const inPlace = {
-      top: `${place?.top ?? 0}px`,
-      left: `${place?.left ?? 0}px`,
-      width: `${place?.width ?? 0}px`,
-      height: `${place?.height ?? 0}px`,
-      borderRadius: "8px",
-    };
-    const filling = {
-      top: "0px",
-      left: "0px",
-      width: `${window.innerWidth}px`,
-      height: `${window.innerHeight}px`,
-      borderRadius: "0px",
-    };
-    const timing = { duration: 280, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" };
-    menu = null;
-    nextPanelCollapsed = true;
-    if (!expanded) {
-      entered = true;
-      expanded = true;
-      await tick();
-      if (destroyed) return;
-      gestures.invalidateSurfaceRect();
-      if (isMapMode) mapBgRef?.resize(true);
-      if (moves && root) {
-        animating = true;
-        const animation = root.animate([inPlace, filling], timing);
-        void animation.finished
-          .catch(() => undefined)
-          .finally(() => {
-            animating = false;
-            if (!destroyed) {
-              gestures.invalidateSurfaceRect();
-              if (isMapMode) mapBgRef?.resize(true);
-            }
-          });
-      }
-    } else {
-      if (moves && root) {
-        animating = true;
-        try {
-          await root.animate([filling, inPlace], timing).finished;
-        } catch {
-        } finally {
-          animating = false;
-        }
-      }
-      if (destroyed) return;
-      expanded = false;
-      await tick();
-      if (destroyed) return;
-      gestures.invalidateSurfaceRect();
-      if (isMapMode) mapBgRef?.resize(true);
-    }
-    surface?.focus({ preventScroll: true });
+    await heroExpander.toggle({
+      slot,
+      target: root,
+      expanded,
+      isDestroyed: () => destroyed,
+      setExpanded: (next) => {
+        if (next) entered = true;
+        expanded = next;
+      },
+      afterLayout: tick,
+      collapsedBorderRadius: "8px",
+      onBeforeToggle: () => {
+        menu = null;
+        nextPanelCollapsed = true;
+      },
+      onAfterEnterLayout: () => {
+        gestures.invalidateSurfaceRect();
+        if (isMapMode) mapBgRef?.resize(true);
+      },
+      onAfterEnterFinish: () => {
+        gestures.invalidateSurfaceRect();
+        if (isMapMode) mapBgRef?.resize(true);
+      },
+      onAfterExitLayout: () => {
+        gestures.invalidateSurfaceRect();
+        if (isMapMode) mapBgRef?.resize(true);
+      },
+      onFinally: () => {
+        surface?.focus({ preventScroll: true });
+      },
+    });
   }
 
   function linkAnchor(property: CanvasProperty): string {
@@ -4848,6 +4766,9 @@
             boundsSignature={mapBoundsSignature}
             hostEl={root}
             onCameraChange={handleMapCameraChange}
+            onRenderFrame={() => {
+              engine?.flushIfDirty();
+            }}
             onReadyChange={(ready) => {
               mapReady = ready;
             }}

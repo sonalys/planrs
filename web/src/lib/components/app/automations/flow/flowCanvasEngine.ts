@@ -13,6 +13,13 @@ import {
   type NodePort,
 } from '@/lib/models/automations/flowGraph'
 import {
+  type CanvasScreenBox,
+  CanvasSurfaceEngine,
+  createOffscreenSurface,
+  type OffscreenSurface,
+} from '@/lib/components/canvas/canvasSurface'
+import {
+  FLOW_GRID_SIZE,
   type FlowEdgeLod,
   type FlowLayout,
   type FlowNodeLod,
@@ -30,7 +37,6 @@ import {
   drawBatchedCompactNodes,
   drawBatchedEdges,
   drawBatchedSkeletonNodes,
-  drawCanvasGridPattern,
   drawDraftWire,
   drawNodeBody,
   drawNodePorts,
@@ -144,13 +150,6 @@ interface CachedEdgeGeometry {
   maxX: number
   maxY: number
   path2d: Path2D | null
-}
-
-interface ScreenBox {
-  minX: number
-  minY: number
-  maxX: number
-  maxY: number
 }
 
 const EMPTY_PROBLEMS: readonly FlowProblem[] = []
@@ -308,28 +307,6 @@ function pointToEdgeDistSq(
   return best
 }
 
-function createOffscreenBuffer(
-  pixelW: number,
-  pixelH: number,
-): {
-  canvas: OffscreenCanvas | HTMLCanvasElement
-  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D
-} | null {
-  if (typeof OffscreenCanvas !== 'undefined') {
-    const canvas = new OffscreenCanvas(pixelW, pixelH)
-    const ctx = canvas.getContext('2d', { alpha: false })
-    if (ctx) return { canvas, ctx }
-  }
-  if (typeof document !== 'undefined') {
-    const canvas = document.createElement('canvas')
-    canvas.width = pixelW
-    canvas.height = pixelH
-    const ctx = canvas.getContext('2d', { alpha: false })
-    if (ctx) return { canvas, ctx }
-  }
-  return null
-}
-
 const engineBySurface = new WeakMap<HTMLElement, FlowCanvasEngine>()
 
 export function getFlowCanvasEngine(
@@ -338,35 +315,22 @@ export function getFlowCanvasEngine(
   return surface ? (engineBySurface.get(surface) ?? null) : null
 }
 
-export class FlowCanvasEngine {
-  private staticCanvas: HTMLCanvasElement
-  private staticCtx: CanvasRenderingContext2D | null
-  private panScratch: {
-    canvas: OffscreenCanvas | HTMLCanvasElement
-    ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D
-  } | null = null
-  private staticBacking: {
-    canvas: OffscreenCanvas | HTMLCanvasElement
-    ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D
-  } | null = null
+export class FlowCanvasEngine extends CanvasSurfaceEngine {
+  private panScratch: OffscreenSurface | null = null
+  private staticBacking: OffscreenSurface | null = null
   private backingSynced = false
   private panAnchorViewport: Viewport | null = null
   private panAnchorNodeLod: FlowNodeLod | null = null
   private panAnchorEdgeLod: FlowEdgeLod | null = null
   private lastWireAnchorKey = ''
-  private hostEl: HTMLElement | null
   private theme: FlowCanvasTheme
   private viewport: Viewport = { x: 32, y: 40, zoom: 1 }
   private lastStaticViewport: Viewport | null = null
   private lastStaticNodeLod: FlowNodeLod | null = null
   private lastStaticEdgeLod: FlowEdgeLod | null = null
   private staticBufferValid = false
-  private width = 960
-  private height = 560
-  private dpr = 1
   private rootFontSizePx = 16
   private zoomActive = false
-  private paused = false
   private animateFlow = false
   private dashOffset = 0
   private lastAnimTickMs = 0
@@ -375,7 +339,6 @@ export class FlowCanvasEngine {
   private interactiveDirty = true
   private sceneDirty = true
   private stateDirty = true
-  private rafId: number | null = null
   private lastLod: { nodeLod: FlowNodeLod; edgeLod: FlowEdgeLod } | undefined
   private scene: FlowCanvasSceneInput | null = null
 
@@ -415,7 +378,7 @@ export class FlowCanvasEngine {
   private scratchQueryNodes: number[] = []
   private isolatedDragNodeId: string | null = null
   private isolatedEdgeIndexSet = new Set<number>()
-  private prevInteractiveBox: ScreenBox | null = null
+  private prevInteractiveBox: CanvasScreenBox | null = null
 
   private prevSelectedNodeId: string | null = null
   private prevHoveredNodeId: string | null = null
@@ -429,14 +392,11 @@ export class FlowCanvasEngine {
     staticCanvas: HTMLCanvasElement,
     hostEl: HTMLElement | null,
   ) {
-    this.staticCanvas = staticCanvas
-    const isJsdom =
-      typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent)
-    this.staticCtx =
-      !isJsdom && typeof staticCanvas.getContext === 'function'
-        ? staticCanvas.getContext('2d', { alpha: false })
-        : null
-    this.hostEl = hostEl
+    super(staticCanvas, hostEl, {
+      alpha: false,
+      initialWidth: 960,
+      initialHeight: 560,
+    })
     this.theme = resolveFlowCanvasTheme(hostEl)
     if (hostEl) {
       engineBySurface.set(hostEl, this)
@@ -456,10 +416,7 @@ export class FlowCanvasEngine {
   setPaused(paused: boolean): void {
     this.paused = paused
     if (paused) {
-      if (this.rafId !== null) {
-        cancelAnimationFrame(this.rafId)
-        this.rafId = null
-      }
+      this.cancelScheduledFrame()
       this.stopAnimationLoop()
     } else {
       if (this.staticDirty || this.interactiveDirty) {
@@ -495,7 +452,7 @@ export class FlowCanvasEngine {
     if (
       !this.animateFlow ||
       this.paused ||
-      !this.staticCtx ||
+      !this.ctx ||
       this.builtEdges.length === 0 ||
       this.builtEdges.length > MAX_ANIMATED_WIRE_EDGES ||
       typeof requestAnimationFrame !== 'function'
@@ -509,7 +466,7 @@ export class FlowCanvasEngine {
       if (
         !this.animateFlow ||
         this.paused ||
-        !this.staticCtx ||
+        !this.ctx ||
         this.builtEdges.length === 0 ||
         this.builtEdges.length > MAX_ANIMATED_WIRE_EDGES
       ) {
@@ -535,63 +492,41 @@ export class FlowCanvasEngine {
     this.animRafId = requestAnimationFrame(tick)
   }
 
-  private syncCanvasDimensions(): boolean {
-    const sPixelW = Math.round(this.width * this.dpr)
-    const sPixelH = Math.round(this.height * this.dpr)
-    let resized = false
-    if (
-      this.staticCanvas.width !== sPixelW ||
-      this.staticCanvas.height !== sPixelH
-    ) {
-      this.staticCanvas.width = sPixelW
-      this.staticCanvas.height = sPixelH
-      this.panScratch = null
-      this.staticBacking = null
-      this.backingSynced = false
-      this.panAnchorViewport = null
-      this.prevInteractiveBox = null
-      resized = true
-    }
-    this.staticCanvas.style.width = `${this.width}px`
-    this.staticCanvas.style.height = `${this.height}px`
-    return resized
-  }
-
   setSize(
     width: number,
     height: number,
     dpr: number,
     rootFontSizePx: number,
+    devicePixelW?: number,
+    devicePixelH?: number,
   ): void {
-    const safeW = Math.max(1, Math.round(width))
-    const safeH = Math.max(1, Math.round(height))
-    const safeDpr = Math.max(1, Math.min(3, dpr || 1))
-    const changed =
-      safeW !== this.width ||
-      safeH !== this.height ||
-      safeDpr !== this.dpr ||
-      rootFontSizePx !== this.rootFontSizePx
-    this.width = safeW
-    this.height = safeH
-    this.dpr = safeDpr
+    const fontChanged = rootFontSizePx !== this.rootFontSizePx
     this.rootFontSizePx = rootFontSizePx
-    const backingResized = this.syncCanvasDimensions()
-    if (changed || backingResized) {
+    const { changed, resized: backingResized } = this.syncSurfaceMetrics(
+      width,
+      height,
+      dpr,
+      devicePixelW,
+      devicePixelH,
+    )
+    if (backingResized) {
+      this.panScratch = null
+      this.staticBacking = null
+      this.backingSynced = false
+      this.panAnchorViewport = null
+      this.prevInteractiveBox = null
+    }
+    if (changed || fontChanged || backingResized) {
       this.staticBufferValid = false
       this.staticDirty = true
       this.interactiveDirty = true
-      if (backingResized && !this.paused && this.staticCtx) {
+      if (backingResized && !this.paused && this.ctx) {
         if (this.scene) {
           this.flushSync()
         } else {
-          this.staticCtx.setTransform(1, 0, 0, 1, 0, 0)
-          this.staticCtx.fillStyle = this.theme.canvasBg
-          this.staticCtx.fillRect(
-            0,
-            0,
-            this.staticCanvas.width,
-            this.staticCanvas.height,
-          )
+          this.ctx.setTransform(1, 0, 0, 1, 0, 0)
+          this.ctx.fillStyle = this.theme.canvasBg
+          this.ctx.fillRect(0, 0, this.canvas.width, this.canvas.height)
         }
       } else {
         this.scheduleRender()
@@ -693,19 +628,16 @@ export class FlowCanvasEngine {
     this.scheduleRender()
   }
 
-  private ensureStaticBacking(): {
-    canvas: OffscreenCanvas | HTMLCanvasElement
-    ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D
-  } | null {
-    const pw = this.staticCanvas.width
-    const ph = this.staticCanvas.height
+  private ensureStaticBacking(): OffscreenSurface | null {
+    const pw = this.canvas.width
+    const ph = this.canvas.height
     if (pw <= 0 || ph <= 0) return null
     if (
       !this.staticBacking ||
       this.staticBacking.canvas.width !== pw ||
       this.staticBacking.canvas.height !== ph
     ) {
-      this.staticBacking = createOffscreenBuffer(pw, ph)
+      this.staticBacking = createOffscreenSurface(pw, ph, false)
       this.backingSynced = false
     }
     return this.staticBacking
@@ -752,11 +684,11 @@ export class FlowCanvasEngine {
       } else {
         this.staticBufferValid = false
         this.staticDirty = true
-        if (!this.staticCtx) {
+        if (!this.ctx) {
           this.syncScene()
         }
       }
-    } else if (!this.staticCtx) {
+    } else if (!this.ctx) {
       this.syncInteractiveStateOnly(scene)
     }
     this.stateDirty = true
@@ -868,29 +800,17 @@ export class FlowCanvasEngine {
 
   private scheduleRender(): void {
     if (this.paused) return
-    if (!this.staticCtx) {
+    if (!this.ctx) {
       this.syncScene()
       this.staticDirty = false
       this.interactiveDirty = false
       return
     }
-    if (this.rafId !== null) return
-    if (typeof requestAnimationFrame !== 'function') {
-      this.renderNow()
-      return
-    }
-    this.rafId = requestAnimationFrame(() => {
-      this.rafId = null
-      this.renderNow()
-    })
+    this.scheduleFrame(() => this.renderNow())
   }
 
   flushSync(): void {
-    if (this.rafId !== null && typeof cancelAnimationFrame === 'function') {
-      cancelAnimationFrame(this.rafId)
-      this.rafId = null
-    }
-    this.renderNow()
+    this.flushFrame(() => this.renderNow())
   }
 
   private getOrComputePresentation(
@@ -1456,7 +1376,7 @@ export class FlowCanvasEngine {
     clipMaxX: number,
     clipMaxY: number,
   ): void {
-    const ctx = this.staticCtx
+    const ctx = this.ctx
     if (!ctx) return
     const { dpr, viewport, theme, width, height } = this
     const isolatedNodeId = this.isolatedDragNodeId
@@ -1470,7 +1390,7 @@ export class FlowCanvasEngine {
     this.collectVisibleItemsForRect(wMinX, wMinY, wMaxX, wMaxY)
 
     ctx.save()
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    this.applyCssTransform(ctx)
     const isClipped =
       clipMinX > 0 || clipMinY > 0 || clipMaxX < width || clipMaxY < height
     if (isClipped) {
@@ -1482,22 +1402,18 @@ export class FlowCanvasEngine {
     ctx.fillStyle = theme.canvasBg
     ctx.fillRect(clipMinX, clipMinY, clipMaxX - clipMinX, clipMaxY - clipMinY)
 
-    drawCanvasGridPattern(
+    this.drawSurfaceGrid(
       ctx,
-      viewport.x,
-      viewport.y,
-      viewport.zoom,
-      width,
-      height,
-      theme,
+      viewport,
+      theme.gridDot,
+      FLOW_GRID_SIZE,
       clipMinX,
       clipMinY,
       clipMaxX,
       clipMaxY,
     )
 
-    ctx.translate(viewport.x, viewport.y)
-    ctx.scale(viewport.zoom, viewport.zoom)
+    this.applyWorldTransform(ctx, viewport)
 
     const visEdges = this.scratchEdgeIndices
     const hasIsolatedEdges = isolatedEdges.size > 0
@@ -1668,7 +1584,7 @@ export class FlowCanvasEngine {
     nodeLod: FlowNodeLod,
     edgeLod: FlowEdgeLod,
   ): boolean {
-    const ctx = this.staticCtx
+    const ctx = this.ctx
     if (!ctx || !this.staticBufferValid || !this.lastStaticViewport) {
       return false
     }
@@ -1701,17 +1617,10 @@ export class FlowCanvasEngine {
       }
     }
 
-    const dxCss = this.viewport.x - sourceViewport.x
-    const dyCss = this.viewport.y - sourceViewport.y
-    const dxPx = Math.round(dxCss * this.dpr)
-    const dyPx = Math.round(dyCss * this.dpr)
-    if (
-      Math.abs(dxPx - dxCss * this.dpr) > 0.01 ||
-      Math.abs(dyPx - dyCss * this.dpr) > 0.01
-    ) {
-      this.panAnchorViewport = null
-      return false
-    }
+    const { dxPx, dyPx, dxCss, dyCss } = this.panBlitDelta(
+      sourceViewport,
+      this.viewport,
+    )
     if (dxPx === 0 && dyPx === 0) {
       return true
     }
@@ -1727,18 +1636,18 @@ export class FlowCanvasEngine {
       ctx.setTransform(1, 0, 0, 1, 0, 0)
       ctx.drawImage(this.panScratch.canvas, dxPx, dyPx)
     } else {
-      const pixelW = this.staticCanvas.width
-      const pixelH = this.staticCanvas.height
+      const pixelW = this.canvas.width
+      const pixelH = this.canvas.height
       const cleanSource =
         this.backingSynced && this.staticBacking
           ? this.staticBacking.canvas
-          : this.staticCanvas
+          : this.canvas
       if (
         !this.panScratch ||
         this.panScratch.canvas.width !== pixelW ||
         this.panScratch.canvas.height !== pixelH
       ) {
-        this.panScratch = createOffscreenBuffer(pixelW, pixelH)
+        this.panScratch = createOffscreenSurface(pixelW, pixelH, false)
       }
       if (!this.panScratch) return false
 
@@ -1829,7 +1738,7 @@ export class FlowCanvasEngine {
     vMaxX: number,
     vMaxY: number,
   ): void {
-    const ctx = this.staticCtx
+    const ctx = this.ctx
     if (!ctx) return
     const { width, height, dpr, viewport, theme } = this
 
@@ -1885,7 +1794,7 @@ export class FlowCanvasEngine {
       return
     }
 
-    let nextBox: ScreenBox | null = null
+    let nextBox: CanvasScreenBox | null = null
     if (hasContent) {
       let bMinX = Number.POSITIVE_INFINITY
       let bMinY = Number.POSITIVE_INFINITY
@@ -1957,22 +1866,21 @@ export class FlowCanvasEngine {
       const back = this.ensureStaticBacking()
       if (back) {
         back.ctx.setTransform(1, 0, 0, 1, 0, 0)
-        back.ctx.drawImage(this.staticCanvas, 0, 0)
+        back.ctx.drawImage(this.canvas, 0, 0)
         this.backingSynced = true
       }
     } else if (this.backingSynced && this.staticBacking) {
       ctx.setTransform(1, 0, 0, 1, 0, 0)
       if (this.prevInteractiveBox) {
-        const p = this.prevInteractiveBox
-        const sx = Math.max(0, Math.floor(p.minX * dpr))
-        const sy = Math.max(0, Math.floor(p.minY * dpr))
-        const sw = Math.min(
-          this.staticCanvas.width - sx,
-          Math.ceil((p.maxX - p.minX) * dpr) + 1,
-        )
-        const sh = Math.min(
-          this.staticCanvas.height - sy,
-          Math.ceil((p.maxY - p.minY) * dpr) + 1,
+        const {
+          x: sx,
+          y: sy,
+          w: sw,
+          h: sh,
+        } = this.screenBoxToDeviceRect(
+          this.prevInteractiveBox,
+          this.canvas.width,
+          this.canvas.height,
         )
         if (sw > 0 && sh > 0) {
           ctx.drawImage(
@@ -1991,7 +1899,7 @@ export class FlowCanvasEngine {
         ctx.drawImage(this.staticBacking.canvas, 0, 0)
       }
     }
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    this.applyCssTransform(ctx)
 
     this.prevInteractiveBox = nextBox
     this.interactiveHasContent = hasContent
@@ -2008,8 +1916,7 @@ export class FlowCanvasEngine {
       )
       ctx.clip()
     }
-    ctx.translate(viewport.x, viewport.y)
-    ctx.scale(viewport.zoom, viewport.zoom)
+    this.applyWorldTransform(ctx, viewport)
 
     const activeDash = this.animateFlow ? this.dashOffset : 0
     for (let i = 0; i < activeEdges.length; i += 1) {
@@ -2302,7 +2209,7 @@ export class FlowCanvasEngine {
     if ((!this.staticDirty && !this.interactiveDirty) || !this.scene) return
     const scene = this.scene
     this.syncScene()
-    if (!this.staticCtx) {
+    if (!this.ctx) {
       this.staticDirty = false
       this.interactiveDirty = false
       return
@@ -2536,10 +2443,7 @@ export class FlowCanvasEngine {
   }
 
   destroy(): void {
-    if (this.rafId !== null && typeof cancelAnimationFrame === 'function') {
-      cancelAnimationFrame(this.rafId)
-      this.rafId = null
-    }
+    this.destroySurface()
     this.stopAnimationLoop()
     if (this.hostEl && engineBySurface.get(this.hostEl) === this) {
       engineBySurface.delete(this.hostEl)

@@ -37,7 +37,6 @@ import {
   drawAnchorView,
   drawArrowPreview,
   drawCanvasArrow,
-  drawCanvasGridLines,
   drawEditedArrowHandles,
   drawHoverConnector,
   drawMarqueeRect,
@@ -54,6 +53,12 @@ import {
 } from './canvasDraw'
 import type { Attachment, Gesture, Tool } from './canvasGestures'
 import { CanvasSpatialHashGrid } from './canvasSpatialIndex'
+import {
+  type CanvasScreenBox,
+  CanvasSurfaceEngine,
+  createOffscreenSurface,
+  type OffscreenSurface,
+} from './canvasSurface'
 import {
   type CanvasBlockTheme,
   resolveCanvasBlockTheme,
@@ -111,42 +116,6 @@ export interface CanvasBlockSceneInput {
   linkLabel: (link: CanvasLink) => string
 }
 
-interface ScreenBox {
-  minX: number
-  minY: number
-  maxX: number
-  maxY: number
-}
-
-interface OffscreenSurface {
-  canvas: OffscreenCanvas | HTMLCanvasElement
-  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D
-}
-
-function createOffscreenSurface(
-  pixelW: number,
-  pixelH: number,
-  alpha = false,
-): OffscreenSurface | null {
-  try {
-    if (typeof OffscreenCanvas !== 'undefined') {
-      const canvas = new OffscreenCanvas(pixelW, pixelH)
-      const ctx = canvas.getContext('2d', { alpha })
-      if (ctx) return { canvas, ctx }
-    }
-    if (typeof document !== 'undefined') {
-      const canvas = document.createElement('canvas')
-      canvas.width = pixelW
-      canvas.height = pixelH
-      const ctx = canvas.getContext('2d', { alpha })
-      if (ctx) return { canvas, ctx }
-    }
-  } catch {
-    return null
-  }
-  return null
-}
-
 function shapeContainsPoint(object: CanvasObject, point: Point): boolean {
   const halfW = object.width * 0.5
   const halfH = object.height * 0.5
@@ -182,12 +151,9 @@ function shapeContainsPoint(object: CanvasObject, point: Point): boolean {
   return true
 }
 
-export class CanvasBlockRenderEngine {
-  private canvas: HTMLCanvasElement
-  private ctx: CanvasRenderingContext2D | null
+export class CanvasBlockRenderEngine extends CanvasSurfaceEngine {
   private overlayCanvas: HTMLCanvasElement | null = null
   private overlayCtx: CanvasRenderingContext2D | null = null
-  private hostEl: HTMLElement | null
   private theme: CanvasBlockTheme
   private transparentBackground: boolean
 
@@ -199,17 +165,12 @@ export class CanvasBlockRenderEngine {
   private panAnchorViewport: Viewport | null = null
 
   private viewport: Viewport = { x: 0, y: 0, zoom: 1 }
-  private width = 1
-  private height = 1
-  private dpr = 1
-  private paused = false
-  private rafId: number | null = null
   private staticDirty = true
   private interactiveDirty = true
   private interactiveHasContent = false
-  private prevInteractiveBox: ScreenBox | null = null
+  private prevInteractiveBox: CanvasScreenBox | null = null
   private overlayHasContent = false
-  private prevOverlayBox: ScreenBox | null = null
+  private prevOverlayBox: CanvasScreenBox | null = null
 
   private scene: CanvasBlockSceneInput | null = null
   private lastShownRef: readonly CanvasObject[] | null = null
@@ -256,16 +217,13 @@ export class CanvasBlockRenderEngine {
     hostEl: HTMLElement | null,
     options: { transparentBackground?: boolean } = {},
   ) {
-    this.canvas = canvas
-    this.transparentBackground = Boolean(options.transparentBackground)
-    let ctx: CanvasRenderingContext2D | null = null
-    try {
-      ctx = canvas.getContext('2d', { alpha: this.transparentBackground })
-    } catch {
-      ctx = null
-    }
-    this.ctx = ctx
-    this.hostEl = hostEl
+    const transparent = Boolean(options.transparentBackground)
+    super(canvas, hostEl, {
+      alpha: transparent,
+      initialWidth: 1,
+      initialHeight: 1,
+    })
+    this.transparentBackground = transparent
     this.theme = resolveCanvasBlockTheme(hostEl)
   }
 
@@ -296,10 +254,7 @@ export class CanvasBlockRenderEngine {
     if (this.paused === paused) return
     this.paused = paused
     if (paused) {
-      if (this.rafId !== null && typeof cancelAnimationFrame === 'function') {
-        cancelAnimationFrame(this.rafId)
-        this.rafId = null
-      }
+      this.cancelScheduledFrame()
     } else if (this.staticDirty || this.interactiveDirty) {
       this.scheduleRender()
     }
@@ -319,27 +274,25 @@ export class CanvasBlockRenderEngine {
     this.overlayCanvas = canvas
     let octx: CanvasRenderingContext2D | null = null
     if (canvas) {
-      try {
-        octx = canvas.getContext('2d')
-      } catch {
-        octx = null
+      const isJsdom =
+        typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent)
+      if (!isJsdom && typeof canvas.getContext === 'function') {
+        try {
+          octx = canvas.getContext('2d')
+        } catch {
+          octx = null
+        }
       }
     }
     this.overlayCtx = octx
     this.overlayHasContent = false
     this.prevOverlayBox = null
     if (canvas) {
-      const pixelW = Math.round(this.width * this.dpr)
-      const pixelH = Math.round(this.height * this.dpr)
-      if (canvas.width !== pixelW || canvas.height !== pixelH) {
-        canvas.width = pixelW
-        canvas.height = pixelH
-      } else if (octx) {
+      const resized = this.syncAuxiliaryCanvas(canvas)
+      if (!resized && octx) {
         octx.setTransform(1, 0, 0, 1, 0, 0)
         octx.clearRect(0, 0, canvas.width, canvas.height)
       }
-      canvas.style.width = `${this.width}px`
-      canvas.style.height = `${this.height}px`
     }
     this.staticBufferValid = false
     this.backingSynced = false
@@ -349,46 +302,29 @@ export class CanvasBlockRenderEngine {
     this.scheduleRender()
   }
 
-  setSize(width: number, height: number, dpr: number): void {
-    const safeW = Math.max(1, Math.round(width))
-    const safeH = Math.max(1, Math.round(height))
-    const safeDpr = Math.max(1, Math.min(2.5, dpr || 1))
-    const pixelW = Math.round(safeW * safeDpr)
-    const pixelH = Math.round(safeH * safeDpr)
-    const changed =
-      safeW !== this.width ||
-      safeH !== this.height ||
-      safeDpr !== this.dpr ||
-      this.canvas.width !== pixelW ||
-      this.canvas.height !== pixelH
-    this.width = safeW
-    this.height = safeH
-    this.dpr = safeDpr
-    const backingResized =
-      this.canvas.width !== pixelW || this.canvas.height !== pixelH
+  setSize(
+    width: number,
+    height: number,
+    dpr: number,
+    devicePixelW?: number,
+    devicePixelH?: number,
+  ): void {
+    const {
+      changed,
+      resized: backingResized,
+      pixelWidth: pixelW,
+      pixelHeight: pixelH,
+    } = this.syncSurfaceMetrics(width, height, dpr, devicePixelW, devicePixelH)
     if (backingResized) {
-      this.canvas.width = pixelW
-      this.canvas.height = pixelH
       this.staticBacking = null
       this.panScratch = null
       this.backingSynced = false
       this.panAnchorViewport = null
       this.prevInteractiveBox = null
     }
-    this.canvas.style.width = `${safeW}px`
-    this.canvas.style.height = `${safeH}px`
-    if (this.overlayCanvas) {
-      if (
-        this.overlayCanvas.width !== pixelW ||
-        this.overlayCanvas.height !== pixelH
-      ) {
-        this.overlayCanvas.width = pixelW
-        this.overlayCanvas.height = pixelH
-        this.prevOverlayBox = null
-        this.overlayHasContent = false
-      }
-      this.overlayCanvas.style.width = `${safeW}px`
-      this.overlayCanvas.style.height = `${safeH}px`
+    if (this.overlayCanvas && this.syncAuxiliaryCanvas(this.overlayCanvas)) {
+      this.prevOverlayBox = null
+      this.overlayHasContent = false
     }
     if (changed) {
       this.staticBufferValid = false
@@ -716,23 +652,17 @@ export class CanvasBlockRenderEngine {
   }
 
   flushSync(): void {
-    if (this.rafId !== null && typeof cancelAnimationFrame === 'function') {
-      cancelAnimationFrame(this.rafId)
-      this.rafId = null
+    this.flushFrame(() => this.renderNow())
+  }
+
+  flushIfDirty(): void {
+    if (this.rafId !== null || this.staticDirty || this.interactiveDirty) {
+      this.flushSync()
     }
-    this.renderNow()
   }
 
   private scheduleRender(): void {
-    if (this.paused || this.rafId !== null || !this.ctx) return
-    if (typeof requestAnimationFrame !== 'function') {
-      this.renderNow()
-      return
-    }
-    this.rafId = requestAnimationFrame(() => {
-      this.rafId = null
-      this.renderNow()
-    })
+    this.scheduleFrame(() => this.renderNow())
   }
 
   private rebuildSpatialIndices(
@@ -1501,7 +1431,7 @@ export class CanvasBlockRenderEngine {
   ): { objects: number; arrows: number; skeletons: number } {
     const ctx = this.ctx
     if (!ctx) return { objects: 0, arrows: 0, skeletons: 0 }
-    const { dpr, viewport, theme, width, height } = this
+    const { viewport, theme, width, height } = this
 
     const pad = 28 / Math.max(0.05, viewport.zoom)
     const wMinX = (clipMinX - viewport.x) / viewport.zoom - pad
@@ -1513,7 +1443,7 @@ export class CanvasBlockRenderEngine {
     const visCount = this.objectGrid.queryRect(wMinX, wMinY, wMaxX, wMaxY, vis, true)
 
     ctx.save()
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    this.applyCssTransform(ctx)
     const isClipped =
       clipMinX > 0 || clipMinY > 0 || clipMaxX < width || clipMaxY < height
     if (isClipped) {
@@ -1527,12 +1457,11 @@ export class CanvasBlockRenderEngine {
     } else {
       ctx.fillStyle = theme.paper
       ctx.fillRect(clipMinX, clipMinY, clipMaxX - clipMinX, clipMaxY - clipMinY)
-      drawCanvasGridLines(
+      this.drawSurfaceGrid(
         ctx,
-        viewport.x,
-        viewport.y,
-        viewport.zoom,
-        theme,
+        viewport,
+        theme.gridLine,
+        20,
         clipMinX,
         clipMinY,
         clipMaxX,
@@ -1540,8 +1469,7 @@ export class CanvasBlockRenderEngine {
       )
     }
 
-    ctx.translate(viewport.x, viewport.y)
-    ctx.scale(viewport.zoom, viewport.zoom)
+    this.applyWorldTransform(ctx, viewport)
 
     let objectsDrawn = 0
     let arrowsDrawn = 0
@@ -1608,17 +1536,10 @@ export class CanvasBlockRenderEngine {
       }
     }
 
-    const dxCss = this.viewport.x - sourceViewport.x
-    const dyCss = this.viewport.y - sourceViewport.y
-    const dxPx = Math.round(dxCss * this.dpr)
-    const dyPx = Math.round(dyCss * this.dpr)
-    if (
-      Math.abs(dxPx - dxCss * this.dpr) > 0.01 ||
-      Math.abs(dyPx - dyCss * this.dpr) > 0.01
-    ) {
-      this.panAnchorViewport = null
-      return false
-    }
+    const { dxPx, dyPx, dxCss, dyCss } = this.panBlitDelta(
+      sourceViewport,
+      this.viewport,
+    )
     if (dxPx === 0 && dyPx === 0) {
       return true
     }
@@ -1740,7 +1661,7 @@ export class CanvasBlockRenderEngine {
   private renderInteractiveLayer(scene: CanvasBlockSceneInput): void {
     const ctx = this.ctx
     if (!ctx) return
-    const { width, height, dpr, viewport, theme } = this
+    const { width, height, viewport, theme } = this
 
     const arrowPreview = this.computeArrowPreview(scene)
     const anchorView = this.computeAnchorView(scene)
@@ -1978,7 +1899,7 @@ export class CanvasBlockRenderEngine {
       }
     }
 
-    const nextBox: ScreenBox | null =
+    const nextBox: CanvasScreenBox | null =
       baseNeedsDraw && Number.isFinite(baseMinX)
         ? {
             minX: Math.max(0, Math.floor(baseMinX)),
@@ -2002,16 +1923,15 @@ export class CanvasBlockRenderEngine {
       } else if (this.backingSynced && this.staticBacking) {
         ctx.setTransform(1, 0, 0, 1, 0, 0)
         if (this.prevInteractiveBox) {
-          const p = this.prevInteractiveBox
-          const sx = Math.max(0, Math.floor(p.minX * dpr))
-          const sy = Math.max(0, Math.floor(p.minY * dpr))
-          const sw = Math.min(
-            this.canvas.width - sx,
-            Math.ceil((p.maxX - p.minX) * dpr) + 1,
-          )
-          const sh = Math.min(
-            this.canvas.height - sy,
-            Math.ceil((p.maxY - p.minY) * dpr) + 1,
+          const {
+            x: sx,
+            y: sy,
+            w: sw,
+            h: sh,
+          } = this.screenBoxToDeviceRect(
+            this.prevInteractiveBox,
+            this.canvas.width,
+            this.canvas.height,
           )
           if (sw > 0 && sh > 0) {
             if (this.transparentBackground) {
@@ -2130,7 +2050,7 @@ export class CanvasBlockRenderEngine {
 
     if (baseNeedsDraw) {
       ctx.save()
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+      this.applyCssTransform(ctx)
       if (nextBox) {
         ctx.beginPath()
         ctx.rect(
@@ -2141,8 +2061,7 @@ export class CanvasBlockRenderEngine {
         )
         ctx.clip()
       }
-      ctx.translate(viewport.x, viewport.y)
-      ctx.scale(viewport.zoom, viewport.zoom)
+      this.applyWorldTransform(ctx, viewport)
 
       if (hasMoving) {
         this.scratchExcludedIds.clear()
@@ -2368,7 +2287,7 @@ export class CanvasBlockRenderEngine {
 
     if (separateOverlay && this.overlayCtx && this.overlayCanvas) {
       const octx = this.overlayCtx
-      const nextOverlayBox: ScreenBox | null =
+      const nextOverlayBox: CanvasScreenBox | null =
         hasChromeContent && Number.isFinite(chromeMinX)
           ? {
               minX: Math.max(0, Math.floor(chromeMinX)),
@@ -2380,16 +2299,15 @@ export class CanvasBlockRenderEngine {
       if (this.overlayHasContent) {
         octx.setTransform(1, 0, 0, 1, 0, 0)
         if (this.prevOverlayBox) {
-          const p = this.prevOverlayBox
-          const sx = Math.max(0, Math.floor(p.minX * dpr))
-          const sy = Math.max(0, Math.floor(p.minY * dpr))
-          const sw = Math.min(
-            this.overlayCanvas.width - sx,
-            Math.ceil((p.maxX - p.minX) * dpr) + 1,
-          )
-          const sh = Math.min(
-            this.overlayCanvas.height - sy,
-            Math.ceil((p.maxY - p.minY) * dpr) + 1,
+          const {
+            x: sx,
+            y: sy,
+            w: sw,
+            h: sh,
+          } = this.screenBoxToDeviceRect(
+            this.prevOverlayBox,
+            this.overlayCanvas.width,
+            this.overlayCanvas.height,
           )
           if (sw > 0 && sh > 0) octx.clearRect(sx, sy, sw, sh)
         } else {
@@ -2405,7 +2323,7 @@ export class CanvasBlockRenderEngine {
       this.overlayHasContent = hasChromeContent
       if (hasChromeContent) {
         octx.save()
-        octx.setTransform(dpr, 0, 0, dpr, 0, 0)
+        this.applyCssTransform(octx)
         if (nextOverlayBox) {
           octx.beginPath()
           octx.rect(
@@ -2416,8 +2334,7 @@ export class CanvasBlockRenderEngine {
           )
           octx.clip()
         }
-        octx.translate(viewport.x, viewport.y)
-        octx.scale(viewport.zoom, viewport.zoom)
+        this.applyWorldTransform(octx, viewport)
         drawChrome(octx)
         octx.restore()
       }
@@ -2482,10 +2399,7 @@ export class CanvasBlockRenderEngine {
   }
 
   destroy(): void {
-    if (this.rafId !== null && typeof cancelAnimationFrame === 'function') {
-      cancelAnimationFrame(this.rafId)
-      this.rafId = null
-    }
+    this.destroySurface()
     this.staticBacking = null
     this.panScratch = null
     this.backingSynced = false

@@ -8,7 +8,6 @@ import {
   type PortKind,
 } from '@/lib/models/automations/flowGraph'
 import {
-  FLOW_GRID_SIZE,
   type FlowEdgeLod,
   type FlowNodeLod,
   GATE_HEADER_HEIGHT,
@@ -292,39 +291,6 @@ function truncateCanvasText(
     truncatedTextCache.set(key, result)
   }
   return result
-}
-
-function drawCanvasGrid(
-  ctx: CanvasCtx,
-  viewportX: number,
-  viewportY: number,
-  zoom: number,
-  width: number,
-  height: number,
-  theme: FlowCanvasTheme,
-  clipMinX = 0,
-  clipMinY = 0,
-  clipMaxX = width,
-  clipMaxY = height,
-): void {
-  const step = Math.max(
-    4,
-    (zoom < 0.5 ? FLOW_GRID_SIZE * 5 : FLOW_GRID_SIZE) * zoom,
-  )
-  const ox = ((viewportX % step) + step) % step
-  const oy = ((viewportY % step) + step) % step
-  const startX = Math.floor((clipMinX - ox) / step) * step + ox
-  const startY = Math.floor((clipMinY - oy) / step) * step + oy
-
-  ctx.fillStyle = theme.gridDot
-  const dotSize = zoom < 0.5 ? 1.25 : 1.5
-  for (let y = startY; y <= clipMaxY; y += step) {
-    if (y < clipMinY - dotSize) continue
-    for (let x = startX; x <= clipMaxX; x += step) {
-      if (x < clipMinX - dotSize) continue
-      ctx.fillRect(x, y, dotSize, dotSize)
-    }
-  }
 }
 
 const RADII_DEFAULT: [number, number, number, number] = [10, 10, 10, 10]
@@ -766,7 +732,7 @@ export function drawNodeBody(
     )
     if (node.isMapList) {
       const footerY = y + h - MAP_SUMMARY_HEIGHT
-      ctx.font = `500 10.5px ${theme.fontSans}`
+      ctx.font = `500 11px ${theme.fontSans}`
       ctx.fillStyle = theme.muted
       ctx.textBaseline = 'middle'
       ctx.textAlign = 'left'
@@ -777,7 +743,7 @@ export function drawNodeBody(
         fastDrawPath,
       )
       if (sumText) {
-        ctx.fillText(sumText, x + 13, footerY + MAP_SUMMARY_HEIGHT / 2)
+        ctx.fillText(sumText, x + 13, Math.round(footerY + MAP_SUMMARY_HEIGHT / 2))
       }
     }
   }
@@ -842,7 +808,7 @@ function drawGateHeader(
   ctx.fillStyle = node.accentColor
   ctx.textBaseline = 'middle'
   ctx.textAlign = 'left'
-  ctx.fillText(node.kindLabel, badgeX + 6, y + GATE_HEADER_HEIGHT / 2 + 0.5)
+  ctx.fillText(node.kindLabel, badgeX + 6, Math.round(y + GATE_HEADER_HEIGHT / 2))
 
   ctx.font = `600 12px ${theme.fontSans}`
   ctx.fillStyle =
@@ -851,7 +817,7 @@ function drawGateHeader(
   const titleMaxW = w - (titleX - x) - 10
   const label = truncateCanvasText(ctx, node.title, titleMaxW, fastDrawPath)
   if (label) {
-    ctx.fillText(label, titleX, y + GATE_HEADER_HEIGHT / 2 + 0.5)
+    ctx.fillText(label, titleX, Math.round(y + GATE_HEADER_HEIGHT / 2))
   }
 }
 
@@ -863,7 +829,7 @@ function drawGatePortRows(
   startY: number,
   w: number,
 ): void {
-  ctx.font = `600 10.5px ${theme.fontSans}`
+  ctx.font = `600 11px ${theme.fontSans}`
   ctx.textBaseline = 'middle'
   const midIdx = Math.floor(node.inPorts.length / 2)
   const outPort = node.outPorts[0]
@@ -963,7 +929,7 @@ function drawStandardHeader(
       ctx.strokeStyle = theme.border
       ctx.stroke()
       ctx.fillStyle = theme.muted
-      ctx.fillText(pillText, cursorX + 6, kindY + 0.5)
+      ctx.fillText(pillText, cursorX + 6, kindY)
       cursorX += pillW + 4
     }
   }
@@ -978,7 +944,7 @@ function drawStandardHeader(
     ctx.strokeStyle = theme.warnBorder
     ctx.stroke()
     ctx.fillStyle = theme.warn
-    ctx.fillText('Conflict', cursorX + 6, kindY + 0.5)
+    ctx.fillText('Conflict', cursorX + 6, kindY)
   }
 
   const titleY = y + (node.variant === 'value' ? 43 : 37)
@@ -1066,7 +1032,7 @@ function drawRefTitle(
       ctx.fillStyle = theme.accentSoft
       ctx.fill()
       ctx.fillStyle = theme.accent
-      ctx.fillText(chipText, curX + 5, cy + 0.5)
+      ctx.fillText(chipText, curX + 5, cy)
       curX += chipW + 2
     }
   }
@@ -1102,7 +1068,7 @@ function drawStandardPortRows(
         traceRoundedRect(ctx, curX, cy - 10, boxW, 20, 4)
         ctx.fillStyle = theme.surface
         ctx.fill()
-        ctx.font = `600 10.5px ${theme.fontMono}`
+        ctx.font = `600 11px ${theme.fontMono}`
         ctx.textAlign = 'left'
         ctx.fillStyle = leftErr ? theme.bad : theme.text
         const txt = truncateCanvasText(
@@ -1111,7 +1077,7 @@ function drawStandardPortRows(
           boxW - 10,
           fastDrawPath,
         )
-        ctx.fillText(txt, curX + 5, cy + 0.5)
+        ctx.fillText(txt, curX + 5, cy)
         curX += boxW + 5
       } else {
         ctx.font = `600 11px ${theme.fontSans}`
@@ -1136,7 +1102,7 @@ function drawStandardPortRows(
           x + 13 + maxLeftW - curX,
           fastDrawPath,
         )
-        if (tText) ctx.fillText(tText, curX, cy + 0.5)
+        if (tText) ctx.fillText(tText, curX, cy)
         ctx.globalAlpha = 1
       }
     }
@@ -1164,7 +1130,7 @@ function drawStandardPortRows(
           maxRightW - labelW - 6,
           fastDrawPath,
         )
-        if (tText) ctx.fillText(tText, x + w - 12 - labelW - 5, cy + 0.5)
+        if (tText) ctx.fillText(tText, x + w - 12 - labelW - 5, cy)
         ctx.globalAlpha = 1
       }
     }
@@ -1212,7 +1178,7 @@ function drawTraceBadge(
   ctx.fillStyle = isErr ? theme.bad : isSkip ? theme.muted : theme.good
   ctx.textBaseline = 'middle'
   ctx.textAlign = 'left'
-  ctx.fillText(text, px + 17, py + pillH / 2 + 0.5)
+  ctx.fillText(text, px + 17, Math.round(py + pillH / 2))
 }
 
 function edgeStrokeColor(
@@ -1414,107 +1380,6 @@ export function buildPortTypeLabels(
     }
   }
   return out
-}
-
-interface CachedGridPattern {
-  themeVersion: number
-  stepPx: number
-  dotSize: number
-  pattern: CanvasPattern
-}
-
-let gridPatternCache: CachedGridPattern | null = null
-let gridTileCanvas: OffscreenCanvas | HTMLCanvasElement | null = null
-let gridTileCtx: CanvasCtx | null = null
-
-export function drawCanvasGridPattern(
-  ctx: CanvasCtx,
-  viewportX: number,
-  viewportY: number,
-  zoom: number,
-  width: number,
-  height: number,
-  theme: FlowCanvasTheme,
-  clipMinX = 0,
-  clipMinY = 0,
-  clipMaxX = width,
-  clipMaxY = height,
-): void {
-  const step = Math.max(
-    4,
-    (zoom < 0.5 ? FLOW_GRID_SIZE * 5 : FLOW_GRID_SIZE) * zoom,
-  )
-  const stepPx = Math.max(4, Math.round(step))
-  const dotSize = zoom < 0.5 ? 1.25 : 1.5
-
-  if (
-    !gridPatternCache ||
-    gridPatternCache.themeVersion !== theme.version ||
-    gridPatternCache.stepPx !== stepPx ||
-    gridPatternCache.dotSize !== dotSize
-  ) {
-    if (!gridTileCanvas) {
-      if (typeof OffscreenCanvas !== 'undefined') {
-        gridTileCanvas = new OffscreenCanvas(stepPx, stepPx)
-      } else if (typeof document !== 'undefined') {
-        const c = document.createElement('canvas')
-        c.width = stepPx
-        c.height = stepPx
-        gridTileCanvas = c
-      }
-      gridTileCtx = (gridTileCanvas?.getContext('2d') as CanvasCtx | null) ?? null
-    }
-    if (gridTileCanvas && gridTileCtx) {
-      if (gridTileCanvas.width !== stepPx || gridTileCanvas.height !== stepPx) {
-        gridTileCanvas.width = stepPx
-        gridTileCanvas.height = stepPx
-      } else {
-        gridTileCtx.clearRect(0, 0, stepPx, stepPx)
-      }
-      gridTileCtx.fillStyle = theme.gridDot
-      gridTileCtx.fillRect(0, 0, 1, stepPx)
-      gridTileCtx.fillRect(1, 0, stepPx - 1, 1)
-      const pat = ctx.createPattern(gridTileCanvas, 'repeat')
-      if (pat) {
-        gridPatternCache = {
-          themeVersion: theme.version,
-          stepPx,
-          dotSize,
-          pattern: pat,
-        }
-      }
-    }
-  }
-
-  if (!gridPatternCache) {
-    drawCanvasGrid(
-      ctx,
-      viewportX,
-      viewportY,
-      zoom,
-      width,
-      height,
-      theme,
-      clipMinX,
-      clipMinY,
-      clipMaxX,
-      clipMaxY,
-    )
-    return
-  }
-
-  const ox = ((viewportX % stepPx) + stepPx) % stepPx
-  const oy = ((viewportY % stepPx) + stepPx) % stepPx
-  ctx.save()
-  ctx.translate(ox, oy)
-  ctx.fillStyle = gridPatternCache.pattern
-  ctx.fillRect(
-    clipMinX - ox,
-    clipMinY - oy,
-    clipMaxX - clipMinX,
-    clipMaxY - clipMinY,
-  )
-  ctx.restore()
 }
 
 function traceEdgeSegmentsIntoPath(

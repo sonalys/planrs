@@ -353,6 +353,8 @@
   position: absolute;
   inset: 0;
   display: block;
+  inline-size: 100%;
+  block-size: 100%;
   pointer-events: none;
   content-visibility: auto;
   contain-intrinsic-size: 640px 420px;
@@ -363,6 +365,8 @@
   inset: 0;
   z-index: 1;
   display: block;
+  inline-size: 100%;
+  block-size: 100%;
   pointer-events: none;
 }
 
@@ -1400,17 +1404,28 @@
   position: absolute;
   top: 10px;
   right: 10px;
+  z-index: 6;
   border: 1px solid var(--canvas-line);
   border-radius: var(--radius-lg, 8px);
   background: var(--canvas-island);
 }
 
 @media (hover: hover) {
-  .canvas-tool:hover,
-  .canvas-expand:hover,
-  .canvas-width:hover,
-  .canvas-data-link:hover {
+  .canvas-root .canvas-tool:hover,
+  .canvas-root .canvas-width:hover,
+  .canvas-root .canvas-data-link:hover {
     background: var(--canvas-island-hover);
+    filter: none;
+  }
+
+  .canvas-root .canvas-expand:hover {
+    background-color: var(--canvas-island);
+    background-image: linear-gradient(
+      var(--canvas-island-hover),
+      var(--canvas-island-hover)
+    );
+    color: var(--canvas-ink);
+    filter: none;
   }
 }
 

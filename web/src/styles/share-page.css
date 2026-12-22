@@ -195,6 +195,7 @@
   flex-direction: column;
   gap: 14px;
   min-width: 0;
+  min-block-size: 360px;
 }
 
 .access-graph-top-right {
@@ -262,8 +263,10 @@
 }
 
 @media (hover: hover) {
-  .access-graph-expand:hover {
-    background: var(--hover);
+  .access-graph-top-right .access-graph-expand:hover {
+    background-color: var(--popover-bg, var(--page));
+    background-image: linear-gradient(var(--hover), var(--hover));
+    color: var(--text);
     filter: none;
   }
 }

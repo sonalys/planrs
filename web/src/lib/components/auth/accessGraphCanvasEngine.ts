@@ -1,4 +1,10 @@
-import { drawCanvasGridLines } from '@/lib/components/canvas/canvasDraw'
+import {
+  alignStrokeCenter,
+  CanvasSurfaceEngine,
+  measureCenterBaselineOffset,
+  setLetterSpacingIfSupported,
+  traceRoundedRect,
+} from '@/lib/components/canvas/canvasSurface'
 import {
   type CanvasBlockTheme,
   resolveCanvasBlockTheme,
@@ -33,6 +39,10 @@ interface AccessGraphPalette {
   sidebar: string
   border: string
   borderStrong: string
+  cardBorder: string
+  cardBorderHover: string
+  badgeBorder: string
+  targetBadgeBorder: string
   text: string
   muted: string
   accent: string
@@ -54,17 +64,15 @@ interface AccessGraphPalette {
   pillDimText: string
   cardShadow: string
   cardShadowElevated: string
+  pillShadow: string
   fontSans: string
 }
 
 interface VectorIconDef {
   viewSize: number
-  strokeWidth: number
   paths: readonly Path2D[]
 }
 
-const DASH_RESTRICTED: number[] = [6, 4]
-const DASH_PUBLIC: number[] = [4, 3]
 const DASH_EMPTY: number[] = []
 
 let colorProbeCtx:
@@ -236,6 +244,10 @@ function resolveAccessGraphPalette(host: HTMLElement | null): AccessGraphPalette
     sidebar,
     border,
     borderStrong,
+    cardBorder: mixOpaque(borderStrong, 0.68, border),
+    cardBorderHover: mixOpaque(text, 0.24, borderStrong),
+    badgeBorder: mixOpaque(borderStrong, 0.55, border),
+    targetBadgeBorder: mixOpaque(accent, 0.34, border),
     text,
     muted,
     accent,
@@ -244,21 +256,22 @@ function resolveAccessGraphPalette(host: HTMLElement | null): AccessGraphPalette
     bad,
     warn,
     targetFill: mixOpaque(accent, 0.06, page),
-    targetBorder: mixOpaque(accent, 0.45, border),
+    targetBorder: mixOpaque(accent, 0.58, borderStrong),
     isolatedFill: mixOpaque(warn, 0.08, page),
-    isolatedBorder: mixOpaque(warn, 0.55, border),
-    pillAccentBg: mixOpaque(accent, 0.14, page),
-    pillAccentBorder: mixOpaque(accent, 0.45, border),
-    pillGoodBg: mixOpaque(good, 0.14, page),
-    pillGoodBorder: mixOpaque(good, 0.45, border),
-    pillBadBg: mixOpaque(bad, 0.14, page),
-    pillBadBorder: mixOpaque(bad, 0.48, border),
-    pillDimBorder: mixOpaque(border, 0.55, page),
-    pillDimText: mixOpaque(muted, 0.4, page),
-    cardShadow: isDark ? 'rgba(0, 0, 0, 0.34)' : 'rgba(15, 15, 15, 0.07)',
+    isolatedBorder: mixOpaque(warn, 0.62, borderStrong),
+    pillAccentBg: mixOpaque(accent, 0.12, page),
+    pillAccentBorder: mixOpaque(accent, 0.54, borderStrong),
+    pillGoodBg: mixOpaque(good, 0.12, page),
+    pillGoodBorder: mixOpaque(good, 0.54, borderStrong),
+    pillBadBg: mixOpaque(bad, 0.12, page),
+    pillBadBorder: mixOpaque(bad, 0.56, borderStrong),
+    pillDimBorder: mixOpaque(border, 0.65, page),
+    pillDimText: mixOpaque(muted, 0.45, page),
+    cardShadow: isDark ? 'rgba(0, 0, 0, 0.30)' : 'rgba(15, 15, 15, 0.055)',
     cardShadowElevated: isDark
-      ? 'rgba(0, 0, 0, 0.5)'
-      : 'rgba(15, 15, 15, 0.12)',
+      ? 'rgba(0, 0, 0, 0.46)'
+      : 'rgba(15, 15, 15, 0.10)',
+    pillShadow: isDark ? 'rgba(0, 0, 0, 0.26)' : 'rgba(15, 15, 15, 0.045)',
     fontSans: canvas.fontSans,
   }
 }
@@ -279,7 +292,6 @@ function getVectorIcon(
       head.arc(9, 8.5, 3.5, 0, Math.PI * 2)
       def = {
         viewSize: 24,
-        strokeWidth: 1.8,
         paths: [
           head,
           new Path2D('M2.5 20a6.5 6.5 0 0 1 13 0'),
@@ -292,7 +304,6 @@ function getVectorIcon(
     case 'link':
       def = {
         viewSize: 24,
-        strokeWidth: 1.8,
         paths: [
           new Path2D('M10 13a5 5 0 0 0 7 0l2-2a5 5 0 0 0-7-7l-1 1'),
           new Path2D('M14 11a5 5 0 0 0-7 0l-2 2a5 5 0 0 0 7 7l1-1'),
@@ -302,14 +313,12 @@ function getVectorIcon(
     case 'folder':
       def = {
         viewSize: 16,
-        strokeWidth: 1.5,
         paths: [new Path2D('M2 4h4l1.5 2H14v6.5H2Z')],
       }
       break
     case 'page':
       def = {
         viewSize: 16,
-        strokeWidth: 1.5,
         paths: [
           new Path2D('M4 2h5l3 3v9H4Z'),
           new Path2D('M9 2v3h3'),
@@ -320,10 +329,9 @@ function getVectorIcon(
     case 'arrow-down':
       def = {
         viewSize: 16,
-        strokeWidth: 1.7,
         paths: [
-          new Path2D('M8 3v10'),
-          new Path2D('M4.25 9.25 8 13l3.75-3.75'),
+          new Path2D('M8 3.25v9.5'),
+          new Path2D('M4.5 9.25 8 12.75l3.5-3.5'),
         ],
       }
       break
@@ -336,51 +344,26 @@ function getVectorIcon(
 function drawVectorIcon(
   ctx: CanvasRenderingContext2D,
   name: Exclude<AccessGraphNodeIcon, 'avatar'> | 'arrow-down',
-  x: number,
-  y: number,
-  size: number,
+  xPx: number,
+  yPx: number,
+  sizePx: number,
+  strokePx: number,
   color: string,
 ): void {
   const def = getVectorIcon(name)
-  if (!def) return
-  const scale = size / def.viewSize
+  if (!def || sizePx <= 1) return
+  const scale = sizePx / def.viewSize
   ctx.save()
-  ctx.translate(x, y)
+  ctx.translate(Math.round(xPx), Math.round(yPx))
   ctx.scale(scale, scale)
   ctx.strokeStyle = color
-  ctx.lineWidth = def.strokeWidth
+  ctx.lineWidth = strokePx / scale
   ctx.lineCap = 'round'
   ctx.lineJoin = 'round'
   for (let i = 0; i < def.paths.length; i += 1) {
     ctx.stroke(def.paths[i])
   }
   ctx.restore()
-}
-
-function traceRoundedRect(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  r: number,
-): void {
-  const radius = Math.max(0, Math.min(r, w / 2, h / 2))
-  ctx.beginPath()
-  if (typeof ctx.roundRect === 'function') {
-    ctx.roundRect(x, y, w, h, radius)
-    return
-  }
-  ctx.moveTo(x + radius, y)
-  ctx.lineTo(x + w - radius, y)
-  ctx.quadraticCurveTo(x + w, y, x + w, y + radius)
-  ctx.lineTo(x + w, y + h - radius)
-  ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h)
-  ctx.lineTo(x + radius, y + h)
-  ctx.quadraticCurveTo(x, y + h, x, y + h - radius)
-  ctx.lineTo(x, y + radius)
-  ctx.quadraticCurveTo(x, y, x + radius, y)
-  ctx.closePath()
 }
 
 function truncateText(
@@ -471,24 +454,52 @@ function hubColorsFor(
   }
   return {
     bg: palette.page,
-    border: palette.border,
+    border: palette.cardBorder,
     text: palette.muted,
   }
 }
 
-function traceSegment(
+function traceSegmentPx(
   ctx: CanvasRenderingContext2D,
   seg: AccessGraphSegmentVisual,
+  ox: number,
+  oy: number,
+  sx: number,
+  sy: number,
+  lineWidthPx: number,
 ): void {
+  const isHorizontal =
+    Math.abs(seg.y1 - seg.y2) < 0.01 &&
+    Math.abs(seg.cy1 - seg.y1) < 0.01 &&
+    Math.abs(seg.cy2 - seg.y2) < 0.01
+
   ctx.beginPath()
+  if (isHorizontal) {
+    const y = alignStrokeCenter(oy + seg.y1 * sy, lineWidthPx)
+    ctx.moveTo(ox + seg.x1 * sx, y)
+    ctx.lineTo(ox + seg.x2 * sx, y)
+    return
+  }
+
+  const x1 = ox + seg.x1 * sx
+  const y1 = oy + seg.y1 * sy
+  const cx1 = ox + seg.cx1 * sx
+  const cy1 = oy + seg.cy1 * sy
+  const cx2 = ox + seg.cx2 * sx
+  const cy2 = oy + seg.cy2 * sy
+  const ax = ox + seg.ax * sx
+  const ay = oy + seg.ay * sy
+  const x2 = ox + seg.x2 * sx
+  const y2 = oy + seg.y2 * sy
+
   if (seg.kind === 'to-hub') {
-    ctx.moveTo(seg.x1, seg.y1)
-    ctx.bezierCurveTo(seg.cx1, seg.cy1, seg.cx2, seg.cy2, seg.ax, seg.ay)
-    ctx.lineTo(seg.x2, seg.y2)
+    ctx.moveTo(x1, y1)
+    ctx.bezierCurveTo(cx1, cy1, cx2, cy2, ax, ay)
+    ctx.lineTo(x2, y2)
   } else {
-    ctx.moveTo(seg.x1, seg.y1)
-    ctx.lineTo(seg.ax, seg.ay)
-    ctx.bezierCurveTo(seg.cx1, seg.cy1, seg.cx2, seg.cy2, seg.x2, seg.y2)
+    ctx.moveTo(x1, y1)
+    ctx.lineTo(ax, ay)
+    ctx.bezierCurveTo(cx1, cy1, cx2, cy2, x2, y2)
   }
 }
 
@@ -500,31 +511,24 @@ export function getAccessGraphCanvasEngine(
   return surface ? (engineBySurface.get(surface) ?? null) : null
 }
 
-export class AccessGraphCanvasEngine {
-  private canvas: HTMLCanvasElement
-  private ctx: CanvasRenderingContext2D | null
-  private hostEl: HTMLElement | null
+export class AccessGraphCanvasEngine extends CanvasSurfaceEngine {
   private palette: AccessGraphPalette
   private viewport: Viewport = { x: 36, y: 28, zoom: 1 }
-  private width = 900
-  private height = 520
-  private dpr = 1
-  private paused = false
   private dirty = true
-  private rafId: number | null = null
   private scene: AccessGraphSceneInput | null = null
   private textCache = new Map<string, string>()
-  private avatarToneCache = new Map<string, { bg: string; fg: string }>()
+  private baselineCache = new Map<string, number>()
+  private avatarToneCache = new Map<
+    string,
+    { bg: string; border: string; fg: string }
+  >()
 
   constructor(canvas: HTMLCanvasElement, hostEl: HTMLElement | null) {
-    this.canvas = canvas
-    const isJsdom =
-      typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent)
-    this.ctx =
-      !isJsdom && typeof canvas.getContext === 'function'
-        ? canvas.getContext('2d', { alpha: false })
-        : null
-    this.hostEl = hostEl
+    super(canvas, hostEl, {
+      alpha: false,
+      initialWidth: 900,
+      initialHeight: 520,
+    })
     this.palette = resolveAccessGraphPalette(hostEl)
     if (hostEl) {
       engineBySurface.set(hostEl, this)
@@ -533,9 +537,9 @@ export class AccessGraphCanvasEngine {
 
   measureHubLabelWidth(label: string): number {
     const ctx = this.ctx
-    if (!ctx) return label.length * 6.4
+    if (!ctx) return label.length * 6.5
     ctx.save()
-    ctx.font = `700 10.5px ${this.palette.fontSans}`
+    ctx.font = `600 11px ${this.palette.fontSans}`
     const w = ctx.measureText(label).width
     ctx.restore()
     return w
@@ -544,6 +548,7 @@ export class AccessGraphCanvasEngine {
   refreshTheme(): void {
     this.palette = resolveAccessGraphPalette(this.hostEl)
     this.textCache.clear()
+    this.baselineCache.clear()
     this.avatarToneCache.clear()
     this.dirty = true
     this.scheduleRender()
@@ -553,39 +558,26 @@ export class AccessGraphCanvasEngine {
     if (this.paused === paused) return
     this.paused = paused
     if (paused) {
-      if (this.rafId !== null && typeof cancelAnimationFrame === 'function') {
-        cancelAnimationFrame(this.rafId)
-        this.rafId = null
-      }
+      this.cancelScheduledFrame()
     } else if (this.dirty) {
       this.scheduleRender()
     }
   }
 
-  setSize(width: number, height: number, dpr: number): void {
-    const safeW = Math.max(1, Math.round(width))
-    const safeH = Math.max(1, Math.round(height))
-    const safeDpr = Math.max(1, Math.min(3, dpr || 1))
-    const pixelW = Math.round(safeW * safeDpr)
-    const pixelH = Math.round(safeH * safeDpr)
-    const resized =
-      this.canvas.width !== pixelW || this.canvas.height !== pixelH
-    const changed =
-      safeW !== this.width ||
-      safeH !== this.height ||
-      safeDpr !== this.dpr ||
-      resized
-
-    this.width = safeW
-    this.height = safeH
-    this.dpr = safeDpr
-    if (resized) {
-      this.canvas.width = pixelW
-      this.canvas.height = pixelH
-    }
-    this.canvas.style.width = `${safeW}px`
-    this.canvas.style.height = `${safeH}px`
-
+  setSize(
+    width: number,
+    height: number,
+    dpr: number,
+    devicePixelW?: number,
+    devicePixelH?: number,
+  ): void {
+    const { changed, resized } = this.syncSurfaceMetrics(
+      width,
+      height,
+      dpr,
+      devicePixelW,
+      devicePixelH,
+    )
     if (changed) {
       this.dirty = true
       if (resized && !this.paused && this.ctx) {
@@ -652,23 +644,15 @@ export class AccessGraphCanvasEngine {
   }
 
   flushSync(): void {
-    if (this.rafId !== null && typeof cancelAnimationFrame === 'function') {
-      cancelAnimationFrame(this.rafId)
-      this.rafId = null
-    }
-    this.renderNow()
+    this.flushFrame(() => this.renderNow())
   }
 
   destroy(): void {
-    if (this.rafId !== null && typeof cancelAnimationFrame === 'function') {
-      cancelAnimationFrame(this.rafId)
-      this.rafId = null
-    }
     if (this.hostEl) {
       engineBySurface.delete(this.hostEl)
     }
     this.scene = null
-    this.ctx = null
+    this.destroySurface()
   }
 
   private scheduleRender(): void {
@@ -676,25 +660,30 @@ export class AccessGraphCanvasEngine {
       this.dirty = false
       return
     }
-    if (this.rafId !== null) return
-    if (typeof requestAnimationFrame !== 'function') {
-      this.renderNow()
-      return
-    }
-    this.rafId = requestAnimationFrame(() => {
-      this.rafId = null
-      this.renderNow()
-    })
+    this.scheduleFrame(() => this.renderNow())
   }
 
-  private avatarColors(rawColor: string): { bg: string; fg: string } {
+  private centerBaselineOffset(
+    ctx: CanvasRenderingContext2D,
+    font: string,
+    sample: 'Mg' | 'H',
+  ): number {
+    return measureCenterBaselineOffset(ctx, font, sample, this.baselineCache)
+  }
+
+  private avatarColors(rawColor: string): {
+    bg: string
+    border: string
+    fg: string
+  } {
     const cached = this.avatarToneCache.get(rawColor)
     if (cached) return cached
-    const bg = mixOpaque(rawColor, 0.2, this.palette.page)
+    const bg = mixOpaque(rawColor, 0.16, this.palette.page)
+    const border = mixOpaque(rawColor, 0.34, this.palette.border)
     const fg = this.palette.canvas.isDark
-      ? mixOpaque(rawColor, 0.65, '#ffffff')
+      ? mixOpaque(rawColor, 0.72, '#ffffff')
       : rawColor
-    const entry = { bg, fg }
+    const entry = { bg, border, fg }
     this.avatarToneCache.set(rawColor, entry)
     return entry
   }
@@ -704,24 +693,19 @@ export class AccessGraphCanvasEngine {
     const ctx = this.ctx
     if (!ctx) return
 
-    const { width, height, dpr, viewport, palette, scene } = this
+    const { pixelWidth, pixelHeight, scaleX, scaleY, viewport, palette, scene } =
+      this
+    const { ox, oy } = this.snappedOrigin(viewport)
+    const sx = viewport.zoom * scaleX
+    const sy = viewport.zoom * scaleY
+    const hairline = this.hairlinePx()
 
     ctx.save()
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    ctx.setTransform(1, 0, 0, 1, 0, 0)
     ctx.fillStyle = palette.bg
-    ctx.fillRect(0, 0, width, height)
+    ctx.fillRect(0, 0, pixelWidth, pixelHeight)
 
-    drawCanvasGridLines(
-      ctx,
-      viewport.x,
-      viewport.y,
-      viewport.zoom,
-      palette.canvas,
-      0,
-      0,
-      width,
-      height,
-    )
+    this.drawSurfaceGrid(ctx, viewport, palette.canvas.gridLine, 20)
 
     if (!scene) {
       ctx.restore()
@@ -739,13 +723,43 @@ export class AccessGraphCanvasEngine {
       ? (layout.nodeById.get(activeFocusId)?.subject ?? null)
       : null
 
-    ctx.translate(viewport.x, viewport.y)
-    ctx.scale(viewport.zoom, viewport.zoom)
-
-    this.drawColumnHeaders(ctx, layout, palette)
-    this.drawChainConnectors(ctx, layout, palette)
-    this.drawEdges(ctx, layout, highlight, focusedSubject, palette)
-    this.drawNodes(ctx, layout, highlight, hoveredId, pinnedId, palette)
+    this.drawColumnHeaders(ctx, layout, palette, ox, oy, sx, sy)
+    this.drawChainConnectors(
+      ctx,
+      layout,
+      palette,
+      ox,
+      oy,
+      sx,
+      sy,
+      scaleX,
+      hairline,
+    )
+    this.drawEdges(
+      ctx,
+      layout,
+      highlight,
+      focusedSubject,
+      palette,
+      ox,
+      oy,
+      sx,
+      sy,
+    )
+    this.drawNodes(
+      ctx,
+      layout,
+      highlight,
+      hoveredId,
+      pinnedId,
+      palette,
+      ox,
+      oy,
+      sx,
+      sy,
+      scaleX,
+      hairline,
+    )
     this.drawHubs(
       ctx,
       layout,
@@ -754,6 +768,12 @@ export class AccessGraphCanvasEngine {
       pinnedId,
       focusedSubject,
       palette,
+      ox,
+      oy,
+      sx,
+      sy,
+      scaleX,
+      hairline,
     )
 
     ctx.restore()
@@ -763,16 +783,31 @@ export class AccessGraphCanvasEngine {
     ctx: CanvasRenderingContext2D,
     layout: AccessGraphLayout,
     palette: AccessGraphPalette,
+    ox: number,
+    oy: number,
+    sx: number,
+    sy: number,
   ): void {
+    const fontPx = Math.max(4, Math.round(11 * sy))
+    const font = `600 ${fontPx}px ${palette.fontSans}`
+    const baselineOffset = this.centerBaselineOffset(ctx, font, 'H')
+    const cy = oy + (layout.headerY + 11) * sy
+    const ty = Math.round(cy + baselineOffset)
+
     ctx.save()
-    ctx.font = `700 11px ${palette.fontSans}`
+    ctx.font = font
+    setLetterSpacingIfSupported(ctx, `${(fontPx * 0.04).toFixed(2)}px`)
     ctx.fillStyle = palette.muted
-    ctx.textBaseline = 'top'
+    ctx.textBaseline = 'alphabetic'
     ctx.textAlign = 'left'
     if (layout.hasSubjects) {
-      ctx.fillText('PEOPLE & GROUPS', layout.colSubjectsX + 4, layout.headerY + 2)
+      ctx.fillText(
+        'PEOPLE & GROUPS',
+        Math.round(ox + (layout.colSubjectsX + 2) * sx),
+        ty,
+      )
     }
-    ctx.fillText('RESOURCES', layout.colScopesX + 4, layout.headerY + 2)
+    ctx.fillText('RESOURCES', Math.round(ox + (layout.colScopesX + 2) * sx), ty)
     ctx.restore()
   }
 
@@ -780,54 +815,90 @@ export class AccessGraphCanvasEngine {
     ctx: CanvasRenderingContext2D,
     layout: AccessGraphLayout,
     palette: AccessGraphPalette,
+    ox: number,
+    oy: number,
+    sx: number,
+    sy: number,
+    scaleX: number,
+    hairline: number,
   ): void {
     ctx.save()
+    const stemW = Math.max(1, Math.round(1.5 * scaleX))
     ctx.strokeStyle = palette.borderStrong
-    ctx.lineWidth = 2
-    ctx.lineCap = 'round'
+    ctx.lineWidth = stemW
+    ctx.lineCap = 'butt'
     ctx.beginPath()
     for (let i = 0; i < layout.chainLinks.length; i += 1) {
       const link = layout.chainLinks[i]
-      ctx.moveTo(link.x, link.y1)
-      ctx.lineTo(link.x, link.y2)
+      const x = alignStrokeCenter(ox + link.x * sx, stemW)
+      ctx.moveTo(x, Math.round(oy + link.y1 * sy))
+      ctx.lineTo(x, Math.round(oy + link.y2 * sy))
     }
     if (layout.inheritBadge) {
-      ctx.moveTo(layout.inheritBadge.x, layout.inheritBadge.top)
-      ctx.lineTo(layout.inheritBadge.x, layout.inheritBadge.bottom)
+      const x = alignStrokeCenter(ox + layout.inheritBadge.x * sx, stemW)
+      ctx.moveTo(x, Math.round(oy + layout.inheritBadge.top * sy))
+      ctx.lineTo(x, Math.round(oy + layout.inheritBadge.bottom * sy))
     }
     ctx.stroke()
 
     if (layout.inheritBadge) {
       const label = 'INHERITS'
-      ctx.font = `700 10px ${palette.fontSans}`
+      const fontPx = Math.max(4, Math.round(10 * sy))
+      const font = `600 ${fontPx}px ${palette.fontSans}`
+      ctx.font = font
+      setLetterSpacingIfSupported(ctx, `${(fontPx * 0.04).toFixed(2)}px`)
       const textW = ctx.measureText(label).width
-      const iconSize = 11
-      const gap = 4
-      const padX = 9
-      const pillW = Math.ceil(padX * 2 + iconSize + gap + textW)
-      const pillH = 20
-      const px = layout.inheritBadge.x - pillW / 2
-      const py = layout.inheritBadge.y - pillH / 2
+      const iconPx = Math.max(4, Math.round(12 * sx))
+      const gapPx = Math.round(4 * sx)
+      const padX = Math.round(9 * sx)
+      const rawW = Math.ceil(padX * 2 + iconPx + gapPx + textW)
+      const pillW = rawW + (rawW % 2)
+      const rawH = Math.max(8, Math.round(22 * sy))
+      const pillH = rawH + (rawH % 2)
+      const cx = Math.round(ox + layout.inheritBadge.x * sx)
+      const cy = Math.round(oy + layout.inheritBadge.y * sy)
+      const x0 = Math.round(cx - pillW / 2)
+      const y0 = Math.round(cy - pillH / 2)
+      const radius = pillH / 2
+      const half = hairline / 2
 
-      traceRoundedRect(ctx, px, py, pillW, pillH, pillH / 2)
+      traceRoundedRect(ctx, x0, y0, pillW, pillH, radius)
       ctx.fillStyle = palette.page
       ctx.fill()
-      ctx.lineWidth = 1
-      ctx.strokeStyle = palette.border
+
+      traceRoundedRect(
+        ctx,
+        x0 + half,
+        y0 + half,
+        pillW - hairline,
+        pillH - hairline,
+        Math.max(0, radius - half),
+      )
+      ctx.lineWidth = hairline
+      ctx.strokeStyle = palette.cardBorder
       ctx.stroke()
 
+      const contentW = iconPx + gapPx + textW
+      const contentX = Math.round(cx - contentW / 2)
       drawVectorIcon(
         ctx,
         'arrow-down',
-        px + padX,
-        py + (pillH - iconSize) / 2,
-        iconSize,
+        contentX,
+        Math.round(cy - iconPx / 2),
+        iconPx,
+        Math.max(1.2, 1.45 * sx),
         palette.muted,
       )
+
+      const baselineOffset = this.centerBaselineOffset(ctx, font, 'H')
       ctx.fillStyle = palette.muted
       ctx.textAlign = 'left'
-      ctx.textBaseline = 'middle'
-      ctx.fillText(label, px + padX + iconSize + gap, layout.inheritBadge.y + 0.5)
+      ctx.textBaseline = 'alphabetic'
+      ctx.fillText(
+        label,
+        Math.round(contentX + iconPx + gapPx),
+        Math.round(cy + baselineOffset),
+      )
     }
     ctx.restore()
   }
@@ -838,11 +909,19 @@ export class AccessGraphCanvasEngine {
     highlight: ReturnType<typeof computeAccessGraphHighlight>,
     focusedSubject: AccessGraphNodeVisual['subject'] | null,
     palette: AccessGraphPalette,
+    ox: number,
+    oy: number,
+    sx: number,
+    sy: number,
   ): void {
     ctx.save()
     ctx.lineCap = 'round'
     ctx.lineJoin = 'round'
 
+    const baseWidth = Math.max(1, Math.round(1.75 * sx))
+    const dimmedWidth = Math.max(1, Math.round(1.5 * sx))
+    const activeWidth = Math.max(2, Math.round(2.4 * sx))
+    const dashRestricted = [Math.round(6 * sx), Math.round(4 * sx)]
     const activeSegments: AccessGraphSegmentVisual[] = []
 
     for (let i = 0; i < layout.segments.length; i += 1) {
@@ -852,11 +931,12 @@ export class AccessGraphCanvasEngine {
         continue
       }
       const style = edgeStyleFor(seg.status, seg.level, palette)
-      ctx.globalAlpha = highlight.active ? 0.12 : 0.85
+      const lw = highlight.active ? dimmedWidth : baseWidth
+      ctx.globalAlpha = highlight.active ? 0.14 : 1
       ctx.strokeStyle = style.color
-      ctx.lineWidth = highlight.active ? 1.75 : 2
-      ctx.setLineDash(style.dashed ? DASH_RESTRICTED : DASH_EMPTY)
-      traceSegment(ctx, seg)
+      ctx.lineWidth = lw
+      ctx.setLineDash(style.dashed ? dashRestricted : DASH_EMPTY)
+      traceSegmentPx(ctx, seg, ox, oy, sx, sy, lw)
       ctx.stroke()
     }
 
@@ -874,18 +954,19 @@ export class AccessGraphCanvasEngine {
       const style = edgeStyleFor(status, seg.level, palette)
       ctx.globalAlpha = 1
       ctx.strokeStyle = style.color
-      ctx.lineWidth = 2.6
-      ctx.setLineDash(style.dashed ? DASH_RESTRICTED : DASH_EMPTY)
-      traceSegment(ctx, seg)
+      ctx.lineWidth = activeWidth
+      ctx.setLineDash(style.dashed ? dashRestricted : DASH_EMPTY)
+      traceSegmentPx(ctx, seg, ox, oy, sx, sy, activeWidth)
       ctx.stroke()
 
       ctx.setLineDash(DASH_EMPTY)
       ctx.fillStyle = style.color
+      const dotR = Math.max(2.5, 3 * sx)
       ctx.beginPath()
       if (seg.kind === 'to-hub') {
-        ctx.arc(seg.x1, seg.y1, 3, 0, Math.PI * 2)
+        ctx.arc(ox + seg.x1 * sx, oy + seg.y1 * sy, dotR, 0, Math.PI * 2)
       } else {
-        ctx.arc(seg.x2, seg.y2, 3, 0, Math.PI * 2)
+        ctx.arc(ox + seg.x2 * sx, oy + seg.y2 * sy, dotR, 0, Math.PI * 2)
       }
       ctx.fill()
     }
@@ -902,14 +983,52 @@ export class AccessGraphCanvasEngine {
     hoveredId: string | null,
     pinnedId: string | null,
     palette: AccessGraphPalette,
+    ox: number,
+    oy: number,
+    sx: number,
+    sy: number,
+    scaleX: number,
+    hairline: number,
   ): void {
-    const r = 8
+    const rPx = Math.round(8 * sx)
+    const half = hairline / 2
+    const pinnedBw = Math.max(2, Math.round(1.5 * scaleX))
+    const pinnedHalf = pinnedBw / 2
+    const ringW = Math.max(2, Math.round(3 * scaleX))
+    const dashPublic = [Math.round(4 * sx), Math.round(3 * sx)]
+
+    const titleFontPx = Math.max(4, Math.round(13 * sy))
+    const titleFont = `600 ${titleFontPx}px ${palette.fontSans}`
+    const titleBaseline = this.centerBaselineOffset(ctx, titleFont, 'Mg')
+
+    const subFontPx = Math.max(4, Math.round(12 * sy))
+    const subFont = `400 ${subFontPx}px ${palette.fontSans}`
+    const subBaseline = this.centerBaselineOffset(ctx, subFont, 'Mg')
+
+    const avatarFontPx = Math.max(4, Math.round(12 * sy))
+    const avatarFont = `700 ${avatarFontPx}px ${palette.fontSans}`
+    const avatarBaseline = this.centerBaselineOffset(ctx, avatarFont, 'H')
+
+    const rawBadgePx = Math.max(8, Math.round(28 * sx))
+    const badgePx = rawBadgePx + (rawBadgePx % 2)
+    const badgeRadius = Math.round(6 * sx)
+    const icon16Px = Math.max(6, Math.round(16 * sx))
+    const iconLinkPx = Math.max(6, Math.round(15 * sx))
+    const iconStrokePx = Math.max(1, 1.5 * sx)
+
     for (let i = 0; i < layout.nodes.length; i += 1) {
       const node = layout.nodes[i]
       const isPinned = pinnedId === node.id
       const isHovered = hoveredId === node.id
       const isHighlighted = highlight.active && highlight.nodes.has(node.id)
       const isDimmed = highlight.active && !isHighlighted
+
+      const x0 = Math.round(ox + node.x * sx)
+      const y0 = Math.round(oy + node.y * sy)
+      const x1 = Math.round(ox + (node.x + node.w) * sx)
+      const y1 = Math.round(oy + (node.y + node.h) * sy)
+      const pw = x1 - x0
+      const ph = y1 - y0
 
       ctx.save()
       if (isDimmed) {
@@ -926,123 +1045,177 @@ export class AccessGraphCanvasEngine {
         ctx.save()
         ctx.shadowColor =
           isPinned || isHovered ? palette.cardShadowElevated : palette.cardShadow
-        ctx.shadowBlur = isPinned || isHovered ? 12 : 4
+        ctx.shadowBlur = Math.round((isPinned || isHovered ? 10 : 3) * scaleX)
         ctx.shadowOffsetX = 0
-        ctx.shadowOffsetY = isPinned || isHovered ? 3 : 1
-        traceRoundedRect(ctx, node.x, node.y, node.w, node.h, r)
+        ctx.shadowOffsetY = Math.round((isPinned || isHovered ? 3 : 1) * scaleX)
+        traceRoundedRect(ctx, x0, y0, pw, ph, rPx)
         ctx.fillStyle = bg
         ctx.fill()
         ctx.restore()
       } else {
-        traceRoundedRect(ctx, node.x, node.y, node.w, node.h, r)
+        traceRoundedRect(ctx, x0, y0, pw, ph, rPx)
         ctx.fillStyle = bg
         ctx.fill()
       }
 
       if (isPinned) {
-        traceRoundedRect(ctx, node.x - 1.5, node.y - 1.5, node.w + 3, node.h + 3, r + 1.5)
-        ctx.lineWidth = 3
+        const ringPad = ringW / 2
+        traceRoundedRect(
+          ctx,
+          x0 - ringPad,
+          y0 - ringPad,
+          pw + ringW,
+          ph + ringW,
+          rPx + ringPad,
+        )
+        ctx.lineWidth = ringW
         ctx.strokeStyle = palette.accentSoft
         ctx.stroke()
 
-        traceRoundedRect(ctx, node.x + 0.5, node.y + 0.5, node.w - 1, node.h - 1, r - 0.5)
-        ctx.lineWidth = 1.75
+        traceRoundedRect(
+          ctx,
+          x0 + pinnedHalf,
+          y0 + pinnedHalf,
+          pw - pinnedBw,
+          ph - pinnedBw,
+          Math.max(0, rPx - pinnedHalf),
+        )
+        ctx.lineWidth = pinnedBw
         ctx.strokeStyle = palette.accent
         ctx.stroke()
       } else {
-        traceRoundedRect(ctx, node.x + 0.5, node.y + 0.5, node.w - 1, node.h - 1, r - 0.5)
-        ctx.lineWidth = 1
-        if (node.isPublic) ctx.setLineDash(DASH_PUBLIC)
-        ctx.strokeStyle = isHovered || isHighlighted
-          ? palette.borderStrong
-          : node.isTarget
-            ? node.isIsolated
-              ? palette.isolatedBorder
-              : palette.targetBorder
-            : palette.border
+        traceRoundedRect(
+          ctx,
+          x0 + half,
+          y0 + half,
+          pw - hairline,
+          ph - hairline,
+          Math.max(0, rPx - half),
+        )
+        ctx.lineWidth = hairline
+        if (node.isPublic) ctx.setLineDash(dashPublic)
+        ctx.strokeStyle =
+          isHovered || isHighlighted
+            ? palette.cardBorderHover
+            : node.isTarget
+              ? node.isIsolated
+                ? palette.isolatedBorder
+                : palette.targetBorder
+              : node.isPublic
+                ? palette.borderStrong
+                : palette.cardBorder
         ctx.stroke()
         if (node.isPublic) ctx.setLineDash(DASH_EMPTY)
       }
 
-      const badgeSize = 26
-      const badgeX = node.x + 11
-      const badgeY = node.y + (node.h - badgeSize) / 2
+      const badgeX = x0 + Math.round(12 * sx)
+      const badgeY = y0 + Math.round((ph - badgePx) / 2)
+      const badgeCx = badgeX + badgePx / 2
+      const badgeCy = badgeY + badgePx / 2
 
       if (node.icon === 'avatar') {
         const tone = node.avatarColor
           ? this.avatarColors(node.avatarColor)
-          : { bg: palette.sidebar, fg: palette.muted }
+          : {
+              bg: palette.sidebar,
+              border: palette.badgeBorder,
+              fg: palette.muted,
+            }
         ctx.beginPath()
-        ctx.arc(
-          badgeX + badgeSize / 2,
-          badgeY + badgeSize / 2,
-          badgeSize / 2,
-          0,
-          Math.PI * 2,
-        )
+        ctx.arc(badgeCx, badgeCy, badgePx / 2, 0, Math.PI * 2)
         ctx.fillStyle = tone.bg
         ctx.fill()
 
-        ctx.font = `700 11px ${palette.fontSans}`
+        ctx.beginPath()
+        ctx.arc(badgeCx, badgeCy, badgePx / 2 - half, 0, Math.PI * 2)
+        ctx.lineWidth = hairline
+        ctx.strokeStyle = tone.border
+        ctx.stroke()
+
+        const initial = node.avatarInitial ?? '?'
+        ctx.font = avatarFont
         ctx.fillStyle = tone.fg
-        ctx.textAlign = 'center'
-        ctx.textBaseline = 'middle'
+        ctx.textAlign = 'left'
+        ctx.textBaseline = 'alphabetic'
+        const tw = ctx.measureText(initial).width
         ctx.fillText(
-          node.avatarInitial ?? '?',
-          badgeX + badgeSize / 2,
-          badgeY + badgeSize / 2 + 0.5,
+          initial,
+          Math.round(badgeCx - tw / 2),
+          Math.round(badgeCy + avatarBaseline),
         )
       } else if (node.icon === 'link') {
         ctx.beginPath()
-        ctx.arc(
-          badgeX + badgeSize / 2,
-          badgeY + badgeSize / 2,
-          badgeSize / 2,
-          0,
-          Math.PI * 2,
-        )
+        ctx.arc(badgeCx, badgeCy, badgePx / 2, 0, Math.PI * 2)
         ctx.fillStyle = palette.sidebar
         ctx.fill()
+
+        ctx.beginPath()
+        ctx.arc(badgeCx, badgeCy, badgePx / 2 - half, 0, Math.PI * 2)
+        ctx.lineWidth = hairline
+        ctx.strokeStyle = palette.badgeBorder
+        ctx.stroke()
+
         drawVectorIcon(
           ctx,
           'link',
-          badgeX + (badgeSize - 13) / 2,
-          badgeY + (badgeSize - 13) / 2,
-          13,
+          Math.round(badgeCx - iconLinkPx / 2),
+          Math.round(badgeCy - iconLinkPx / 2),
+          iconLinkPx,
+          iconStrokePx,
           palette.muted,
         )
       } else {
-        traceRoundedRect(ctx, badgeX, badgeY, badgeSize, badgeSize, 6)
+        traceRoundedRect(ctx, badgeX, badgeY, badgePx, badgePx, badgeRadius)
         ctx.fillStyle = node.isTarget ? palette.accentSoft : palette.sidebar
         ctx.fill()
+
+        traceRoundedRect(
+          ctx,
+          badgeX + half,
+          badgeY + half,
+          badgePx - hairline,
+          badgePx - hairline,
+          Math.max(0, badgeRadius - half),
+        )
+        ctx.lineWidth = hairline
+        ctx.strokeStyle = node.isTarget
+          ? palette.targetBadgeBorder
+          : palette.badgeBorder
+        ctx.stroke()
+
         drawVectorIcon(
           ctx,
           node.icon,
-          badgeX + (badgeSize - 14) / 2,
-          badgeY + (badgeSize - 14) / 2,
-          14,
+          Math.round(badgeCx - icon16Px / 2),
+          Math.round(badgeCy - icon16Px / 2),
+          icon16Px,
+          iconStrokePx,
           node.isTarget ? palette.accent : palette.muted,
         )
       }
 
-      const textX = badgeX + badgeSize + 10
-      const maxTextW = Math.max(24, node.x + node.w - textX - 11)
+      const textX = badgeX + badgePx + Math.round(10 * sx)
+      const maxTextW = Math.max(24, x1 - textX - Math.round(12 * sx))
 
       ctx.textAlign = 'left'
-      ctx.textBaseline = 'middle'
+      ctx.textBaseline = 'alphabetic'
 
-      ctx.font = `600 12px ${palette.fontSans}`
+      ctx.font = titleFont
       ctx.fillStyle = palette.text
       const titleText = truncateText(ctx, node.title, maxTextW, this.textCache)
       if (titleText) {
-        ctx.fillText(titleText, textX, node.y + node.h / 2 - 8)
+        ctx.fillText(
+          titleText,
+          textX,
+          Math.round(y0 + ph * 0.36 + titleBaseline),
+        )
       }
 
-      ctx.font = `400 11px ${palette.fontSans}`
+      ctx.font = subFont
       ctx.fillStyle = palette.muted
       const subText = truncateText(ctx, node.subtitle, maxTextW, this.textCache)
       if (subText) {
-        ctx.fillText(subText, textX, node.y + node.h / 2 + 9)
+        ctx.fillText(subText, textX, Math.round(y0 + ph * 0.69 + subBaseline))
       }
 
       ctx.restore()
@@ -1057,7 +1230,21 @@ export class AccessGraphCanvasEngine {
     pinnedId: string | null,
     focusedSubject: AccessGraphNodeVisual['subject'] | null,
     palette: AccessGraphPalette,
+    ox: number,
+    oy: number,
+    sx: number,
+    sy: number,
+    scaleX: number,
+    hairline: number,
   ): void {
+    const half = hairline / 2
+    const pinnedBw = Math.max(2, Math.round(1.5 * scaleX))
+    const pinnedHalf = pinnedBw / 2
+    const ringW = Math.max(2, Math.round(3 * scaleX))
+    const fontPx = Math.max(4, Math.round(11 * sy))
+    const font = `600 ${fontPx}px ${palette.fontSans}`
+    const baselineOffset = this.centerBaselineOffset(ctx, font, 'Mg')
+
     for (let i = 0; i < layout.hubs.length; i += 1) {
       const hub = layout.hubs[i]
       const isPinned = pinnedId === hub.id
@@ -1083,53 +1270,93 @@ export class AccessGraphCanvasEngine {
           }
         : hubColorsFor(displayStatus, hub.level, palette)
 
-      const px = hub.x - hub.halfWidth
-      const py = hub.y - hub.h / 2
-      const radius = hub.h / 2
-
       ctx.save()
+      ctx.font = font
+      const labelW = ctx.measureText(hub.relationLabel).width
+      const minW = Math.ceil(labelW) + Math.round(18 * sx)
+      const rawW = Math.max(Math.round(hub.w * sx), minW)
+      const pw = rawW + (rawW % 2)
+      const rawH = Math.max(8, Math.round(hub.h * sy))
+      const ph = rawH + (rawH % 2)
+      const cx = Math.round(ox + hub.x * sx)
+      const cy = Math.round(oy + hub.y * sy)
+      const x0 = Math.round(cx - pw / 2)
+      const y0 = Math.round(cy - ph / 2)
+      const radius = ph / 2
 
-      if (!isDimmed) {
+      if (!isDimmed && (isPinned || isHovered || isHighlighted)) {
         ctx.save()
-        ctx.shadowColor =
-          isPinned || isHovered || isHighlighted
-            ? palette.cardShadowElevated
-            : palette.cardShadow
-        ctx.shadowBlur = isPinned || isHovered || isHighlighted ? 8 : 3
+        ctx.shadowColor = palette.cardShadowElevated
+        ctx.shadowBlur = Math.round(6 * scaleX)
         ctx.shadowOffsetX = 0
-        ctx.shadowOffsetY = 1
-        traceRoundedRect(ctx, px, py, hub.w, hub.h, radius)
+        ctx.shadowOffsetY = Math.round(2 * scaleX)
+        traceRoundedRect(ctx, x0, y0, pw, ph, radius)
+        ctx.fillStyle = colors.bg
+        ctx.fill()
+        ctx.restore()
+      } else if (!isDimmed) {
+        ctx.save()
+        ctx.shadowColor = palette.pillShadow
+        ctx.shadowBlur = Math.round(2 * scaleX)
+        ctx.shadowOffsetX = 0
+        ctx.shadowOffsetY = Math.round(1 * scaleX)
+        traceRoundedRect(ctx, x0, y0, pw, ph, radius)
         ctx.fillStyle = colors.bg
         ctx.fill()
         ctx.restore()
       } else {
-        traceRoundedRect(ctx, px, py, hub.w, hub.h, radius)
+        traceRoundedRect(ctx, x0, y0, pw, ph, radius)
         ctx.fillStyle = colors.bg
         ctx.fill()
       }
 
       if (isPinned) {
-        traceRoundedRect(ctx, px - 1.5, py - 1.5, hub.w + 3, hub.h + 3, radius + 1.5)
-        ctx.lineWidth = 3
+        const ringPad = ringW / 2
+        traceRoundedRect(
+          ctx,
+          x0 - ringPad,
+          y0 - ringPad,
+          pw + ringW,
+          ph + ringW,
+          radius + ringPad,
+        )
+        ctx.lineWidth = ringW
         ctx.strokeStyle = palette.accentSoft
         ctx.stroke()
 
-        traceRoundedRect(ctx, px + 0.5, py + 0.5, hub.w - 1, hub.h - 1, radius - 0.5)
-        ctx.lineWidth = 1.5
+        traceRoundedRect(
+          ctx,
+          x0 + pinnedHalf,
+          y0 + pinnedHalf,
+          pw - pinnedBw,
+          ph - pinnedBw,
+          Math.max(0, radius - pinnedHalf),
+        )
+        ctx.lineWidth = pinnedBw
         ctx.strokeStyle = palette.accent
         ctx.stroke()
       } else {
-        traceRoundedRect(ctx, px + 0.5, py + 0.5, hub.w - 1, hub.h - 1, radius - 0.5)
-        ctx.lineWidth = 1
-        ctx.strokeStyle = isHovered ? palette.borderStrong : colors.border
+        traceRoundedRect(
+          ctx,
+          x0 + half,
+          y0 + half,
+          pw - hairline,
+          ph - hairline,
+          Math.max(0, radius - half),
+        )
+        ctx.lineWidth = hairline
+        ctx.strokeStyle = isHovered ? palette.cardBorderHover : colors.border
         ctx.stroke()
       }
 
-      ctx.font = `700 10.5px ${palette.fontSans}`
       ctx.fillStyle = colors.text
-      ctx.textAlign = 'center'
-      ctx.textBaseline = 'middle'
-      ctx.fillText(hub.relationLabel, hub.x, hub.y + 0.5)
+      ctx.textAlign = 'left'
+      ctx.textBaseline = 'alphabetic'
+      ctx.fillText(
+        hub.relationLabel,
+        Math.round(cx - labelW / 2),
+        Math.round(cy + baselineOffset),
+      )
 
       ctx.restore()
     }

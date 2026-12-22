@@ -40,6 +40,7 @@ interface MockBrowserMap {
   jumpTo: ReturnType<typeof vi.fn<(...args: unknown[]) => unknown>>
   fitBounds: ReturnType<typeof vi.fn>
   panBy: ReturnType<typeof vi.fn>
+  redraw: ReturnType<typeof vi.fn>
   resize: ReturnType<typeof vi.fn>
   project: ReturnType<typeof vi.fn>
   unproject: ReturnType<typeof vi.fn>
@@ -135,6 +136,10 @@ vi.mock('maplibre-gl', () => {
     isStyleLoaded = vi.fn(() => true)
     hasImage = vi.fn(() => true)
     addImage = vi.fn()
+    redraw = vi.fn(() => {
+      this.__emit('render')
+      return this
+    })
     resize = vi.fn(() => this)
     remove = vi.fn()
     addControl = vi.fn((control: { onAdd?: (m: unknown) => HTMLElement }) => {
@@ -1106,6 +1111,145 @@ describe('MapBlock browser behavior (unified Canvas + Map)', () => {
     } finally {
       view.unmount()
       localStorage.clear()
+    }
+  })
+
+  it('uses the identical opaque-highlight expand button on map and canvas and flushes map redraw synchronously during pan', async () => {
+    const session = cdp() as unknown as {
+      send: (method: string, params?: object) => Promise<unknown>
+    }
+    await session.send('Emulation.setDeviceMetricsOverride', {
+      width: 960,
+      height: 800,
+      deviceScaleFactor: 1,
+      mobile: false,
+    })
+    await session.send('Emulation.setTouchEmulationEnabled', { enabled: false })
+    const pin = makePin(
+      '0190a000-0000-7000-8000-000000000901',
+      52.37,
+      4.89,
+      'Centraal',
+    )
+    const mapView = render(MapBlock, {
+      sectionId: 'map-expand-pan-sync',
+      objects: [pin],
+      height: 360,
+      canWrite: true,
+      networkOnline: true,
+    })
+    const canvasView = render(CanvasBlock, {
+      sectionId: 'canvas-expand-compare',
+      objects: [],
+      height: 360,
+      canWrite: true,
+      oncreate: vi.fn(async () => null),
+      onchange: vi.fn(),
+      onremove: vi.fn(),
+      onduplicate: vi.fn(async () => []),
+      onlayer: vi.fn(),
+      onheight: vi.fn(),
+      onlink: vi.fn(),
+      onunlink: vi.fn(),
+    })
+
+    try {
+      await waitFor(() => expect(mockMaps.length).toBeGreaterThanOrEqual(1))
+      const map = mockMaps.at(-1)!
+      const mapExpand = mapView.container.querySelector<HTMLButtonElement>(
+        '.canvas-expand',
+      )!
+      const canvasExpand = canvasView.container.querySelector<HTMLButtonElement>(
+        '.canvas-expand',
+      )!
+
+      const mapBase = getComputedStyle(mapExpand)
+      const canvasBase = getComputedStyle(canvasExpand)
+      expect(mapBase.width).toBe(canvasBase.width)
+      expect(mapBase.height).toBe(canvasBase.height)
+      expect(mapBase.borderRadius).toBe(canvasBase.borderRadius)
+      expect(mapBase.backgroundColor).toBe(canvasBase.backgroundColor)
+
+      await userEvent.hover(canvasExpand)
+      const canvasHoverStyle = getComputedStyle(canvasExpand)
+      const canvasHover = {
+        backgroundColor: canvasHoverStyle.backgroundColor,
+        backgroundImage: canvasHoverStyle.backgroundImage,
+        filter: canvasHoverStyle.filter,
+      }
+      expect(canvasHover.backgroundColor).not.toBe('rgba(0, 0, 0, 0)')
+      expect(canvasHover.backgroundImage).toContain('linear-gradient')
+      expect(canvasHover.filter).toBe('none')
+
+      await userEvent.hover(mapExpand)
+      const mapHoverStyle = getComputedStyle(mapExpand)
+      expect(mapHoverStyle.backgroundColor).toBe(canvasHover.backgroundColor)
+      expect(mapHoverStyle.backgroundImage).toBe(canvasHover.backgroundImage)
+      expect(mapHoverStyle.filter).toBe('none')
+
+      const surface = mapView.container.querySelector<HTMLElement>(
+        '.canvas-surface',
+      )!
+      const handBtn = mapView.container.querySelector<HTMLButtonElement>(
+        '[data-canvas-tool="hand"]',
+      )!
+      await userEvent.click(surface)
+      await userEvent.click(handBtn)
+
+      const pinEl = await waitFor(() => {
+        const el =
+          mapView.container.querySelector<HTMLElement>('.map-canvas-pin')
+        expect(el).not.toBeNull()
+        return el!
+      })
+      const beforeTransform = pinEl.style.transform
+      const redrawBefore = map.redraw.mock.calls.length
+      const panBefore = map.panBy.mock.calls.length
+
+      const rect = surface.getBoundingClientRect()
+      const cx = rect.left + rect.width / 2
+      const cy = rect.top + rect.height / 2
+      const frame = window.frameElement?.getBoundingClientRect()
+      const ox = frame?.left ?? 0
+      const oy = frame?.top ?? 0
+      await session.send('Input.dispatchMouseEvent', {
+        type: 'mousePressed',
+        x: Math.round(ox + cx),
+        y: Math.round(oy + cy),
+        button: 'left',
+        buttons: 1,
+        clickCount: 1,
+      })
+      await session.send('Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        x: Math.round(ox + cx + 48),
+        y: Math.round(oy + cy + 24),
+        button: 'left',
+        buttons: 1,
+        clickCount: 0,
+      })
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      )
+      await session.send('Input.dispatchMouseEvent', {
+        type: 'mouseReleased',
+        x: Math.round(ox + cx + 48),
+        y: Math.round(oy + cy + 24),
+        button: 'left',
+        buttons: 0,
+        clickCount: 1,
+      })
+
+      await waitFor(() => {
+        expect(map.panBy.mock.calls.length).toBeGreaterThan(panBefore)
+        expect(map.redraw.mock.calls.length).toBeGreaterThan(redrawBefore)
+        expect(pinEl.style.transform).not.toBe(beforeTransform)
+      })
+    } finally {
+      mapView.unmount()
+      canvasView.unmount()
+      await session.send('Emulation.clearDeviceMetricsOverride')
+      await session.send('Emulation.setTouchEmulationEnabled', { enabled: true })
     }
   })
 })

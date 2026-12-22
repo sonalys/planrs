@@ -572,4 +572,34 @@ describe('mapProjection', () => {
       expect(loc.lat).toBeCloseTo(-16.5, 1)
     }
   })
+
+  it('uses map projection for terrain mode and reanchors across large low-zoom longitude pans', () => {
+    expect(
+      isMapCamera3dOrGlobe({
+        bearing: 0,
+        pitch: 0,
+        projection: 'mercator',
+        terrain: false,
+      }),
+    ).toBe(false)
+    expect(
+      isMapCamera3dOrGlobe({
+        bearing: 0,
+        pitch: 0,
+        projection: 'mercator',
+        terrain: true,
+      }),
+    ).toBe(true)
+
+    const anchor = createMapFrameAnchor({ lat: 20, lng: 0 }, 2)
+    expect(
+      shouldReanchorMapFrame(anchor, { center: { lat: 20, lng: 45 }, zoom: 2 }),
+    ).toBe(false)
+    expect(
+      shouldReanchorMapFrame(anchor, {
+        center: { lat: 20, lng: 110 },
+        zoom: 2,
+      }),
+    ).toBe(true)
+  })
 })

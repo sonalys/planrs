@@ -1,5 +1,11 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
+  import {
+    type CanvasSurfaceObserverHandle,
+    type CanvasSurfaceSize,
+    createCanvasHeroExpander,
+    observeCanvasSurface,
+  } from "@/lib/components/canvas/canvasSurface";
   import Icon from "@/lib/components/common/Icon.svelte";
   import ZoomControl from "@/lib/components/common/ZoomControl.svelte";
   import {
@@ -58,13 +64,14 @@
   }: Props = $props();
 
   const MIN_FIT_ZOOM = 0.35;
-  const MAX_FIT_ZOOM = 1.75;
+  const MAX_FIT_ZOOM = 1;
   const DRAG_THRESHOLD_PX = 4;
 
   let searchQuery = $state("");
   let expanded = $state(false);
   let hoveredNodeId = $state<string | null>(null);
   let pinnedNodeId = $state<string | null>(null);
+  let slotEl = $state<HTMLElement | null>(null);
   let viewportEl = $state<HTMLDivElement | null>(null);
   let canvasEl = $state<HTMLCanvasElement | null>(null);
   let engine = $state.raw<AccessGraphCanvasEngine | null>(null);
@@ -74,6 +81,8 @@
   let hasUserMovedCamera = false;
   let lastFittedSignature = "";
   let lastEmptyClickAt = 0;
+  let destroyed = false;
+  const heroExpander = createCanvasHeroExpander();
 
   const activePointers = new Map<number, { x: number; y: number }>();
   let panState: {
@@ -214,8 +223,14 @@
     engine?.setViewport(next);
   }
 
+  function surfaceRect(): DOMRect | null {
+    const cRect = canvasEl?.getBoundingClientRect();
+    if (cRect && cRect.width > 0 && cRect.height > 0) return cRect;
+    return viewportEl?.getBoundingClientRect() ?? null;
+  }
+
   function clientToWorld(clientX: number, clientY: number): Point {
-    const rect = viewportEl?.getBoundingClientRect();
+    const rect = surfaceRect();
     if (!rect) return { x: 0, y: 0 };
     return toCanvasPoint(viewport, {
       x: clientX - rect.left,
@@ -223,10 +238,12 @@
     });
   }
 
-  function fitToView(): void {
-    const el = viewportEl;
-    const vw = el?.clientWidth ?? 0;
-    const vh = el?.clientHeight ?? 0;
+  function fitToView(widthOverride?: number, heightOverride?: number): void {
+    const vw =
+      widthOverride ?? (canvasEl?.clientWidth || viewportEl?.clientWidth || 0);
+    const vh =
+      heightOverride ??
+      (canvasEl?.clientHeight || viewportEl?.clientHeight || 0);
     if (vw <= 0 || vh <= 0) {
       setViewportState({ x: 36, y: 28, zoom: 1 });
       return;
@@ -272,15 +289,39 @@
     fitToView();
   }
 
-  async function toggleExpanded(): Promise<void> {
-    expanded = !expanded;
-    await tick();
-    syncCanvasSize();
-    if (!hasUserMovedCamera) fitToView();
+  let surfaceObserver: CanvasSurfaceObserverHandle | null = null;
+
+  async function toggleExpanded(refocus = true): Promise<void> {
+    await heroExpander.toggle({
+      slot: slotEl,
+      target: viewportEl,
+      expanded,
+      isDestroyed: () => destroyed,
+      setExpanded: (next) => {
+        expanded = next;
+      },
+      afterLayout: tick,
+      collapsedBorderRadius: "12px",
+      onAfterEnterLayout: () => {
+        surfaceObserver?.syncSizeNow();
+        if (!hasUserMovedCamera) fitToView();
+      },
+      onAfterEnterFinish: () => {
+        surfaceObserver?.syncSizeNow();
+        if (!hasUserMovedCamera) fitToView();
+      },
+      onAfterExitLayout: () => {
+        surfaceObserver?.syncSizeNow();
+        if (!hasUserMovedCamera) fitToView();
+      },
+      onFinally: () => {
+        if (refocus) viewportEl?.focus({ preventScroll: true });
+      },
+    });
   }
 
   function isEditableTarget(targetNode: EventTarget | null): boolean {
-    if (!(targetNode instanceof HTMLElement)) return false;
+    if (!(targetNode instanceof Element)) return false;
     return Boolean(
       targetNode.closest(
         'input, textarea, select, [contenteditable="true"], [role="combobox"]',
@@ -290,7 +331,7 @@
 
   function isHudTarget(eventTarget: EventTarget | null): boolean {
     return (
-      eventTarget instanceof HTMLElement &&
+      eventTarget instanceof Element &&
       Boolean(
         eventTarget.closest(
           ".access-graph-hud, .access-graph-top-right, .access-graph-legend-island",
@@ -380,7 +421,7 @@
         }
         event.preventDefault();
         event.stopPropagation();
-        void toggleExpanded();
+        void toggleExpanded(false);
         return;
       }
       if (activeEl && activeEl === viewportEl) {
@@ -464,27 +505,24 @@
 
   let measuredWidth = 0;
   let measuredHeight = 0;
-  function syncCanvasSize(): void {
-    const el = viewportEl;
+  function handleSurfaceResize(size: CanvasSurfaceSize): void {
     const eng = engine;
-    if (!el || !eng) return;
-    const rect = el.getBoundingClientRect();
-    const width = rect.width || el.clientWidth;
-    const height = rect.height || el.clientHeight;
-    if (width <= 0 || height <= 0) return;
-    const dpr =
-      typeof window !== "undefined" && window.devicePixelRatio > 0
-        ? window.devicePixelRatio
-        : 1;
+    if (!eng || size.width <= 0 || size.height <= 0) return;
     const sizeChanged =
-      Math.abs(width - measuredWidth) > 1 ||
-      Math.abs(height - measuredHeight) > 1;
-    measuredWidth = width;
-    measuredHeight = height;
-    eng.setSize(width, height, dpr);
+      Math.abs(size.width - measuredWidth) > 1 ||
+      Math.abs(size.height - measuredHeight) > 1;
+    measuredWidth = size.width;
+    measuredHeight = size.height;
     if (sizeChanged && !hasUserMovedCamera && !dragging) {
-      fitToView();
+      fitToView(size.width, size.height);
     }
+    eng.setSize(
+      size.width,
+      size.height,
+      size.dpr,
+      size.devicePixelWidth,
+      size.devicePixelHeight,
+    );
   }
 
   let lastTargetKey = "";
@@ -495,7 +533,32 @@
 
     lastTargetKey = `${target.kind}:${target.id}`;
     lastFittedSignature = `${lastTargetKey}:${worldLayout.width}x${worldLayout.height}`;
-    syncCanvasSize();
+
+    let docHidden =
+      typeof document !== "undefined" ? Boolean(document.hidden) : false;
+    let intersecting = true;
+    const syncPaused = () => {
+      inst.setPaused(docHidden || !intersecting);
+    };
+
+    const observer = observeCanvasSurface({
+      canvas: canvasEl,
+      host: viewportEl,
+      observeWindowResize: true,
+      onResize: handleSurfaceResize,
+      onThemeChange: () => inst.refreshTheme(),
+      onVisibilityChange: (hidden) => {
+        docHidden = hidden;
+        syncPaused();
+      },
+      onIntersectingChange: (visible) => {
+        intersecting = visible;
+        syncPaused();
+      },
+    });
+    surfaceObserver = observer;
+
+    observer.syncSizeNow();
     fitToView();
     inst.setScene({
       layout: worldLayout,
@@ -504,63 +567,14 @@
       expanded,
     });
 
-    const handleVisibilityChange = () => {
-      inst.setPaused(typeof document !== "undefined" && document.hidden);
-    };
-    const handleThemeChange = () => {
-      inst.refreshTheme();
-    };
-
-    const resizeObserver =
-      typeof ResizeObserver !== "undefined"
-        ? new ResizeObserver(syncCanvasSize)
-        : null;
-    resizeObserver?.observe(viewportEl);
-
-    const intersectionObserver =
-      typeof IntersectionObserver !== "undefined"
-        ? new IntersectionObserver((entries) => {
-            const entry = entries[entries.length - 1];
-            if (entry) inst.setPaused(!entry.isIntersecting);
-          })
-        : null;
-    intersectionObserver?.observe(viewportEl);
-
-    const mq =
-      typeof window !== "undefined" && typeof window.matchMedia === "function"
-        ? window.matchMedia("(prefers-color-scheme: dark)")
-        : null;
-    mq?.addEventListener("change", handleThemeChange);
-
-    const headObserver =
-      typeof MutationObserver !== "undefined" && typeof document !== "undefined"
-        ? new MutationObserver(handleThemeChange)
-        : null;
-    if (headObserver && typeof document !== "undefined") {
-      headObserver.observe(document.head, {
-        childList: true,
-        subtree: true,
-        attributes: true,
-        attributeFilter: ["content"],
-      });
-      headObserver.observe(document.documentElement, {
-        attributes: true,
-        attributeFilter: ["style", "class", "data-theme"],
-      });
-    }
-
     window.addEventListener("keydown", handleWindowKeyDown);
-    window.addEventListener("resize", syncCanvasSize);
-    document.addEventListener("visibilitychange", handleVisibilityChange);
 
     return () => {
-      resizeObserver?.disconnect();
-      intersectionObserver?.disconnect();
-      headObserver?.disconnect();
-      mq?.removeEventListener("change", handleThemeChange);
+      destroyed = true;
+      heroExpander.destroy();
+      observer.destroy();
+      if (surfaceObserver === observer) surfaceObserver = null;
       window.removeEventListener("keydown", handleWindowKeyDown);
-      window.removeEventListener("resize", syncCanvasSize);
-      document.removeEventListener("visibilitychange", handleVisibilityChange);
       inst.destroy();
       engine = null;
     };
@@ -809,7 +823,7 @@
   }
 </script>
 
-<section class="access-graph" aria-label="Authorization graph">
+<section bind:this={slotEl} class="access-graph" aria-label="Authorization graph">
   <div
     bind:this={viewportEl}
     class="access-graph-viewport"
