@@ -8,6 +8,7 @@ target
 **/node_modules
 web/dist
 README.md
+docs
 web/src/wasm
 web/storybook-static
 web/.storybook

@@ -48,7 +48,7 @@ endif
 	web-browser-test web-storybook web-cache wire wire-check \
 	static-rust static-web static check-rust check-web check check-affected check-cached check-cache-status verify \
 	merge-land merge-status cache-prune cache-gc \
-	preview preview-down preview-session plugins plugins-publish themes \
+	preview preview-down preview-session readme-screenshots plugins plugins-publish themes \
 	android-test android-debug android-release
 
 help: ## Show this help
@@ -277,6 +277,9 @@ preview-down: ## Stop this checkout's preview and remove everything it started
 
 preview-session: ## Sign in to the running preview, add the demo when empty, print target URL
 	@bash scripts/agent-session.sh --demo
+
+readme-screenshots: ## Regenerate README screenshots in docs/screenshots/ from a clean showcase workspace
+	@bash scripts/readme-screenshots.sh
 PLUGIN_TOOL := bash scripts/cargo run -q -p planrs-plugins --bin planrs-plugin --
 
 plugins: ## Build the example and fixture plugins, pack and sign them, and update repository/index.json
