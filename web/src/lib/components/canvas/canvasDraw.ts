@@ -548,7 +548,7 @@ export function drawShapeDragShadow(
       return
     }
     const baseR =
-      object.corner === 'sharp' || isFramelessCanvasBlock(object.block)
+      object.corner === 'sharp'
         ? 0
         : shape === 'block'
           ? Math.min(8 * object.scale, sw * 0.5, sh * 0.5)
@@ -912,15 +912,54 @@ export function drawSkeletonBlockObject(
 ): void {
   const w = object.width
   const h = object.height
-  if (isFramelessCanvasBlock(block)) {
-    applyFill(ctx, theme.skeletonBar, state)
-    ctx.fillRect(x, y, w, h)
-    return
-  }
   const scale = object.scale
   const sharp = object.corner === 'sharp'
   const r = sharp ? 0 : Math.min(8 * scale, w * 0.5, h * 0.5)
   const fastRect = r <= 0.01 || r * zoom < 0.9
+  if (isFramelessCanvasBlock(block)) {
+    applyFill(ctx, theme.skeletonBar, state)
+    if (fastRect) {
+      ctx.fillRect(x, y, w, h)
+    } else {
+      traceRoundedRect(ctx, x, y, w, h, r)
+      ctx.fill()
+    }
+    if (object.stroke_style !== 'none') {
+      const bw = object.stroke_width * scale
+      if (bw > 0) {
+        const half = Math.min(bw * 0.5, w * 0.5, h * 0.5)
+        const dash = getBorderDash(object.stroke_style, bw)
+        applyStroke(
+          ctx,
+          resolveInkColor(theme, object.stroke, 'stroke'),
+          state,
+        )
+        applyLineWidth(ctx, bw, state)
+        applyLineCap(ctx, 'butt', state)
+        applyLineDash(ctx, dash, state)
+        if (fastRect) {
+          ctx.strokeRect(
+            x + half,
+            y + half,
+            Math.max(0.5, w - bw),
+            Math.max(0.5, h - bw),
+          )
+        } else {
+          traceRoundedRect(
+            ctx,
+            x + half,
+            y + half,
+            Math.max(0.5, w - bw),
+            Math.max(0.5, h - bw),
+            Math.max(0, r - half),
+          )
+          ctx.stroke()
+        }
+        if (dash) applyLineDash(ctx, null, state)
+      }
+    }
+    return
+  }
 
   if (drawShadow) {
     applyFill(ctx, theme.blockShadowKey, state)

@@ -569,6 +569,31 @@ describe('block objects', () => {
       ids: [id],
     })
   })
+  it('creates an image block with no border and straight corners by default', async () => {
+    const page = openCanvasPage()
+    const blob = newDocumentId()
+
+    const imageId = await createCanvasBlockObject(
+      page.sectionId,
+      { type: 'image', image: { blob, width: 320, height: 240 } },
+      { x: 10, y: 20, width: 320, height: 240 },
+    )
+    const listId = await createCanvasBlockObject(
+      page.sectionId,
+      { type: 'list' },
+      { x: 400, y: 20, width: 260, height: 120 },
+    )
+
+    if (!imageId || !listId) throw new Error('expected created block ids')
+    expect(readBlock(page.crdt, imageId)).toMatchObject({
+      stroke_style: canvasStoredValue('stroke_style', 'none'),
+      corner: canvasStoredValue('corner', 'sharp'),
+    })
+    expect(readBlock(page.crdt, listId)).toMatchObject({
+      stroke_style: canvasStoredValue('stroke_style', 'solid'),
+      corner: canvasStoredValue('corner', 'round'),
+    })
+  })
   it('stores a new block value in one page write and one step that undo reverses', async () => {
     const page = openCanvasPage()
     const before = { type: 'link', link: null }

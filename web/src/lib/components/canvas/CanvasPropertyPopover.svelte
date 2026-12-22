@@ -61,6 +61,7 @@
     CANVAS_BLOCK_LABELS,
     CANVAS_BLOCK_MIN_SIZE,
     CANVAS_IMAGE_FITS,
+    type CanvasImageDownload,
     type CanvasImageFit,
     type CanvasLinkConfig,
     canvasImageFit,
@@ -68,6 +69,7 @@
     canvasLinkLayout,
     isFramelessCanvasBlock,
   } from "@/lib/models/canvas/canvasBlock";
+  import { isAndroidNative, saveAndroidBlobFile } from "@/lib/utils/androidBridge";
   import {
     blockContentBox,
     isBlockObject,
@@ -118,6 +120,7 @@
     onApplyStyle: (values: Partial<CanvasStyle>) => void;
     onChange: (changes: CanvasChange[], options?: { fit?: boolean }) => void;
     onImageFit?: (objectId: CanvasObjectId, fit: CanvasImageFit) => void;
+    imageDownload?: CanvasImageDownload | null;
     getImageNaturalSize?: (
       object: CanvasObject,
     ) => { width: number; height: number } | null;
@@ -193,6 +196,7 @@
     onApplyStyle,
     onChange,
     onImageFit,
+    imageDownload = null,
     getImageNaturalSize,
     onLinkLayout,
     onLink,
@@ -629,27 +633,26 @@
     menuOpen
       ? selected.some(
           (object) =>
-            object.shape === "rectangle" ||
-            (object.shape === "block" && !isFramelessCanvasBlock(object.block)),
+            object.shape === "rectangle" || object.shape === "block",
         )
       : tool === "rectangle",
   );
   const onlyBlocks = $derived(
     menuOpen && selected.length > 0 && selected.every(isBlockObject),
   );
-  const allSelectedFrameless = $derived(
-    selected.length > 0 &&
+  const onlyFrameless = $derived(
+    menuOpen &&
+      selected.length > 0 &&
       selected.every((object) => isFramelessCanvasBlock(object.block)),
   );
-  const onlyFrameless = $derived(menuOpen && allSelectedFrameless);
   const canLinkSingle = $derived(
     menuOpen &&
       single !== null &&
       single.shape !== "arrow" &&
       single.shape !== "pin",
   );
-  const panelImage = $derived.by(() => {
-    if (!menuOpen || !onImageFit || selected.length === 0) return null;
+  const selectedImageFit = $derived.by(() => {
+    if (!canWrite || !onImageFit || selected.length === 0) return null;
     const images: Array<{ id: CanvasObjectId; fit: CanvasImageFit }> = [];
     for (const object of selected) {
       if (object.block?.type !== "image") return null;
@@ -660,13 +663,7 @@
     const same = images.every((entry) => entry.fit === first.fit);
     return { images, fit: same ? first.fit : null };
   });
-  const canShowProperties = $derived(
-    !(
-      allSelectedFrameless &&
-      single === null &&
-      !(onImageFit && selected.every((object) => object.block?.type === "image"))
-    ),
-  );
+  const panelImage = $derived(menuOpen ? selectedImageFit : null);
   const panelLink = $derived.by(() => {
     const block = menuOpen && onLinkLayout && single ? single.block : null;
     if (block?.type !== "link" || !block.link || !single) return null;
@@ -973,11 +970,28 @@
   }
 
   function chooseImageFit(value: string): void {
-    if (!panelImage) return;
+    if (!selectedImageFit) return;
     const next = value as CanvasImageFit;
-    for (const entry of panelImage.images) {
+    for (const entry of selectedImageFit.images) {
       if (entry.fit !== next) onImageFit?.(entry.id, next);
     }
+  }
+
+  function handleImageDownload(
+    event: MouseEvent,
+    download: CanvasImageDownload,
+  ): void {
+    if (isAndroidNative()) {
+      event.preventDefault();
+      void fetch(download.url, { credentials: "include" })
+        .then((response) => (response.ok ? response.blob() : null))
+        .then((data) => {
+          if (data) return saveAndroidBlobFile(data, download.filename);
+          return false;
+        })
+        .catch(() => {});
+    }
+    onClosePanel();
   }
 
   function chooseLinkLayout(value: string): void {
@@ -1279,6 +1293,27 @@
   </div>
 {/snippet}
 
+{#snippet strokeWidthField()}
+  <div class="canvas-field">
+    <span class="canvas-field-name">Width</span>
+    <div class="canvas-swatches">
+      {#each CANVAS_STROKE_WIDTHS as width (width)}
+        <button
+          type="button"
+          class="canvas-width"
+          class:active={panelStyle.stroke_width === width}
+          aria-pressed={panelStyle.stroke_width === width}
+          aria-label={`Stroke width ${width}`}
+          title={`Stroke width ${width}`}
+          onclick={() => onApplyStyle({ stroke_width: width })}
+        >
+          <span style:height={`${width}px`}></span>
+        </button>
+      {/each}
+    </div>
+  </div>
+{/snippet}
+
 {#snippet choices(
   property:
     | "stroke_style"
@@ -1553,139 +1588,180 @@
     blockContextMenu
     onclose={() => onClosePanel()}
   >
-    {#if menuDot !== null}
-      <button
-        type="button"
-        role="menuitem"
-        onclick={() => {
-          const dot = menuDot;
-          if (dot !== null) onAct(() => onRemoveDots([dot]));
-        }}
-      >
-        <Icon name="close" size={14} />
-        <span>Remove dot</span>
-      </button>
-    {/if}
-    {#if editedArrow && editedArrow.points.length > 0}
-            <button
-        type="button"
-        role="menuitem"
-        onclick={() => onAct(() => onRemoveDots("all"))}
-      >
-        <Icon name="arrow" size={14} />
-        <span>Remove all dots</span>
-      </button>
-      <span class="canvas-menu-divider" role="separator"></span>
-    {/if}
-    {#if canShowProperties}
+    {#if canWrite}
+      {#if menuDot !== null}
+        <button
+          type="button"
+          role="menuitem"
+          onclick={() => {
+            const dot = menuDot;
+            if (dot !== null) onAct(() => onRemoveDots([dot]));
+          }}
+        >
+          <Icon name="close" size={14} />
+          <span>Remove dot</span>
+        </button>
+      {/if}
+      {#if editedArrow && editedArrow.points.length > 0}
+        <button
+          type="button"
+          role="menuitem"
+          onclick={() => onAct(() => onRemoveDots("all"))}
+        >
+          <Icon name="arrow" size={14} />
+          <span>Remove all dots</span>
+        </button>
+        <span class="canvas-menu-divider" role="separator"></span>
+      {/if}
       <button type="button" role="menuitem" onclick={onOpenProperties}>
         <Icon name="palette" size={14} />
         <span>Properties…</span>
       </button>
+      {#if selectedImageFit}
+        {#if selectedImageFit.fit !== "fit"}
+          <button
+            type="button"
+            role="menuitem"
+            onclick={() => onAct(() => chooseImageFit("fit"))}
+          >
+            <Icon name="image-fit" size={14} />
+            <span>Fit image</span>
+          </button>
+        {/if}
+        {#if selectedImageFit.fit !== "fill"}
+          <button
+            type="button"
+            role="menuitem"
+            onclick={() => onAct(() => chooseImageFit("fill"))}
+          >
+            <Icon name="image-fill" size={14} />
+            <span>Fill with image</span>
+          </button>
+        {/if}
+      {/if}
     {/if}
-    {#if singlePin?.pin?.coordinates}
-      {@const pinCoords = singlePin.pin.coordinates}
-      {#if onCopyPinCoordinates}
+    {#if imageDownload}
+      <a
+        href={imageDownload.url}
+        download={imageDownload.filename}
+        role="menuitem"
+        class="canvas-menu-link"
+        title={`Download ${imageDownload.alt}`}
+        onclick={(event) => handleImageDownload(event, imageDownload)}
+      >
+        <Icon name="download" size={14} />
+        <span>Download</span>
+      </a>
+    {/if}
+    {#if canWrite}
+      {#if singlePin?.pin?.coordinates}
+        {@const pinCoords = singlePin.pin.coordinates}
+        {#if onCopyPinCoordinates}
+          <button
+            type="button"
+            role="menuitem"
+            onclick={() =>
+              onAct(() => onCopyPinCoordinates(pinCoords.lat, pinCoords.lng))}
+          >
+            <Icon name="copy" size={14} />
+            <span>Copy coordinates</span>
+          </button>
+        {/if}
+        <a
+          href={osmExternalUrl(pinCoords.lat, pinCoords.lng)}
+          target="_blank"
+          rel="noopener noreferrer"
+          referrerpolicy="no-referrer"
+          role="menuitem"
+          class="map-menu-link"
+          onclick={() => onClosePanel()}
+        >
+          <Icon name="external-link" size={14} />
+          <span>Open in OpenStreetMap</span>
+        </a>
+      {/if}
+      {#if canRenameSingle}
+        <button type="button" role="menuitem" onclick={onRenameSelected}>
+          <Icon name="pencil" size={14} />
+          <span>Rename</span>
+        </button>
+      {/if}
+      {#if canGroup}
+        <button
+          type="button"
+          role="menuitem"
+          onclick={() => onAct(onGroupSelected)}
+        >
+          <Icon name="list" size={14} />
+          <span>Group</span>
+          <kbd>Ctrl G</kbd>
+        </button>
+      {/if}
+      {#if canUngroup}
+        <button
+          type="button"
+          role="menuitem"
+          onclick={() => onAct(onUngroupSelected)}
+        >
+          <Icon name="list" size={14} />
+          <span>Ungroup</span>
+          <kbd>Ctrl ⇧ G</kbd>
+        </button>
+      {/if}
+      <button
+        type="button"
+        role="menuitem"
+        onclick={() => onAct(onDuplicateSelected)}
+      >
+        <Icon name="copy" size={14} />
+        <span>Duplicate</span>
+        <kbd>Ctrl D</kbd>
+      </button>
+      <span class="canvas-menu-divider" role="separator"></span>
+      {#each LAYERS.toReversed() as layer (layer.move)}
         <button
           type="button"
           role="menuitem"
           onclick={() =>
-            onAct(() => onCopyPinCoordinates(pinCoords.lat, pinCoords.lng))}
+            onAct(() =>
+              onLayer(
+                selected.map((object) => object.id),
+                layer.move,
+              ),
+            )}
         >
-          <Icon name="copy" size={14} />
-          <span>Copy coordinates</span>
+          <span class="canvas-menu-glyph" aria-hidden="true">
+            {layer.glyph}
+          </span>
+          <span>{layer.label}</span>
         </button>
-      {/if}
-      <a
-        href={osmExternalUrl(pinCoords.lat, pinCoords.lng)}
-        target="_blank"
-        rel="noopener noreferrer"
-        referrerpolicy="no-referrer"
-        role="menuitem"
-        class="map-menu-link"
-        onclick={() => onClosePanel()}
-      >
-        <Icon name="external-link" size={14} />
-        <span>Open in OpenStreetMap</span>
-      </a>
-    {/if}
-    {#if canRenameSingle}
-            <button type="button" role="menuitem" onclick={onRenameSelected}>
-        <Icon name="pencil" size={14} />
-        <span>Rename</span>
-      </button>
-    {/if}
-    {#if canGroup}
+      {/each}
+      <span class="canvas-menu-divider" role="separator"></span>
       <button
         type="button"
         role="menuitem"
-        onclick={() => onAct(onGroupSelected)}
+        class="danger"
+        onclick={() => onAct(onRemoveSelected)}
       >
-        <Icon name="list" size={14} />
-        <span>Group</span>
-        <kbd>Ctrl G</kbd>
+        <Icon name="trash" size={14} />
+        <span>Delete</span>
+        <kbd>Del</kbd>
       </button>
     {/if}
-    {#if canUngroup}
-      <button
-        type="button"
-        role="menuitem"
-        onclick={() => onAct(onUngroupSelected)}
-      >
-        <Icon name="list" size={14} />
-        <span>Ungroup</span>
-        <kbd>Ctrl ⇧ G</kbd>
-      </button>
-    {/if}
-    <button
-      type="button"
-      role="menuitem"
-      onclick={() => onAct(onDuplicateSelected)}
-    >
-      <Icon name="copy" size={14} />
-      <span>Duplicate</span>
-      <kbd>Ctrl D</kbd>
-    </button>
-    <span class="canvas-menu-divider" role="separator"></span>
-    {#each LAYERS.toReversed() as layer (layer.move)}
-      <button
-        type="button"
-        role="menuitem"
-        onclick={() =>
-          onAct(() =>
-            onLayer(
-              selected.map((object) => object.id),
-              layer.move,
-            ),
-          )}
-      >
-        <span class="canvas-menu-glyph" aria-hidden="true">
-          {layer.glyph}
-        </span>
-        <span>{layer.label}</span>
-      </button>
-    {/each}
-    <span class="canvas-menu-divider" role="separator"></span>
-    <button
-      type="button"
-      role="menuitem"
-      class="danger"
-      onclick={() => onAct(onRemoveSelected)}
-    >
-      <Icon name="trash" size={14} />
-      <span>Delete</span>
-      <kbd>Del</kbd>
-    </button>
   </FloatingMenu>
 {/if}
 
-{#if (canWrite && ((menuOpen && (showPinPanel || canShowProperties)) || (!menuOpen && (shapeTool || tool === "arrow" || tool === "pin") && !nextPanelCollapsed))) || (isMapMode && !canWrite && menuOpen && singlePin !== null)}
+{#if (canWrite && (menuOpen || ((shapeTool || tool === "arrow" || tool === "pin") && !nextPanelCollapsed))) || (isMapMode && !canWrite && menuOpen && singlePin !== null)}
   {@const tabs = showPinPanel
     ? []
     : [
         { id: "card", label: "Card", show: !onlyText && !onlyFrameless },
         { id: "text", label: "Text", show: !onlyArrows && !onlyBlocks },
-        { id: "image", label: "Image", show: panelImage !== null },
+        {
+          id: "image",
+          label: "Image",
+          show: onlyFrameless || panelImage !== null,
+        },
         { id: "link", label: "Link", show: panelLink !== null },
         {
           id: "position",
@@ -2078,28 +2154,11 @@
         {/if}
         {#if !onlyText}
           {#if !onlyLegacyLinks}
-            <div class="canvas-field">
-              <span class="canvas-field-name">Width</span>
-              <div class="canvas-swatches">
-                {#each CANVAS_STROKE_WIDTHS as width (width)}
-                  <button
-                    type="button"
-                    class="canvas-width"
-                    class:active={panelStyle.stroke_width === width}
-                    aria-pressed={panelStyle.stroke_width === width}
-                    aria-label={`Stroke width ${width}`}
-                    title={`Stroke width ${width}`}
-                    onclick={() => onApplyStyle({ stroke_width: width })}
-                  >
-                    <span style:height={`${width}px`}></span>
-                  </button>
-                {/each}
-              </div>
-            </div>
+            {@render strokeWidthField()}
           {/if}
           <div class="canvas-field">
             <span class="canvas-field-name">Border</span>
-                        {@render choices(
+            {@render choices(
               "stroke_style",
               onlyArrows
                 ? STROKE_STYLES.filter((choice) => choice.value !== "none")
@@ -2195,16 +2254,52 @@
         {#if canLinkSingle && single}
                     {@render textLinkBlock(single)}
         {/if}
-      {:else if tab === "image" && panelImage}
+      {:else if tab === "image"}
+        {#if panelImage}
+          <div class="canvas-field">
+            <span class="canvas-field-name">Fit</span>
+            {@render choices(
+              "fit",
+              IMAGE_FITS,
+              panelImage.fit ?? "",
+              chooseImageFit,
+            )}
+          </div>
+        {/if}
+        <div class="canvas-field wide">
+          <div class="canvas-field-head">
+            <span class="canvas-field-name">Stroke</span>
+            {@render inlineLink("stroke")}
+          </div>
+          {@render inks("stroke")}
+        </div>
+        {@render strokeWidthField()}
         <div class="canvas-field">
-          <span class="canvas-field-name">Image</span>
+          <span class="canvas-field-name">Border</span>
           {@render choices(
-            "fit",
-            IMAGE_FITS,
-            panelImage.fit ?? "",
-            chooseImageFit,
+            "stroke_style",
+            STROKE_STYLES,
+            panelStyle.stroke_style,
           )}
         </div>
+        <div class="canvas-field">
+          <span class="canvas-field-name">Corners</span>
+          {@render choices("corner", CORNERS, panelStyle.corner)}
+        </div>
+        {#if imageDownload}
+          <div class="canvas-panel-actions">
+            <a
+              href={imageDownload.url}
+              download={imageDownload.filename}
+              class="canvas-panel-action-link"
+              title={`Download ${imageDownload.alt}`}
+              onclick={(event) => handleImageDownload(event, imageDownload)}
+            >
+              <Icon name="download" size={13} />
+              <span>Download</span>
+            </a>
+          </div>
+        {/if}
       {:else if tab === "link" && panelLink}
         <div class="canvas-field">
           <span class="canvas-field-name">Card</span>

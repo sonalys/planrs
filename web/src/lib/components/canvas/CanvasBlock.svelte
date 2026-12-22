@@ -223,6 +223,7 @@
   import {
     type CanvasBlockValue,
     type CanvasEmbedContext,
+    type CanvasImageDownload,
     type CanvasImageFit,
     type CanvasLinkConfig,
     canvasBlockBarHeight,
@@ -2058,6 +2059,34 @@
   let measuredImageSizes = $state.raw<
     ReadonlyMap<string, { blob: string; width: number; height: number }>
   >(new Map());
+  let imageDownloads = $state.raw<ReadonlyMap<string, CanvasImageDownload>>(
+    new Map(),
+  );
+
+  function reportImageDownload(
+    id: CanvasObjectId,
+    download: CanvasImageDownload | null,
+  ): void {
+    const prev = imageDownloads.get(id);
+    if (!download) {
+      if (!prev) return;
+      const next = new Map(imageDownloads);
+      next.delete(id);
+      imageDownloads = next;
+      return;
+    }
+    if (
+      prev &&
+      prev.url === download.url &&
+      prev.filename === download.filename &&
+      prev.alt === download.alt
+    ) {
+      return;
+    }
+    const next = new Map(imageDownloads);
+    next.set(id, download);
+    imageDownloads = next;
+  }
 
   function reportImageNaturalSize(
     id: CanvasObjectId,
@@ -3126,8 +3155,15 @@
       selected.length > 0 &&
       (canWrite || (isMapMode && single?.shape === "pin")),
   );
+  const singleImageDownload = $derived(
+    single?.block?.type === "image"
+      ? (imageDownloads.get(single.id) ?? null)
+      : null,
+  );
   const actionsOpen = $derived(
-    menu?.view === "menu" && canWrite && selected.length > 0,
+    menu?.view === "menu" &&
+      selected.length > 0 &&
+      (canWrite || singleImageDownload !== null),
   );
   const canPasteFiles = $derived(
     Boolean(canWrite && (isMapMode ? map?.onPasteFilesMap : onpastefiles)),
@@ -3399,6 +3435,7 @@
     },
     flushNudge: () => keyboard.flushNudge(),
     openMenu,
+    canOpenObjectMenu,
     canOpenSurfaceMenu: () => canPasteAnything,
     openSurfaceMenu,
     startEditing,
@@ -3555,6 +3592,7 @@
     cancelActiveGesture: () => gestures.cancelActiveGesture(),
     commitDrafts: () => gestures.commitDrafts(),
     openMenu: (screen) => openMenu(screen),
+    canOpenMenu: () => canOpenObjectMenu(null),
     chooseTool: (next) => chooseTool(next, true),
     groupSelected,
     ungroupSelected,
@@ -4111,14 +4149,28 @@
     });
   }
 
+  function canOpenObjectMenu(hit: CanvasObject | null): boolean {
+    if (canWrite) return true;
+    const target =
+      hit ??
+      (selection.length === 1
+        ? (shownIndex.byId.get(selection[0] ?? "") ?? null)
+        : null);
+    return (
+      target?.block?.type === "image" && imageDownloads.has(target.id)
+    );
+  }
+
   function openMenu(
     screen: Point,
     hit: CanvasObject | null = null,
     dot: number | null = null,
   ): void {
-    if (!canWrite) return;
+    if (!canOpenObjectMenu(hit)) return;
     entered = true;
-    if (hit && !selectionSet.has(hit.id)) selection = grouped([hit.id]);
+    if (hit && !selectionSet.has(hit.id)) {
+      selection = canWrite ? grouped([hit.id]) : [hit.id];
+    }
     if (selection.length === 0) return;
     tool = "select";
     nextPanelCollapsed = true;
@@ -4514,11 +4566,18 @@
         delete rest.text_align;
         delete rest.text_valign;
         if (isFramelessCanvasBlock(object.block)) {
-          delete rest.stroke;
           delete rest.fill;
-          delete rest.stroke_width;
-          delete rest.stroke_style;
-          delete rest.corner;
+          if (
+            object.stroke_style === "none" &&
+            rest.stroke_style === undefined &&
+            !isLocked(object, "stroke_style") &&
+            selected.every((entry) => isFramelessCanvasBlock(entry.block)) &&
+            ((rest.stroke !== undefined && !isLocked(object, "stroke")) ||
+              (rest.stroke_width !== undefined &&
+                !isLocked(object, "stroke_width")))
+          ) {
+            rest.stroke_style = "solid";
+          }
         }
       }
       if (object.shape === "text" && rest.font_size) {
@@ -4905,6 +4964,7 @@
                 if (expanded) expanded = false;
               }}
               onImageNaturalSize={reportImageNaturalSize}
+              onImageDownload={reportImageDownload}
             />
           </div>
         {/if}
@@ -5133,6 +5193,7 @@
       onApplyStyle={applyStyle}
       onChange={emitChanges}
       onImageFit={onimagefit}
+      imageDownload={singleImageDownload}
       getImageNaturalSize={imageNaturalSizeOf}
       onLinkLayout={onlinklayout}
       onLink={(objectId, property, anchor, at) =>

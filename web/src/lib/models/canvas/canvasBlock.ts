@@ -321,6 +321,12 @@ export type CreateCanvasBlock = (
   },
 ) => Promise<CanvasObjectId | null>
 
+export interface CanvasImageDownload {
+  url: string
+  filename: string
+  alt: string
+}
+
 export interface CanvasEmbedContext {
   sectionId: string
   objectId: CanvasObjectId
@@ -341,4 +347,5 @@ export interface CanvasEmbedContext {
   selected: boolean
   inViewport?: boolean
   onImageNaturalSize?: (width: number, height: number) => void
+  onImageDownload?: (download: CanvasImageDownload | null) => void
 }

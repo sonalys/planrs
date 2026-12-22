@@ -2712,24 +2712,129 @@ describe('block objects', () => {
       { id: blockId, values: { fill: 'blue' } },
     ])
   })
-  it('offers one image object its fit without card frame controls', async () => {
+  it('offers one image object its fit, border color, dash, width, and corner controls', async () => {
     const onimagefit = vi.fn()
     const image: CanvasBlockValue = { type: 'image', image: { blob: page } }
-    const { properties, onchange } = setupBlocks({
+    const view = setupBlocks({
       onimagefit,
-      objects: [blockObject(blockId, { block: image })],
+      objects: [
+        blockObject(blockId, {
+          block: image,
+          stroke: 'ink',
+          stroke_width: 2,
+          stroke_style: 'none',
+          corner: 'sharp',
+        }),
+      ],
     })
-    await properties(150, 200)
+    expect(view.frame()?.classList.contains('frameless')).toBe(true)
+    expect(view.frame()?.classList.contains('sharp')).toBe(true)
+    expect(view.frame()?.classList.contains('inked')).toBe(false)
+
+    await view.properties(150, 200)
     expect(tabNames()).toEqual(['Image', 'Position'])
+    expect(screen.queryByRole('button', { name: 'Background blue' })).toBeNull()
+    expect(
+      screen.getByRole('button', {
+        name: 'Link Stroke to a page property',
+      }),
+    ).toBeTruthy()
     const fit = screen.getByRole('button', { name: 'Fit image' })
     expect(fit.getAttribute('aria-pressed')).toBe('true')
+    expect(
+      screen
+        .getByRole('button', { name: 'No border' })
+        .getAttribute('aria-pressed'),
+    ).toBe('true')
+    expect(
+      screen
+        .getByRole('button', { name: 'Straight corners' })
+        .getAttribute('aria-pressed'),
+    ).toBe('true')
     await fireEvent.click(fit)
     expect(onimagefit).not.toHaveBeenCalled()
     await fireEvent.click(
       screen.getByRole('button', { name: 'Fill with image' }),
     )
     expect(onimagefit).toHaveBeenCalledExactlyOnceWith(blockId, 'fill')
-    expect(onchange).not.toHaveBeenCalled()
+    expect(view.onchange).not.toHaveBeenCalled()
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Stroke blue' }))
+    expect(view.onchange).toHaveBeenLastCalledWith([
+      { id: blockId, values: { stroke: 'blue', stroke_style: 'solid' } },
+    ])
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Dashed border' }),
+    )
+    expect(view.onchange).toHaveBeenLastCalledWith([
+      { id: blockId, values: { stroke_style: 'dashed' } },
+    ])
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Dotted border' }),
+    )
+    expect(view.onchange).toHaveBeenLastCalledWith([
+      { id: blockId, values: { stroke_style: 'dotted' } },
+    ])
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Stroke width 4' }),
+    )
+    expect(view.onchange).toHaveBeenLastCalledWith([
+      { id: blockId, values: { stroke_width: 4, stroke_style: 'solid' } },
+    ])
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Rounded corners' }),
+    )
+    expect(view.onchange).toHaveBeenLastCalledWith([
+      { id: blockId, values: { corner: 'round' } },
+    ])
+
+    await view.rerender({
+      objects: [
+        blockObject(blockId, {
+          block: image,
+          stroke: 'blue',
+          stroke_width: 4,
+          stroke_style: 'dashed',
+          corner: 'round',
+        }),
+      ],
+    })
+    await tick()
+    expect(view.frame()?.classList.contains('frameless')).toBe(true)
+    expect(view.frame()?.classList.contains('sharp')).toBe(false)
+    expect(view.frame()?.classList.contains('inked')).toBe(true)
+    expect(view.frame()?.style.getPropertyValue('--block-stroke')).toBe(
+      'var(--ink-blue-stroke)',
+    )
+    expect(view.frame()?.style.getPropertyValue('--block-border-width')).toBe(
+      '4px',
+    )
+    expect(view.frame()?.style.getPropertyValue('--block-border-style')).toBe(
+      'dashed',
+    )
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Stroke red' }))
+    expect(view.onchange).toHaveBeenLastCalledWith([
+      { id: blockId, values: { stroke: 'red' } },
+    ])
+
+    await view.rerender({
+      objects: [
+        blockObject(blockId, {
+          block: image,
+          stroke: 'ink',
+          stroke_width: 2,
+          stroke_style: 'solid',
+          corner: 'sharp',
+        }),
+      ],
+    })
+    await tick()
+    expect(view.frame()?.classList.contains('inked')).toBe(true)
+    expect(view.frame()?.classList.contains('sharp')).toBe(true)
+    expect(view.frame()?.style.getPropertyValue('--block-stroke')).toBe(
+      'var(--ink-ink-stroke)',
+    )
   })
   it('renders an image block frameless without a header and drags from anywhere on the image', async () => {
     const image: CanvasBlockValue = { type: 'image', image: { blob: page } }
@@ -2936,7 +3041,7 @@ describe('block objects', () => {
       },
     ])
 
-    await view.properties(250, 250)
+    await view.properties(250, 250, 'Position')
     const widthInput = screen.getByLabelText('Width') as HTMLInputElement
     widthInput.value = '200'
     await fireEvent.change(widthInput)
@@ -3028,7 +3133,86 @@ describe('block objects', () => {
     expect(view.frame()?.style.width).toBe('360px')
     expect(view.frame()?.style.height).toBe('360px')
   })
-  it('offers fit for multiple selected images and skips frame styles on images in mixed selections', async () => {
+  it('offers image fit toggle and download in the popup menu for writers and download-only for readers', async () => {
+    const onimagefit = vi.fn()
+    const image: CanvasBlockValue = { type: 'image', image: { blob: page } }
+    const view = setupBlocks({
+      onimagefit,
+      objects: [
+        blockObject(blockId, {
+          block: image,
+          stroke_style: 'none',
+          corner: 'sharp',
+        }),
+      ],
+    })
+    view.context(blockId)?.onImageDownload?.({
+      url: 'blob:test/img',
+      filename: 'Diagram.png',
+      alt: 'Diagram',
+    })
+    await tick()
+
+    await view.menu(200, 200)
+    expect(screen.getByRole('menuitem', { name: 'Properties…' })).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: 'Fit image' })).toBeNull()
+    const fillItem = screen.getByRole('menuitem', { name: 'Fill with image' })
+    const downloadItem = screen.getByRole('menuitem', { name: 'Download' })
+    expect(downloadItem.getAttribute('href')).toBe('blob:test/img')
+    expect(downloadItem.getAttribute('download')).toBe('Diagram.png')
+    await fireEvent.click(fillItem)
+    expect(onimagefit).toHaveBeenCalledExactlyOnceWith(blockId, 'fill')
+
+    await view.rerender({
+      objects: [
+        blockObject(blockId, {
+          block: { type: 'image', image: { blob: page }, fit: 'fill' },
+          stroke_style: 'none',
+          corner: 'sharp',
+        }),
+      ],
+    })
+    await tick()
+    await view.menu(200, 200)
+    expect(screen.getByRole('menuitem', { name: 'Fit image' })).toBeTruthy()
+    expect(
+      screen.queryByRole('menuitem', { name: 'Fill with image' }),
+    ).toBeNull()
+    await fireEvent.click(screen.getByRole('menuitem', { name: 'Properties…' }))
+    const panelDownload = screen.getByRole('link', { name: 'Download' })
+    expect(panelDownload.getAttribute('href')).toBe('blob:test/img')
+    expect(panelDownload.getAttribute('download')).toBe('Diagram.png')
+    view.unmount()
+
+    const reader = setupBlocks({
+      canWrite: false,
+      onimagefit,
+      objects: [
+        blockObject(blockId, {
+          block: image,
+          stroke_style: 'none',
+          corner: 'sharp',
+        }),
+        shape(second, { x: 500, y: 100, width: 140, height: 80 }),
+      ],
+    })
+    reader.context(blockId)?.onImageDownload?.({
+      url: 'blob:test/reader',
+      filename: 'Photo.png',
+      alt: 'Photo',
+    })
+    await tick()
+
+    await reader.menu(550, 130)
+    expect(screen.queryByRole('menu')).toBeNull()
+
+    await reader.menu(200, 200)
+    const items = screen.getAllByRole('menuitem')
+    expect(items.map((item) => item.textContent?.trim())).toEqual(['Download'])
+    expect(items[0]?.getAttribute('href')).toBe('blob:test/reader')
+    expect(items[0]?.getAttribute('download')).toBe('Photo.png')
+  })
+  it('offers fit, border, and corners for multiple selected images and skips only background fill in mixed selections', async () => {
     const onimagefit = vi.fn()
     const imageA: CanvasBlockValue = { type: 'image', image: { blob: page } }
     const imageB: CanvasBlockValue = {
@@ -3039,8 +3223,18 @@ describe('block objects', () => {
     const multi = setupBlocks({
       onimagefit,
       objects: [
-        blockObject(blockId, { block: imageA }),
-        blockObject(first, { x: 460, y: 100, block: imageB }),
+        blockObject(blockId, {
+          block: imageA,
+          stroke_style: 'none',
+          corner: 'sharp',
+        }),
+        blockObject(first, {
+          x: 460,
+          y: 100,
+          block: imageB,
+          stroke_style: 'dashed',
+          corner: 'sharp',
+        }),
       ],
     })
     await fireEvent.keyDown(multi.surface, { key: 'a', ctrlKey: true })
@@ -3050,12 +3244,35 @@ describe('block objects', () => {
       screen.getByRole('button', { name: 'Fill with image' }),
     )
     expect(onimagefit).toHaveBeenCalledExactlyOnceWith(blockId, 'fill')
+    await fireEvent.click(screen.getByRole('button', { name: 'Stroke red' }))
+    expect(multi.onchange).toHaveBeenLastCalledWith([
+      { id: blockId, values: { stroke: 'red', stroke_style: 'solid' } },
+      { id: first, values: { stroke: 'red' } },
+    ])
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Dashed border' }),
+    )
+    expect(multi.onchange).toHaveBeenLastCalledWith([
+      { id: blockId, values: { stroke_style: 'dashed' } },
+      { id: first, values: { stroke_style: 'dashed' } },
+    ])
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Rounded corners' }),
+    )
+    expect(multi.onchange).toHaveBeenLastCalledWith([
+      { id: blockId, values: { corner: 'round' } },
+      { id: first, values: { corner: 'round' } },
+    ])
     multi.unmount()
 
     const mixed = setupBlocks({
       onimagefit,
       objects: [
-        blockObject(blockId, { block: imageA }),
+        blockObject(blockId, {
+          block: imageA,
+          stroke_style: 'none',
+          corner: 'sharp',
+        }),
         shape(second, { x: 500, y: 100, width: 140, height: 80 }),
       ],
     })
@@ -3063,8 +3280,27 @@ describe('block objects', () => {
     await mixed.properties(550, 130)
     expect(tabNames()).toEqual(['Card', 'Text'])
     await fireEvent.click(screen.getByRole('button', { name: 'Dashed border' }))
-    expect(mixed.onchange).toHaveBeenCalledExactlyOnceWith([
+    expect(mixed.onchange).toHaveBeenLastCalledWith([
+      { id: blockId, values: { stroke_style: 'dashed' } },
       { id: second, values: { stroke_style: 'dashed' } },
+    ])
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Rounded corners' }),
+    )
+    expect(mixed.onchange).toHaveBeenLastCalledWith([
+      { id: blockId, values: { corner: 'round' } },
+      { id: second, values: { corner: 'round' } },
+    ])
+    await fireEvent.click(screen.getByRole('button', { name: 'Stroke blue' }))
+    expect(mixed.onchange).toHaveBeenLastCalledWith([
+      { id: blockId, values: { stroke: 'blue' } },
+      { id: second, values: { stroke: 'blue' } },
+    ])
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Background blue' }),
+    )
+    expect(mixed.onchange).toHaveBeenLastCalledWith([
+      { id: second, values: { fill: 'blue' } },
     ])
   })
   it('offers one link object its card layout', async () => {
@@ -3090,11 +3326,20 @@ describe('block objects', () => {
   it('offers no fit or layout where it cannot be stored, or to a link without one', async () => {
     const image: CanvasBlockValue = { type: 'image', image: { blob: page } }
     const view = setupBlocks({
-      objects: [blockObject(blockId, { block: image })],
+      objects: [
+        blockObject(blockId, {
+          block: image,
+          stroke_style: 'none',
+          corner: 'sharp',
+        }),
+      ],
     })
     await view.properties(150, 200)
-    expect(screen.queryAllByRole('tab')).toEqual([])
+    expect(tabNames()).toEqual(['Image', 'Position'])
     expect(screen.queryByRole('button', { name: 'Fit image' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Dashed border' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Rounded corners' })).toBeTruthy()
+    await fireEvent.click(screen.getByRole('tab', { name: 'Position' }))
     expect(screen.getByRole('spinbutton', { name: 'Width' })).toBeTruthy()
     view.unmount()
     const empty = setupBlocks({

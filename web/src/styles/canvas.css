@@ -1528,7 +1528,7 @@
   padding: 4px;
 }
 
-.floating-menu.canvas-menu button {
+.floating-menu.canvas-menu :is(button, a) {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1536,7 +1536,7 @@
   padding: 0 10px;
 }
 
-.floating-menu.canvas-menu button span:not(.canvas-menu-glyph) {
+.floating-menu.canvas-menu :is(button, a) span:not(.canvas-menu-glyph) {
   flex: 1;
 }
 
@@ -1625,7 +1625,7 @@
   transform-origin: 0 0;
 }
 
-.canvas-block-object.inked .canvas-block-frame {
+.canvas-block-object:not(.frameless).inked .canvas-block-frame {
   border: var(--block-border-width, 1px) var(--block-border-style, solid)
     var(--block-stroke);
 }
@@ -1636,7 +1636,6 @@
 }
 
 .canvas-object.canvas-block-object.frameless {
-  border-radius: 0;
   background: transparent;
   box-shadow: none;
 }
@@ -1656,7 +1655,17 @@
 
 .canvas-block-object.frameless .canvas-block-frame {
   border: 0;
-  border-radius: 0;
+}
+
+.canvas-block-object.frameless.inked .canvas-block-frame::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  border: var(--block-border-width, 2px) var(--block-border-style, solid)
+    var(--block-stroke);
+  border-radius: inherit;
+  pointer-events: none;
 }
 
 .canvas-block-object.frameless .canvas-block-content {
@@ -1679,12 +1688,6 @@
   .canvas-block-content {
   cursor: default;
   touch-action: auto;
-}
-
-.canvas-block-object.frameless.dragging-self
-  :is(.canvas-image-actions, .image-block-download) {
-  opacity: 0;
-  pointer-events: none;
 }
 
 .canvas-block-bar {
@@ -2090,6 +2093,44 @@
   cursor: default;
 }
 
+.canvas-panel-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-block-start: 4px;
+}
+
+.canvas-panel-action-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-block-size: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--canvas-line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--canvas-ink);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .canvas-panel-action-link:hover {
+    background: var(--canvas-island-hover);
+    text-decoration: none;
+  }
+}
+
+.canvas-panel-action-link:focus-visible {
+  outline: 2px solid var(--canvas-accent);
+  outline-offset: 1px;
+}
+
 .canvas-choice span {
   width: 14px;
   height: 12px;
@@ -2278,6 +2319,10 @@
   .canvas-fit-btn:focus-visible {
     outline: 2px solid Highlight;
     outline-offset: -2px;
+  }
+
+  .canvas-panel-action-link:focus-visible {
+    outline-color: Highlight;
   }
 }
 

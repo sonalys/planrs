@@ -104,6 +104,7 @@ export interface CanvasKeyboardContext {
   cancelActiveGesture: () => void
   commitDrafts: () => void
   openMenu: (screen: Point) => void
+  canOpenMenu?: () => boolean
   chooseTool: (tool: Tool) => void
   groupSelected: () => void
   ungroupSelected: () => void
@@ -375,7 +376,7 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
     if (
       (event.key === 'ContextMenu' ||
         (event.key === 'F10' && event.shiftKey)) &&
-      canWrite &&
+      (canWrite || ctx.canOpenMenu?.()) &&
       selected[0]
     ) {
       const first = selected[0]
