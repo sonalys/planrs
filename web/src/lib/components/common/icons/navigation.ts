@@ -28,6 +28,20 @@ export const navigationIcons = {
       { type: 'path', d: 'M6 8h4M6 11h4' },
     ],
   },
+  'page-filled': {
+    viewBox: '0 0 16 16',
+    width: 16,
+    height: 16,
+    fill: 'currentColor',
+    stroke: 'none',
+    shapes: [
+      {
+        type: 'path',
+        d: 'M4.5 1.75A1.5 1.5 0 0 0 3 3.25v9.5a1.5 1.5 0 0 0 1.5 1.5h7a1.5 1.5 0 0 0 1.5-1.5V6.25H9.5a.75.75 0 0 1-.75-.75V1.75Z',
+      },
+      { type: 'path', d: 'M9.85 2v3.15H13Z' },
+    ],
+  },
   folder: {
     viewBox: '0 0 16 16',
     width: 16,
@@ -36,6 +50,17 @@ export const navigationIcons = {
     strokeLinecap: 'round',
     strokeLinejoin: 'round',
     shapes: [{ type: 'path', d: 'M2 4h4l1.5 2H14v6.5H2Z' }],
+  },
+  'folder-filled': {
+    viewBox: '0 0 16 16',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.5,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      { type: 'path', d: 'M2 4h4l1.5 2H14v6.5H2Z', fill: 'currentColor' },
+    ],
   },
   'folder-plus': {
     viewBox: '0 0 16 16',
@@ -349,6 +374,21 @@ export const navigationIcons = {
     strokeLinecap: 'round',
     strokeLinejoin: 'round',
     shapes: [{ type: 'path', d: 'M2.25 3.5h11.5L9.5 8.25v4.25l-3-1.5V8.25Z' }],
+  },
+  'collection-filled': {
+    viewBox: '0 0 16 16',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.5,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      {
+        type: 'path',
+        d: 'M2.25 3.5h11.5L9.5 8.25v4.25l-3-1.5V8.25Z',
+        fill: 'currentColor',
+      },
+    ],
   },
   'view-table': {
     viewBox: '0 0 16 16',

@@ -9,6 +9,7 @@ import {
   buildTreeBackdropGradient,
   collapsedIdsForCollapseAll,
   collapsedIdsForExpandNextLevel,
+  computeTreeContinuations,
   findCollectionByBlockId,
   findFolderById,
   findNodeByBlockId,
@@ -1010,43 +1011,65 @@ describe('collapsible sidebar folders', () => {
     expect(rows[5].ancestors).toEqual(['collection'])
 
     expect(buildTreeBackdropGradient([])).toBe('')
-    const selfFolderBg = buildTreeBackdropGradient([], 'folder')
-    expect(selfFolderBg).toContain('--sidebar-folder-color')
-    expect(selfFolderBg).toContain('8%')
-    expect(selfFolderBg).not.toContain('--sidebar-collection-color')
-    const selfCollectionBg = buildTreeBackdropGradient([], 'collection')
-    expect(selfCollectionBg).toContain('--sidebar-collection-color')
-    expect(selfCollectionBg).toContain('9%')
-    const folderBg = buildTreeBackdropGradient(['folder'])
-    expect(folderBg).toContain('--sidebar-folder-color')
-    expect(folderBg).toContain('32%')
-    expect(folderBg).toContain('transparent 14px, transparent 100%')
-    expect(folderBg).not.toContain('6%')
-    expect(folderBg).not.toContain('--sidebar-collection-color')
-    const nestedChildBg = buildTreeBackdropGradient(['folder', 'folder'])
-    expect(nestedChildBg).toContain('32%')
-    expect(nestedChildBg).toContain('transparent 34px, transparent 100%')
-    expect(nestedChildBg).not.toContain('6%')
-    expect(nestedChildBg).not.toContain('9%')
-    expect(nestedChildBg).not.toContain('12%')
-    const nestedHeaderBg = buildTreeBackdropGradient(
-      ['folder', 'folder'],
-      'folder',
+    expect(
+      computeTreeContinuations([
+        { depth: 0 },
+        { depth: 1 },
+        { depth: 1 },
+        { depth: 2 },
+        { depth: 0 },
+      ]),
+    ).toEqual([[], [true], [false], [false, false], []])
+    expect(
+      computeTreeContinuations([
+        { depth: 0 },
+        { depth: 1 },
+        { depth: 2 },
+        { depth: 1 },
+      ]),
+    ).toEqual([[], [true], [true, false], [false]])
+
+    const folderBg = buildTreeBackdropGradient(['folder'], [true], false)
+    expect(folderBg).toContain(
+      'color-mix(in oklab, var(--sidebar-folder-color) 32%, transparent)) 13px 0 / 1px 100% no-repeat',
     )
-    expect(nestedHeaderBg).toContain('transparent 0px, transparent 13px')
-    expect(nestedHeaderBg).toContain('8%')
-    expect(nestedHeaderBg).not.toContain('6%')
-    expect(nestedHeaderBg).not.toContain('9%')
-    const overrideBg = buildTreeBackdropGradient(['folder'], 'collection')
-    expect(overrideBg).toContain('--sidebar-folder-color')
-    expect(overrideBg).toContain('--sidebar-collection-color')
-    expect(overrideBg).toContain('9%')
-    const nestedBg = buildTreeBackdropGradient(['folder', 'collection'])
-    expect(nestedBg).toContain('--sidebar-folder-color')
-    expect(nestedBg).toContain('--sidebar-collection-color')
-    expect(nestedBg).toContain('transparent 0px, transparent 13px')
-    expect(nestedBg).toContain('4%')
-    expect(nestedBg).not.toContain(' 6%')
+    expect(folderBg).not.toContain('4%')
+    expect(folderBg).not.toContain('--sidebar-collection-color')
+
+    const lastLeafBg = buildTreeBackdropGradient(['folder'], [false], false)
+    expect(lastLeafBg).toContain('13px 0 / 1px calc(50% + 0.5px) no-repeat')
+    expect(lastLeafBg).toContain('14px 50% / 5px 1px no-repeat')
+
+    const lastSubfolderBg = buildTreeBackdropGradient(['folder'], [false], true)
+    expect(lastSubfolderBg).toContain('13px 0 / 1px 100% no-repeat')
+    expect(lastSubfolderBg).not.toContain('5px 1px')
+
+    const collectionBg = buildTreeBackdropGradient(['collection'], [false], false)
+    expect(collectionBg).toContain('--sidebar-collection-color')
+    expect(collectionBg).toContain('36%')
+    expect(collectionBg).toContain('14px 50% / 5px 1px no-repeat')
+    expect(collectionBg).not.toContain('--sidebar-folder-color')
+
+    const nestedLastBg = buildTreeBackdropGradient(
+      ['folder', 'collection'],
+      [false, false],
+      false,
+    )
+    expect(nestedLastBg).not.toContain('13px')
+    expect(nestedLastBg).toContain('--sidebar-collection-color')
+    expect(nestedLastBg).toContain('33px 0 / 1px calc(50% + 0.5px) no-repeat')
+    expect(nestedLastBg).toContain('34px 50% / 5px 1px no-repeat')
+
+    const nestedContinuingBg = buildTreeBackdropGradient(
+      ['folder', 'collection'],
+      [true, false],
+      false,
+    )
+    expect(nestedContinuingBg).toContain('13px 0 / 1px 100% no-repeat')
+    expect(nestedContinuingBg).toContain(
+      '33px 0 / 1px calc(50% + 0.5px) no-repeat',
+    )
+    expect(nestedContinuingBg).toContain('34px 50% / 5px 1px no-repeat')
   })
 
   it('unwraps the workspace root by one level and merges stray top-level siblings inside workspace', () => {

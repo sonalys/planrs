@@ -995,8 +995,13 @@ describe('Sidebar keyboard', () => {
     expect(folderRow).not.toHaveClass('current-folder')
     expect(pageRow).toHaveClass('selected')
     const folderCollapse = folderRow?.closest('.sidebar-row-collapse')
-    expect(folderCollapse?.getAttribute('style')).toContain(
+    const pageCollapse = pageRow?.closest('.sidebar-row-collapse')
+    expect(folderCollapse?.getAttribute('style')).toBeNull()
+    expect(pageCollapse?.getAttribute('style')).toContain(
       '--sidebar-folder-color',
+    )
+    expect(pageCollapse?.getAttribute('style')).toContain(
+      '13px 0 / 1px calc(50% + 0.5px) no-repeat',
     )
 
     await rerender(
