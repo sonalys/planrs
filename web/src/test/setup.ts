@@ -318,6 +318,24 @@ afterAll(async () => {
     pageDocumentState.socket = null
     pageDocumentState.crdt = null
   }
+  if (
+    testSource &&
+    !/\bvi\.(?:mock|doMock)\(/.test(testSource) &&
+    /\b(?:routingState|openRouteHash|openMobileNotificationTarget|handleHashChange|applyRoute|openDocumentReference|openUserProfile|leavePublicMode)\b/.test(
+      testSource,
+    )
+  ) {
+    const { routingState } = await import('@/lib/app/core/routing.svelte')
+    routingState.selectedId = null
+    routingState.selectedFolderId = null
+    routingState.profileUserId = null
+    routingState.pendingRoute = null
+    routingState.publicReturnHash = null
+    routingState.profileReturnHash = null
+    routingState.initialRouteDone = false
+    routingState.lastAppliedHash = ''
+    routingState.focusedSectionKey = null
+  }
   if (!hasDom) {
     if (typeof globalThis.location !== 'undefined') {
       globalThis.location.hash = ''

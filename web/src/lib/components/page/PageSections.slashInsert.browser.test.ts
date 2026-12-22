@@ -794,7 +794,7 @@ describe('PageSections slash-menu insert for /embed and /comments', () => {
 
     const surface = await waitFor(() => {
       const el = container.querySelector<HTMLElement>(
-        `[data-page-section="${mapSection.id}"] .map-surface`,
+        `[data-page-section="${mapSection.id}"] .canvas-surface[data-map-mode]`,
       )
       if (!el) throw new Error('map surface missing')
       return el

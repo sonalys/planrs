@@ -1,5 +1,6 @@
 import { render, screen } from '@testing-library/svelte'
 import { describe, expect, it } from 'vitest'
+import { page } from 'vitest/browser'
 import CellEditorSurfaceHarness from '@/test/CellEditorSurfaceHarness.svelte'
 
 const MARGIN = 8
@@ -47,39 +48,45 @@ describe('row height in a narrow table', () => {
 })
 
 describe('dictionary shown in a narrow cell', () => {
-  it('keeps each value on a line instead of one character per line', () => {
-    render(CellEditorSurfaceHarness, {
-      editing: false,
-      initial: {
-        type: 'dict',
-        value: {
-          environment: { type: 'string', value: 'production' },
-          tags: {
-            type: 'list',
-            item_type: 'string',
-            value: ['red', 'green', 'blue'],
+  it('keeps each value on a line instead of one character per line', async () => {
+    await page.viewport(720, 896)
+    try {
+      render(CellEditorSurfaceHarness, {
+        editing: false,
+        initial: {
+          type: 'dict',
+          value: {
+            environment: { type: 'string', value: 'production' },
+            tags: {
+              type: 'list',
+              item_type: 'string',
+              value: ['red', 'green', 'blue'],
+            },
           },
         },
-      },
-    })
+      })
 
-    const cell = screen.getByTestId('cell-1')
-    expect(cell.getBoundingClientRect().width).toBeLessThanOrEqual(130)
-    const value = screen.getByText('production')
-    const lineHeight = Number.parseFloat(getComputedStyle(value).lineHeight)
-    expect(value.getClientRects()).toHaveLength(1)
-    for (const tag of ['red', 'green', 'blue']) {
-      expect(screen.getByText(tag).getClientRects()).toHaveLength(1)
+      const cell = screen.getByTestId('cell-1')
+      expect(cell.getBoundingClientRect().width).toBeLessThanOrEqual(130)
+      const value = screen.getByText('production')
+      const lineHeight = Number.parseFloat(getComputedStyle(value).lineHeight)
+      expect(value.getClientRects()).toHaveLength(1)
+      for (const tag of ['red', 'green', 'blue']) {
+        expect(screen.getByText(tag).getClientRects()).toHaveLength(1)
+      }
+      const chip = screen.getByText('red').closest('.property-display-chip')
+      const chipHeight = (
+        chip ?? screen.getByText('red')
+      ).getBoundingClientRect().height
+      expect(cell.getBoundingClientRect().height).toBeLessThan(
+        lineHeight * 3 + chipHeight * 2 + 24,
+      )
+      expect(value.getBoundingClientRect().right).toBeLessThanOrEqual(
+        cell.getBoundingClientRect().right,
+      )
+    } finally {
+      await page.viewport(414, 896)
     }
-    const chip = screen.getByText('red').closest('.property-display-chip')
-    const chipHeight = (chip ?? screen.getByText('red')).getBoundingClientRect()
-      .height
-    expect(cell.getBoundingClientRect().height).toBeLessThan(
-      lineHeight * 3 + chipHeight * 2 + 24,
-    )
-    expect(value.getBoundingClientRect().right).toBeLessThanOrEqual(
-      cell.getBoundingClientRect().right,
-    )
   })
 })
 
@@ -204,6 +211,7 @@ describe('cell editor surface in a narrow table', () => {
   })
   it('follows its cell when the table scrolls sideways', async () => {
     render(CellEditorSurfaceHarness, {
+      columns: 8,
       initial: { type: 'string', value: 'text' },
     })
     await settled()

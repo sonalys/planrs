@@ -90,6 +90,7 @@ import {
 import {
   decodePmPositionRelative,
   encodePmPositionRelative,
+  seedBridgeFromDocIfEmpty,
   yrsEditorSyncPluginKey,
 } from './yrsEditorBinding'
 
@@ -237,6 +238,9 @@ function blockPlaceAt(view: EditorView, position: number): BlockPlace | null {
   if (!section) return null
   const syncState = yrsEditorSyncPluginKey.getState(view.state)
   if (!syncState) return { section, at: null }
+  if (!syncState.bridge.hasContent()) {
+    seedBridgeFromDocIfEmpty(syncState.bridge, syncState.doc, view.state.doc)
+  }
   return {
     section,
     at: encodePmPositionRelative(view.state.doc, syncState.bridge, position),

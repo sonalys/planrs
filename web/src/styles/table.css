@@ -462,12 +462,14 @@
   outline-offset: -2px;
 }
 
-@media (max-width: 640px), (hover: none), (pointer: coarse) {
+@media (max-width: 640px) {
   .data-table th,
   .data-table td {
     min-width: 72px;
   }
+}
 
+@media (max-width: 640px), (hover: none), (pointer: coarse) {
   .table-column-cell {
     gap: 0;
     padding-block-end: 2px;

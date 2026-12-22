@@ -14,6 +14,7 @@ import { tableCellsState } from '@/lib/app/page/tableCells.svelte'
 import { tableColumnsState } from '@/lib/app/page/tableColumns.svelte'
 import { tableDataState } from '@/lib/app/page/tableData.svelte'
 import { tableRowsState } from '@/lib/app/page/tableRows.svelte'
+import { saveColumnWidths } from '@/lib/table/columnWidths'
 import { clearTableSortRegistry } from '@/lib/table/tableSort.svelte'
 import { PAGE_TEMPLATE_SECTIONS } from '@/lib/models/documentShapes'
 import {
@@ -418,6 +419,7 @@ describe('table arrow navigation scrolling', () => {
     refreshSnapshot()
     pageSectionsState.pageSections = pageDocumentState.snapshot.blocks ?? []
 
+    saveColumnWidths(SECTION, { [columns[0] as string]: 140 }, columns)
     const { container } = render(TableNavigationHarness, {
       sectionId: SECTION,
       pageWidth: 520,
@@ -817,6 +819,7 @@ describe('table arrow navigation scrolling', () => {
     refreshSnapshot()
     pageSectionsState.pageSections = pageDocumentState.snapshot.blocks ?? []
 
+    saveColumnWidths(SECTION, { [columns[0] as string]: 170 }, columns)
     const { container } = render(TableNavigationHarness, {
       sectionId: SECTION,
       pageWidth: 420,
@@ -1045,14 +1048,18 @@ describe('table arrow navigation scrolling', () => {
     headerBtn.focus()
     const probe = document.createElement('div')
     probe.style.color = getComputedStyle(document.documentElement)
-      .getPropertyValue('--text')
+      .getPropertyValue('--accent')
       .trim()
     document.body.append(probe)
-    const activeTextColor = getComputedStyle(probe).color
+    const activeAccentColor = getComputedStyle(probe).color
     probe.remove()
     const sortBtnStyles = getComputedStyle(amountSortBtn)
+    const sortIndicator = amountSortBtn.querySelector<HTMLElement>(
+      '.sort-indicator',
+    )
+    if (!sortIndicator) throw new Error('sort indicator missing')
     expect(sortBtnStyles.backgroundColor).toBe('rgba(0, 0, 0, 0)')
-    expect(sortBtnStyles.color).toBe(activeTextColor)
+    expect(getComputedStyle(sortIndicator).color).toBe(activeAccentColor)
     await userEvent.keyboard('{ArrowDown}')
     await waitFor(() => {
       const active = document.activeElement as HTMLElement | null
@@ -1185,6 +1192,8 @@ describe('table arrow navigation scrolling', () => {
         enabled: true,
       })
       await session.send('Emulation.clearDeviceMetricsOverride', {})
+      await page.viewport(413, 896)
+      await page.viewport(414, 896)
     }
   })
 })

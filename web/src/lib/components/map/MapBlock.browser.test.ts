@@ -1,7 +1,7 @@
 import { cleanup, render, waitFor } from '@testing-library/svelte'
 import { createRawSnippet, mount, unmount } from 'svelte'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cdp, userEvent } from 'vitest/browser'
+import { cdp, page, userEvent } from 'vitest/browser'
 import { clearThemePreview } from '@/lib/app/core/theme.svelte'
 import { serializeMapObjectsClipboard } from '@/lib/editor/pageClipboard'
 import {
@@ -1263,6 +1263,8 @@ describe('MapBlock browser behavior (unified Canvas + Map)', () => {
       canvasView.unmount()
       await session.send('Emulation.clearDeviceMetricsOverride')
       await session.send('Emulation.setTouchEmulationEnabled', { enabled: true })
+      await page.viewport(413, 896)
+      await page.viewport(414, 896)
     }
   })
 

@@ -1712,7 +1712,9 @@ describe('CanvasBlock usability in Chromium', () => {
       expect(focusedTab.outlineWidth).toBe('2px')
       expect(focusedTab.outlineOffset).toBe('2px')
     } finally {
-      await session.send('Emulation.setEmulatedMedia', { features: [] })
+      await session.send('Emulation.setEmulatedMedia', {
+        features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
+      })
     }
   })
   it('virtualizes off-viewport canvas objects and only fetches image blobs when both canvas and object are in the viewport', async () => {

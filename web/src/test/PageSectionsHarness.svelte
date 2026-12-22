@@ -409,6 +409,12 @@
     dropPageSectionBody: () => {},
     updateRichTextReferences: () => {},
   };
+
+  let canvasRef = $state<CanvasBlock | null>(null);
+
+  export function getCanvasViewport() {
+    return canvasRef?.getViewport() ?? null;
+  }
 </script>
 
 {#snippet dropzone(_index: number)}{/snippet}
@@ -425,6 +431,7 @@
 {#snippet viewSourceEditor()}{/snippet}
 {#snippet canvasBlock(section: PageSectionEntry)}
   <CanvasBlock
+    bind:this={canvasRef}
     sectionId={section.id}
     objects={canvasObjects}
     height={240}
@@ -468,6 +475,7 @@
 {/snippet}
 {#snippet viewCanvasBlock(section: PageSectionEntry, _canvas: PageSectionEntry)}
   <CanvasBlock
+    bind:this={canvasRef}
     sectionId={section.id}
     objects={canvasObjects}
     height={240}

@@ -131,6 +131,6 @@ describe('section widget whitespace', () => {
     expect(heights()).toEqual(before)
     const label = rows[0]?.querySelector('.rich-text-content')
     if (!label) throw new Error('label missing')
-    expect(getComputedStyle(label).whiteSpace).toBe('pre-wrap')
+    expect(getComputedStyle(label).whiteSpace).toBe('break-spaces')
   })
 })

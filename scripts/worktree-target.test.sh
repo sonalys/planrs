@@ -8,6 +8,7 @@ export HOME="$tmp/home"
 export XDG_CONFIG_HOME="$tmp/xdg"
 export GIT_CONFIG_GLOBAL=/dev/null
 export GIT_CONFIG_SYSTEM=/dev/null
+unset CI PLANRS_WASM_PROFILE RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_TARGET_DIR
 mkdir -p "$HOME" "$XDG_CONFIG_HOME"
 
 fail=0

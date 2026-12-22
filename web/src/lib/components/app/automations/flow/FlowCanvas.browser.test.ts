@@ -3888,6 +3888,7 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
         features: [
           { name: 'forced-colors', value: 'none' },
           { name: 'prefers-color-scheme', value: 'light' },
+          { name: 'prefers-reduced-motion', value: 'reduce' },
         ],
       })
     }

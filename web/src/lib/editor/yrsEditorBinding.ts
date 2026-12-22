@@ -1120,6 +1120,36 @@ export interface YrsEditorPluginOptions {
   isSchemaBlocked?: () => boolean
 }
 
+export function seedBridgeFromDocIfEmpty(
+  bridge: WasmEditorBridge,
+  doc: WasmCrdtDocument | null,
+  pmDoc: ProseMirrorNode,
+  onLocalUpdate?: (update: Uint8Array) => void,
+): boolean {
+  if (bridge.hasContent() || bridge.isRemoved()) return false
+  const ops: LocalBatchOp[] = [
+    {
+      op: 'replaceChildren',
+      parent_path: [],
+      start_idx: 0,
+      delete_count: 0,
+      nodes: nodeContentJson(pmDoc),
+    },
+  ]
+  const update = bridge.applyLocalBatchNoHistory(JSON.stringify(ops))
+  if (update.byteLength > 0) {
+    if (doc) {
+      emitCrdtLocalUpdate(doc, update, {
+        origin: 'seed',
+        fromBridge: true,
+      })
+    } else {
+      onLocalUpdate?.(update)
+    }
+  }
+  return true
+}
+
 function createYrsEditorPlugin(options: YrsEditorPluginOptions): Plugin {
   const {
     bridge,
@@ -1162,14 +1192,24 @@ function createYrsEditorPlugin(options: YrsEditorPluginOptions): Plugin {
         const recordHistory = tr.getMeta('addToHistory') !== false
         const ops: LocalBatchOp[] = []
         if (!bridge.hasContent()) {
-          ops.push({
-            op: 'replaceChildren',
-            parent_path: [],
-            start_idx: 0,
-            delete_count: 0,
-            nodes: nodeContentJson(newState.doc),
-          })
-        } else {
+          if (recordHistory) {
+            seedBridgeFromDocIfEmpty(
+              bridge,
+              doc,
+              tr.docs[0] ?? _oldState.doc,
+              onLocalUpdate,
+            )
+          } else {
+            ops.push({
+              op: 'replaceChildren',
+              parent_path: [],
+              start_idx: 0,
+              delete_count: 0,
+              nodes: nodeContentJson(newState.doc),
+            })
+          }
+        }
+        if (ops.length === 0) {
           for (let i = 0; i < tr.steps.length; i += 1) {
             const step = tr.steps[i]
             const beforeDoc = tr.docs[i]

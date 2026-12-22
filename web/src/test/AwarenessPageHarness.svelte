@@ -68,7 +68,12 @@
   }: Props = $props()
 
   let pageRoot = $state<HTMLElement | null>(null)
+  let canvasRef = $state<CanvasBlock | null>(null)
   let newSectionMenuIndex = $state(0)
+
+  export function getCanvasDebugState() {
+    return canvasRef?.getCanvasDebugState() ?? null
+  }
   const newSectionDraft = createDraft('')
   const sectionDrafts = createDraft<Record<string, string>>({})
   const headingDrafts = createDraft<Record<string, string>>({})
@@ -198,6 +203,7 @@
 
 {#snippet canvasBlock(section: PageSectionEntry)}
   <CanvasBlock
+    bind:this={canvasRef}
     sectionId={section.id}
     objects={canvasObjects}
     height={240}

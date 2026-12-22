@@ -1162,9 +1162,9 @@ describe('opaque blocks selected tint vs focused outline', () => {
     expect(overlayTint(contentOf(canvasId))).toBeNull()
 
     const mapSurface = container.querySelector<HTMLElement>(
-      `[data-page-section="${mapId}"] .map-surface`,
+      `[data-page-section="${mapId}"] .canvas-surface[data-map-mode]`,
     )
-    const mapCard = mapSurface?.closest<HTMLElement>('.map-card')
+    const mapCard = mapSurface?.closest<HTMLElement>('.canvas-root[data-map]')
     if (!mapSurface || !mapCard) throw new Error('map missing')
     mapSurface.focus()
     expect(hasOutline(mapCard)).toBe(true)
@@ -1399,7 +1399,7 @@ describe('opaque blocks selected tint vs focused outline', () => {
       const el = container.querySelector<HTMLElement>(
         `[data-section-widget-frame="${mapId}"]`,
       )
-      if (!el?.querySelector('.map-card')) {
+      if (!el?.querySelector('.canvas-root[data-map]')) {
         throw new Error('map frame missing')
       }
       return el

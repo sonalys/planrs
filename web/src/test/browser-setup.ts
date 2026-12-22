@@ -1,7 +1,7 @@
 import '@testing-library/jest-dom/vitest'
 import { cleanup } from '@testing-library/svelte'
 import { afterEach, beforeAll, expect } from 'vitest'
-import { cdp } from 'vitest/browser'
+import { cdp, page } from 'vitest/browser'
 import '@/app.css'
 import { initWasm } from '@/lib/api/wasm'
 import { refuseFormatMisfitsForTests } from '@/lib/editor/formatWriteCheck'
@@ -40,14 +40,32 @@ async function resetViewportScale(): Promise<void> {
   }
 }
 
+async function resetBrowserEmulation(): Promise<void> {
+  try {
+    const session = cdp() as unknown as {
+      send: (method: string, params?: object) => Promise<unknown>
+    }
+    await session.send('Emulation.clearDeviceMetricsOverride')
+    await session.send('Emulation.setTouchEmulationEnabled', {
+      enabled: true,
+    })
+    await session.send('Emulation.setEmulatedMedia', {
+      features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
+    })
+    await page.viewport(413, 896)
+    await page.viewport(414, 896)
+  } catch {}
+}
+
 resetNavigatorOnline()
 lockViewportScale()
 refuseFormatMisfitsForTests(true)
 
 const NO_WASM_BROWSER_TEST =
-  /(?:NoticeStack|NotificationBell|SettingsInvitationsTab|FloatingMenu|SegmentedControl|Select|Breadcrumb|pageBlocks|widgetFrameWhitespace|touchDrag|ColorField|PresenceAvatars|UserProfile|PageTitle|focusNavigation|pageSectionFocus|textSelectionState|ExpressionField|PluginApiExplorer|PluginsTab|CommentsBlock|LinkPreviewCard|cellEditorSurface|ValueTreePicker)\.browser\.test\.ts$/
+  /(?:NoticeStack|NotificationBell|FloatingMenu|SegmentedControl|Select|pageBlocks|widgetFrameWhitespace|touchDrag|ColorField|PresenceAvatars|UserProfile|PageTitle|focusNavigation|pageSectionFocus|textSelectionState|ExpressionField|PluginApiExplorer|PluginsTab|LinkPreviewCard|cellEditorSurface)\.browser\.test\.ts$/
 
 beforeAll(async () => {
+  await resetBrowserEmulation()
   await resetViewportScale()
   const testPath = expect.getState().testPath ?? ''
   if (!NO_WASM_BROWSER_TEST.test(testPath)) {

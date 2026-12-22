@@ -312,7 +312,7 @@ describe('ChecklistBlock below-the-fold containment', () => {
     expect(getComputedStyle(row40).contentVisibility).toBe('visible')
     expect(getComputedStyle(row41).contentVisibility).toBe('auto')
     expect(getComputedStyle(row45).contentVisibility).toBe('auto')
-    expect(getComputedStyle(row45).containIntrinsicBlockSize).toContain('28px')
+    expect(getComputedStyle(row45).containIntrinsicBlockSize).toContain('22px')
     const row40Editor = editors()[39]
     const row41Editor = editors()[40]
     if (!row40Editor || !row41Editor)
