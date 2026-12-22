@@ -184,7 +184,6 @@ pub fn default_theme_manifest() -> ThemeManifest {
                             ("--btn-primary-bg", "#4338ca"),
                             ("--btn-primary-border", "#4338ca"),
                             ("--focus-ring-color", "#4338ca"),
-                            ("--canvas-chip", "rgba(67, 56, 202, 0.12)"),
                         ],
                         &[
                             ("--accent", "#818cf8"),
@@ -193,7 +192,6 @@ pub fn default_theme_manifest() -> ThemeManifest {
                             ("--btn-primary-bg", "#818cf8"),
                             ("--btn-primary-border", "#818cf8"),
                             ("--focus-ring-color", "#818cf8"),
-                            ("--canvas-chip", "rgba(129, 140, 248, 0.2)"),
                         ],
                     ),
                     accent_choice(
@@ -207,7 +205,6 @@ pub fn default_theme_manifest() -> ThemeManifest {
                             ("--btn-primary-bg", "#6d28d9"),
                             ("--btn-primary-border", "#6d28d9"),
                             ("--focus-ring-color", "#6d28d9"),
-                            ("--canvas-chip", "rgba(109, 40, 217, 0.12)"),
                         ],
                         &[
                             ("--accent", "#a78bfa"),
@@ -216,7 +213,6 @@ pub fn default_theme_manifest() -> ThemeManifest {
                             ("--btn-primary-bg", "#a78bfa"),
                             ("--btn-primary-border", "#a78bfa"),
                             ("--focus-ring-color", "#a78bfa"),
-                            ("--canvas-chip", "rgba(167, 139, 250, 0.2)"),
                         ],
                     ),
                     accent_choice(
@@ -230,7 +226,6 @@ pub fn default_theme_manifest() -> ThemeManifest {
                             ("--btn-primary-bg", "#be123c"),
                             ("--btn-primary-border", "#be123c"),
                             ("--focus-ring-color", "#be123c"),
-                            ("--canvas-chip", "rgba(190, 18, 60, 0.12)"),
                         ],
                         &[
                             ("--accent", "#fb7185"),
@@ -239,7 +234,6 @@ pub fn default_theme_manifest() -> ThemeManifest {
                             ("--btn-primary-bg", "#fb7185"),
                             ("--btn-primary-border", "#fb7185"),
                             ("--focus-ring-color", "#fb7185"),
-                            ("--canvas-chip", "rgba(251, 113, 133, 0.2)"),
                         ],
                     ),
                     accent_choice(
@@ -253,7 +247,6 @@ pub fn default_theme_manifest() -> ThemeManifest {
                             ("--btn-primary-bg", "#b45309"),
                             ("--btn-primary-border", "#b45309"),
                             ("--focus-ring-color", "#b45309"),
-                            ("--canvas-chip", "rgba(180, 83, 9, 0.12)"),
                         ],
                         &[
                             ("--accent", "#fbbf24"),
@@ -262,7 +255,6 @@ pub fn default_theme_manifest() -> ThemeManifest {
                             ("--btn-primary-bg", "#fbbf24"),
                             ("--btn-primary-border", "#fbbf24"),
                             ("--focus-ring-color", "#fbbf24"),
-                            ("--canvas-chip", "rgba(251, 191, 36, 0.2)"),
                         ],
                     ),
                     accent_choice(
@@ -276,7 +268,6 @@ pub fn default_theme_manifest() -> ThemeManifest {
                             ("--btn-primary-bg", "#047857"),
                             ("--btn-primary-border", "#047857"),
                             ("--focus-ring-color", "#047857"),
-                            ("--canvas-chip", "rgba(4, 120, 87, 0.12)"),
                         ],
                         &[
                             ("--accent", "#34d399"),
@@ -285,7 +276,6 @@ pub fn default_theme_manifest() -> ThemeManifest {
                             ("--btn-primary-bg", "#34d399"),
                             ("--btn-primary-border", "#34d399"),
                             ("--focus-ring-color", "#34d399"),
-                            ("--canvas-chip", "rgba(52, 211, 153, 0.2)"),
                         ],
                     ),
                     accent_choice(
@@ -299,7 +289,6 @@ pub fn default_theme_manifest() -> ThemeManifest {
                             ("--btn-primary-bg", "#0f766e"),
                             ("--btn-primary-border", "#0f766e"),
                             ("--focus-ring-color", "#0f766e"),
-                            ("--canvas-chip", "rgba(15, 118, 110, 0.12)"),
                         ],
                         &[
                             ("--accent", "#2dd4bf"),
@@ -308,7 +297,6 @@ pub fn default_theme_manifest() -> ThemeManifest {
                             ("--btn-primary-bg", "#2dd4bf"),
                             ("--btn-primary-border", "#2dd4bf"),
                             ("--focus-ring-color", "#2dd4bf"),
-                            ("--canvas-chip", "rgba(45, 212, 191, 0.2)"),
                         ],
                     ),
                     accent_choice(
@@ -322,7 +310,6 @@ pub fn default_theme_manifest() -> ThemeManifest {
                             ("--btn-primary-bg", "#334155"),
                             ("--btn-primary-border", "#334155"),
                             ("--focus-ring-color", "#334155"),
-                            ("--canvas-chip", "rgba(51, 65, 85, 0.12)"),
                         ],
                         &[
                             ("--accent", "#cbd5e1"),
@@ -331,7 +318,6 @@ pub fn default_theme_manifest() -> ThemeManifest {
                             ("--btn-primary-bg", "#cbd5e1"),
                             ("--btn-primary-border", "#cbd5e1"),
                             ("--focus-ring-color", "#cbd5e1"),
-                            ("--canvas-chip", "rgba(203, 213, 225, 0.18)"),
                         ],
                     ),
                 ],

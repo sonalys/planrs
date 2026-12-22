@@ -24,6 +24,12 @@ import CanvasBlock from './CanvasBlock.svelte'
 import CanvasLinkPanel from './CanvasLinkPanel.svelte'
 import CanvasImageEmbed from '@/lib/components/app/canvas/CanvasImageEmbed.svelte'
 import CanvasLinkEmbed from '@/lib/components/app/canvas/CanvasLinkEmbed.svelte'
+import {
+  clearThemePreview,
+  setThemePreference,
+  setThemePreview,
+} from '@/lib/app/core/theme.svelte'
+import { defaultThemeManifest } from '@/lib/models/theme/builtins'
 
 const first = canvasObjectId('0190a000-0000-7000-8000-00000000e001')
 const second = canvasObjectId('0190a000-0000-7000-8000-00000000e002')
@@ -5254,6 +5260,219 @@ describe('CanvasBlock low-zoom thin arrows, magnetic snapping, and Ctrl+C/Ctrl+V
     } finally {
       view.unmount()
       fetchSpy.mockRestore()
+    }
+  })
+
+  it('clearly distinguishes active choice and link buttons in the properties popover across default and themed accents', async () => {
+    await page.viewport(960, 640)
+    const imgId = canvasObjectId('0190a000-0000-7000-8000-00000000e961')
+    const blobId = documentId('0190a000-0000-7000-8000-00000000c960')
+    const linkedDocId = documentId('0190a000-0000-7000-8000-00000000c961')
+    block += 1
+    const view = render(CanvasBlock, {
+      props: {
+        sectionId: `canvas-active-choice-${block}`,
+        fitOnMount: false,
+        objects: [
+          shape(imgId, {
+            shape: 'block',
+            x: 80,
+            y: 80,
+            width: 180,
+            height: 140,
+            stroke: 'lime',
+            stroke_width: 2,
+            stroke_style: 'solid',
+            corner: 'round',
+            block: {
+              type: 'image',
+              image: {
+                blob: blobId,
+                width: 180,
+                height: 140,
+                alt: 'Cover',
+              },
+            },
+            links: {
+              stroke: { $ref: linkedDocId, property: 'status' },
+            },
+          }),
+        ],
+        canWrite: true,
+        height: 460,
+        onchange: vi.fn(),
+        onimagefit: vi.fn(),
+        oncreate: vi.fn(async () =>
+          canvasObjectId('0190a000-0000-7000-8000-00000000e962'),
+        ),
+        onremove: vi.fn(),
+        onduplicate: vi.fn(async () => []),
+        onlayer: vi.fn(),
+        onheight: vi.fn(),
+        onlink: vi.fn(),
+        onunlink: vi.fn(),
+      },
+    })
+
+    try {
+      setThemePreference('dark')
+      setThemePreview(defaultThemeManifest(), { accent: 'violet' })
+
+      const objEl = await expect
+        .poll(() =>
+          view.container.querySelector<HTMLElement>(
+            `[data-canvas-object="${imgId}"]`,
+          ),
+        )
+        .not.toBeNull()
+        .then(() =>
+          view.container.querySelector<HTMLElement>(
+            `[data-canvas-object="${imgId}"]`,
+          ),
+        )
+      if (!objEl) throw new Error('image object missing')
+      const objRect = objEl.getBoundingClientRect()
+      objEl.dispatchEvent(
+        new MouseEvent('contextmenu', {
+          bubbles: true,
+          cancelable: true,
+          clientX: objRect.left + objRect.width / 2,
+          clientY: objRect.top + objRect.height / 2,
+        }),
+      )
+      const propsItem = await expect
+        .poll(() =>
+          [
+            ...view.container.querySelectorAll<HTMLButtonElement>(
+              '[role="menuitem"]',
+            ),
+          ].find((btn) => btn.textContent?.includes('Properties')),
+        )
+        .not.toBeUndefined()
+        .then(() =>
+          [
+            ...view.container.querySelectorAll<HTMLButtonElement>(
+              '[role="menuitem"]',
+            ),
+          ].find((btn) => btn.textContent?.includes('Properties')),
+        )
+      if (!propsItem) throw new Error('Properties menuitem missing')
+      await userEvent.click(propsItem)
+
+      const panel = await expect
+        .poll(() => {
+          const el = view.container.querySelector<HTMLElement>(
+            '.canvas-panel.floating',
+          )
+          return el && getComputedStyle(el).visibility === 'visible' ? el : null
+        })
+        .not.toBeNull()
+        .then(() =>
+          view.container.querySelector<HTMLElement>('.canvas-panel.floating'),
+        )
+      if (!panel) throw new Error('floating properties panel missing')
+
+      const activeFit = panel.querySelector<HTMLButtonElement>(
+        'button[aria-label="Fit image"]',
+      )
+      const inactiveFit = panel.querySelector<HTMLButtonElement>(
+        'button[aria-label="Fill with image"]',
+      )
+      const activeWidth = panel.querySelector<HTMLButtonElement>(
+        'button[aria-label="Stroke width 2"]',
+      )
+      const inactiveWidth = panel.querySelector<HTMLButtonElement>(
+        'button[aria-label="Stroke width 1"]',
+      )
+      const activeBorder = panel.querySelector<HTMLButtonElement>(
+        'button[aria-label="Solid border"]',
+      )
+      const inactiveBorder = panel.querySelector<HTMLButtonElement>(
+        'button[aria-label="No border"]',
+      )
+      const activeCorner = panel.querySelector<HTMLButtonElement>(
+        'button[aria-label="Rounded corners"]',
+      )
+      const inactiveCorner = panel.querySelector<HTMLButtonElement>(
+        'button[aria-label="Straight corners"]',
+      )
+      const activeLink = panel.querySelector<HTMLButtonElement>(
+        'button.canvas-data-link[data-canvas-link="stroke"]',
+      )
+      if (
+        !activeFit ||
+        !inactiveFit ||
+        !activeWidth ||
+        !inactiveWidth ||
+        !activeBorder ||
+        !inactiveBorder ||
+        !activeCorner ||
+        !inactiveCorner ||
+        !activeLink
+      ) {
+        throw new Error('property controls missing')
+      }
+
+      const pairs = [
+        [activeFit, inactiveFit],
+        [activeWidth, inactiveWidth],
+        [activeBorder, inactiveBorder],
+        [activeCorner, inactiveCorner],
+      ] as const
+
+      for (const [activeBtn, inactiveBtn] of pairs) {
+        const activeStyle = getComputedStyle(activeBtn)
+        const inactiveStyle = getComputedStyle(inactiveBtn)
+        expect(activeStyle.borderTopWidth).toBe('1px')
+        expect(activeStyle.borderTopColor).toBe('rgb(167, 139, 250)')
+        expect(inactiveStyle.borderTopColor).toBe('rgba(0, 0, 0, 0)')
+        expect(activeStyle.backgroundColor).not.toBe(
+          inactiveStyle.backgroundColor,
+        )
+        expect(activeStyle.color).toBe('rgb(167, 139, 250)')
+        expect(activeStyle.color).not.toBe(inactiveStyle.color)
+      }
+
+      const activeLinkStyle = getComputedStyle(activeLink)
+      expect(activeLinkStyle.color).toBe('rgb(167, 139, 250)')
+      expect(activeLinkStyle.backgroundColor).not.toBe('rgba(0, 0, 0, 0)')
+
+      const canvasRoot = view.container.querySelector<HTMLElement>('.canvas-root')
+      if (!canvasRoot) throw new Error('canvas root missing')
+      canvasRoot.style.setProperty('--canvas-chip', 'var(--accent-soft)')
+      for (const [activeBtn, inactiveBtn] of pairs) {
+        const activeStyle = getComputedStyle(activeBtn)
+        const inactiveStyle = getComputedStyle(inactiveBtn)
+        expect(activeStyle.borderTopColor).toBe('rgb(167, 139, 250)')
+        expect(inactiveStyle.borderTopColor).toBe('rgba(0, 0, 0, 0)')
+        expect(activeStyle.color).toBe('rgb(167, 139, 250)')
+        expect(activeStyle.color).not.toBe(inactiveStyle.color)
+      }
+      canvasRoot.style.removeProperty('--canvas-chip')
+
+      clearThemePreview()
+      await expect
+        .poll(() => getComputedStyle(activeWidth).borderTopColor)
+        .toBe('rgb(110, 168, 255)')
+
+      setThemePreference('light')
+      await expect
+        .poll(() => getComputedStyle(activeWidth).borderTopColor)
+        .toBe('rgb(26, 111, 199)')
+      for (const [activeBtn, inactiveBtn] of pairs) {
+        const activeStyle = getComputedStyle(activeBtn)
+        const inactiveStyle = getComputedStyle(inactiveBtn)
+        expect(activeStyle.borderTopColor).toBe('rgb(26, 111, 199)')
+        expect(inactiveStyle.borderTopColor).toBe('rgba(0, 0, 0, 0)')
+        expect(activeStyle.backgroundColor).not.toBe(
+          inactiveStyle.backgroundColor,
+        )
+        expect(activeStyle.color).not.toBe(inactiveStyle.color)
+      }
+    } finally {
+      clearThemePreview()
+      setThemePreference('system')
+      view.unmount()
     }
   })
 })

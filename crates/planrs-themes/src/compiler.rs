@@ -181,10 +181,6 @@ pub fn accent_tokens_for_hue(hue_deg: f64, scheme: ThemeScheme) -> BTreeMap<Stri
         ThemeScheme::Dark => "0.18",
         ThemeScheme::Light => "0.11",
     };
-    let chip_alpha = match scheme {
-        ThemeScheme::Dark => "0.2",
-        ThemeScheme::Light => "0.12",
-    };
     BTreeMap::from([
         ("--accent".to_owned(), hex.clone()),
         ("--on-accent".to_owned(), fg),
@@ -195,10 +191,6 @@ pub fn accent_tokens_for_hue(hue_deg: f64, scheme: ThemeScheme) -> BTreeMap<Stri
         ("--btn-primary-bg".to_owned(), hex.clone()),
         ("--btn-primary-border".to_owned(), hex.clone()),
         ("--focus-ring-color".to_owned(), hex),
-        (
-            "--canvas-chip".to_owned(),
-            format!("rgba({r}, {g}, {b}, {chip_alpha})"),
-        ),
     ])
 }
 
@@ -874,7 +866,26 @@ mod tests {
                 };
                 assert!(accent.contrast_ratio(page) >= 4.5);
                 assert!(accent.contrast_ratio(on_accent) >= 4.5);
+                assert!(
+                    !tokens.contains_key("--canvas-chip"),
+                    "hue accent should not override neutral --canvas-chip"
+                );
             }
+        }
+
+        let accent_option = manifest
+            .options
+            .iter()
+            .find(|opt| opt.key == "accent")
+            .unwrap();
+        for choice in &accent_option.choices {
+            assert!(
+                !choice.tokens.contains_key("--canvas-chip")
+                    && !choice.light_tokens.contains_key("--canvas-chip")
+                    && !choice.dark_tokens.contains_key("--canvas-chip"),
+                "accent preset `{}` should not override neutral --canvas-chip",
+                choice.value
+            );
         }
 
         let custom_opts = BTreeMap::from([
