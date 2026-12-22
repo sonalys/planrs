@@ -36,6 +36,7 @@ import {
   tryDocumentId,
   tryUserId,
 } from '@/lib/models/ids'
+import { mapPropertyLink, readMapName } from '@/lib/models/map/map'
 import { linkText, parseLinkValue } from '@/lib/models/page/link'
 import { propertyEntry } from '@/lib/models/page/properties'
 import { OFFLINE_REFERENCE } from '@/lib/models/page/references'
@@ -336,9 +337,11 @@ export interface MapPreview {
   totalObjects: number
 }
 
-export function loadMapPreview(blocks: readonly CoreBlock[]): Promise<MapPreview> {
+export async function loadMapPreview(
+  blocks: readonly CoreBlock[],
+): Promise<MapPreview> {
   const seen = new Set<string>()
-  const pins: string[] = []
+  const pinBlocks: CoreBlock[] = []
   let totalPins = 0
   let totalObjects = 0
   for (const block of blocks) {
@@ -346,13 +349,9 @@ export function loadMapPreview(blocks: readonly CoreBlock[]): Promise<MapPreview
     seen.add(block.id)
     if (block.type === 'map_object') {
       totalObjects += 1
-      const kind = block.kind
-      if (kind !== 'link') {
+      if (propertyEntry(block.kind).value !== 'link') {
         totalPins += 1
-        if (pins.length < 6) {
-          const name = typeof block.name === 'string' ? block.name.trim() : ''
-          pins.push(name || 'Pin')
-        }
+        if (pinBlocks.length < 6) pinBlocks.push(block)
       }
       continue
     }
@@ -360,7 +359,30 @@ export function loadMapPreview(blocks: readonly CoreBlock[]): Promise<MapPreview
       totalObjects += 1
     }
   }
-  return Promise.resolve({ pins, totalPins, totalObjects })
+  const externalRefs = new Set<DocumentId>()
+  for (const block of pinBlocks) {
+    const link = mapPropertyLink(block.name)
+    if (link) externalRefs.add(link.$ref)
+  }
+  const refList = [...externalRefs]
+  const read =
+    refList.length > 0
+      ? await Promise.all(refList.map((id) => previewDocument(id)))
+      : []
+  const externalDocs = new Map<DocumentId, Record<string, unknown>>()
+  refList.forEach((id, index) => {
+    const doc = read[index]
+    if (doc) externalDocs.set(id, doc.properties)
+  })
+  const pins = pinBlocks.map((block) => {
+    const link = mapPropertyLink(block.name)
+    const rawName = link
+      ? externalDocs.get(link.$ref)?.[link.property]
+      : block.name
+    const name = readMapName(rawName)?.trim() ?? ''
+    return name || 'Pin'
+  })
+  return { pins, totalPins, totalObjects }
 }
 
 export function blockKindLabel(block: PageSectionEntry): string {
