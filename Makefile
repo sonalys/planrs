@@ -174,14 +174,15 @@ fix: ## Auto-format Rust and auto-fix Biome lint on changed web files
 
 fmt-check: ## Check Rust formatting
 	cargo fmt --all --check
-WASM_CRATES := authz planrs-api planrs-auth planrs-automation planrs-crdt planrs-local-graphql planrs-richtext planrs-wasm
+WASM_CRATES := authz planrs-api planrs-auth planrs-automation planrs-crdt planrs-local-graphql planrs-richtext planrs-themes planrs-wasm
 WASM_CLIPPY_TARGET_DIR := $(if $(CARGO_TARGET_DIR),$(CARGO_TARGET_DIR)/wasm-clippy,)
 
 clippy-native: ## Lint native Rust workspace (every target and feature) with warnings as errors
 	cargo clippy --workspace --all-targets --all-features -- -D warnings
 
 clippy-wasm: ## Lint WASM-bound crates for wasm32-unknown-unknown with warnings as errors
-	$(if $(WASM_CLIPPY_TARGET_DIR),CARGO_TARGET_DIR="$(WASM_CLIPPY_TARGET_DIR)") cargo clippy $(addprefix -p ,$(WASM_CRATES)) --lib --target wasm32-unknown-unknown -- -D warnings
+	$(if $(WASM_CLIPPY_TARGET_DIR),CARGO_TARGET_DIR="$(WASM_CLIPPY_TARGET_DIR)") cargo clippy $(addprefix -p ,$(filter-out planrs-themes,$(WASM_CRATES))) --lib --target wasm32-unknown-unknown -- -D warnings
+	$(if $(WASM_CLIPPY_TARGET_DIR),CARGO_TARGET_DIR="$(WASM_CLIPPY_TARGET_DIR)") cargo clippy -p planrs-themes --lib --target wasm32-unknown-unknown --no-default-features -- -D warnings
 	$(if $(WASM_CLIPPY_TARGET_DIR),CARGO_TARGET_DIR="$(WASM_CLIPPY_TARGET_DIR)") cargo clippy -p authz --lib --target wasm32-unknown-unknown --no-default-features --features wasm -- -D warnings
 
 clippy: clippy-native clippy-wasm ## Lint Rust (native and WASM, every feature) with warnings as errors

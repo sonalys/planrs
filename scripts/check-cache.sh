@@ -134,6 +134,7 @@ WASM_CRATES=(
   planrs-crdt
   planrs-local-graphql
   planrs-richtext
+  planrs-themes
   planrs-wasm
 )
 WASM_RUST_SPECS=(
@@ -449,7 +450,7 @@ affected_checks() {
         add_checks fmt-check
         ;;
       src/* | crates/*/tests/* | \
-      crates/planrs-plugins/* | crates/planrs-themes/* | crates/planrs-link-preview/* | crates/planrs-net/* | \
+      crates/planrs-plugins/* | crates/planrs-link-preview/* | crates/planrs-net/* | \
       migrations/* | wit/* | tests/* | \
       plugins/index/* | plugins/fixture/dist/* | \
       themes/apple-glass/* | themes/index/* | repository/*)
@@ -462,7 +463,7 @@ affected_checks() {
       crates/authz/* | crates/planrs-api/* | crates/planrs-auth/* | \
       crates/planrs-automation/* | crates/planrs-crdt/* | \
       crates/planrs-local-graphql/* | crates/planrs-richtext/* | \
-      crates/planrs-wasm/*)
+      crates/planrs-themes/* | crates/planrs-wasm/*)
         add_checks fmt-check clippy clippy-wasm machete test web-check web-test web-build
         ;;
       crates/*)

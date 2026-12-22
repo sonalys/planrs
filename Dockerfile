@@ -84,13 +84,13 @@ RUN binaryen_version=133 \
 COPY --from=rust-manifests /app/ ./
 RUN cargo build -p planrs-wasm --profile wasm-release --locked --target wasm32-unknown-unknown --lib \
     && for p in authz planrs-api planrs-auth planrs-automation planrs-crdt \
-                planrs-local-graphql planrs-richtext planrs-wasm; do \
+                planrs-local-graphql planrs-richtext planrs-themes planrs-wasm; do \
          cargo clean --profile wasm-release --target wasm32-unknown-unknown -p "$p"; \
        done \
     && rm -rf crates/authz/src crates/planrs-api/src crates/planrs-auth/src \
          crates/planrs-automation/src crates/planrs-crdt/src \
          crates/planrs-local-graphql/src crates/planrs-richtext/src \
-         crates/planrs-wasm/src
+         crates/planrs-themes/src crates/planrs-wasm/src
 
 COPY crates/authz/src ./crates/authz/src
 COPY crates/planrs-api/src ./crates/planrs-api/src
@@ -99,6 +99,7 @@ COPY crates/planrs-automation/src ./crates/planrs-automation/src
 COPY crates/planrs-crdt/src ./crates/planrs-crdt/src
 COPY crates/planrs-local-graphql/src ./crates/planrs-local-graphql/src
 COPY crates/planrs-richtext/src ./crates/planrs-richtext/src
+COPY crates/planrs-themes/src ./crates/planrs-themes/src
 COPY crates/planrs-wasm/src ./crates/planrs-wasm/src
 
 RUN cargo build -p planrs-wasm --profile wasm-release --locked --target wasm32-unknown-unknown --lib \

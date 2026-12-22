@@ -32,6 +32,7 @@ WASM_CRATES=(
   planrs-crdt
   planrs-local-graphql
   planrs-richtext
+  planrs-themes
   planrs-wasm
 )
 wasm_input_files() {

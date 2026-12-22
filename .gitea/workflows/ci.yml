@@ -81,6 +81,8 @@ jobs:
             -p planrs-richtext \
             -p planrs-wasm \
             --lib --target wasm32-unknown-unknown -- -D warnings
+          cargo clippy -p planrs-themes --lib --target wasm32-unknown-unknown \
+            --no-default-features -- -D warnings
           cargo clippy -p authz --lib --target wasm32-unknown-unknown \
             --no-default-features --features wasm -- -D warnings
 
@@ -123,7 +125,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: web/src/wasm
-          key: ${{ runner.os }}-wasm-0.2.130-${{ hashFiles('Cargo.toml', 'Cargo.lock', '.cargo/config.toml', 'scripts/session-build.sh', 'crates/authz/Cargo.toml', 'crates/authz/src/**', 'crates/planrs-api/Cargo.toml', 'crates/planrs-api/src/**', 'crates/planrs-auth/Cargo.toml', 'crates/planrs-auth/src/**', 'crates/planrs-automation/Cargo.toml', 'crates/planrs-automation/src/**', 'crates/planrs-crdt/Cargo.toml', 'crates/planrs-crdt/src/**', 'crates/planrs-local-graphql/Cargo.toml', 'crates/planrs-local-graphql/src/**', 'crates/planrs-richtext/Cargo.toml', 'crates/planrs-richtext/src/**', 'crates/planrs-wasm/Cargo.toml', 'crates/planrs-wasm/src/**') }}
+          key: ${{ runner.os }}-wasm-0.2.130-${{ hashFiles('Cargo.toml', 'Cargo.lock', '.cargo/config.toml', 'scripts/session-build.sh', 'crates/authz/Cargo.toml', 'crates/authz/src/**', 'crates/planrs-api/Cargo.toml', 'crates/planrs-api/src/**', 'crates/planrs-auth/Cargo.toml', 'crates/planrs-auth/src/**', 'crates/planrs-automation/Cargo.toml', 'crates/planrs-automation/src/**', 'crates/planrs-crdt/Cargo.toml', 'crates/planrs-crdt/src/**', 'crates/planrs-local-graphql/Cargo.toml', 'crates/planrs-local-graphql/src/**', 'crates/planrs-richtext/Cargo.toml', 'crates/planrs-richtext/src/**', 'crates/planrs-themes/Cargo.toml', 'crates/planrs-themes/src/**', 'crates/planrs-wasm/Cargo.toml', 'crates/planrs-wasm/src/**') }}
 
       - name: Cache Cargo WASM build
         if: steps.wasm-cache.outputs.cache-hit != 'true'
