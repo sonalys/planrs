@@ -61,6 +61,7 @@ const {
   blockKindLabel,
   loadCanvasPreview,
   loadEntryChecklistPreview,
+  loadMapPreview,
   loadTablePreview,
   textPreviewLines,
 } = await import('./viewPreviews')
@@ -583,6 +584,38 @@ describe('previews of blocks holding arbitrary values', () => {
         ).toBe(true)
       }
     }
+  })
+  it('decodes typed CRDT pin names and excludes legacy links from map preview pins', async () => {
+    const preview = await loadMapPreview([
+      {
+        id: '0190a000-0000-7000-8000-000000000011',
+        type: 'map_object',
+        kind: { type: 'string', value: 'pin' },
+        name: { type: 'string', value: '  Alpha  ' },
+      },
+      {
+        id: '0190a000-0000-7000-8000-000000000012',
+        type: 'map_object',
+        kind: { type: 'string', value: 'pin' },
+        name: { type: 'string', value: '' },
+      },
+      {
+        id: '0190a000-0000-7000-8000-000000000013',
+        type: 'map_object',
+        kind: { type: 'string', value: 'link' },
+        name: { type: 'string', value: 'Route A' },
+      },
+      {
+        id: '0190a000-0000-7000-8000-000000000014',
+        type: 'canvas_object',
+        shape: { type: 'string', value: 'rectangle' },
+      },
+    ])
+    expect(preview).toEqual({
+      pins: ['Alpha', 'Pin'],
+      totalPins: 2,
+      totalObjects: 4,
+    })
   })
   it('returns labels for poll, map, file, math, embed, and comments blocks', () => {
     const expected: Array<[string, string]> = [

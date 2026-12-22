@@ -21,8 +21,8 @@ export const SECTION_COMMANDS = [
     label: 'View',
     icon: '▤',
     description:
-      'Live block from another page (checklist, table, text, canvas)',
-    aliases: 'view linked table checklist',
+      'Live block from another page (checklist, table, text, canvas, map)',
+    aliases: 'view linked table checklist canvas map',
   },
   {
     command: 'table',
