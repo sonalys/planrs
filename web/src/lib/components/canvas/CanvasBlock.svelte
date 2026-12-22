@@ -786,7 +786,7 @@
   ): void {
     if (!mapBgRef) return;
     if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
-      mapBgRef.panBy(-dx, -dy, false);
+      mapBgRef.panBy(dx, dy, false);
     }
     if (Number.isFinite(scaleFactor) && scaleFactor > 0 && Math.abs(scaleFactor - 1) > 1e-4) {
       const current = mapBgRef.getCamera()?.zoom ?? mapZoom;
@@ -1471,7 +1471,7 @@
       if (following !== null) following = null;
       if (menu !== null) menu = null;
       if (!nextPanelCollapsed) nextPanelCollapsed = true;
-      mapBgRef?.panBy(-dx, -dy, true);
+      mapBgRef?.panBy(dx ? -dx : 0, dy ? -dy : 0, true);
       return;
     }
     moveView({ ...liveViewport, x: liveViewport.x + dx, y: liveViewport.y + dy });
@@ -3176,7 +3176,7 @@
       if (following !== null) following = null;
       if (menu !== null) menu = null;
       if (!nextPanelCollapsed) nextPanelCollapsed = true;
-      mapBgRef?.panBy(-dx, -dy, false);
+      mapBgRef?.panBy(dx, dy, false);
     },
     zoomCameraByWheel: (event, screen) => {
       if (!isMapMode) return;
