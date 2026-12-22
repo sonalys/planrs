@@ -64,6 +64,7 @@
   } from '@/lib/app/core/routing.svelte'
   import { openSettings } from '@/lib/app/workspace/settings.svelte'
   import {
+    canShareFolder,
     canSharePage,
     closeShare,
     copyShareTargetLink,
@@ -188,6 +189,7 @@
     {canCreateFolderKey}
     {canWriteReference}
     {canSharePage}
+    {canShareFolder}
     {isFavorited}
     {offlinePolicyFor}
     onClose={closeContextMenu}

@@ -83,6 +83,17 @@ impl WasmAccessControl {
         DocumentId::parse(id).is_ok_and(|id| self.inner.can_write_document_id(id))
     }
 
+    #[wasm_bindgen(js_name = isDocumentOwner)]
+    pub fn is_document_owner(&self, document_json: &str) -> Result<bool, JsValue> {
+        let document: DocumentMeta = serde_json::from_str(document_json).map_err(js_error)?;
+        Ok(self.inner.is_document_owner(&document))
+    }
+
+    #[wasm_bindgen(js_name = isDocumentOwnerById)]
+    pub fn is_document_owner_by_id(&self, id: &str) -> bool {
+        DocumentId::parse(id).is_ok_and(|id| self.inner.is_document_owner_by_id(id))
+    }
+
     #[wasm_bindgen(js_name = canReadFolder)]
     pub fn can_read_folder(&self, key: &str) -> bool {
         self.inner.can_read_folder(key)
@@ -96,6 +107,11 @@ impl WasmAccessControl {
     #[wasm_bindgen(js_name = canCreateFolder)]
     pub fn can_create_folder(&self, key: &str) -> bool {
         self.inner.can_create_folder(key)
+    }
+
+    #[wasm_bindgen(js_name = isFolderOwner)]
+    pub fn is_folder_owner(&self, key: &str) -> bool {
+        self.inner.is_folder_owner(key)
     }
 }
 #[wasm_bindgen(js_name = resolveInheritedRelations)]

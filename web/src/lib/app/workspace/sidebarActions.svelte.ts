@@ -17,6 +17,7 @@ import {
   topLevelFolderIds,
 } from '@/lib/models/workspace/folders'
 import {
+  tryFolderKey,
   WORKSPACE_FOLDER_KEY,
   type DocumentId,
   type FolderKey,
@@ -33,8 +34,6 @@ import {
   canWriteFolderKey,
   canWriteReference,
 } from '@/lib/app/core/access.svelte'
-import { authState } from '@/lib/app/core/auth.svelte'
-import { connectionState, workspace } from '@/lib/app/core/connection.svelte'
 import { requestConfirm } from '@/lib/app/core/dialogs.svelte'
 import { pageTitle } from '@/lib/app/core/documents.svelte'
 import { noticesState, showNotice } from '@/lib/app/core/notices.svelte'
@@ -199,24 +198,8 @@ export function shownFoldersAt(paths: readonly string[]): ShownFolder[] {
   )
 }
 
-async function cleanupRemovedFolderRelations(keys: FolderKey[]): Promise<void> {
+function cleanupRemovedFolderRelations(keys: FolderKey[]): void {
   for (const key of keys) {
-    forgetObjectRelationsCache('folder', key)
-    forgetInheritedRelationsCache('folder', key)
-  }
-  if (keys.length === 0 || !authState.isAdmin || !connectionState.networkOnline)
-    return
-  for (const key of keys) {
-    try {
-      const relations = await workspace.objectRelations('folder', key)
-      for (const relation of relations) {
-        try {
-          await workspace.deleteRelation(relation.subject_id, 'folder', key)
-        } catch {
-        }
-      }
-    } catch {
-    }
     forgetObjectRelationsCache('folder', key)
     forgetInheritedRelationsCache('folder', key)
   }
@@ -249,7 +232,7 @@ async function deleteFolder(folder: ResolvedFolder): Promise<void> {
     )
     showNotice(`Folder "${folder.name}" deleted.`)
     await cleanupOrphanedPages(new Set(workspaceIndexState.resolvedPageIds))
-    void cleanupRemovedFolderRelations(removedKeys)
+    cleanupRemovedFolderRelations(removedKeys)
   }
 }
 
@@ -283,7 +266,7 @@ async function deleteFolders(folderIds: string[]): Promise<void> {
       }. Pages inside may have moved to Trash.`,
     )
     await cleanupOrphanedPages(new Set(workspaceIndexState.resolvedPageIds))
-    void cleanupRemovedFolderRelations(removedKeys)
+    cleanupRemovedFolderRelations(removedKeys)
   }
 }
 
@@ -443,8 +426,26 @@ export async function executeFolderMove(
       updateFolder(document, blockId, { filter }),
     ),
   ])
-  if (saved && pageMoves.length > 0) {
-    await resolvePageTree()
+  if (saved) {
+    const affectedKeys = new Set<FolderKey>()
+    const collectOldKeys = (node: ResolvedFolder) => {
+      const key = tryFolderKey(node.filter.folder)
+      if (key) affectedKeys.add(key)
+      for (const child of node.children) {
+        if (!isCollectionNode(child)) collectOldKeys(child)
+      }
+    }
+    for (const folder of reparenting) {
+      collectOldKeys(folder)
+    }
+    for (const update of blockUpdates) {
+      const key = tryFolderKey(update.filter.folder)
+      if (key) affectedKeys.add(key)
+    }
+    cleanupRemovedFolderRelations([...affectedKeys])
+    if (pageMoves.length > 0) {
+      await resolvePageTree()
+    }
   }
   return saved
 }

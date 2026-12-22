@@ -315,40 +315,60 @@ impl ServerWorkspaceBackend<'_> {
             return Err(WorkspaceError::Unauthorized);
         }
         if input.relation == "owner" {
-            if input.object_type != "document" {
-                return Err(workspace_invalid("Only documents have owners"));
-            }
-            let document_id = DocumentId::parse(&object_id)
-                .map_err(|_| workspace_invalid("Invalid document id"))?;
-            let Some(owner_id) = input.subject_id.user_id() else {
-                return Err(workspace_invalid("A document owner must be a user"));
-            };
-            let (document, owner) = tokio::try_join!(
-                self.state
-                    .dependencies
-                    .document_repository
-                    .get_document_summary(document_id),
-                self.state
+            if input.object_type == "folder" {
+                if object_id == WORKSPACE_FOLDER {
+                    return Err(workspace_invalid(
+                        "The workspace root folder cannot have an owner",
+                    ));
+                }
+                let Some(owner_id) = input.subject_id.user_id() else {
+                    return Err(workspace_invalid("A folder owner must be a user"));
+                };
+                let owner = self
+                    .state
                     .dependencies
                     .user_repository
-                    .get_user_by_id(owner_id),
-            )
-            .map_err(workspace_backend_error)?;
-            let Some(document) = document else {
-                return Err(workspace_invalid("Document not found"));
-            };
-            if document
-                .properties
-                .get("content_type")
-                .and_then(serde_json::Value::as_str)
-                == Some(crate::auth::USER_PROFILE_CONTENT_TYPE)
-            {
-                return Err(WorkspaceError::Unauthorized);
-            }
-            if owner.is_none() {
-                return Err(workspace_invalid(
-                    "A document owner must be an existing user",
-                ));
+                    .get_user_by_id(owner_id)
+                    .await
+                    .map_err(workspace_backend_error)?;
+                if owner.is_none() {
+                    return Err(workspace_invalid("A folder owner must be an existing user"));
+                }
+            } else if input.object_type == "document" {
+                let document_id = DocumentId::parse(&object_id)
+                    .map_err(|_| workspace_invalid("Invalid document id"))?;
+                let Some(owner_id) = input.subject_id.user_id() else {
+                    return Err(workspace_invalid("A document owner must be a user"));
+                };
+                let (document, owner) = tokio::try_join!(
+                    self.state
+                        .dependencies
+                        .document_repository
+                        .get_document_summary(document_id),
+                    self.state
+                        .dependencies
+                        .user_repository
+                        .get_user_by_id(owner_id),
+                )
+                .map_err(workspace_backend_error)?;
+                let Some(document) = document else {
+                    return Err(workspace_invalid("Document not found"));
+                };
+                if document
+                    .properties
+                    .get("content_type")
+                    .and_then(serde_json::Value::as_str)
+                    == Some(crate::auth::USER_PROFILE_CONTENT_TYPE)
+                {
+                    return Err(WorkspaceError::Unauthorized);
+                }
+                if owner.is_none() {
+                    return Err(workspace_invalid(
+                        "A document owner must be an existing user",
+                    ));
+                }
+            } else {
+                return Err(workspace_invalid("Only documents and folders have owners"));
             }
             let previous_owners = self
                 .state
@@ -365,7 +385,7 @@ impl ServerWorkspaceBackend<'_> {
                 subject_id = %input.subject_id,
                 object_type = %input.object_type,
                 object_id = %object_id,
-                "Transferred document ownership"
+                "Transferred ownership"
             );
             let mut affected = Vec::with_capacity(previous_owners.len() + 1);
             for previous in previous_owners {
@@ -406,20 +426,48 @@ impl ServerWorkspaceBackend<'_> {
                 affected_document = Some(document_id);
             }
         }
-        let updated = self
-            .state
-            .dependencies
-            .access_repository
-            .set_non_owner_relation(
-                &input.subject_id,
-                &input.object_type,
-                &object_id,
-                &input.relation,
-            )
-            .await
-            .map_err(workspace_backend_error)?;
-        if !updated {
-            return Err(WorkspaceError::Unauthorized);
+        if input.object_type == "folder"
+            && input.subject_id.is_inherit()
+            && input.relation == "none"
+        {
+            let private_folder_owner = self
+                .principal
+                .subject_id
+                .user_id()
+                .map(|_| &self.principal.subject_id);
+            let change = BatchRelationChange {
+                subject_id: input.subject_id.clone(),
+                object_type: input.object_type.clone(),
+                object_id: object_id.clone(),
+                relation: Some(input.relation.clone()),
+            };
+            match self
+                .state
+                .dependencies
+                .access_repository
+                .apply_non_owner_relation_changes(&[change], private_folder_owner)
+                .await
+                .map_err(workspace_backend_error)?
+            {
+                BatchRelationOutcome::ProtectedOwner => return Err(WorkspaceError::Unauthorized),
+                BatchRelationOutcome::Applied { .. } => {}
+            }
+        } else {
+            let updated = self
+                .state
+                .dependencies
+                .access_repository
+                .set_non_owner_relation(
+                    &input.subject_id,
+                    &input.object_type,
+                    &object_id,
+                    &input.relation,
+                )
+                .await
+                .map_err(workspace_backend_error)?;
+            if !updated {
+                return Err(WorkspaceError::Unauthorized);
+            }
         }
         self.principal.invalidate_relations();
         tracing::info!(
@@ -623,11 +671,16 @@ impl ServerWorkspaceBackend<'_> {
             }
         }
 
+        let private_folder_owner = self
+            .principal
+            .subject_id
+            .user_id()
+            .map(|_| &self.principal.subject_id);
         let deleted_keys = match self
             .state
             .dependencies
             .access_repository
-            .apply_non_owner_relation_changes(&normalized)
+            .apply_non_owner_relation_changes(&normalized, private_folder_owner)
             .await
             .map_err(workspace_backend_error)?
         {

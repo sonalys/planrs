@@ -67,6 +67,7 @@ impl PublishedUpdate {
                 section_changes: restored.section_changes,
                 detected_notifications: Vec::new(),
                 removed_recurring_task_ids: Vec::new(),
+                folder_access_change: crate::ports::repository::FolderAccessChange::None,
             },
             reset_epoch: Some(restored.snapshot_epoch),
             stream: OnceLock::new(),
@@ -528,6 +529,7 @@ mod tests {
                 section_changes: Vec::new(),
                 detected_notifications: Vec::new(),
                 removed_recurring_task_ids: Vec::new(),
+                folder_access_change: crate::ports::repository::FolderAccessChange::None,
             },
         );
         for frames in [

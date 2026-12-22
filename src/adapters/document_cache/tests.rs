@@ -196,6 +196,7 @@ impl DocumentStore for FakeStore {
         Ok(Appended::Stored {
             event_id,
             created_at: Utc::now(),
+            folder_access_change: FolderAccessChange::None,
         })
     }
 

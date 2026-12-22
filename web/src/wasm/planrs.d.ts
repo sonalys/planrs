@@ -24,6 +24,9 @@ export class WasmAccessControl {
     canWriteFolder(key: string): boolean;
     hasDocument(id: string): boolean;
     isAdmin(): boolean;
+    isDocumentOwnerById(id: string): boolean;
+    isDocumentOwner(document_json: string): boolean;
+    isFolderOwner(key: string): boolean;
     constructor(groups_json: string, relations_json: string, documents_json: string);
 }
 
@@ -589,6 +592,9 @@ export interface InitOutput {
     readonly wasmaccesscontrol_canWriteFolder: (a: number, b: number, c: number) => number;
     readonly wasmaccesscontrol_hasDocument: (a: number, b: number, c: number) => number;
     readonly wasmaccesscontrol_isAdmin: (a: number) => number;
+    readonly wasmaccesscontrol_isDocumentOwner: (a: number, b: number, c: number) => [number, number, number];
+    readonly wasmaccesscontrol_isDocumentOwnerById: (a: number, b: number, c: number) => number;
+    readonly wasmaccesscontrol_isFolderOwner: (a: number, b: number, c: number) => number;
     readonly wasmaccesscontrol_new: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
     readonly wasmcrdtdocument_addBlock: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
     readonly wasmcrdtdocument_addBlocks: (a: number, b: number, c: number) => [number, number, number, number];

@@ -918,7 +918,7 @@ fn projection_accepts(relation: &ApiAccessRelation) -> bool {
     }
     match (relation.object_type.as_str(), relation.relation.as_str()) {
         ("document" | "folder", "viewer" | "none") => true,
-        ("document" | "folder", "editor") | ("document", "owner") | ("system", "admin") => !public,
+        ("document" | "folder", "editor" | "owner") | ("system", "admin") => !public,
         _ => false,
     }
 }

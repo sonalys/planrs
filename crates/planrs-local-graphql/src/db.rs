@@ -2284,8 +2284,20 @@ impl LocalDatabase {
         if subject_id == "*" && !matches!(relation, "" | "viewer" | "none") {
             return Err("Public link access is read-only".to_string());
         }
-        if relation == "owner" && object_type != "document" {
-            return Err("Only documents have owners".to_string());
+        if relation == "owner" {
+            if object_type == "folder" && object_id == WORKSPACE_FOLDER {
+                return Err("The workspace root folder cannot have an owner".to_string());
+            }
+            if subject_id == "*"
+                || subject_id == SubjectId::INHERIT
+                || subject_id.starts_with("group:")
+            {
+                return Err(if object_type == "folder" {
+                    "A folder owner must be a user".to_string()
+                } else {
+                    "A document owner must be a user".to_string()
+                });
+            }
         }
         let existing_key = (
             subject_id.to_owned(),
@@ -2372,14 +2384,26 @@ impl LocalDatabase {
             {
                 return Err("Inheritance override only accepts 'none'".to_string());
             }
-            if relation_value == "owner" && relation.object_type != "document" {
-                return Err("Only documents have owners".to_string());
-            }
             let object_id = if relation.object_type == "folder" {
                 normalize_folder_key(&relation.object_id).unwrap_or(relation.object_id)
             } else {
                 canonical_document_id(&relation.object_id)
             };
+            if relation_value == "owner" {
+                if relation.object_type == "folder" && object_id == WORKSPACE_FOLDER {
+                    return Err("The workspace root folder cannot have an owner".to_string());
+                }
+                if relation.subject_id == "*"
+                    || relation.subject_id == SubjectId::INHERIT
+                    || relation.subject_id.starts_with("group:")
+                {
+                    return Err(if relation.object_type == "folder" {
+                        "A folder owner must be a user".to_string()
+                    } else {
+                        "A document owner must be a user".to_string()
+                    });
+                }
+            }
             prepared.push((
                 relation.subject_id,
                 relation.object_type,

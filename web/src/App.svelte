@@ -172,7 +172,7 @@
     setSettingsTab,
     settingsState,
   } from '@/lib/app/workspace/settings.svelte'
-  import { shareFolder } from '@/lib/app/workspace/share.svelte'
+  import { canShareFolder, shareFolder } from '@/lib/app/workspace/share.svelte'
   import { confirmDeleteFolder } from '@/lib/app/workspace/sidebarActions.svelte'
   import { openFolder } from '@/lib/app/workspace/sidebarSelection.svelte'
   import {
@@ -958,6 +958,9 @@
             ? canCreateFolderKey(activeFolder.filter.folder)
             : false}
           canEditFolder={authState.isAdmin}
+          canShareFolder={activeFolder && !activeFolderIsCollection
+            ? canShareFolder(activeFolder.filter.folder)
+            : false}
           canFavorite={authState.session !== null}
           folderFavorited={activeFolder
             ? isFavorited(

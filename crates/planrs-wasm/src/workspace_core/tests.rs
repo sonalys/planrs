@@ -1464,3 +1464,40 @@ fn reset_document_state_reprojects_properties_filters_title_and_search_chunks() 
     assert!(cleared["properties"].get("status").is_none());
     assert!(search(&mut core, "aurora").is_empty());
 }
+
+#[test]
+fn workspace_core_import_accepts_folder_owner_relations() {
+    let mut core = WorkspaceCore::new();
+    let user = UserId::new();
+    let folder = format!("{ROOT_FOLDER}/{}", DocumentId::new());
+    let doc_id = DocumentId::new();
+    let documents = vec![json!({
+        "id": doc_id,
+        "created_at": "2026-12-12T00:00:00Z",
+        "updated_at": "2026-12-12T00:00:00Z",
+        "properties": { "content_type": "page", "folder": folder, "title": "Private Folder Page" }
+    })];
+    let relations = vec![
+        ApiAccessRelation {
+            subject_id: SubjectId::user(user),
+            object_type: "folder".to_string(),
+            object_id: folder.clone().into(),
+            relation: "owner".to_string(),
+        },
+        ApiAccessRelation {
+            subject_id: SubjectId::inherit(),
+            object_type: "folder".to_string(),
+            object_id: folder.into(),
+            relation: "none".to_string(),
+        },
+    ];
+    core.import_workspace(
+        &serde_json::to_string(&documents).unwrap(),
+        &serde_json::to_string(&relations).unwrap(),
+        r#"["member"]"#,
+        "[]",
+    )
+    .unwrap();
+    let loaded = core.document_fast(&doc_id.to_string()).unwrap();
+    assert!(loaded.is_some());
+}

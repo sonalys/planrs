@@ -3,7 +3,7 @@ mod writes;
 
 #[cfg(test)]
 pub(super) use self::subscribe::{initial_section_values, spawn_subscription_task};
-pub(super) use self::writes::{Persisted, publish_outcome};
+pub(super) use self::writes::{Persisted, publish_folder_access_change, publish_outcome};
 #[cfg(test)]
 pub(super) use self::writes::{
     evaluate_access_relations, persist_update, process_ws_message, write_check_batch,

@@ -10,6 +10,7 @@ use super::{InMemoryUserRepository, RelationStore};
 use crate::ports::repository::{
     AccessRelation, AccessRepository, DeleteRelationOutcome, DocumentId, RepositoryResult,
     SubjectId, UserId,
+    access::{BatchRelationChange, BatchRelationOutcome},
 };
 
 pub struct InMemoryAccessRepository {
@@ -230,7 +231,7 @@ impl AccessRepository for InMemoryAccessRepository {
                 if kind != "folder"
                     || subject == crate::auth::PUBLIC_SUBJECT
                     || subject == SubjectId::INHERIT
-                    || (relation != "viewer" && relation != "editor")
+                    || (relation != "owner" && relation != "viewer" && relation != "editor")
                 {
                     return None;
                 }
@@ -359,5 +360,81 @@ impl AccessRepository for InMemoryAccessRepository {
                 Ok(DeleteRelationOutcome::Deleted)
             }
         }
+    }
+
+    async fn apply_non_owner_relation_changes(
+        &self,
+        changes: &[BatchRelationChange],
+        private_folder_owner: Option<&SubjectId>,
+    ) -> RepositoryResult<BatchRelationOutcome> {
+        if changes.is_empty() {
+            return Ok(BatchRelationOutcome::Applied {
+                deleted_keys: Vec::new(),
+            });
+        }
+        let mut relations = self.relations.lock().await;
+        for change in changes {
+            let key = (
+                change.subject_id.to_string(),
+                change.object_type.clone(),
+                change.object_id.clone(),
+            );
+            if relations.get(&key).map(String::as_str) == Some("owner") {
+                return Ok(BatchRelationOutcome::ProtectedOwner);
+            }
+        }
+        let mut deleted_keys = Vec::new();
+        let mut private_folders = Vec::new();
+        let mut mutated = false;
+        for change in changes {
+            let key = (
+                change.subject_id.to_string(),
+                change.object_type.clone(),
+                change.object_id.clone(),
+            );
+            match &change.relation {
+                Some(relation) => {
+                    relations.insert(key, relation.clone());
+                    mutated = true;
+                    if change.object_type == "folder"
+                        && change.subject_id.is_inherit()
+                        && relation == "none"
+                        && !private_folders.contains(&change.object_id)
+                    {
+                        private_folders.push(change.object_id.clone());
+                    }
+                }
+                None => {
+                    if relations.remove(&key).is_some() {
+                        deleted_keys.push((
+                            change.subject_id.clone(),
+                            change.object_type.clone(),
+                            change.object_id.clone(),
+                        ));
+                        mutated = true;
+                    }
+                }
+            }
+        }
+        if let Some(owner) = private_folder_owner {
+            for folder_key in private_folders {
+                let has_owner = relations
+                    .iter()
+                    .any(|((_, object_type, object_id), relation)| {
+                        object_type == "folder" && object_id == &folder_key && relation == "owner"
+                    });
+                if !has_owner {
+                    relations.insert(
+                        (owner.to_string(), "folder".to_string(), folder_key),
+                        "owner".to_string(),
+                    );
+                    mutated = true;
+                }
+            }
+        }
+        if mutated {
+            self.bump_permission_generation();
+        }
+        Ok(BatchRelationOutcome::Applied { deleted_keys })
     }
 }

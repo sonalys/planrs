@@ -19,9 +19,9 @@ use crate::{
     },
     ports::repository::{
         ClientOwners, DocumentCommand, DocumentId, DocumentSectionChange, DocumentSnapshotSummary,
-        DocumentUpdate, LoadedDocument, MAX_DOCUMENT_STATE_BYTES, RepoTriggerInvocation,
-        RepositoryError, RepositoryResult, RestoredDocumentSnapshot, ScheduledAutomation,
-        UpdateOutcome, UserId,
+        DocumentUpdate, FolderAccessChange, LoadedDocument, MAX_DOCUMENT_STATE_BYTES,
+        RepoTriggerInvocation, RepositoryError, RepositoryResult, RestoredDocumentSnapshot,
+        ScheduledAutomation, UpdateOutcome, UserId,
     },
     services::{
         planning::{
@@ -29,8 +29,8 @@ use crate::{
             tagged_members,
         },
         property_schemas::{
-            MovedIndexFolder, diff_moved_index_folders, diff_removed_index_folders,
-            index_folder_snapshot,
+            MovedIndexFolder, diff_moved_index_folders, diff_rekeyed_index_folders,
+            diff_removed_index_folders, index_folder_snapshot,
         },
         validation::ValidationPool,
     },
@@ -66,6 +66,7 @@ pub(crate) struct Append<'a> {
     pub(crate) search_update: Option<&'a SearchTextUpdate>,
     pub(crate) claims: &'a [(u64, Option<UserId>)],
     pub(crate) moved_index_folders: &'a [MovedIndexFolder],
+    pub(crate) rekeyed_index_folders: &'a [(String, String)],
     pub(crate) removed_index_folders: &'a [String],
     pub(crate) expected_permission_generation: Option<i64>,
     pub(crate) expected_snapshot_epoch: Option<i64>,
@@ -76,6 +77,7 @@ pub(crate) enum Appended {
     Stored {
         event_id: i64,
         created_at: DateTime<Utc>,
+        folder_access_change: FolderAccessChange,
     },
     Missing,
     Trashed,
@@ -302,6 +304,7 @@ struct Applied {
     triggers: Option<DocumentTriggerProjection>,
     search_update: Option<SearchTextUpdate>,
     moved_index_folders: Vec<MovedIndexFolder>,
+    rekeyed_index_folders: Vec<(String, String)>,
     removed_index_folders: Vec<String>,
     detected_notifications: Vec<crate::crdt::DetectedDocumentNotification>,
     removed_recurring_task_ids: Vec<String>,
@@ -650,6 +653,7 @@ fn apply_client_update_on_entry(
     {
         let after_folders = index_folder_snapshot(&entry.document);
         applied.moved_index_folders = diff_moved_index_folders(&before_folders, &after_folders);
+        applied.rekeyed_index_folders = diff_rekeyed_index_folders(&before_folders, &after_folders);
         applied.removed_index_folders = diff_removed_index_folders(&before_folders, &after_folders);
     }
     applied.detected_notifications = finish_notifications(&mut entry, id);
@@ -733,6 +737,8 @@ fn apply_local_change_on_entry(
                 let after_folders = index_folder_snapshot(&entry.document);
                 applied.moved_index_folders =
                     diff_moved_index_folders(&before_folders, &after_folders);
+                applied.rekeyed_index_folders =
+                    diff_rekeyed_index_folders(&before_folders, &after_folders);
                 applied.removed_index_folders =
                     diff_removed_index_folders(&before_folders, &after_folders);
             }
@@ -913,6 +919,7 @@ fn applied(document: &CrdtDocument, delta: Vec<u8>) -> RepositoryResult<Applied>
         triggers,
         search_update,
         moved_index_folders: Vec::new(),
+        rekeyed_index_folders: Vec::new(),
         removed_index_folders: Vec::new(),
         detected_notifications: Vec::new(),
         removed_recurring_task_ids: Vec::new(),
@@ -1484,6 +1491,7 @@ impl<S: DocumentStore> DocumentCache<S> {
                 search_update: applied.search_update.as_ref(),
                 claims: &claims,
                 moved_index_folders: &applied.moved_index_folders,
+                rekeyed_index_folders: &applied.rekeyed_index_folders,
                 removed_index_folders: &applied.removed_index_folders,
                 expected_permission_generation,
                 expected_snapshot_epoch,
@@ -1493,6 +1501,7 @@ impl<S: DocumentStore> DocumentCache<S> {
         let Appended::Stored {
             event_id,
             created_at,
+            folder_access_change,
         } = appended
         else {
             return Ok(Err(appended));
@@ -1512,6 +1521,7 @@ impl<S: DocumentStore> DocumentCache<S> {
                 section_changes: applied.section_changes,
                 detected_notifications: applied.detected_notifications,
                 removed_recurring_task_ids: applied.removed_recurring_task_ids,
+                folder_access_change,
             }),
             run,
         ))))
@@ -1990,6 +2000,7 @@ mod section_cache_tests {
             Ok(Appended::Stored {
                 event_id: *next,
                 created_at: Utc::now(),
+                folder_access_change: FolderAccessChange::None,
             })
         }
 

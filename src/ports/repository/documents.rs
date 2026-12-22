@@ -1063,6 +1063,13 @@ pub struct RestoredDocumentSnapshot {
     pub section_changes: Vec<DocumentSectionChange>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FolderAccessChange {
+    #[default]
+    None,
+    BroadcastAll,
+}
+
 #[derive(Clone, Debug)]
 pub struct DocumentUpdate {
     pub id: i64,
@@ -1072,6 +1079,7 @@ pub struct DocumentUpdate {
     pub section_changes: Vec<DocumentSectionChange>,
     pub detected_notifications: Vec<crate::crdt::DetectedDocumentNotification>,
     pub removed_recurring_task_ids: Vec<String>,
+    pub folder_access_change: FolderAccessChange,
 }
 
 #[derive(Clone, Debug)]

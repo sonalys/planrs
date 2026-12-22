@@ -8,8 +8,8 @@ use crate::{
         },
         error::HandlerError,
         events::{
-            PublishedUpdate, publish_awareness, publish_awareness_request, publish_update,
-            release_awareness,
+            PublishedUpdate, publish_awareness, publish_awareness_request,
+            publish_inheritance_change, publish_update, release_awareness,
         },
         router::AppState,
         ws_protocol::{
@@ -19,7 +19,9 @@ use crate::{
         },
     },
     crdt::PROPERTIES_SECTION,
-    ports::repository::{DocumentCommand, DocumentId, RepositoryError, UpdateOutcome, UserId},
+    ports::repository::{
+        DocumentCommand, DocumentId, FolderAccessChange, RepositoryError, UpdateOutcome, UserId,
+    },
     services::validation::ValidationPool,
 };
 use axum::extract::ws::WebSocket;
@@ -687,6 +689,7 @@ async fn persist_update_fenced_inner(
         .ok_or_else(|| "Document not found".to_string())?;
     let persisted = publish_outcome(state, document_id, outcome);
     if let Persisted::Stored(ref published) = persisted {
+        publish_folder_access_change(state, published).await;
         if !published.detected_notifications.is_empty() {
             if let Some(state_arc) = state_arc {
                 crate::controller::notifications::spawn_document_notifications(
@@ -768,6 +771,7 @@ async fn persist_command_inner(
         .ok_or_else(|| "Document not found".to_string())?;
     let persisted = publish_outcome(state, document_id, outcome);
     if let Persisted::Stored(ref published) = persisted {
+        publish_folder_access_change(state, published).await;
         if !published.detected_notifications.is_empty() {
             if let Some(state_arc) = state_arc {
                 crate::controller::notifications::spawn_document_notifications(
@@ -807,6 +811,23 @@ async fn persist_command_inner(
     }
     Ok(persisted)
 }
+pub(in crate::controller) async fn publish_folder_access_change(
+    state: &AppState,
+    published: &PublishedUpdate,
+) {
+    match published.folder_access_change {
+        FolderAccessChange::None => {}
+        FolderAccessChange::BroadcastAll => {
+            if let Err(error) = publish_inheritance_change(state, &[]).await {
+                tracing::error!(
+                    error = &error as &dyn std::error::Error,
+                    "Failed to publish folder access change"
+                );
+            }
+        }
+    }
+}
+
 pub(in crate::controller) fn publish_outcome(
     state: &AppState,
     document_id: DocumentId,

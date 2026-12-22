@@ -84,6 +84,7 @@ fn websocket_event_spans_skip_cheap_relay_events() {
                 section_changes: Vec::new(),
                 detected_notifications: Vec::new(),
                 removed_recurring_task_ids: Vec::new(),
+                folder_access_change: crate::ports::repository::FolderAccessChange::None,
             },
         )),
     };

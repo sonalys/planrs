@@ -1178,12 +1178,46 @@ async fn workspace_backend_filters_reads_and_requires_admin_for_relations() {
             .set_relation(SetRelationInput {
                 subject_id: SubjectId::user(member_id),
                 object_type: "folder".to_string(),
+                object_id: ObjectId::folder(WORKSPACE_FOLDER),
+                relation: "owner".to_string(),
+            })
+            .await,
+        Err(WorkspaceError::Invalid { .. })
+    ));
+    assert!(matches!(
+        admin_backend
+            .set_relation(SetRelationInput {
+                subject_id: SubjectId::user(member_id),
+                object_type: "folder".to_string(),
                 object_id: ObjectId::folder(HIDDEN_FOLDER),
                 relation: "owner".to_string(),
             })
             .await,
         Err(WorkspaceError::Invalid { .. })
     ));
+    let real_member = test_user("folder-owner-member".to_string(), "pw").with_groups(["member"]);
+    state
+        .dependencies
+        .user_repository
+        .create_user(&real_member)
+        .await
+        .unwrap();
+    admin_backend
+        .set_relation(SetRelationInput {
+            subject_id: SubjectId::user(real_member.id),
+            object_type: "folder".to_string(),
+            object_id: ObjectId::folder(HIDDEN_FOLDER),
+            relation: "owner".to_string(),
+        })
+        .await
+        .unwrap();
+    let hidden_relations = admin_backend
+        .object_relations("folder", HIDDEN_FOLDER)
+        .await
+        .unwrap();
+    assert!(hidden_relations.iter().any(|relation| {
+        relation.subject_id == SubjectId::user(real_member.id) && relation.relation == "owner"
+    }));
 }
 #[tokio::test]
 async fn folder_relations_reads_an_ancestor_chain_in_one_call() {
@@ -2060,7 +2094,18 @@ async fn private_documents_revocation_and_inherited_relations_enforce_dr0103() {
         }))
         .await
         .unwrap();
-    admin_backend
+    state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::user(owner_id),
+            "folder",
+            PROJECTS_FOLDER,
+            "owner",
+        )
+        .await
+        .unwrap();
+    owner_backend
         .set_relation(SetRelationInput {
             subject_id: SubjectId::inherit(),
             object_type: "folder".to_string(),
@@ -2071,9 +2116,22 @@ async fn private_documents_revocation_and_inherited_relations_enforce_dr0103() {
         .unwrap();
     assert!(member_backend.document(sub_doc.id).await.unwrap().is_none());
     assert!(admin_backend.document(sub_doc.id).await.unwrap().is_none());
+    assert!(owner_backend.document(sub_doc.id).await.unwrap().is_some());
+    assert!(matches!(
+        admin_backend
+            .object_relations("folder", PROJECTS_FOLDER)
+            .await,
+        Err(WorkspaceError::Unauthorized)
+    ));
+    assert!(matches!(
+        admin_backend
+            .inherited_relations("folder", PROJECTS_ARCHIVE_FOLDER)
+            .await,
+        Err(WorkspaceError::Unauthorized)
+    ));
     let archive_inherited = graphql_call(
         &state,
-        admin_caller.clone(),
+        owner_caller.clone(),
         format!(
             "{{ inheritedRelations(objectType: \"folder\", objectId: \"{PROJECTS_ARCHIVE_FOLDER}\") {{ subjectId objectId relation }} }}"
         ),
@@ -2087,6 +2145,12 @@ async fn private_documents_revocation_and_inherited_relations_enforce_dr0103() {
         archive_rows
             .iter()
             .all(|row| row["objectId"] == json!(PROJECTS_FOLDER))
+    );
+    assert!(
+        archive_rows
+            .iter()
+            .any(|row| row["subjectId"] == json!(owner_id.to_string())
+                && row["relation"] == json!("owner"))
     );
     assert!(
         archive_rows
@@ -3825,4 +3889,611 @@ async fn graphql_search_resolves_immutable_user_group_and_ref_tags_across_rename
             .unwrap()
             .contains("#Top Secret Vault")
     );
+}
+
+#[tokio::test]
+async fn folder_owners_keep_access_when_private_support_transfer_and_block_demotion() {
+    let state = test_state();
+    grant_admin_relations(&state).await;
+    let alice_user = test_user("alice".to_string(), "pw").with_groups(["admin", "member"]);
+    let bob_user = test_user("bob".to_string(), "pw").with_groups(["admin", "member"]);
+    let carol_user = test_user("carol".to_string(), "pw").with_groups(["member"]);
+    for user in [&alice_user, &bob_user, &carol_user] {
+        state
+            .dependencies
+            .user_repository
+            .create_user(user)
+            .await
+            .unwrap();
+    }
+    let alice = admin_principal(alice_user.id);
+    let bob = admin_principal(bob_user.id);
+    let carol = member_principal(carol_user.id);
+
+    let ws_block = DocumentId::new().to_string();
+    let projects_block = DocumentId::new().to_string();
+    let resources_block = DocumentId::new().to_string();
+    let mut seed_index = CrdtDocument::new();
+    seed_index
+        .add_blocks(&[
+            planrs_crdt::NewBlock {
+                block: json!({
+                    "id": ws_block,
+                    "type": "folder",
+                    "name": "Workspace",
+                    "filter": { "folder": WORKSPACE_FOLDER }
+                }),
+                parent: None,
+                before: None,
+                label: None,
+            },
+            planrs_crdt::NewBlock {
+                block: json!({
+                    "id": projects_block,
+                    "type": "folder",
+                    "name": "Projects",
+                    "filter": { "folder": PROJECTS_FOLDER }
+                }),
+                parent: Some(ws_block.clone()),
+                before: None,
+                label: None,
+            },
+            planrs_crdt::NewBlock {
+                block: json!({
+                    "id": resources_block,
+                    "type": "folder",
+                    "name": "Resources",
+                    "filter": { "folder": RESOURCES_FOLDER }
+                }),
+                parent: Some(ws_block),
+                before: None,
+                label: None,
+            },
+        ])
+        .unwrap();
+
+    crate::services::documents::apply_document_batch_service(
+        &state,
+        &alice,
+        vec![crate::services::documents::DocumentBatchOperation {
+            id: DocumentId::new(),
+            properties: json!({
+                "content_type": "workspace-index",
+                "title": "Workspace"
+            }),
+            update: Some(seed_index.encode_state()),
+        }],
+    )
+    .await
+    .unwrap();
+
+    let alice_backend = ServerWorkspaceBackend {
+        state: &state,
+        principal: &alice,
+    };
+    let bob_backend = ServerWorkspaceBackend {
+        state: &state,
+        principal: &bob,
+    };
+    let carol_backend = ServerWorkspaceBackend {
+        state: &state,
+        principal: &carol,
+    };
+
+    for key in [WORKSPACE_FOLDER, PROJECTS_FOLDER, RESOURCES_FOLDER] {
+        let rels = alice_backend.object_relations("folder", key).await.unwrap();
+        assert!(rels.iter().all(|rel| rel.relation != "owner"));
+    }
+
+    alice_backend
+        .set_relation(SetRelationInput {
+            subject_id: SubjectId::inherit(),
+            object_type: "folder".to_string(),
+            object_id: ObjectId::folder(PROJECTS_FOLDER),
+            relation: "none".to_string(),
+        })
+        .await
+        .unwrap();
+
+    let projects_rels = alice_backend
+        .object_relations("folder", PROJECTS_FOLDER)
+        .await
+        .unwrap();
+    assert!(projects_rels.iter().any(|rel| {
+        rel.subject_id == SubjectId::user(alice_user.id) && rel.relation == "owner"
+    }));
+
+    let batch_private = graphql_call(
+        &state,
+        authenticated(alice_user.id, "alice", "admin"),
+        format!(
+            "mutation {{ applyRelationChanges(changes: [\
+                {{subjectId: \"inherit\", objectType: \"folder\", objectId: \"{RESOURCES_FOLDER}\", relation: \"none\"}}\
+            ]) }}"
+        ),
+    )
+    .await;
+    assert_eq!(batch_private["errors"], json!([]));
+    let resources_rels = alice_backend
+        .object_relations("folder", RESOURCES_FOLDER)
+        .await
+        .unwrap();
+    assert!(resources_rels.iter().any(|rel| {
+        rel.subject_id == SubjectId::user(alice_user.id) && rel.relation == "owner"
+    }));
+
+    let alice_page = create_document_service(
+        &state,
+        &alice,
+        json!({
+            "content_type": "page",
+            "folder": PROJECTS_FOLDER,
+            "title": "Private note"
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(
+        alice_backend
+            .document(alice_page.id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        alice_backend
+            .object_relations("folder", PROJECTS_FOLDER)
+            .await
+            .is_ok()
+    );
+    assert!(
+        alice_backend
+            .object_relations("folder", PROJECTS_ARCHIVE_FOLDER)
+            .await
+            .is_ok()
+    );
+
+    assert!(bob_backend.document(alice_page.id).await.unwrap().is_none());
+    assert!(matches!(
+        create_document_service(
+            &state,
+            &bob,
+            json!({
+                "content_type": "page",
+                "folder": PROJECTS_FOLDER,
+                "title": "Bob blocked"
+            }),
+        )
+        .await,
+        Err(ServiceError::Forbidden)
+    ));
+    assert!(matches!(
+        bob_backend
+            .object_relations("folder", PROJECTS_FOLDER)
+            .await,
+        Err(WorkspaceError::Unauthorized)
+    ));
+    assert!(matches!(
+        bob_backend
+            .inherited_relations("folder", PROJECTS_FOLDER)
+            .await,
+        Err(WorkspaceError::Unauthorized)
+    ));
+    assert!(matches!(
+        bob_backend
+            .set_relation(SetRelationInput {
+                subject_id: SubjectId::user(bob_user.id),
+                object_type: "folder".to_string(),
+                object_id: ObjectId::folder(PROJECTS_FOLDER),
+                relation: "editor".to_string(),
+            })
+            .await,
+        Err(WorkspaceError::Unauthorized)
+    ));
+    assert!(matches!(
+        bob_backend
+            .delete_relation(DeleteRelationInput {
+                subject_id: SubjectId::inherit(),
+                object_type: "folder".to_string(),
+                object_id: ObjectId::folder(PROJECTS_FOLDER),
+            })
+            .await,
+        Err(WorkspaceError::Unauthorized)
+    ));
+
+    assert!(matches!(
+        alice_backend
+            .delete_relation(DeleteRelationInput {
+                subject_id: SubjectId::user(alice_user.id),
+                object_type: "folder".to_string(),
+                object_id: ObjectId::folder(PROJECTS_FOLDER),
+            })
+            .await,
+        Err(WorkspaceError::Unauthorized)
+    ));
+    assert!(matches!(
+        alice_backend
+            .set_relation(SetRelationInput {
+                subject_id: SubjectId::user(alice_user.id),
+                object_type: "folder".to_string(),
+                object_id: ObjectId::folder(PROJECTS_FOLDER),
+                relation: "viewer".to_string(),
+            })
+            .await,
+        Err(WorkspaceError::Unauthorized)
+    ));
+    for invalid_subject in [
+        SubjectId::public(),
+        SubjectId::group("admin"),
+        SubjectId::inherit(),
+    ] {
+        assert!(matches!(
+            alice_backend
+                .set_relation(SetRelationInput {
+                    subject_id: invalid_subject,
+                    object_type: "folder".to_string(),
+                    object_id: ObjectId::folder(PROJECTS_FOLDER),
+                    relation: "owner".to_string(),
+                })
+                .await,
+            Err(WorkspaceError::Invalid { .. })
+        ));
+    }
+
+    alice_backend
+        .set_relation(SetRelationInput {
+            subject_id: SubjectId::user(carol_user.id),
+            object_type: "folder".to_string(),
+            object_id: ObjectId::folder(PROJECTS_FOLDER),
+            relation: "owner".to_string(),
+        })
+        .await
+        .unwrap();
+
+    let members = state
+        .dependencies
+        .access_repository
+        .list_workspace_member_ids(WORKSPACE_FOLDER)
+        .await
+        .unwrap();
+    assert!(members.contains(&carol_user.id));
+
+    let carol_page = create_document_service(
+        &state,
+        &carol,
+        json!({
+            "content_type": "page",
+            "folder": PROJECTS_FOLDER,
+            "title": "Carol owns folder"
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(
+        carol_backend
+            .document(carol_page.id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        carol_backend
+            .object_relations("folder", PROJECTS_ARCHIVE_FOLDER)
+            .await
+            .is_ok()
+    );
+    let carol_inherited_doc_rels = carol_backend
+        .object_relations("document", &alice_page.id.to_string())
+        .await
+        .unwrap();
+    assert!(carol_inherited_doc_rels.iter().any(|rel| {
+        rel.subject_id == SubjectId::user(alice_user.id) && rel.relation == "owner"
+    }));
+    alice_backend
+        .set_relation(SetRelationInput {
+            subject_id: SubjectId::inherit(),
+            object_type: "document".to_string(),
+            object_id: ObjectId::document(alice_page.id),
+            relation: "none".to_string(),
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        carol_backend
+            .object_relations("document", &alice_page.id.to_string())
+            .await,
+        Err(WorkspaceError::Unauthorized)
+    ));
+
+    let carol_folder_rels = carol_backend
+        .object_relations("folder", PROJECTS_FOLDER)
+        .await
+        .unwrap();
+    assert!(carol_folder_rels.iter().any(|rel| {
+        rel.subject_id == SubjectId::user(carol_user.id) && rel.relation == "owner"
+    }));
+    assert!(!carol_folder_rels.iter().any(|rel| {
+        rel.subject_id == SubjectId::user(alice_user.id) && rel.relation == "owner"
+    }));
+    carol_backend
+        .set_relation(SetRelationInput {
+            subject_id: SubjectId::user(bob_user.id),
+            object_type: "folder".to_string(),
+            object_id: ObjectId::folder(PROJECTS_FOLDER),
+            relation: "viewer".to_string(),
+        })
+        .await
+        .unwrap();
+    assert!(bob_backend.document(carol_page.id).await.unwrap().is_some());
+    assert!(matches!(
+        bob_backend
+            .object_relations("folder", PROJECTS_FOLDER)
+            .await,
+        Err(WorkspaceError::Unauthorized)
+    ));
+
+    carol_backend
+        .set_relation(SetRelationInput {
+            subject_id: SubjectId::user(bob_user.id),
+            object_type: "folder".to_string(),
+            object_id: ObjectId::folder(PROJECTS_ARCHIVE_FOLDER),
+            relation: "editor".to_string(),
+        })
+        .await
+        .unwrap();
+    bob_backend
+        .set_relation(SetRelationInput {
+            subject_id: SubjectId::inherit(),
+            object_type: "folder".to_string(),
+            object_id: ObjectId::folder(PROJECTS_ARCHIVE_FOLDER),
+            relation: "none".to_string(),
+        })
+        .await
+        .unwrap();
+    let archive_rels = bob_backend
+        .object_relations("folder", PROJECTS_ARCHIVE_FOLDER)
+        .await
+        .unwrap();
+    assert!(
+        archive_rels.iter().any(|rel| {
+            rel.subject_id == SubjectId::user(bob_user.id) && rel.relation == "owner"
+        })
+    );
+    assert!(matches!(
+        carol_backend
+            .object_relations("folder", PROJECTS_ARCHIVE_FOLDER)
+            .await,
+        Err(WorkspaceError::Unauthorized)
+    ));
+
+    assert!(
+        alice_backend
+            .document(carol_page.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(matches!(
+        alice_backend
+            .object_relations("folder", PROJECTS_FOLDER)
+            .await,
+        Err(WorkspaceError::Unauthorized)
+    ));
+}
+
+#[tokio::test]
+async fn workspace_index_updates_assign_rekey_and_cleanup_folder_owners() {
+    let server = TestServer::start().await;
+    let (admin_id, admin_token) = server.session("admin", "admin").await;
+    let (member_id, _) = server.session("member", "member").await;
+    let admin = admin_principal(admin_id);
+    let admin_backend = ServerWorkspaceBackend {
+        state: &server.state,
+        principal: &admin,
+    };
+
+    let index_doc = create_document_service(
+        &server.state,
+        &admin,
+        json!({
+            "content_type": "workspace-index",
+            "title": "Workspace"
+        }),
+    )
+    .await
+    .unwrap();
+
+    let ws_block = DocumentId::new().to_string();
+    let projects_block = DocumentId::new().to_string();
+    let dynamic_block = DocumentId::new().to_string();
+    let leaf = DocumentId::new().to_string();
+    let initial_key = format!("{WORKSPACE_FOLDER}/{leaf}");
+    let moved_key = format!("{PROJECTS_FOLDER}/{leaf}");
+
+    let mut client = CrdtDocument::new();
+    client
+        .add_blocks(&[
+            planrs_crdt::NewBlock {
+                block: json!({
+                    "id": ws_block,
+                    "type": "folder",
+                    "name": "Workspace",
+                    "filter": { "folder": WORKSPACE_FOLDER }
+                }),
+                parent: None,
+                before: None,
+                label: None,
+            },
+            planrs_crdt::NewBlock {
+                block: json!({
+                    "id": projects_block,
+                    "type": "folder",
+                    "name": "Projects",
+                    "filter": { "folder": PROJECTS_FOLDER }
+                }),
+                parent: Some(ws_block.clone()),
+                before: None,
+                label: None,
+            },
+        ])
+        .unwrap();
+
+    let mut ws = server.connect(&admin_token).await;
+    consume_initial_access(&mut ws).await;
+    let _initial = subscribe_stream(&mut ws, index_doc.id).await;
+
+    send_update(&mut ws, index_doc.id, &client.encode_state()).await;
+    let ack = next_update_answer(&mut ws).await;
+    assert_eq!(ack["type"], json!("update_ack"), "{ack}");
+    assert!(
+        server
+            .state
+            .dependencies
+            .access_repository
+            .list_object_relations("folder", PROJECTS_FOLDER)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let sv_before_add = client.state_vector();
+    client
+        .add_blocks(&[planrs_crdt::NewBlock {
+            block: json!({
+                "id": dynamic_block,
+                "type": "folder",
+                "name": "Private Space",
+                "filter": { "folder": initial_key }
+            }),
+            parent: Some(ws_block),
+            before: None,
+            label: None,
+        }])
+        .unwrap();
+    let add_delta = client.encode_state_since(&sv_before_add);
+    send_update(&mut ws, index_doc.id, &add_delta).await;
+    let add_ack = next_update_answer(&mut ws).await;
+    assert_eq!(add_ack["type"], json!("update_ack"), "{add_ack}");
+    assert!(
+        server
+            .state
+            .dependencies
+            .access_repository
+            .list_object_relations("folder", &initial_key)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    admin_backend
+        .set_relation(SetRelationInput {
+            subject_id: SubjectId::inherit(),
+            object_type: "folder".to_string(),
+            object_id: ObjectId::folder(&initial_key),
+            relation: "none".to_string(),
+        })
+        .await
+        .unwrap();
+    let private_access = next_text_of_type(&mut ws, "access_changed").await;
+    assert!(
+        private_access["relations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|rel| {
+                rel["object_type"] == json!("folder")
+                    && rel["object_id"] == json!(initial_key)
+                    && rel["subject_id"] == json!(admin_id.to_string())
+                    && rel["relation"] == json!("owner")
+            })
+    );
+    admin_backend
+        .set_relation(SetRelationInput {
+            subject_id: SubjectId::user(member_id),
+            object_type: "folder".to_string(),
+            object_id: ObjectId::folder(&initial_key),
+            relation: "viewer".to_string(),
+        })
+        .await
+        .unwrap();
+
+    let sv_before_move = client.state_vector();
+    client
+        .move_blocks(
+            std::slice::from_ref(&dynamic_block),
+            Some(&projects_block),
+            None,
+        )
+        .unwrap();
+    client
+        .patch_block(
+            &dynamic_block,
+            &json!({
+                "filter": { "folder": moved_key }
+            }),
+        )
+        .unwrap();
+    let move_delta = client.encode_state_since(&sv_before_move);
+    send_update(&mut ws, index_doc.id, &move_delta).await;
+    let move_ack = next_update_answer(&mut ws).await;
+    assert_eq!(move_ack["type"], json!("update_ack"), "{move_ack}");
+    let move_access = next_text_of_type(&mut ws, "access_changed").await;
+    assert!(
+        move_access["relations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|rel| {
+                rel["object_type"] == json!("folder")
+                    && rel["object_id"] == json!(moved_key)
+                    && rel["subject_id"] == json!(admin_id.to_string())
+                    && rel["relation"] == json!("owner")
+            })
+    );
+
+    let old_rels = server
+        .state
+        .dependencies
+        .access_repository
+        .list_object_relations("folder", &initial_key)
+        .await
+        .unwrap();
+    assert!(old_rels.is_empty());
+
+    let moved_rels = admin_backend
+        .object_relations("folder", &moved_key)
+        .await
+        .unwrap();
+    assert!(
+        moved_rels
+            .iter()
+            .any(|rel| { rel.subject_id == SubjectId::user(admin_id) && rel.relation == "owner" })
+    );
+    assert!(
+        moved_rels
+            .iter()
+            .any(|rel| { rel.subject_id == SubjectId::inherit() && rel.relation == "none" })
+    );
+    assert!(
+        moved_rels.iter().any(|rel| {
+            rel.subject_id == SubjectId::user(member_id) && rel.relation == "viewer"
+        })
+    );
+
+    let sv_before_delete = client.state_vector();
+    client.remove_block(&dynamic_block).unwrap();
+    let delete_delta = client.encode_state_since(&sv_before_delete);
+    send_update(&mut ws, index_doc.id, &delete_delta).await;
+    let delete_ack = next_update_answer(&mut ws).await;
+    assert_eq!(delete_ack["type"], json!("update_ack"), "{delete_ack}");
+    let _ = next_text_of_type(&mut ws, "access_changed").await;
+
+    let deleted_rels = server
+        .state
+        .dependencies
+        .access_repository
+        .list_object_relations("folder", &moved_key)
+        .await
+        .unwrap();
+    assert!(deleted_rels.is_empty());
 }

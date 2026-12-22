@@ -130,6 +130,9 @@ export const wasmaccesscontrol_canWriteDocumentById: (a: number, b: number, c: n
 export const wasmaccesscontrol_canWriteFolder: (a: number, b: number, c: number) => number;
 export const wasmaccesscontrol_hasDocument: (a: number, b: number, c: number) => number;
 export const wasmaccesscontrol_isAdmin: (a: number) => number;
+export const wasmaccesscontrol_isDocumentOwner: (a: number, b: number, c: number) => [number, number, number];
+export const wasmaccesscontrol_isDocumentOwnerById: (a: number, b: number, c: number) => number;
+export const wasmaccesscontrol_isFolderOwner: (a: number, b: number, c: number) => number;
 export const wasmaccesscontrol_new: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
 export const wasmcrdtdocument_addBlock: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
 export const wasmcrdtdocument_addBlocks: (a: number, b: number, c: number) => [number, number, number, number];
