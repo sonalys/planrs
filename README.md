@@ -68,9 +68,9 @@ curl -fsSL https://raw.githubusercontent.com/sonalys/planrs/main/scripts/install
 
 What happens next:
 
-1. Creates a `planrs` folder in your home directory (`~/planrs`) with your setup files and a generated database password.
-2. Asks if you want to start planrs now. Say yes to download and launch it.
-3. Prints your local address (usually `http://localhost:3000`). Open it in your browser to create your administrator account.
+1. Walks you through a few setup questions (press Enter to keep the defaults): how you will reach planrs (local only, LAN HTTP, or HTTPS with your own reverse proxy or a built-in Caddy container), your public URL, link previews, plugins, Web Push notifications, and optional OIDC single sign-on.
+2. Creates a `planrs` folder in your home directory (`~/planrs`) with your `compose.yml`, private `.env` (with a generated database password and encryption key), and `Caddyfile` if you chose built-in HTTPS.
+3. Asks if you want to start planrs now, then prints the address to open in your browser to create your administrator account.
 
 Re-run the same command anytime to check status or start planrs again. It never overwrites an existing setup.
 
@@ -84,15 +84,14 @@ Re-run the same command anytime to check status or start planrs again. It never 
 | View logs | `cd ~/planrs && docker compose logs -f app` |
 
 <details>
-<summary>Phone access and optional settings</summary>
+<summary>Phone access, OIDC, and unattended installs</summary>
 
-By default, planrs only accepts connections from the computer where you installed it (`http://localhost:3000`).
-
-- **Use planrs from your phone or other devices:** Follow the comments inside `~/planrs/compose.yml` to expose it over HTTPS (recommended, for example with Caddy or Nginx) or allow sign-in on a trusted home network.
-- **Pick a different port or folder (new installs only):**
+- **Use planrs from your phone or other devices:** Choose **HTTPS with a domain name** during install (either behind your existing reverse proxy or with the built-in Caddy service for automatic Let's Encrypt certificates), or choose **Plain HTTP on your local network** on a trusted LAN/VPN.
+- **Change settings later:** Edit `~/planrs/.env` (ports, `PLANRS_COOKIE_SECURE`, `PLANRS_LINK_PREVIEWS`, `PLANRS_PLUGINS`, `PLANRS_WEB_PUSH`, or `PLANRS_OIDC_*`), then run `cd ~/planrs && docker compose up -d`.
+- **Preconfigure or run unattended (new installs only):** Pass `PLANRS_*` environment variables and `PLANRS_NONINTERACTIVE=yes` (plus `PLANRS_START=yes` to start automatically):
   ```sh
-  curl -fsSL https://raw.githubusercontent.com/sonalys/planrs/main/scripts/install.sh | PLANRS_PORT=8080 PLANRS_DIR=~/my-planrs sh
+  curl -fsSL https://raw.githubusercontent.com/sonalys/planrs/main/scripts/install.sh | \
+    PLANRS_NONINTERACTIVE=yes PLANRS_START=yes PLANRS_PUBLIC_URL=https://planrs.example.com PLANRS_HTTPS_PROXY=caddy sh
   ```
-- **Turn on optional plugins:** Change `PLANRS_PLUGINS=off` to `PLANRS_PLUGINS=on` in `~/planrs/.env`, then run `cd ~/planrs && docker compose up -d`.
 
 </details>
