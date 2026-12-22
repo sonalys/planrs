@@ -42,9 +42,10 @@ cat >"$fakes/docker" <<'EOF'
 printf '%s\n' "$*" >>"$FAKE_LOG"
 case "$*" in
 "compose version --short") ;;
-compose*) printf 'PLANRS_PORT=%s PLANRS_PUBLIC_URL=%s PLANRS_LINK_PREVIEWS=%s PLANRS_OIDC_ISSUER=%s COMPOSE_PROJECT_NAME=%s COMPOSE_FILE=%s\n' \
-  "${PLANRS_PORT-unset}" "${PLANRS_PUBLIC_URL-unset}" "${PLANRS_LINK_PREVIEWS-unset}" \
-  "${PLANRS_OIDC_ISSUER-unset}" "${COMPOSE_PROJECT_NAME-unset}" "${COMPOSE_FILE-unset}" >>"$FAKE_ENV_LOG" ;;
+compose*) printf 'PLANRS_PORT=%s PLANRS_SECRET_KEY=%s PLANRS_PUBLIC_URL=%s PLANRS_LINK_PREVIEWS=%s PLANRS_OIDC_ISSUER=%s https_proxy=%s COMPOSE_PROJECT_NAME=%s COMPOSE_FILE=%s\n' \
+  "${PLANRS_PORT-unset}" "${PLANRS_SECRET_KEY-unset}" "${PLANRS_PUBLIC_URL-unset}" \
+  "${PLANRS_LINK_PREVIEWS-unset}" "${PLANRS_OIDC_ISSUER-unset}" "${https_proxy-unset}" \
+  "${COMPOSE_PROJECT_NAME-unset}" "${COMPOSE_FILE-unset}" >>"$FAKE_ENV_LOG" ;;
 esac
 in_list() { case " $1 " in *" $2 "*) return 0 ;; esac; return 1; }
 case "$*" in
@@ -74,7 +75,7 @@ info)
 "compose ps --services --filter status=running")
   if [ -f "$FAKE_STATE/running" ]; then
     printf 'app\npostgres\n'
-    if [ -f compose.yml ] && grep -q '^  caddy:$' compose.yml && [ -z "${FAKE_CADDY_STOPPED-}" ]; then
+    if [ -f compose.yml ] && grep -q '^  caddy:$' compose.yml && [ -z "${FAKE_CADDY_STOPPED-}" ] && [ -z "${FAKE_CADDY_CRASHES-}" ]; then
       printf 'caddy\n'
     fi
   elif [ -f "$FAKE_STATE/partial" ]; then
@@ -92,6 +93,7 @@ info)
   fi
   ;;
 "compose logs --tail 30 app") echo "fake app logs" ;;
+"compose logs --tail 30 app caddy") echo "fake app and caddy logs" ;;
 *)
   echo "$*" >>"$FAKE_UNEXPECTED"
   echo "fake docker: unexpected call: $*" >&2
@@ -131,7 +133,7 @@ EOF
 chmod +x "$fakes"/* "$standalone"/*
 tools="$work/tools"
 mkdir -p "$tools"
-for tool in sh bash dash busybox "$shell" cat od tr sed awk head ls mkdir mv rm chmod touch \
+for tool in sh bash dash busybox "$shell" cat od tr sed awk head tail ls mkdir mv rm chmod touch \
   date sleep find env script grep wc stty; do
   if found="$(command -v "$tool")" && [[ ! -e "$tools/${tool##*/}" ]]; then
     ln -s "$found" "$tools/${tool##*/}"
@@ -167,7 +169,7 @@ run_tty() {
       FAKE_UNEXPECTED="$unexpected" INSTALLER="$installer" SHELL_UNDER_TEST="$shell" \
       TTY_ANSWERS="$answers" TTY_SEND_EOF="$send_eof" "$@" \
       "$python3_bin" -c '
-import os, pty, select, sys, time
+import os, pty, select, sys, termios, time
 
 installer = os.environ["INSTALLER"]
 shell = os.environ["SHELL_UNDER_TEST"]
@@ -200,14 +202,34 @@ buf = bytearray()
 line_idx = 0
 eof_sent = False
 written = 0
-last_output = time.monotonic()
+sent_at_len = 0
+prompt_seen_at = None
 deadline = time.monotonic() + 20.0
 timed_out = True
+
+def waiting_for_prompt(data, after_pos):
+    if len(data) <= after_pos:
+        return False, False
+    tail = data[after_pos:].decode("utf-8", errors="replace")
+    last_line = tail.rsplit("\n", 1)[-1].lstrip("\r")
+    if not last_line:
+        return False, False
+    is_prompt = (
+        last_line.endswith(": ")
+        or last_line.endswith("[Y/n] ")
+        or last_line.endswith("[y/N] ")
+    )
+    is_secret = (
+        is_prompt
+        and "OIDC client secret" in last_line
+        and "input will be visible" not in last_line
+    )
+    return is_prompt, is_secret
 
 while time.monotonic() < deadline:
     rlist = [master_fd]
     wlist = [in_w] if written < len(script_bytes) else []
-    r, w, _ = select.select(rlist, wlist, [], 0.03)
+    r, w, _ = select.select(rlist, wlist, [], 0.02)
     if w:
         try:
             n = os.write(in_w, script_bytes[written:written + 8192])
@@ -227,20 +249,42 @@ while time.monotonic() < deadline:
                 timed_out = False
                 break
             buf.extend(chunk)
-            last_output = time.monotonic()
         except OSError:
             timed_out = False
             break
-    else:
-        if written >= len(script_bytes) and (time.monotonic() - last_output) >= 0.04:
-            if line_idx < len(lines):
-                os.write(master_fd, (lines[line_idx] + "\n").encode())
-                line_idx += 1
-                last_output = time.monotonic()
-            elif send_eof and not eof_sent:
-                os.write(master_fd, b"\x04")
-                eof_sent = True
-                last_output = time.monotonic()
+    if written >= len(script_bytes):
+        is_prompt, is_secret = waiting_for_prompt(buf, sent_at_len)
+        if is_prompt:
+            ready = True
+            if is_secret:
+                if prompt_seen_at is None:
+                    prompt_seen_at = time.monotonic()
+                try:
+                    echo_on = bool(termios.tcgetattr(master_fd)[3] & termios.ECHO)
+                except termios.error:
+                    echo_on = False
+                if echo_on and (time.monotonic() - prompt_seen_at) < 1.0:
+                    ready = False
+            if ready:
+                prompt_seen_at = None
+                if line_idx < len(lines):
+                    try:
+                        os.write(master_fd, (lines[line_idx] + "\n").encode())
+                    except OSError:
+                        timed_out = False
+                        break
+                    line_idx += 1
+                    sent_at_len = len(buf)
+                elif send_eof and not eof_sent:
+                    try:
+                        os.write(master_fd, b"\x04")
+                    except OSError:
+                        timed_out = False
+                        break
+                    eof_sent = True
+                    sent_at_len = len(buf)
+        else:
+            prompt_seen_at = None
     wpid, status = os.waitpid(pid, os.WNOHANG)
     if wpid == pid:
         while True:
@@ -393,30 +437,33 @@ check "FR-INSTALL-010 .. and extra slashes in PLANRS_DIR are resolved" \
   bash -c 'grep -qx "name: b" "$0/b/compose.yml" && test ! -e "$0/a"' "$home"
 
 home="$work/http-lan"
-run "$home" PLANRS_START=yes PLANRS_PUBLIC_URL=http://192.168.1.50:3000/ PLANRS_LINK_PREVIEWS=off \
+run "$home" PLANRS_START=yes PLANRS_PUBLIC_URL=http://192.168.1.50:8080/ PLANRS_LINK_PREVIEWS=off \
   PLANRS_PLUGINS=on PLANRS_WEB_PUSH=false
 dir="$home/planrs"
-check "FR-INSTALL-031 plain HTTP LAN sets bind 0.0.0.0, cookie secure false, and strips trailing slash" \
-  bash -c 'test "$0 $1 $2 $3 $4 $5" = "0.0.0.0 false http://192.168.1.50:3000 off on false"' \
-  "$(env_value "$dir" PLANRS_BIND)" "$(env_value "$dir" PLANRS_COOKIE_SECURE)" \
-  "$(env_value "$dir" PLANRS_PUBLIC_URL)" "$(env_value "$dir" PLANRS_LINK_PREVIEWS)" \
-  "$(env_value "$dir" PLANRS_PLUGINS)" "$(env_value "$dir" PLANRS_WEB_PUSH)"
+check "FR-INSTALL-031 plain HTTP LAN derives port 8080 from URL, sets bind 0.0.0.0 and cookie secure false" \
+  bash -c 'test "$0 $1 $2 $3 $4 $5 $6" = "0.0.0.0 8080 false http://192.168.1.50:8080 off on false"' \
+  "$(env_value "$dir" PLANRS_BIND)" "$(env_value "$dir" PLANRS_PORT)" \
+  "$(env_value "$dir" PLANRS_COOKIE_SECURE)" "$(env_value "$dir" PLANRS_PUBLIC_URL)" \
+  "$(env_value "$dir" PLANRS_LINK_PREVIEWS)" "$(env_value "$dir" PLANRS_PLUGINS)" \
+  "$(env_value "$dir" PLANRS_WEB_PUSH)"
 check "FR-INSTALL-031 plain HTTP LAN reports the public URL and plain HTTP note" \
-  bash -c '[[ $0 == *"planrs is running at http://192.168.1.50:3000"* && $0 == *"PLANRS_COOKIE_SECURE=false"* ]]' "$out"
+  bash -c '[[ $0 == *"planrs is running at http://192.168.1.50:8080"* && $0 == *"PLANRS_COOKIE_SECURE=false"* ]]' "$out"
 
 home="$work/https-proxy"
-run "$home" PLANRS_START=yes PLANRS_PUBLIC_URL=https://notes.example.com
+run "$home" PLANRS_START=yes PLANRS_PUBLIC_URL=https://notes.example.com https_proxy=http://proxy.corp:3128
 dir="$home/planrs"
 check "FR-INSTALL-032 HTTPS external proxy keeps 2 services and sets secure defaults" \
   bash -c 'test ! -e "$0/Caddyfile" && test "$1 $2 $3 $4" = "127.0.0.1 true https://notes.example.com https://notes.example.com"' \
   "$dir" "$(env_value "$dir" PLANRS_BIND)" "$(env_value "$dir" PLANRS_COOKIE_SECURE)" \
   "$(env_value "$dir" PLANRS_PUBLIC_URL)" "$(env_value "$dir" PLANRS_VAPID_SUBJECT)"
+check "FR-INSTALL-032 exported https_proxy environment variable is preserved for child commands" \
+  bash -c 'test -s "$0" && ! grep -qv "https_proxy=http://proxy.corp:3128" "$0"' "$home/env.log"
 check "FR-INSTALL-032 HTTPS external proxy prints public URL and reverse proxy note" \
   bash -c '[[ $0 == *"planrs is running at https://notes.example.com"* && $0 == *"Point your reverse proxy for https://notes.example.com at http://127.0.0.1:3000"* ]]' "$out"
 
 home="$work/https-caddy"
 run "$home" PLANRS_START=yes PLANRS_PUBLIC_URL=https://notes.example.com PLANRS_HTTPS_PROXY=caddy \
-  PLANRS_TLS_EMAIL=ops@example.com FAKE_BUSY_PORTS="80 443"
+  PLANRS_TLS_EMAIL=ops@example.com PLANRS_BIND=0.0.0.0 FAKE_BUSY_PORTS="80 443"
 dir="$home/planrs"
 check "FR-INSTALL-033 HTTPS Caddy creates compose.yml, Caddyfile, and .env" \
   test "$(cd "$dir" && find . -mindepth 1 | LC_ALL=C sort | tr '\n' ' ')" = "./.env ./Caddyfile ./compose.yml "
@@ -424,16 +471,17 @@ check "FR-INSTALL-033 Caddy .env records domain, TLS email, and mailto VAPID sub
   bash -c 'test "$0 $1 $2 $3" = "notes.example.com ops@example.com mailto:ops@example.com true"' \
   "$(env_value "$dir" PLANRS_DOMAIN)" "$(env_value "$dir" PLANRS_TLS_EMAIL)" \
   "$(env_value "$dir" PLANRS_VAPID_SUBJECT)" "$(env_value "$dir" PLANRS_COOKIE_SECURE)"
-check "FR-INSTALL-033 Caddyfile sets email and proxies domain to app:3000" \
-  bash -c 'grep -q "email ops@example.com" "$0/Caddyfile" &&
+check "FR-INSTALL-033 Caddyfile wires PLANRS_TLS_EMAIL env var and proxies domain to app:3000" \
+  bash -c 'grep -qF "email {\$PLANRS_TLS_EMAIL}" "$0/Caddyfile" &&
     grep -qF "{\$PLANRS_DOMAIN}" "$0/Caddyfile" &&
     grep -q "reverse_proxy app:3000" "$0/Caddyfile"' "$dir"
-check "FR-INSTALL-033 compose.yml adds caddy service and volumes" \
+check "FR-INSTALL-033 compose.yml adds caddy service with PLANRS_TLS_EMAIL and volumes" \
   bash -c 'grep -q "^  caddy:$" "$0/compose.yml" &&
     grep -q "caddy:2-alpine" "$0/compose.yml" &&
+    grep -qF "PLANRS_TLS_EMAIL: \${PLANRS_TLS_EMAIL:-}" "$0/compose.yml" &&
     grep -q "caddy_data:" "$0/compose.yml"' "$dir"
-check "FR-INSTALL-033 busy ports 80 and 443 produce warnings" \
-  bash -c '[[ $0 == *"Port 80 is already in use"* && $0 == *"Port 443 is already in use"* ]]' "$out"
+check "FR-INSTALL-033 busy ports 80/443 and non-loopback bind produce warnings" \
+  bash -c '[[ $0 == *"Port 80 is already in use"* && $0 == *"Port 443 is already in use"* && $0 == *"bypassing Caddy"* ]]' "$out"
 check "FR-INSTALL-033 Caddy install reports HTTPS URL and DNS note" \
   bash -c '[[ $0 == *"planrs is running at https://notes.example.com"* && $0 == *"Make sure DNS for https://notes.example.com"* ]]' "$out"
 if [[ -n "$real_docker" ]] && "$real_docker" compose version >/dev/null 2>&1; then
@@ -446,20 +494,43 @@ run "$home" PLANRS_START=yes FAKE_CADDY_STOPPED=1
 check "FR-INSTALL-033 a Caddy install with caddy stopped is reported not running and restarted" \
   bash -c '[[ $0 == *"planrs is not running."* ]] && grep -qx "compose up -d" "$1/docker.log"' "$out" "$home"
 
+home="$work/caddy-crashes"
+run "$home" PLANRS_START=yes PLANRS_PUBLIC_URL=https://notes.example.com PLANRS_HTTPS_PROXY=caddy FAKE_CADDY_CRASHES=1
+check "FR-INSTALL-033 a crashed Caddy container fails startup even when app answers and shows Caddy logs" \
+  bash -c '[[ $0 -ne 0 && $1 == *"stopped while starting"* && $1 == *"fake app and caddy logs"* ]]' "$code" "$out"
+
 home="$work/caddy-adopt"
 mkdir -p "$home/planrs"
 printf 'POSTGRES_PASSWORD=keepme\nPLANRS_DOMAIN=adopted.example.com\nPLANRS_TLS_EMAIL=a@example.com\nPLANRS_BIND=127.0.0.1\nPLANRS_PORT=3000\n' >"$home/planrs/.env"
 before="$(cksum <"$home/planrs/.env")"
+run "$home" PLANRS_START=yes
+check "FR-INSTALL-033 adopting a Caddy .env keeps .env, writes caddy stack, and prints https domain" \
+  bash -c '[[ $0 -eq 0 ]] && test "$(cksum <"$1/.env")" = "$2" &&
+    grep -q "^  caddy:$" "$1/compose.yml" && test -f "$1/Caddyfile" &&
+    [[ $3 == *"planrs is running at https://adopted.example.com"* && $3 == *"Make sure DNS for https://adopted.example.com"* ]]' \
+  "$code" "$home/planrs" "$before" "$out"
+
+home="$work/caddy-adopt-bad-domain"
+mkdir -p "$home/planrs"
+printf 'POSTGRES_PASSWORD=keepme\nPLANRS_DOMAIN=bad domain\n' >"$home/planrs/.env"
 run "$home" PLANRS_START=no
-check "FR-INSTALL-033 adopting a Caddy .env keeps .env and writes caddy compose.yml and Caddyfile" \
-  bash -c '[[ $0 -eq 0 ]] && test "$(cksum <"$1/.env")" = "$2" && grep -q "^  caddy:$" "$1/compose.yml" && test -f "$1/Caddyfile"' \
-  "$code" "$home/planrs" "$before"
+check "FR-INSTALL-033 adopting a .env with invalid PLANRS_DOMAIN is refused before writing" \
+  bash -c '[[ $0 -ne 0 && $1 == *"invalid PLANRS_DOMAIN"* ]] && test ! -e "$2/Caddyfile" && test ! -e "$2/compose.yml"' \
+  "$code" "$out" "$home/planrs"
+
+home="$work/caddy-adopt-bad-email"
+mkdir -p "$home/planrs"
+printf 'POSTGRES_PASSWORD=keepme\nPLANRS_DOMAIN=adopted.example.com\nPLANRS_TLS_EMAIL=bad@x.com } evil\n' >"$home/planrs/.env"
+run "$home" PLANRS_START=no
+check "FR-INSTALL-033 adopting a .env with invalid PLANRS_TLS_EMAIL is refused before writing" \
+  bash -c '[[ $0 -ne 0 && $1 == *"invalid PLANRS_TLS_EMAIL"* ]] && test ! -e "$2/Caddyfile" && test ! -e "$2/compose.yml"' \
+  "$code" "$out" "$home/planrs"
 
 home="$work/oidc-full"
 run "$home" PLANRS_START=yes PLANRS_PUBLIC_URL=https://notes.example.com \
   PLANRS_OIDC_ISSUER=https://auth.example.com/application/o/planrs/ \
   PLANRS_OIDC_CLIENT_ID=planrs-client \
-  'PLANRS_OIDC_CLIENT_SECRET=sec$ret#1 "x"' \
+  'PLANRS_OIDC_CLIENT_SECRET=sec$ret#1 "x"\' \
   "PLANRS_OIDC_NAME=O'Reilly \$SSO" \
   PLANRS_OIDC_USERNAME_CLAIM=email \
   PLANRS_OIDC_GROUPS_CLAIM=roles \
@@ -488,23 +559,29 @@ check "FR-INSTALL-034 OIDC install prints the callback URL reminder" \
 if [[ -n "$real_docker" ]] && "$real_docker" compose version >/dev/null 2>&1; then
   code=0
   out="$("$real_docker" compose --project-directory "$dir" config 2>&1)" || code=$?
-  check "FR-INSTALL-034 docker compose preserves quoted special characters in OIDC .env values" \
-    bash -c '[[ $0 -eq 0 && $1 == *"sec\$\$ret#1 \"x\""* && $1 == *"O'\''Reilly \$\$SSO"* && $1 == *"Admins=admin, Everyone="* ]]' \
+  check "FR-INSTALL-034 docker compose preserves trailing backslash and special characters in OIDC .env values" \
+    bash -c '[[ $0 -eq 0 && $1 == *"sec\$\$ret#1 \"x\"\\"* && $1 == *"O'\''Reilly \$\$SSO"* && $1 == *"Admins=admin, Everyone="* ]]' \
     "$code" "$out"
 fi
 
+home="$work/oidc-false-flags"
+run "$home" PLANRS_START=no PLANRS_OIDC_DISABLE_PASSWORD_LOGIN=false PLANRS_OIDC_ALLOW_NEW_USERS=false
+check "FR-INSTALL-034 false OIDC booleans without issuer leave OIDC disabled" \
+  bash -c '[[ $0 -eq 0 ]] && ! grep -q "^PLANRS_OIDC_ISSUER=" "$1/planrs/.env"' "$code" "$home"
+
 declare -a bad_items=(
-  PLANRS_PORT=80a PLANRS_PORT=0 PLANRS_PORT=65536 PLANRS_BIND=localhost
+  PLANRS_PORT=80a PLANRS_PORT=0 PLANRS_PORT=03000 PLANRS_PORT=65536
+  PLANRS_PORT=999999999999999999999 PLANRS_BIND=localhost
   PLANRS_BIND=::1 PLANRS_BIND=1.2.3 PLANRS_BIND=1.2.3.4.5 PLANRS_BIND=999.1.1.1
   PLANRS_BIND=010.0.0.1 PLANRS_BIND=1.2.3.4. "PLANRS_IMAGE=bad image" 'PLANRS_IMAGE=x$(id)'
   PLANRS_PUBLIC_URL=ftp://example.com PLANRS_PUBLIC_URL=https://example.com/path
   PLANRS_PUBLIC_URL=https://user@example.com PLANRS_HTTPS_PROXY=nginx
-  PLANRS_HTTPS_PROXY=caddy PLANRS_TLS_EMAIL=not-an-email
-  "PLANRS_TLS_EMAIL=bad@x.com } evil" PLANRS_COOKIE_SECURE=maybe
-  PLANRS_LINK_PREVIEWS=true PLANRS_PLUGINS=yes PLANRS_WEB_PUSH=maybe
-  PLANRS_VAPID_SUBJECT=http://insecure.example.com
-  PLANRS_OIDC_DISABLE_PASSWORD_LOGIN=true PLANRS_OIDC_CLIENT_ID=planrs
-  PLANRS_OIDC_ISSUER=not-a-url PLANRS_NONINTERACTIVE=maybe
+  PLANRS_HTTPS_PROXY=caddy PLANRS_HTTPS_PROXY=external PLANRS_TLS_EMAIL=not-an-email
+  "PLANRS_TLS_EMAIL=bad@x.com } evil" 'PLANRS_TLS_EMAIL=ops@example.com\'
+  PLANRS_COOKIE_SECURE=maybe PLANRS_LINK_PREVIEWS=true PLANRS_PLUGINS=yes
+  PLANRS_WEB_PUSH=maybe PLANRS_VAPID_SUBJECT=http://insecure.example.com
+  PLANRS_OIDC_DISABLE_PASSWORD_LOGIN=true PLANRS_OIDC_ALLOW_NEW_USERS=bogus
+  PLANRS_OIDC_CLIENT_ID=planrs PLANRS_OIDC_ISSUER=not-a-url PLANRS_NONINTERACTIVE=maybe
 )
 for i in "${!bad_items[@]}"; do
   bad="${bad_items[$i]}"
@@ -529,7 +606,8 @@ for i in "${!bad_items[@]}"; do
   code="$(cat "$bhome/rc")"
   out="$(cat "$bhome/out.log")"
   check "FR-INSTALL-011 $bad is refused before anything is written" \
-    bash -c '[[ $0 -ne 0 ]] && test ! -e "$1"' "$code" "$bhome/planrs"
+    bash -c '[[ $0 -ne 0 && $2 != *"integer expected"* && $2 != *"syntax error"* ]] && test ! -e "$1"' \
+    "$code" "$bhome/planrs" "$out"
 done
 
 home="$work/bad-caddy-ip"
@@ -547,9 +625,20 @@ run "$home" PLANRS_START=no PLANRS_PUBLIC_URL=http://notes.example.com PLANRS_HT
 check "FR-INSTALL-011 external HTTPS proxy with http:// URL is refused" \
   bash -c '[[ $0 -ne 0 ]] && test ! -e "$1"' "$code" "$home/planrs"
 
+home="$work/bad-https-none"
+run "$home" PLANRS_START=no PLANRS_PUBLIC_URL=https://notes.example.com PLANRS_HTTPS_PROXY=none
+check "FR-INSTALL-011 PLANRS_HTTPS_PROXY=none with https:// URL is refused" \
+  bash -c '[[ $0 -ne 0 ]] && test ! -e "$1"' "$code" "$home/planrs"
+
 home="$work/bad-oidc-missing-id"
 run "$home" PLANRS_START=no PLANRS_OIDC_ISSUER=https://id.example.com
 check "FR-INSTALL-011 OIDC without client ID is refused" \
+  bash -c '[[ $0 -ne 0 && $1 == *"PLANRS_OIDC_CLIENT_ID"* ]] && test ! -e "$2"' "$code" "$out" "$home/planrs"
+
+home="$work/bad-oidc-blank-id"
+run "$home" PLANRS_START=no PLANRS_PUBLIC_URL=https://notes.example.com \
+  PLANRS_OIDC_ISSUER=https://id.example.com "PLANRS_OIDC_CLIENT_ID=   "
+check "FR-INSTALL-011 whitespace-only OIDC client ID is refused" \
   bash -c '[[ $0 -ne 0 && $1 == *"PLANRS_OIDC_CLIENT_ID"* ]] && test ! -e "$2"' "$code" "$out" "$home/planrs"
 
 home="$work/bad-oidc-missing-redirect"
@@ -583,6 +672,12 @@ echo "example.com {}" >"$home/planrs/Caddyfile"
 run "$home" PLANRS_START=no
 check "FR-INSTALL-021 a folder holding only a Caddyfile is refused" \
   bash -c '[[ $0 -ne 0 ]] && test ! -e "$1"' "$code" "$home/planrs/.env"
+
+home="$work/env-dir"
+mkdir -p "$home/planrs/.env"
+run "$home" PLANRS_START=no
+check "FR-INSTALL-021 a directory named .env is refused" \
+  bash -c '[[ $0 -ne 0 ]] && test ! -e "$1"' "$code" "$home/planrs/compose.yml"
 
 home="$work/hidden-only"
 mkdir -p "$home/planrs/.git"
@@ -652,14 +747,20 @@ check "FR-INSTALL-014 without a terminal planrs is not started" \
 check "FR-INSTALL-014 nothing is started" no_up "$home"
 check "FR-INSTALL-014 it names PLANRS_START=yes" says 'PLANRS_START=yes'
 
+home="$work/no-tty-ni-no"
+run "$home" PLANRS_NONINTERACTIVE=no
+check "FR-INSTALL-014 PLANRS_NONINTERACTIVE=no without a terminal reports no terminal" \
+  bash -c '[[ $0 -eq 0 && $1 == *"No terminal to ask on"* && $1 != *"Non-interactive mode"* ]]' "$code" "$out"
+
 home="$work/fresh"
 dir="$home/planrs"
 before="$(cat "$dir/compose.yml" "$dir/.env" | cksum)"
 files_before="$(cd "$dir" && find . | LC_ALL=C sort)"
 : >"$home/docker.log"
 : >"$home/env.log"
-run "$home" PLANRS_START=yes PLANRS_PORT=9999 PLANRS_PUBLIC_URL=https://ignored.example.com \
-  PLANRS_LINK_PREVIEWS=off PLANRS_OIDC_ISSUER=https://ignored.example.com \
+run "$home" PLANRS_START=yes PLANRS_PORT=9999 PLANRS_SECRET_KEY=leaked \
+  PLANRS_PUBLIC_URL=https://ignored.example.com PLANRS_LINK_PREVIEWS=off \
+  PLANRS_OIDC_ISSUER=https://ignored.example.com \
   COMPOSE_PROJECT_NAME=other COMPOSE_FILE=other.yml
 check "FR-INSTALL-017 a re-run reports the existing install" says 'already set up'
 check "FR-INSTALL-017 a re-run leaves compose.yml and .env unchanged" \
@@ -669,9 +770,9 @@ check "FR-INSTALL-017 .env stays private" mode_600 "$dir/.env"
 check "FR-INSTALL-025 install settings on a re-run are reported" \
   bash -c '[[ $0 == *"Ignoring"* && $0 == *"PLANRS_PORT"* && $0 == *"PLANRS_PUBLIC_URL"* && $0 == *"PLANRS_LINK_PREVIEWS"* && $0 == *"PLANRS_OIDC_ISSUER"* ]]' "$out"
 check "FR-INSTALL-025 with where to change them" says 'Change them in ~/planrs/.env'
-check "FR-INSTALL-025 and never reach Compose, nor do COMPOSE_* variables" \
+check "FR-INSTALL-025 and never reach Compose, nor do PLANRS_SECRET_KEY or COMPOSE_* variables" \
   bash -c 'test -s "$0" &&
-    ! grep -qv "PLANRS_PORT=unset PLANRS_PUBLIC_URL=unset PLANRS_LINK_PREVIEWS=unset PLANRS_OIDC_ISSUER=unset COMPOSE_PROJECT_NAME=unset COMPOSE_FILE=unset" "$0"' "$home/env.log"
+    ! grep -qv "PLANRS_PORT=unset PLANRS_SECRET_KEY=unset PLANRS_PUBLIC_URL=unset PLANRS_LINK_PREVIEWS=unset PLANRS_OIDC_ISSUER=unset https_proxy=unset COMPOSE_PROJECT_NAME=unset COMPOSE_FILE=unset" "$0"' "$home/env.log"
 check "FR-INSTALL-019 a stopped install is reported as not running" says 'planrs is not running.'
 check "FR-INSTALL-019 a stopped install is started" started "$home"
 check "FR-INSTALL-015 once up it prints the address" says 'planrs is running at http://localhost:3000'
@@ -783,7 +884,8 @@ if [[ -n "$python3_bin" ]]; then
       test "$4 $5 $6" = "https://auth.example.com planrs-web https://planrs.example.com/api/auth/oidc/callback" &&
       test "$7 $8" = "'\''Pocket ID'\'' '\''openid profile email groups'\''" &&
       test "$9 ${10} ${11} ${12} ${13}" = "true true true false true" &&
-      test "${14} ${15} ${16}" = "email roles guest"' \
+      test "${14} ${15} ${16}" = "email roles guest" &&
+      test "${17}" = "'\''Admins=admin, Guests='\''"' \
     "$dir" \
     "$(env_value "$dir" PLANRS_PUBLIC_URL)" "$(env_value "$dir" PLANRS_DOMAIN)" \
     "$(env_value "$dir" PLANRS_VAPID_SUBJECT)" "$(env_value "$dir" PLANRS_OIDC_ISSUER)" \
@@ -792,7 +894,8 @@ if [[ -n "$python3_bin" ]]; then
     "$(env_value "$dir" PLANRS_OIDC_ALLOW_NEW_USERS)" "$(env_value "$dir" PLANRS_OIDC_LINK_EXISTING_USERS)" \
     "$(env_value "$dir" PLANRS_OIDC_AUTO_REDIRECT)" "$(env_value "$dir" PLANRS_OIDC_DISABLE_PASSWORD_LOGIN)" \
     "$(env_value "$dir" PLANRS_OIDC_GROUP_SYNC)" "$(env_value "$dir" PLANRS_OIDC_USERNAME_CLAIM)" \
-    "$(env_value "$dir" PLANRS_OIDC_GROUPS_CLAIM)" "$(env_value "$dir" PLANRS_OIDC_DEFAULT_GROUP)"
+    "$(env_value "$dir" PLANRS_OIDC_GROUPS_CLAIM)" "$(env_value "$dir" PLANRS_OIDC_DEFAULT_GROUP)" \
+    "$(env_value "$dir" PLANRS_OIDC_GROUP_MAP)"
   check "FR-INSTALL-036 OIDC client secret is saved safely and not echoed on the terminal" \
     bash -c 'test "$0" = "'\''s\$ecret#1'\''" && [[ $1 != *"s\$ecret#1"* ]]' \
     "$(env_value "$dir" PLANRS_OIDC_CLIENT_SECRET)" "$out"
@@ -812,6 +915,22 @@ if [[ -n "$python3_bin" ]]; then
       [[ $5 == *"between 1 and 3"* && $5 == *"https:// URL"* && $5 == *"IPv4 address"* && $5 == *"between 1 and 65535"* ]]' \
     "$code" "$dir" "$(env_value "$dir" PLANRS_PUBLIC_URL)" \
     "$(env_value "$dir" PLANRS_BIND)" "$(env_value "$dir" PLANRS_PORT)" "$out"
+
+  home="$work/tty-partial-env"
+  answers="$(printf '\n\n\n\nhttps://auth.example.com\nplanrs\n\n\n\n\n\n\n\n\n\nn\n__END__')"
+  run_tty "$home" "$answers" 0 PLANRS_PUBLIC_URL=http://localhost:8080 \
+    PLANRS_OIDC_REDIRECT_URL=https://custom.example.com/cb
+  dir="$home/planrs"
+  check "FR-INSTALL-037 interactive partial env overrides suggest port 8080 and display custom OIDC callback" \
+    bash -c '[[ $0 -eq 0 && $1 == *"Port [8080]:"* && $1 == *"Callback URL to register in your OIDC provider: https://custom.example.com/cb"* ]] &&
+      test "$2 $3" = "8080 https://custom.example.com/cb"' \
+    "$code" "$out" "$(env_value "$dir" PLANRS_PORT)" "$(env_value "$dir" PLANRS_OIDC_REDIRECT_URL)"
+
+  home="$work/tty-proxy-none"
+  answers="$(printf '1\n\n\n\n\n\nn\n__END__')"
+  run_tty "$home" "$answers" 0 PLANRS_HTTPS_PROXY=none
+  check "FR-INSTALL-037 interactive PLANRS_HTTPS_PROXY=none omits the HTTPS menu choice" \
+    bash -c '[[ $0 -eq 0 && $1 != *"3) HTTPS"* ]] && test -f "$2/planrs/compose.yml"' "$code" "$out" "$home"
 
   home="$work/tty-noninteractive"
   run_tty "$home" "__NONE__" 0 PLANRS_NONINTERACTIVE=yes PLANRS_START=no
@@ -842,9 +961,27 @@ check "FR-INSTALL-002 control: the whole download through the same pipe installs
   test -f "$work/cut-control/planrs/compose.yml"
 cut_jobs=0
 cut_max_jobs=12
+declare -A cut_seen=()
 declare -a cut_keeps=()
+add_cut() {
+  local k="$1"
+  if ((k >= 1 && k < total_lines)) && [[ -z "${cut_seen[$k]+x}" ]]; then
+    cut_seen[$k]=1
+    cut_keeps+=("$k")
+  fi
+}
 for ((keep = 1; keep < total_lines; keep += 7)); do
-  cut_keeps+=("$keep")
+  add_cut "$keep"
+done
+while IFS= read -r top_line; do
+  add_cut "$top_line"
+done < <(awk '
+  /^[a-zA-Z_][a-zA-Z0-9_]*\(\) \{$/ { in_fn = 1; next }
+  in_fn && /^\}$/ { in_fn = 0; print NR; next }
+  !in_fn { print NR }
+' "$installer")
+add_cut $((total_lines - 1))
+for keep in "${cut_keeps[@]}"; do
   pipe_lines "$work/cut-$keep" "$keep" "$work/cut-$keep/unexpected.log" &
   cut_jobs=$((cut_jobs + 1))
   if ((cut_jobs >= cut_max_jobs)); then

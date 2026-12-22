@@ -31,7 +31,7 @@ tty_say() { printf '%s\n' "$*" >/dev/tty; }
 shell_quote() {
 	case $1 in
 	'' | *[!A-Za-z0-9_./:@%+=-]*)
-		printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+		printf "'%s'" "$(printf '%s\n' "$1" | sed "s/'/'\\\\''/g")"
 		;;
 	*) printf '%s' "$1" ;;
 	esac
@@ -47,8 +47,8 @@ env_quote() {
 	'') ;;
 	*[!A-Za-z0-9_./:@%+=-]*)
 		case $1 in
-		*"'"*)
-			printf '"%s"' "$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\$/\\$/g')"
+		*"'"* | *\\)
+			printf '"%s"' "$(printf '%s\n' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\$/\\$/g')"
 			;;
 		*)
 			printf "'%s'" "$1"
@@ -75,6 +75,10 @@ no_ctrl_or_space() {
 	cleaned=$(printf '%sX' "$1" | LC_ALL=C tr -d '\001-\040\177')
 	[ "$cleaned" = "${1}X" ]
 }
+has_non_space() {
+	stripped=$(printf '%s' "$1" | LC_ALL=C tr -d ' \t')
+	[ -n "$stripped" ]
+}
 parse_bool() {
 	case $(lower "$1") in
 	true | 1 | yes | on)
@@ -96,7 +100,7 @@ parse_switch() {
 }
 valid_port() {
 	case $1 in
-	'' | *[!0-9]*) return 1 ;;
+	'' | 0* | *[!0-9]* | ??????*) return 1 ;;
 	esac
 	[ "$1" -ge 1 ] && [ "$1" -le 65535 ]
 }
@@ -181,8 +185,8 @@ resolve_dir() {
 }
 
 project_name() {
-	name=$(printf '%s' "${1##*/}" | LC_ALL=C tr 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' 'abcdefghijklmnopqrstuvwxyz' |
-		LC_ALL=C tr -cd 'a-z0-9_-' | sed 's/^[_-]*//')
+	name=$(printf '%s\n' "${1##*/}" | LC_ALL=C tr 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' 'abcdefghijklmnopqrstuvwxyz' |
+		LC_ALL=C tr -cd 'a-z0-9_\n-' | sed 's/^[_-]*//')
 	printf '%s' "${name:-planrs}"
 }
 project_in_use() {
@@ -325,7 +329,7 @@ valid_http_url() {
 valid_email() {
 	[ -n "$1" ] && no_ctrl_or_space "$1" || return 1
 	case $1 in
-	*'{'* | *'}'* | *';'* | *'#'* | *'"'* | *"'"* | *@*@*) return 1 ;;
+	*'{'* | *'}'* | *';'* | *'#'* | *'"'* | *"'"* | *\\* | *@*@*) return 1 ;;
 	?*@?*.?*) return 0 ;;
 	*) return 1 ;;
 	esac
@@ -419,7 +423,7 @@ random_key() {
 }
 read_env_file_value() {
 	[ -f "$1" ] || return 1
-	raw_val=$(sed -n "s/^$2=//p" "$1" | head -n 1)
+	raw_val=$(sed -n "s/^$2=//p" "$1" | tail -n 1 | tr -d '\r')
 	case $raw_val in
 	"'"*"'")
 		raw_val=${raw_val#"'"}
@@ -428,20 +432,31 @@ read_env_file_value() {
 	'"'*'"')
 		raw_val=${raw_val#'"'}
 		raw_val=${raw_val%'"'}
+		raw_val=$(printf '%s\n' "$raw_val" | sed 's/\\"/"/g; s/\\\$/$/g; s/\\\\/\\/g')
 		;;
 	esac
 	printf '%s' "$raw_val"
 }
 folder_is_free() {
-	[ -e "$1" ] || return 0
+	if [ ! -e "$1" ]; then
+		[ ! -L "$1" ]
+		return $?
+	fi
 	[ -d "$1" ] || return 1
 	for entry in "$1"/* "$1"/.*; do
 		case ${entry##*/} in
-		. | .. | .env | .env.tmp | compose.yml.tmp | Caddyfile.tmp) ;;
-		Caddyfile)
-			[ -f "$1/.env" ] || return 1
+		. | .. | .env.tmp | compose.yml.tmp | Caddyfile.tmp) ;;
+		.env)
+			[ -f "$entry" ] && [ ! -L "$entry" ] || return 1
 			;;
-		'*' | '.*') [ -e "$entry" ] && return 1 ;;
+		Caddyfile)
+			[ -f "$1/.env" ] && [ ! -L "$1/.env" ] && [ -f "$entry" ] && [ ! -L "$entry" ] || return 1
+			;;
+		'*' | '.*')
+			if [ -e "$entry" ] || [ -L "$entry" ]; then
+				return 1
+			fi
+			;;
 		*) return 1 ;;
 		esac
 	done
@@ -458,10 +473,14 @@ collect_ignored_settings() {
 }
 
 can_prompt() {
+	noninteractive_mode=0
 	if [ -n "${PLANRS_NONINTERACTIVE-}" ]; then
 		parse_bool "$PLANRS_NONINTERACTIVE" ||
 			die "PLANRS_NONINTERACTIVE must be yes or no, not '$PLANRS_NONINTERACTIVE'."
-		[ "$parsed_bool" = false ] || return 1
+		if [ "$parsed_bool" = true ]; then
+			noninteractive_mode=1
+			return 1
+		fi
 	fi
 	(: </dev/tty) 2>/dev/null
 }
@@ -503,7 +522,7 @@ ask_choice() {
 		fi
 		[ -n "$answer" ] || answer=$choice_def
 		case $answer in
-		*[!0-9]*) ;;
+		'' | 0* | *[!0-9]* | ??*) ;;
 		*)
 			if [ "$answer" -ge 1 ] && [ "$answer" -le "$choice_max" ]; then
 				REPLY=$answer
@@ -534,10 +553,11 @@ ask_text() {
 	fi
 }
 ask_secret() {
-	printf '%s: ' "$1" >/dev/tty
 	secret_val=''
 	if command -v stty >/dev/null 2>&1 && stty -echo </dev/tty 2>/dev/null; then
-		trap 'stty echo </dev/tty 2>/dev/null || true; exit 130' INT TERM
+		printf '%s: ' "$1" >/dev/tty
+		trap 'stty echo </dev/tty 2>/dev/null || true; printf "\n" >/dev/tty 2>/dev/null || true; exit 130' INT
+		trap 'stty echo </dev/tty 2>/dev/null || true; printf "\n" >/dev/tty 2>/dev/null || true; exit 143' TERM
 		if ! IFS= read -r secret_val </dev/tty; then
 			stty echo </dev/tty 2>/dev/null || true
 			trap - INT TERM
@@ -548,6 +568,7 @@ ask_secret() {
 		trap - INT TERM
 		printf '\n' >/dev/tty
 	else
+		printf '%s (input will be visible): ' "$1" >/dev/tty
 		if ! IFS= read -r secret_val </dev/tty; then
 			printf '\n' >/dev/tty
 			die "Setup cancelled."
@@ -573,11 +594,14 @@ resolve_cookie_secure() {
 	fi
 }
 prompt_port() {
+	preferred_port=${1-}
 	if [ -n "${PLANRS_PORT-}" ]; then
 		resolve_env_port
 		return 0
 	fi
-	if find_free_port; then
+	if [ -n "$preferred_port" ]; then
+		suggested_port=$preferred_port
+	elif find_free_port; then
 		suggested_port=$free_port
 		[ "$suggested_port" = "$DEFAULT_PORT" ] ||
 			tty_say "Port $DEFAULT_PORT is in use; suggesting port $suggested_port."
@@ -623,55 +647,93 @@ warn_caddy_ports() {
 		warn "Port 443 is already in use; Caddy needs ports 80 and 443 free for automatic HTTPS."
 	fi
 }
+warn_caddy_bind() {
+	case $1 in
+	127.*) ;;
+	*)
+		warn "PLANRS_BIND=$1 exposes app directly over plain HTTP, bypassing Caddy. Use 127.0.0.1 to keep traffic behind Caddy."
+		;;
+	esac
+}
 
 configure_access() {
 	public_url=''
-	https_proxy=none
+	https_proxy_mode=none
 	domain=''
 	tls_email=''
 	cookie_secure=true
 	bind=''
 	port=''
+	url_scheme=''
+	url_host=''
+	url_port=''
+	url_is_local=0
+
+	if [ -n "${PLANRS_HTTPS_PROXY-}" ]; then
+		case $PLANRS_HTTPS_PROXY in
+		none | external | caddy) ;;
+		*) die "PLANRS_HTTPS_PROXY must be none, external, or caddy, not '$PLANRS_HTTPS_PROXY'." ;;
+		esac
+	fi
+	if [ -n "${PLANRS_PUBLIC_URL-}" ]; then
+		parse_origin_url "$PLANRS_PUBLIC_URL" ||
+			die "PLANRS_PUBLIC_URL must be an http:// or https:// origin URL without a path, not '$PLANRS_PUBLIC_URL'."
+		public_url=$url_normalized
+	fi
+	if [ -n "${PLANRS_TLS_EMAIL-}" ]; then
+		valid_email "$PLANRS_TLS_EMAIL" ||
+			die "PLANRS_TLS_EMAIL must be a valid email address, not '$PLANRS_TLS_EMAIL'."
+		tls_email=$PLANRS_TLS_EMAIL
+	fi
+	case ${PLANRS_HTTPS_PROXY-} in
+	caddy)
+		if [ -n "$public_url" ]; then
+			[ "$url_scheme" = https ] && [ -z "$url_port" ] && valid_domain "$url_host" ||
+				die "PLANRS_HTTPS_PROXY=caddy requires an https:// PLANRS_PUBLIC_URL with a domain name and no custom port, not '$public_url'."
+		elif [ "$interactive" -eq 0 ]; then
+			die "PLANRS_HTTPS_PROXY=caddy requires an https:// PLANRS_PUBLIC_URL with a domain name and no custom port."
+		fi
+		;;
+	external)
+		if [ -n "$public_url" ]; then
+			[ "$url_scheme" = https ] ||
+				die "PLANRS_HTTPS_PROXY=external requires an https:// PLANRS_PUBLIC_URL, not '$public_url'."
+		elif [ "$interactive" -eq 0 ]; then
+			die "PLANRS_HTTPS_PROXY=external requires an https:// PLANRS_PUBLIC_URL."
+		fi
+		;;
+	none)
+		if [ -n "$public_url" ] && [ "$url_scheme" = https ]; then
+			die "PLANRS_HTTPS_PROXY=none cannot be used with an https:// PLANRS_PUBLIC_URL."
+		fi
+		;;
+	esac
 
 	if [ "$interactive" -eq 1 ]; then
 		step "Configure planrs (press Enter to keep the default in [brackets])"
 		access_mode=''
-		if [ -n "${PLANRS_HTTPS_PROXY-}" ]; then
-			case $PLANRS_HTTPS_PROXY in
-			none | external | caddy) ;;
-			*) die "PLANRS_HTTPS_PROXY must be none, external, or caddy, not '$PLANRS_HTTPS_PROXY'." ;;
-			esac
-		fi
-		if [ -n "${PLANRS_PUBLIC_URL-}" ]; then
-			parse_origin_url "$PLANRS_PUBLIC_URL" ||
-				die "PLANRS_PUBLIC_URL must be an http:// or https:// origin URL without a path, not '$PLANRS_PUBLIC_URL'."
-			public_url=$url_normalized
+		if [ -n "$public_url" ]; then
 			if [ "$url_scheme" = https ]; then
 				access_mode=https
+			elif [ "$url_is_local" -eq 1 ]; then
+				access_mode=local
 			else
-				case ${PLANRS_HTTPS_PROXY-} in
-				external | caddy)
-					die "PLANRS_HTTPS_PROXY=$PLANRS_HTTPS_PROXY requires an https:// PLANRS_PUBLIC_URL, not '$public_url'."
-					;;
-				esac
-				if [ "$url_is_local" -eq 1 ]; then
-					access_mode=local
-				else
-					access_mode=http
-				fi
+				access_mode=http
 			fi
-		elif [ -n "${PLANRS_HTTPS_PROXY-}" ]; then
-			case $PLANRS_HTTPS_PROXY in
-			external | caddy) access_mode=https ;;
-			esac
+		elif [ "${PLANRS_HTTPS_PROXY-}" = external ] || [ "${PLANRS_HTTPS_PROXY-}" = caddy ]; then
+			access_mode=https
 		fi
 		if [ -z "$access_mode" ]; then
 			tty_say ""
 			tty_say "How will you access planrs?"
 			tty_say "  1) Local computer only (http://localhost)"
 			tty_say "  2) Plain HTTP on your local network (LAN / VPN)"
-			tty_say "  3) HTTPS with a domain name (recommended for phones & remote access)"
-			ask_choice 1 3
+			if [ "${PLANRS_HTTPS_PROXY-}" = none ]; then
+				ask_choice 1 2
+			else
+				tty_say "  3) HTTPS with a domain name (recommended for phones & remote access)"
+				ask_choice 1 3
+			fi
 			case $REPLY in
 			1) access_mode=local ;;
 			2) access_mode=http ;;
@@ -680,17 +742,17 @@ configure_access() {
 		fi
 		case $access_mode in
 		local)
-			https_proxy=none
+			https_proxy_mode=none
 			bind=${PLANRS_BIND:-127.0.0.1}
 			ipv4 "$bind" ||
 				die "PLANRS_BIND must be an IPv4 address such as 127.0.0.1 or 0.0.0.0, not '$bind'."
-			prompt_port
+			prompt_port "$url_port"
 			resolve_cookie_secure true
 			;;
 		http)
-			https_proxy=none
+			https_proxy_mode=none
 			prompt_bind "Bind IPv4 address" "0.0.0.0"
-			prompt_port
+			prompt_port "$url_port"
 			if [ -z "$public_url" ]; then
 				while :; do
 					ask_text "Public URL (e.g. http://192.168.1.50:$port, optional)" ""
@@ -720,10 +782,7 @@ configure_access() {
 			fi
 			;;
 		https)
-			if [ -n "$public_url" ]; then
-				[ "$url_scheme" = https ] ||
-					die "PLANRS_PUBLIC_URL must use https:// when HTTPS is selected, not '$public_url'."
-			else
+			if [ -z "$public_url" ]; then
 				while :; do
 					ask_text "Public URL (e.g. https://planrs.example.com)" ""
 					candidate_url=$REPLY
@@ -736,6 +795,10 @@ configure_access() {
 					*) candidate_url="https://$candidate_url" ;;
 					esac
 					if parse_origin_url "$candidate_url" && [ "$url_scheme" = https ]; then
+						if [ "${PLANRS_HTTPS_PROXY-}" = caddy ] && { [ -n "$url_port" ] || ! valid_domain "$url_host"; }; then
+							tty_say "Built-in Caddy requires an https:// domain name on port 443 (no IP address, localhost, or custom port)."
+							continue
+						fi
 						public_url=$url_normalized
 						break
 					fi
@@ -743,14 +806,7 @@ configure_access() {
 				done
 			fi
 			if [ -n "${PLANRS_HTTPS_PROXY-}" ]; then
-				case $PLANRS_HTTPS_PROXY in
-				external | caddy) https_proxy=$PLANRS_HTTPS_PROXY ;;
-				*) die "PLANRS_HTTPS_PROXY must be external or caddy for HTTPS, not '$PLANRS_HTTPS_PROXY'." ;;
-				esac
-				if [ "$https_proxy" = caddy ]; then
-					[ -z "$url_port" ] && valid_domain "$url_host" ||
-						die "PLANRS_HTTPS_PROXY=caddy requires an https:// domain name without a custom port, not '$public_url'."
-				fi
+				https_proxy_mode=$PLANRS_HTTPS_PROXY
 			else
 				while :; do
 					tty_say "How should HTTPS be handled?"
@@ -758,23 +814,19 @@ configure_access() {
 					tty_say "  2) Built-in Caddy container in compose.yml (automatic Let's Encrypt TLS on ports 80/443)"
 					ask_choice 1 2
 					if [ "$REPLY" = 1 ]; then
-						https_proxy=external
+						https_proxy_mode=external
 						break
 					fi
 					if [ -z "$url_port" ] && valid_domain "$url_host"; then
-						https_proxy=caddy
+						https_proxy_mode=caddy
 						break
 					fi
 					tty_say "Built-in Caddy with Let's Encrypt requires a domain name on port 443 (not localhost, an IP address, or a custom port)."
 				done
 			fi
-			if [ "$https_proxy" = caddy ]; then
+			if [ "$https_proxy_mode" = caddy ]; then
 				domain=$url_host
-				if [ -n "${PLANRS_TLS_EMAIL-}" ]; then
-					valid_email "$PLANRS_TLS_EMAIL" ||
-						die "PLANRS_TLS_EMAIL must be a valid email address, not '$PLANRS_TLS_EMAIL'."
-					tls_email=$PLANRS_TLS_EMAIL
-				else
+				if [ -z "$tls_email" ]; then
 					while :; do
 						ask_text "Email for Let's Encrypt notices (optional)" ""
 						if [ -z "$REPLY" ]; then
@@ -791,6 +843,7 @@ configure_access() {
 				bind=${PLANRS_BIND:-127.0.0.1}
 				ipv4 "$bind" ||
 					die "PLANRS_BIND must be an IPv4 address such as 127.0.0.1 or 0.0.0.0, not '$bind'."
+				warn_caddy_bind "$bind"
 				if [ -n "${PLANRS_PORT-}" ]; then
 					resolve_env_port
 				else
@@ -807,40 +860,16 @@ configure_access() {
 		return 0
 	fi
 
-	url_scheme=''
-	url_host=''
-	url_port=''
-	url_is_local=0
-	if [ -n "${PLANRS_PUBLIC_URL-}" ]; then
-		parse_origin_url "$PLANRS_PUBLIC_URL" ||
-			die "PLANRS_PUBLIC_URL must be an http:// or https:// origin URL without a path, not '$PLANRS_PUBLIC_URL'."
-		public_url=$url_normalized
-	fi
 	if [ -n "${PLANRS_HTTPS_PROXY-}" ]; then
-		case $PLANRS_HTTPS_PROXY in
-		none | external | caddy) https_proxy=$PLANRS_HTTPS_PROXY ;;
-		*) die "PLANRS_HTTPS_PROXY must be none, external, or caddy, not '$PLANRS_HTTPS_PROXY'." ;;
-		esac
+		https_proxy_mode=$PLANRS_HTTPS_PROXY
 	elif [ "$url_scheme" = https ]; then
-		https_proxy=external
+		https_proxy_mode=external
 	else
-		https_proxy=none
+		https_proxy_mode=none
 	fi
-	if [ "$https_proxy" = caddy ]; then
-		[ "$url_scheme" = https ] && [ -z "$url_port" ] && valid_domain "$url_host" ||
-			die "PLANRS_HTTPS_PROXY=caddy requires an https:// PLANRS_PUBLIC_URL with a domain name and no custom port."
+	if [ "$https_proxy_mode" = caddy ]; then
 		domain=$url_host
-		if [ -n "${PLANRS_TLS_EMAIL-}" ]; then
-			valid_email "$PLANRS_TLS_EMAIL" ||
-				die "PLANRS_TLS_EMAIL must be a valid email address, not '$PLANRS_TLS_EMAIL'."
-			tls_email=$PLANRS_TLS_EMAIL
-		fi
 		warn_caddy_ports
-	elif [ "$https_proxy" = external ] && [ -n "$public_url" ] && [ "$url_scheme" != https ]; then
-		die "PLANRS_HTTPS_PROXY=external requires an https:// PLANRS_PUBLIC_URL, not '$public_url'."
-	elif [ -n "${PLANRS_TLS_EMAIL-}" ]; then
-		valid_email "$PLANRS_TLS_EMAIL" ||
-			die "PLANRS_TLS_EMAIL must be a valid email address, not '$PLANRS_TLS_EMAIL'."
 	fi
 
 	if [ -n "${PLANRS_BIND-}" ]; then
@@ -852,9 +881,15 @@ configure_access() {
 	fi
 	ipv4 "$bind" ||
 		die "PLANRS_BIND must be an IPv4 address such as 127.0.0.1 or 0.0.0.0, not '$bind'."
+	[ "$https_proxy_mode" != caddy ] || warn_caddy_bind "$bind"
 
 	if [ -n "${PLANRS_PORT-}" ]; then
 		resolve_env_port
+	elif [ "$https_proxy_mode" = none ] && [ "$url_scheme" = http ] && [ -n "$url_port" ]; then
+		port=$url_port
+		if port_in_use "$port"; then
+			warn "Port $port is already in use; planrs cannot start until it is free or PLANRS_PORT in $shown_dir/.env names another."
+		fi
 	else
 		choose_port
 	fi
@@ -924,7 +959,7 @@ configure_features() {
 		vapid_subject=$PLANRS_VAPID_SUBJECT
 	elif [ "$web_push" = true ]; then
 		default_vapid=''
-		if [ -n "$tls_email" ]; then
+		if [ "$https_proxy_mode" = caddy ] && [ -n "$tls_email" ]; then
 			default_vapid="mailto:$tls_email"
 		else
 			case $public_url in
@@ -934,10 +969,6 @@ configure_features() {
 		if [ "$interactive" -eq 1 ] && [ -n "$default_vapid" ]; then
 			while :; do
 				ask_text "VAPID contact for push notifications (mailto:... or https://...)" "$default_vapid"
-				if [ -z "$REPLY" ]; then
-					vapid_subject=''
-					break
-				fi
 				candidate_vapid=$REPLY
 				case $candidate_vapid in
 				mailto:* | https://*) ;;
@@ -984,8 +1015,13 @@ oidc_text_option() {
 		no_ctrl "$env_val" || die "$env_name contains invalid characters."
 		REPLY=$env_val
 	elif [ "$interactive" -eq 1 ] && [ "$ask_flag" -eq 1 ]; then
-		ask_text "$prompt_text" "$opt_default"
-		no_ctrl "$REPLY" || die "$prompt_text contains invalid characters."
+		while :; do
+			ask_text "$prompt_text" "$opt_default"
+			if no_ctrl "$REPLY"; then
+				return 0
+			fi
+			tty_say "Input contains invalid control characters; please try again."
+		done
 	else
 		REPLY=$opt_default
 	fi
@@ -1012,11 +1048,17 @@ configure_oidc() {
 	any_oidc_env=0
 	for var_name in PLANRS_OIDC_CLIENT_ID PLANRS_OIDC_CLIENT_SECRET PLANRS_OIDC_REDIRECT_URL \
 		PLANRS_OIDC_NAME PLANRS_OIDC_SCOPES PLANRS_OIDC_USERNAME_CLAIM PLANRS_OIDC_GROUPS_CLAIM \
-		PLANRS_OIDC_ALLOW_NEW_USERS PLANRS_OIDC_LINK_EXISTING_USERS PLANRS_OIDC_AUTO_REDIRECT \
-		PLANRS_OIDC_DISABLE_PASSWORD_LOGIN PLANRS_OIDC_GROUP_SYNC PLANRS_OIDC_DEFAULT_GROUP \
-		PLANRS_OIDC_GROUP_MAP; do
+		PLANRS_OIDC_DEFAULT_GROUP PLANRS_OIDC_GROUP_MAP; do
 		eval "var_val=\${$var_name-}"
 		[ -z "$var_val" ] || any_oidc_env=1
+	done
+	for bool_var in PLANRS_OIDC_ALLOW_NEW_USERS PLANRS_OIDC_LINK_EXISTING_USERS \
+		PLANRS_OIDC_AUTO_REDIRECT PLANRS_OIDC_DISABLE_PASSWORD_LOGIN PLANRS_OIDC_GROUP_SYNC; do
+		eval "var_val=\${$bool_var-}"
+		if [ -n "$var_val" ]; then
+			parse_bool "$var_val" || die "$bool_var must be true or false, not '$var_val'."
+			[ "$parsed_bool" = false ] || any_oidc_env=1
+		fi
 	done
 
 	if [ -n "${PLANRS_OIDC_ISSUER-}" ]; then
@@ -1047,8 +1089,14 @@ configure_oidc() {
 		default_redirect="http://localhost:$port/api/auth/oidc/callback"
 	fi
 
+	if [ -n "${PLANRS_OIDC_REDIRECT_URL-}" ]; then
+		valid_http_url "$PLANRS_OIDC_REDIRECT_URL" ||
+			die "PLANRS_OIDC_REDIRECT_URL must be an absolute http:// or https:// URL, not '$PLANRS_OIDC_REDIRECT_URL'."
+	fi
+
 	if [ "$interactive" -eq 1 ]; then
-		tty_say "    Callback URL to register in your OIDC provider: $default_redirect"
+		shown_redirect=${PLANRS_OIDC_REDIRECT_URL:-$default_redirect}
+		tty_say "    Callback URL to register in your OIDC provider: $shown_redirect"
 	fi
 
 	if [ -n "${PLANRS_OIDC_ISSUER-}" ]; then
@@ -1067,12 +1115,13 @@ configure_oidc() {
 	fi
 
 	if [ -n "${PLANRS_OIDC_CLIENT_ID-}" ]; then
-		no_ctrl "$PLANRS_OIDC_CLIENT_ID" || die "PLANRS_OIDC_CLIENT_ID contains invalid characters."
+		has_non_space "$PLANRS_OIDC_CLIENT_ID" && no_ctrl "$PLANRS_OIDC_CLIENT_ID" ||
+			die "PLANRS_OIDC_CLIENT_ID must not be empty or contain invalid characters."
 		oidc_client_id=$PLANRS_OIDC_CLIENT_ID
 	elif [ "$interactive" -eq 1 ]; then
 		while :; do
 			ask_text "OIDC client ID" ""
-			if [ -n "$REPLY" ] && no_ctrl "$REPLY"; then
+			if has_non_space "$REPLY" && no_ctrl "$REPLY"; then
 				oidc_client_id=$REPLY
 				break
 			fi
@@ -1202,7 +1251,7 @@ EOF
 # PLANRS_PUBLIC_URL=https://planrs.example.com
 EOF
 	fi
-	if [ "$https_proxy" = caddy ]; then
+	if [ "$https_proxy_mode" = caddy ]; then
 		cat <<EOF
 
 # Domain served with automatic HTTPS by the bundled Caddy service.
@@ -1297,10 +1346,18 @@ EOF
 
 write_caddyfile() {
 	if [ -n "$tls_email" ]; then
-		cat <<EOF
+		cat <<'EOF'
 {
-	email $tls_email
+	email {$PLANRS_TLS_EMAIL}
 }
+
+EOF
+	else
+		cat <<'EOF'
+# To receive Let's Encrypt expiry notices, set PLANRS_TLS_EMAIL in .env and add:
+# {
+# 	email {$PLANRS_TLS_EMAIL}
+# }
 
 EOF
 	fi
@@ -1396,13 +1453,14 @@ services:
     restart: unless-stopped
     logging: *logging
 EOF
-	if [ "$https_proxy" = caddy ]; then
+	if [ "$https_proxy_mode" = caddy ]; then
 		cat <<'EOF'
 
   caddy:
     image: caddy:2-alpine
     environment:
       PLANRS_DOMAIN: ${PLANRS_DOMAIN:?set PLANRS_DOMAIN in .env}
+      PLANRS_TLS_EMAIL: ${PLANRS_TLS_EMAIL:-}
     ports:
       - "80:80"
       - "443:443"
@@ -1437,7 +1495,7 @@ install_folder() {
 	folder_is_free "$dir" ||
 		die "$shown_dir already exists and is not a planrs install folder. Choose another one with PLANRS_DIR=/path/to/folder."
 	project=$(project_name "$dir")
-	https_proxy=none
+	https_proxy_mode=none
 	domain=''
 	tls_email=''
 
@@ -1447,9 +1505,15 @@ install_folder() {
 		keep_env=1
 		existing_domain=$(read_env_file_value "$dir/.env" PLANRS_DOMAIN || true)
 		if [ -n "$existing_domain" ]; then
-			https_proxy=caddy
+			valid_domain "$existing_domain" ||
+				die "$shown_dir/.env has an invalid PLANRS_DOMAIN: '$existing_domain'."
+			https_proxy_mode=caddy
 			domain=$existing_domain
 			tls_email=$(read_env_file_value "$dir/.env" PLANRS_TLS_EMAIL || true)
+			if [ -n "$tls_email" ]; then
+				valid_email "$tls_email" ||
+					die "$shown_dir/.env has an invalid PLANRS_TLS_EMAIL: '$tls_email'."
+			fi
 		fi
 		collect_ignored_settings
 		[ -z "$ignored" ] ||
@@ -1490,13 +1554,13 @@ install_folder() {
 		chmod 600 "$dir/.env.tmp"
 		mv -f "$dir/.env.tmp" "$dir/.env"
 	fi
-	if [ "$https_proxy" = caddy ] && [ ! -f "$dir/Caddyfile" ]; then
+	if [ "$https_proxy_mode" = caddy ] && [ ! -f "$dir/Caddyfile" ]; then
 		write_caddyfile >"$dir/Caddyfile.tmp"
 		mv -f "$dir/Caddyfile.tmp" "$dir/Caddyfile"
 	fi
 	write_compose >"$dir/compose.yml.tmp"
 	mv -f "$dir/compose.yml.tmp" "$dir/compose.yml"
-	if [ "$https_proxy" = caddy ]; then
+	if [ "$https_proxy_mode" = caddy ]; then
 		say "    $shown_dir/compose.yml  the planrs, PostgreSQL, and Caddy services"
 		say "    $shown_dir/Caddyfile    automatic HTTPS reverse proxy for $domain"
 	else
@@ -1526,7 +1590,7 @@ confirm_start() {
 	*) die "PLANRS_START must be yes or no, not '$PLANRS_START'." ;;
 	esac
 	if ! can_prompt; then
-		if [ -n "${PLANRS_NONINTERACTIVE-}" ]; then
+		if [ "${noninteractive_mode:-0}" -eq 1 ]; then
 			say "Non-interactive mode: planrs was not started. Set PLANRS_START=yes to start it automatically."
 		else
 			say "No terminal to ask on, so planrs was not started. Set PLANRS_START=yes to start it without asking."
@@ -1586,6 +1650,10 @@ read_address() {
 	fi
 	if has_word "${stack_services-}" caddy; then
 		scope=caddy
+		if [ -z "$configured_url" ]; then
+			configured_domain=$(read_env_file_value .env PLANRS_DOMAIN || true)
+			[ -z "$configured_domain" ] || url="https://$configured_domain"
+		fi
 	else
 		case $configured_url in
 		https://*) scope=proxy ;;
@@ -1618,7 +1686,8 @@ print_access_note() {
 	case $scope in
 	local)
 		say "planrs accepts connections from this computer only. To use it from other"
-		say "devices, serve it over HTTPS through a reverse proxy; see compose.yml."
+		say "devices, serve it over HTTPS through a reverse proxy, or adjust PLANRS_BIND"
+		say "and PLANRS_COOKIE_SECURE in .env."
 		;;
 	caddy)
 		case $1 in
@@ -1646,10 +1715,10 @@ print_access_note() {
 		*) say "planrs accepts connections from other devices." ;;
 		esac
 		cookie_setting=$(read_env_file_value .env PLANRS_COOKIE_SECURE || true)
-		if [ "$cookie_setting" = false ]; then
+		if [ -n "$cookie_setting" ] && parse_bool "$cookie_setting" && [ "$parsed_bool" = false ]; then
 			say "Plain HTTP sign-in is enabled (PLANRS_COOKIE_SECURE=false). Use HTTPS for Web Push notifications or remote access."
 		else
-			say "Signing in from them needs HTTPS unless PLANRS_COOKIE_SECURE is off; see .env and compose.yml."
+			say "Signing in from them needs HTTPS unless PLANRS_COOKIE_SECURE=false in .env."
 		fi
 		;;
 	esac
@@ -1669,6 +1738,10 @@ print_commands() {
 }
 
 show_logs_and_die() {
+	if has_word "${stack_services-}" caddy; then
+		dc logs --tail 30 app caddy >&2 || true
+		die "$1 Its logs: $cd_dir && $compose_cmd logs app caddy"
+	fi
 	dc logs --tail 30 app >&2 || true
 	die "$1 Its logs: $cd_dir && $compose_cmd logs app"
 }
@@ -1688,9 +1761,13 @@ start_planrs() {
 	started_at=$(date +%s 2>/dev/null) || started_at=''
 	waited=0
 	while :; do
+		is_running || show_logs_and_die "planrs stopped while starting."
 		status=0
 		setup=$(setup_status) || status=$?
-		[ "$status" -eq 0 ] && break
+		if [ "$status" -eq 0 ]; then
+			is_running || show_logs_and_die "planrs stopped while starting."
+			break
+		fi
 		if [ "$status" -eq 2 ]; then
 			say "Neither curl nor wget is installed, so planrs could not be checked; it may need a few more seconds."
 			setup=''
@@ -1706,7 +1783,7 @@ start_planrs() {
 
 enter_folder() {
 	cd "$dir"
-	unset POSTGRES_PASSWORD PLANRS_DOMAIN \
+	unset POSTGRES_PASSWORD PLANRS_SECRET_KEY PLANRS_DOMAIN \
 		COMPOSE_FILE COMPOSE_PROJECT_NAME COMPOSE_PROFILES COMPOSE_ENV_FILES
 	for setting in $INSTALL_SETTINGS; do
 		unset "$setting"
