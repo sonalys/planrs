@@ -60,6 +60,16 @@ describe('notifications store', () => {
     vi.restoreAllMocks()
     clearNotificationsState()
     authState.session = null
+    routing.routingState.selectedId = null
+    routing.routingState.selectedFolderId = null
+    routing.routingState.profileUserId = null
+    routing.routingState.pendingRoute = null
+    routing.routingState.publicReturnHash = null
+    routing.routingState.profileReturnHash = null
+    routing.routingState.initialRouteDone = false
+    routing.routingState.lastAppliedHash = ''
+    routing.routingState.focusedSectionKey = null
+    window.history.replaceState(null, '', '#/')
   })
 
   it('collects offline due recurring tasks assigned to the current user with deterministic dedup keys', () => {

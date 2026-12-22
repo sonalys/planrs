@@ -12,6 +12,7 @@ import {
   installCaretActivationGuard,
 } from '@/lib/collab/caretActivation'
 import { buildSelectionReport } from '@/lib/collab/selectionReport'
+import { richTextRoot } from '@/lib/collab/pageBody'
 import RichTextEditor from './RichTextEditor.svelte'
 
 const section = 'flow:0190a000-0000-7000-8000-000000000101'
@@ -72,6 +73,7 @@ function renderCollaborativeEditor() {
   )
   if (!editor) throw new Error('editor missing')
   return {
+    doc,
     editor,
     awareness,
     cleanup: () => {
@@ -105,10 +107,16 @@ afterEach(() => {
 
 describe('RichTextEditor caret awareness on touch', () => {
   it('does not publish a caret while a touch gesture scrolls', async () => {
-    const { editor, awareness, cleanup } = renderCollaborativeEditor()
+    const { doc, editor, awareness, cleanup } = renderCollaborativeEditor()
     stopGuard = installCaretActivationGuard()
     try {
-      await waitFor(() => expect(editor).toHaveTextContent('Selectable text'))
+      await waitFor(
+        () => {
+          expect(editor).toHaveTextContent('Selectable text')
+          expect(doc.rootHasContent(richTextRoot(section))).toBe(true)
+        },
+        { timeout: 2000 },
+      )
 
       press(20, 20)
       editor.focus()
@@ -125,10 +133,16 @@ describe('RichTextEditor caret awareness on touch', () => {
     }
   })
   it('keeps a tapped editor caret after the editor loses focus', async () => {
-    const { editor, awareness, cleanup } = renderCollaborativeEditor()
+    const { doc, editor, awareness, cleanup } = renderCollaborativeEditor()
     stopGuard = installCaretActivationGuard()
     try {
-      await waitFor(() => expect(editor).toHaveTextContent('Selectable text'))
+      await waitFor(
+        () => {
+          expect(editor).toHaveTextContent('Selectable text')
+          expect(doc.rootHasContent(richTextRoot(section))).toBe(true)
+        },
+        { timeout: 2000 },
+      )
 
       press(20, 20)
       editor.focus()

@@ -876,7 +876,9 @@ async function mountFullPage() {
       expect(root.querySelectorAll('.check-row')).toHaveLength(4)
       expect(root.querySelectorAll('.data-table tbody tr')).toHaveLength(3)
       expect(root.querySelector('.canvas-surface')).not.toBeNull()
-      expect(root.querySelectorAll('.maplibregl-marker').length).toBeGreaterThanOrEqual(2)
+      expect(
+        root.querySelectorAll('.map-canvas-pin').length,
+      ).toBeGreaterThanOrEqual(2)
       expect(root.querySelector('.poll-card')).not.toBeNull()
       expect(root.querySelector('.katex')).not.toBeNull()
       expect(root.querySelector('.embed-card')).not.toBeNull()
@@ -899,6 +901,7 @@ async function mountFullPage() {
     localAwareness,
     remoteAwareness,
     sections,
+    getCanvasDebugState: () => rendered.component.getCanvasDebugState(),
     cleanupAll: () => {
       window.getSelection()?.removeAllRanges()
       rendered.unmount()
@@ -964,12 +967,13 @@ describe('All-blocks awareness layout stability (browser)', () => {
             '.table-cell .collaboration-caret, .table-cell .remote-selection-highlight',
           ).length,
         ).toBe(0)
+        const canvasDebug = ctx.getCanvasDebugState()
         expect(
-          ctx.root.querySelector('[data-canvas-pointer="Bob"]'),
-        ).not.toBeNull()
+          canvasDebug?.remotePointers.some((pointer) => pointer.name === 'Bob'),
+        ).toBe(true)
         expect(
-          ctx.root.querySelector('[data-canvas-remote-selection]'),
-        ).not.toBeNull()
+          canvasDebug?.remoteFrames.some((frame) => frame.name === 'Bob'),
+        ).toBe(true)
       })
 
       const withFullSelection = captureLayout(ctx.root)

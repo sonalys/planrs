@@ -1821,6 +1821,7 @@
     let atomPointerDown: {
       x: number;
       y: number;
+      pointerType: string;
       atom: Element | null;
     } | null = null;
     const recordAtomPointerDown = (event: PointerEvent) => {
@@ -1828,6 +1829,7 @@
       atomPointerDown = {
         x: event.clientX,
         y: event.clientY,
+        pointerType: event.pointerType,
         atom:
           target instanceof Element
             ? target.closest("[data-user-id], [data-doc-ref]")
@@ -1955,7 +1957,13 @@
       const href = anchor.getAttribute("href");
       if (!href) return;
       event.preventDefault();
-      if (editor.view.editable && !event.metaKey && !event.ctrlKey) {
+      const fromTouch = down?.pointerType === "touch";
+      if (
+        editor.view.editable &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !fromTouch
+      ) {
         const previewable = previewableLinkAt(anchor);
         const link = previewable ?? linkRangeAt(anchor);
         if (link) {

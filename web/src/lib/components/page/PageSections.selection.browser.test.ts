@@ -1,6 +1,6 @@
 import { cleanup, render, waitFor } from '@testing-library/svelte'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cdp, userEvent } from 'vitest/browser'
+import { cdp, page, userEvent } from 'vitest/browser'
 import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'
 import {
   checklist,
@@ -830,34 +830,56 @@ describe('PageSections drag selection beside the content', () => {
     await waitFor(() => expect(top.textContent).toBe('Qalpha beta gamma delta'))
   })
   it('puts the caret in the entry of a row pressed between its controls', async () => {
-    const { labels, paragraph } = await withMargins()
-    const [first] = labels
-    const row = first?.closest<HTMLElement>('.check-row')
-    const box = row?.querySelector('input[type="checkbox"]')
-    if (!first || !row || !box) throw new Error('row missing')
-    await userEvent.click(first)
-    await userEvent.keyboard('{End}')
-    await userEvent.click(paragraph('alpha beta gamma delta'))
-    const rowBox = row.getBoundingClientRect()
-    const gap =
-      (box.getBoundingClientRect().right + first.getBoundingClientRect().left) /
-      2
-    const x = gap - rowBox.left
-    const y = rowBox.height / 2
-    expect(
-      document
-        .elementFromPoint(rowBox.left + x, rowBox.top + y)
-        ?.matches('.check-row, .check-row-content, .check-row-actions'),
-    ).toBe(true)
-    await userEvent.pointer([
-      { target: row, coords: { x, y }, keys: '[MouseLeft]' },
-    ])
+    const session = cdp() as unknown as {
+      send: (method: string, params: object) => Promise<unknown>
+    }
+    await session.send('Emulation.setDeviceMetricsOverride', {
+      width: 414,
+      height: 896,
+      deviceScaleFactor: 1,
+      mobile: false,
+    })
+    await session.send('Emulation.setTouchEmulationEnabled', {
+      enabled: false,
+    })
+    try {
+      const { labels, paragraph } = await withMargins()
+      const [first] = labels
+      const row = first?.closest<HTMLElement>('.check-row')
+      const box = row?.querySelector('input[type="checkbox"]')
+      if (!first || !row || !box) throw new Error('row missing')
+      await userEvent.click(first)
+      await userEvent.keyboard('{End}')
+      await userEvent.click(paragraph('alpha beta gamma delta'))
+      const rowBox = row.getBoundingClientRect()
+      const gap =
+        (box.getBoundingClientRect().right +
+          first.getBoundingClientRect().left) /
+        2
+      const x = gap - rowBox.left
+      const y = rowBox.height / 2
+      expect(
+        document
+          .elementFromPoint(rowBox.left + x, rowBox.top + y)
+          ?.matches('.check-row, .check-row-content, .check-row-actions'),
+      ).toBe(true)
+      await userEvent.pointer([
+        { target: row, coords: { x, y }, keys: '[MouseLeft]' },
+      ])
 
-    await waitFor(() => expect(document.activeElement).toBe(first))
-    await userEvent.keyboard('A')
-    await waitFor(() =>
-      expect(first.textContent).toBe('Afirst checklist label'),
-    )
+      await waitFor(() => expect(document.activeElement).toBe(first))
+      await userEvent.keyboard('A')
+      await waitFor(() =>
+        expect(first.textContent).toBe('Afirst checklist label'),
+      )
+    } finally {
+      await session.send('Emulation.setTouchEmulationEnabled', {
+        enabled: true,
+      })
+      await session.send('Emulation.clearDeviceMetricsOverride', {})
+      await page.viewport(413, 896)
+      await page.viewport(414, 896)
+    }
   })
   it('keeps the selection out of the checkbox label for a press that moves', async () => {
     const { labels, paragraph } = await withMargins()
@@ -1246,7 +1268,7 @@ describe('PageSections caret after a block from a press beside it', () => {
       expect(caretColor()).toBe(colorOf('CanvasText'))
       expect(caret.getBoundingClientRect().width).toBeCloseTo(2, 0)
     } finally {
-      await emulate([])
+      await emulate([{ name: 'prefers-reduced-motion', value: 'reduce' }])
       swatch.remove()
     }
   })

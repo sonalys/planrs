@@ -27,7 +27,18 @@ const filler = Array.from({ length: 30 }, (_, index) =>
   ),
 )
 
+const leadingFiller = Array.from({ length: 6 }, (_, index) =>
+  section(
+    `0190a000-0000-7000-8000-000000000a${String(index).padStart(2, '0')}`,
+    {
+      type: 'text',
+      value: `<p>leading paragraph number ${index}</p>`,
+    },
+  ),
+)
+
 const sections: PageSectionEntry[] = [
+  ...leadingFiller,
   section(textA, { type: 'text', value: '<p>alpha beta gamma delta</p>' }),
   section(checklist, { type: 'checklist' }),
   ...filler,
@@ -155,7 +166,7 @@ describe('PageSections touch scrolling', () => {
     document.addEventListener('selectionchange', record)
     const label = labels[0]?.getBoundingClientRect()
     if (!label) throw new Error('label missing')
-    await swipe(label.left + 40, label.top + 3, 8)
+    await swipe(label.left + 40, label.top + 3, Math.max(8, label.top - 100))
     await new Promise((resolve) => setTimeout(resolve, 300))
 
     document.removeEventListener('pointerdown', record, true)

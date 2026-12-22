@@ -283,9 +283,13 @@ describe('AccessGraph crisp HiDPI canvas in a real browser', () => {
     } finally {
       sampling = false
       cancelAnimationFrame(rafId)
-      await session.send('Emulation.setEmulatedMedia', { features: [] })
+      await session.send('Emulation.setEmulatedMedia', {
+        features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
+      })
       await session.send('Emulation.clearDeviceMetricsOverride')
       await session.send('Emulation.setTouchEmulationEnabled', { enabled: true })
+      await page.viewport(1079, 720)
+      await page.viewport(1080, 720)
     }
   })
 

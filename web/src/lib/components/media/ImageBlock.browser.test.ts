@@ -1,6 +1,6 @@
 import { cleanup, render, waitFor } from '@testing-library/svelte'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cdp, userEvent } from 'vitest/browser'
+import { cdp, page, userEvent } from 'vitest/browser'
 import { closeBlobPicker } from '@/lib/app/page/blobPicker.svelte'
 import {
   imageUploadState,
@@ -1076,59 +1076,80 @@ describe('downloading a shown image', () => {
     return prevented
   }
   it('shows Download over the image on hover and keyboard focus, and saves the bytes shown', async () => {
-    const container = setup([
-      text('<p>Before</p>'),
-      image(blob, 'Plan'),
-      text('<p>After</p>'),
-    ])
-    const target = await imageFocus(container)
-    const link = await waitFor(() => {
-      const found = container.querySelector<HTMLAnchorElement>(
-        '.image-block-download',
-      )
-      if (!found) throw new Error('download link missing')
-      return found
+    const session = cdp() as unknown as {
+      send: (method: string, params?: object) => Promise<unknown>
+    }
+    await session.send('Emulation.setDeviceMetricsOverride', {
+      width: 414,
+      height: 896,
+      deviceScaleFactor: 1,
+      mobile: false,
     })
-    expect(link.getAttribute('aria-label')).toBe('Download Plan')
-    expect(link.href.startsWith('blob:')).toBe(true)
-    expect(link.getAttribute('download')).toBe('Plan.png')
-    await userEvent.hover(await paragraph(container, 'After'))
-    await waitFor(() => expect(hidden(link)).toBe(true))
-    const picture = target.getBoundingClientRect()
-    const corner = link.getBoundingClientRect()
-    expect(corner.width).toBeGreaterThanOrEqual(24)
-    expect(corner.height).toBeGreaterThanOrEqual(24)
-    expect(corner.right).toBeLessThanOrEqual(picture.right)
-    expect(corner.right).toBeGreaterThan(picture.right - 16)
-    expect(corner.top).toBeGreaterThanOrEqual(picture.top)
-    expect(corner.top).toBeLessThan(picture.top + 16)
-    await userEvent.hover(target)
-    await waitFor(() => expect(shown(link)).toBe(true))
-    await userEvent.hover(await paragraph(container, 'Before'))
-    await waitFor(() => expect(hidden(link)).toBe(true))
-    await caretAtEnd(await paragraph(container, 'Before'))
-    await userEvent.keyboard('{ArrowDown}')
-    await waitFor(() => expect(document.activeElement).toBe(target))
-    await waitFor(() => expect(shown(link)).toBe(true))
-    await userEvent.keyboard('{Tab}')
-    expect(document.activeElement).toBe(link)
-    expect(shown(link)).toBe(true)
-    expect(getComputedStyle(link).outlineStyle).toBe('solid')
-    const read = reads.length
-    expect(await activate(link, () => userEvent.keyboard('{Enter}'))).toBe(
-      false,
-    )
-    expect(document.activeElement).toBe(link)
-    await userEvent.hover(target)
-    await waitFor(() => expect(shown(link)).toBe(true))
-    expect(await activate(link, () => userEvent.click(link))).toBe(false)
-    expect(
-      target.closest('.image-section')?.classList.contains('dragging'),
-    ).toBe(false)
+    await session.send('Emulation.setTouchEmulationEnabled', {
+      enabled: false,
+    })
+    try {
+      const container = setup([
+        text('<p>Before</p>'),
+        image(blob, 'Plan'),
+        text('<p>After</p>'),
+      ])
+      const target = await imageFocus(container)
+      const link = await waitFor(() => {
+        const found = container.querySelector<HTMLAnchorElement>(
+          '.image-block-download',
+        )
+        if (!found) throw new Error('download link missing')
+        return found
+      })
+      expect(link.getAttribute('aria-label')).toBe('Download Plan')
+      expect(link.href.startsWith('blob:')).toBe(true)
+      expect(link.getAttribute('download')).toBe('Plan.png')
+      await userEvent.hover(await paragraph(container, 'After'))
+      await waitFor(() => expect(hidden(link)).toBe(true))
+      const picture = target.getBoundingClientRect()
+      const corner = link.getBoundingClientRect()
+      expect(corner.width).toBeGreaterThanOrEqual(24)
+      expect(corner.height).toBeGreaterThanOrEqual(24)
+      expect(corner.right).toBeLessThanOrEqual(picture.right)
+      expect(corner.right).toBeGreaterThan(picture.right - 16)
+      expect(corner.top).toBeGreaterThanOrEqual(picture.top)
+      expect(corner.top).toBeLessThan(picture.top + 16)
+      await userEvent.hover(target)
+      await waitFor(() => expect(shown(link)).toBe(true))
+      await userEvent.hover(await paragraph(container, 'Before'))
+      await waitFor(() => expect(hidden(link)).toBe(true))
+      await caretAtEnd(await paragraph(container, 'Before'))
+      await userEvent.keyboard('{ArrowDown}')
+      await waitFor(() => expect(document.activeElement).toBe(target))
+      await waitFor(() => expect(shown(link)).toBe(true))
+      await userEvent.keyboard('{Tab}')
+      expect(document.activeElement).toBe(link)
+      expect(shown(link)).toBe(true)
+      expect(getComputedStyle(link).outlineStyle).toBe('solid')
+      const read = reads.length
+      expect(await activate(link, () => userEvent.keyboard('{Enter}'))).toBe(
+        false,
+      )
+      expect(document.activeElement).toBe(link)
+      await userEvent.hover(target)
+      await waitFor(() => expect(shown(link)).toBe(true))
+      expect(await activate(link, () => userEvent.click(link))).toBe(false)
+      expect(
+        target.closest('.image-section')?.classList.contains('dragging'),
+      ).toBe(false)
 
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    expect(reads.slice(read)).toEqual([])
-    expect(blocks).toEqual([])
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(reads.slice(read)).toEqual([])
+      expect(blocks).toEqual([])
+    } finally {
+      await session.send('Emulation.clearDeviceMetricsOverride')
+      await session.send('Emulation.setTouchEmulationEnabled', {
+        enabled: true,
+      })
+      await page.viewport(413, 896)
+      await page.viewport(414, 896)
+    }
   })
 })
 

@@ -295,26 +295,33 @@
   }
 }
 
+.checklist:not([contenteditable="true"]):not(.is-dragging)
+  .checklist-list
+  > .check-row.check-row-deferred:not(.dragging):not(:focus-within) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 22px;
+}
+
 @media (hover: hover) {
   .checklist:not([contenteditable="true"]):not(.is-dragging)
-  .checklist-list
-  > .check-row.check-row-deferred:not(.dragging):not(:hover):not(
-    :focus-within
-  ) {
-    content-visibility: auto;
-    contain-intrinsic-block-size: auto 22px;
+    .checklist-list
+    > .check-row.check-row-deferred:hover {
+    content-visibility: visible;
   }
 }
 
 @supports not (content-visibility: auto) {
+  .checklist:not([contenteditable="true"]):not(.is-dragging)
+    .checklist-list
+    > .check-row.check-row-deferred:not(.dragging):not(:focus-within) {
+    contain: layout style;
+  }
+
   @media (hover: hover) {
     .checklist:not([contenteditable="true"]):not(.is-dragging)
-    .checklist-list
-    > .check-row.check-row-deferred:not(.dragging):not(:hover):not(
-      :focus-within
-    ) {
-      contain: layout style;
-
+      .checklist-list
+      > .check-row.check-row-deferred:hover {
+      contain: none;
     }
   }
 }

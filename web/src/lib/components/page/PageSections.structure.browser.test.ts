@@ -1109,11 +1109,15 @@ describe('PageSections Alt+ArrowUp/Down block movement', () => {
     await waitFor(() => {
       expect(blockIds(container)).toEqual(imageUp)
       expect(latestOrder).toEqual(imageUp)
+      const upImageFocus = container.querySelector<HTMLElement>(
+        `[data-page-section="${image}"] .image-block-focus`,
+      )
+      expect(upImageFocus).not.toBeNull()
+      expect(document.activeElement).toBe(upImageFocus)
+      const upFigure = upImageFocus?.closest<HTMLElement>('figure.image-block')
+      expect(upFigure?.hasAttribute('data-selected')).toBe(true)
+      expect(upFigure?.hasAttribute('data-in-selection')).toBe(false)
     })
-    expect(document.activeElement).toBe(imageFocus)
-    const upFigure = imageFocus.closest<HTMLElement>('figure.image-block')
-    expect(upFigure?.hasAttribute('data-selected')).toBe(true)
-    expect(upFigure?.hasAttribute('data-in-selection')).toBe(false)
     await userEvent.keyboard('{Alt>}{ArrowDown}{/Alt}')
     await waitFor(() => {
       expect(blockIds(container)).toEqual(initial)

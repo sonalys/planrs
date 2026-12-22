@@ -1,6 +1,6 @@
 import { render, waitFor } from '@testing-library/svelte'
 import { describe, expect, it, vi } from 'vitest'
-import { cdp, userEvent } from 'vitest/browser'
+import { cdp, page, userEvent } from 'vitest/browser'
 import { initWasm } from '@/lib/api/wasm'
 import { documentId, newSectionId, userId } from '@/lib/models/ids'
 import type { CommentEntryState } from '@/lib/models/page/comments'
@@ -1011,9 +1011,11 @@ describe('CommentsBlock browser UX and $references', () => {
       view.unmount()
       host.remove()
       await session.send('Emulation.setTouchEmulationEnabled', {
-        enabled: false,
+        enabled: true,
       })
       await session.send('Emulation.clearDeviceMetricsOverride', {})
+      await page.viewport(413, 896)
+      await page.viewport(414, 896)
     }
   })
 
