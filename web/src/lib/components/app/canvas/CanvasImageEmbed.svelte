@@ -6,14 +6,11 @@
     watchBlobQueue,
   } from "@/lib/api/blobQueue";
   import { blobUrl } from "@/lib/api/client";
-  import { setCanvasImageFit } from "@/lib/app/canvas/canvasMediaObjects";
   import { connectionState, workspace } from "@/lib/app/core/connection.svelte";
   import { routingState } from "@/lib/app/core/routing.svelte";
   import type { DocumentId } from "@/lib/models/ids";
-  import Icon from "@/lib/components/common/Icon.svelte";
   import ImageBlock from "@/lib/components/media/ImageBlock.svelte";
   import {
-    CANVAS_IMAGE_FITS,
     type CanvasEmbedContext,
     type CanvasImageFit,
     canvasImageFit,
@@ -67,10 +64,6 @@
     if (config) measured = { blob: config.blob, width, height };
     ctx.onImageNaturalSize?.(width, height);
   }
-
-  function choose(next: CanvasImageFit): void {
-    if (canWrite && next !== fit) void setCanvasImageFit(ctx.objectId, next);
-  }
 </script>
 
 <div
@@ -106,25 +99,9 @@
           : Promise.resolve(false);
       }}
       onNaturalSize={handleNaturalSize}
+      showDownload={false}
+      onDownloadChange={(download) => ctx.onImageDownload?.(download)}
     />
-    {#if canWrite && image}
-      <div class="canvas-image-actions">
-        <div class="link-layout-choice" role="group" aria-label="Image fit">
-          {#each CANVAS_IMAGE_FITS as choice (choice.value)}
-            <button
-              type="button"
-              aria-label={choice.label}
-              aria-pressed={fit === choice.value}
-              title={choice.label}
-              data-fit-choice={choice.value}
-              onclick={() => choose(choice.value)}
-            >
-              <Icon name={`image-${choice.value}`} size={16} />
-            </button>
-          {/each}
-        </div>
-      </div>
-    {/if}
   </div>
 </div>
 
@@ -201,80 +178,14 @@
     outline-offset: -2px;
   }
 
-  .canvas-image-embed :global(:is(.image-block-badge, .image-block-download)) {
+  .canvas-image-embed :global(.image-block-badge) {
     inset-block-start: 6px;
-  }
-
-  .canvas-image-actions {
-    position: absolute;
-    z-index: 1;
-    inset-block-end: 6px;
-    inset-inline-end: 6px;
-    display: flex;
-    padding: 2px;
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    background: var(--page);
-    box-shadow: 0 1px 4px rgb(0 0 0 / 0.14);
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity 120ms ease;
-  }
-
-  .canvas-image-embed:is(:hover, :focus-within) .canvas-image-actions {
-    opacity: 1;
-  }
-
-  .canvas-image-embed:is(:hover, :focus-within) .canvas-image-actions button {
-    pointer-events: auto;
-  }
-
-  @container (block-size < 76px) {
-    .canvas-image-actions {
-      inset-block-start: 6px;
-      inset-block-end: auto;
-      inset-inline-end: 38px;
-    }
   }
 
   @container (block-size < 44px) {
     .canvas-image-stage :global(.image-block-badge) {
       inset-block-start: 2px;
       inset-inline-start: 2px;
-    }
-
-    .canvas-image-stage :global(.image-block-download) {
-      inset-block-start: 2px;
-      inset-inline-end: 2px;
-    }
-
-    .canvas-image-actions {
-      inset-block-start: 2px;
-      inset-block-end: auto;
-      inset-inline-end: 34px;
-    }
-  }
-
-  @media (hover: none) {
-    .canvas-image-embed[data-selected] :global(.image-block-download) {
-      opacity: 1;
-      pointer-events: auto;
-    }
-  }
-
-  @media (hover: none), (pointer: coarse) {
-    .canvas-image-actions {
-      opacity: 1;
-    }
-
-    .canvas-image-actions button {
-      pointer-events: auto;
-    }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .canvas-image-actions {
-      transition: none;
     }
   }
 </style>

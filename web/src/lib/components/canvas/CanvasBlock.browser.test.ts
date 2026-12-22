@@ -4227,6 +4227,7 @@ describe('CanvasBlock low-zoom thin arrows, magnetic snapping, and Ctrl+C/Ctrl+V
       }),
     )
     const onchange = vi.fn()
+    const onimagefit = vi.fn()
     const oncreate = vi.fn(async () =>
       canvasObjectId('0190a000-0000-7000-8000-00000000e953'),
     )
@@ -4255,6 +4256,8 @@ describe('CanvasBlock low-zoom thin arrows, magnetic snapping, and Ctrl+C/Ctrl+V
             y: 80,
             width: 240,
             height: 160,
+            stroke_style: 'none',
+            corner: 'sharp',
             block: {
               type: 'image',
               image: { blob: blobId, width: 240, height: 160, alt: 'Diagram' },
@@ -4273,6 +4276,7 @@ describe('CanvasBlock low-zoom thin arrows, magnetic snapping, and Ctrl+C/Ctrl+V
         onheight: vi.fn(),
         onlink: vi.fn(),
         onunlink: vi.fn(),
+        onimagefit,
         onpointer: vi.fn(),
         onselection: vi.fn(),
         onview: vi.fn(),
@@ -4317,6 +4321,7 @@ describe('CanvasBlock low-zoom thin arrows, magnetic snapping, and Ctrl+C/Ctrl+V
       expect(objStyle.borderTopLeftRadius).toBe('0px')
       expect(frameStyle.borderTopWidth).toBe('0px')
       expect(frameStyle.borderTopLeftRadius).toBe('0px')
+      expect(getComputedStyle(frameEl, '::after').content).toBe('none')
       expect(contentStyle.cursor).toBe('grab')
 
       const imgRect = imgEl.getBoundingClientRect()
@@ -4418,6 +4423,8 @@ describe('CanvasBlock low-zoom thin arrows, magnetic snapping, and Ctrl+C/Ctrl+V
             y: 80,
             width: 240,
             height: 160,
+            stroke_style: 'none',
+            corner: 'sharp',
             block: {
               type: 'image',
               image: { blob: blobId, width: 240, height: 160, alt: 'Diagram' },
@@ -4452,20 +4459,44 @@ describe('CanvasBlock low-zoom thin arrows, magnetic snapping, and Ctrl+C/Ctrl+V
         }),
       )
 
-      const callsBeforeButton = onchange.mock.calls.length
-      await hoverAt(center)
-      const fillBtn = objEl.querySelector<HTMLButtonElement>(
-        '[data-fit-choice="fill"]',
+      const callsBeforeMenu = onchange.mock.calls.length
+      expect(objEl.querySelector('.image-block-download')).toBeNull()
+      expect(objEl.querySelector('.canvas-image-actions')).toBeNull()
+      imgEl.dispatchEvent(
+        new MouseEvent('contextmenu', {
+          bubbles: true,
+          cancelable: true,
+          clientX: center.x,
+          clientY: center.y,
+        }),
       )
-      if (!fillBtn) throw new Error('image fit button missing')
-      await expect
-        .poll(() => getComputedStyle(fillBtn).pointerEvents)
-        .toBe('auto')
-      const clicked = vi.fn()
-      fillBtn.addEventListener('click', clicked, { once: true })
-      await userEvent.click(fillBtn)
-      expect(clicked).toHaveBeenCalledTimes(1)
-      expect(onchange.mock.calls.length).toBe(callsBeforeButton)
+      const downloadItem = await expect
+        .poll(() =>
+          [
+            ...view.container.querySelectorAll<HTMLAnchorElement>(
+              '[role="menuitem"]',
+            ),
+          ].find((item) => item.textContent?.trim() === 'Download'),
+        )
+        .not.toBeUndefined()
+        .then(() =>
+          [
+            ...view.container.querySelectorAll<HTMLAnchorElement>(
+              '[role="menuitem"]',
+            ),
+          ].find((item) => item.textContent?.trim() === 'Download'),
+        )
+      expect(downloadItem?.getAttribute('href')).toMatch(/^blob:/)
+      expect(downloadItem?.getAttribute('download')).toBe('Diagram.png')
+      const fillItem = [
+        ...view.container.querySelectorAll<HTMLButtonElement>(
+          '[role="menuitem"]',
+        ),
+      ].find((item) => item.textContent?.trim() === 'Fill with image')
+      if (!fillItem) throw new Error('Fill with image menuitem missing')
+      await userEvent.click(fillItem)
+      expect(onimagefit).toHaveBeenCalledExactlyOnceWith(imgId, 'fill')
+      expect(onchange.mock.calls.length).toBe(callsBeforeMenu)
 
       await mouse('mousePressed', center)
       await mouse('mouseReleased', center)
@@ -4478,7 +4509,7 @@ describe('CanvasBlock low-zoom thin arrows, magnetic snapping, and Ctrl+C/Ctrl+V
     }
   })
 
-  it('matches selection bounds to rendered image dimensions and contains overlay buttons inside legacy, unmeasured, and short images in Chromium', async () => {
+  it('matches selection bounds to rendered image dimensions without floating buttons on legacy, unmeasured, and short images in Chromium', async () => {
     const legacyId = canvasObjectId('0190a000-0000-7000-8000-00000000e961')
     const unmeasuredId = canvasObjectId('0190a000-0000-7000-8000-00000000e962')
     const bannerId = canvasObjectId('0190a000-0000-7000-8000-00000000e963')
@@ -4586,6 +4617,7 @@ describe('CanvasBlock low-zoom thin arrows, magnetic snapping, and Ctrl+C/Ctrl+V
         onheight: vi.fn(),
         onlink: vi.fn(),
         onunlink: vi.fn(),
+        onimagefit: vi.fn(),
         onpointer: vi.fn(),
         onselection: vi.fn(),
         onview: vi.fn(),
@@ -4593,13 +4625,6 @@ describe('CanvasBlock low-zoom thin arrows, magnetic snapping, and Ctrl+C/Ctrl+V
         onvalue: vi.fn(),
       },
     })
-
-    const assertContained = (outer: DOMRect, inner: DOMRect, label: string) => {
-      expect(inner.left, `${label} left`).toBeGreaterThanOrEqual(outer.left - 0.5)
-      expect(inner.top, `${label} top`).toBeGreaterThanOrEqual(outer.top - 0.5)
-      expect(inner.right, `${label} right`).toBeLessThanOrEqual(outer.right + 0.5)
-      expect(inner.bottom, `${label} bottom`).toBeLessThanOrEqual(outer.bottom + 0.5)
-    }
 
     try {
       const legacyEl = await expect
@@ -4638,7 +4663,7 @@ describe('CanvasBlock low-zoom thin arrows, magnetic snapping, and Ctrl+C/Ctrl+V
         .poll(() => Math.round(unmeasuredEl.getBoundingClientRect().height))
         .toBe(200)
 
-      for (const [id, el, img, expectedW, expectedH] of [
+      for (const [, el, img, expectedW, expectedH] of [
         [legacyId, legacyEl, legacyImg, 240, 240],
         [unmeasuredId, unmeasuredEl, unmeasuredImg, 200, 200],
       ] as const) {
@@ -4654,13 +4679,8 @@ describe('CanvasBlock low-zoom thin arrows, magnetic snapping, and Ctrl+C/Ctrl+V
           y: imgRect.top + imgRect.height / 2,
         }
         await hoverAt(center)
-        const download = el.querySelector<HTMLElement>('.image-block-download')!
-        const actions = el.querySelector<HTMLElement>('.canvas-image-actions')!
-        await expect
-          .poll(() => Number(getComputedStyle(actions).opacity))
-          .toBeGreaterThan(0.5)
-        assertContained(imgRect, download.getBoundingClientRect(), `${id} download`)
-        assertContained(imgRect, actions.getBoundingClientRect(), `${id} actions`)
+        expect(el.querySelector('.image-block-download')).toBeNull()
+        expect(el.querySelector('.canvas-image-actions')).toBeNull()
 
         await mouse('mousePressed', center)
         await mouse('mouseReleased', center)
@@ -4684,19 +4704,28 @@ describe('CanvasBlock low-zoom thin arrows, magnetic snapping, and Ctrl+C/Ctrl+V
       ])
 
       const bannerRect = bannerImg.getBoundingClientRect()
-      await hoverAt({
+      const bannerCenter = {
         x: bannerRect.left + bannerRect.width / 2,
         y: bannerRect.top + bannerRect.height / 2,
-      })
-      const bannerDownload = bannerEl
-        .querySelector<HTMLElement>('.image-block-download')!
-        .getBoundingClientRect()
-      const bannerActions = bannerEl
-        .querySelector<HTMLElement>('.canvas-image-actions')!
-        .getBoundingClientRect()
-      assertContained(bannerRect, bannerDownload, 'banner download')
-      assertContained(bannerRect, bannerActions, 'banner actions')
-      expect(bannerActions.right).toBeLessThanOrEqual(bannerDownload.left + 0.5)
+      }
+      await hoverAt(bannerCenter)
+      expect(bannerEl.querySelector('.image-block-download')).toBeNull()
+      expect(bannerEl.querySelector('.canvas-image-actions')).toBeNull()
+      bannerImg.dispatchEvent(
+        new MouseEvent('contextmenu', {
+          bubbles: true,
+          cancelable: true,
+          clientX: bannerCenter.x,
+          clientY: bannerCenter.y,
+        }),
+      )
+      await expect
+        .poll(() =>
+          [
+            ...view.container.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+          ].map((item) => item.textContent?.trim()),
+        )
+        .toEqual(expect.arrayContaining(['Fill with image', 'Download']))
     } finally {
       view.unmount()
       fetchSpy.mockRestore()
@@ -5015,6 +5044,216 @@ describe('CanvasBlock low-zoom thin arrows, magnetic snapping, and Ctrl+C/Ctrl+V
       ).toBe('diagram.png')
     } finally {
       view.unmount()
+    }
+  })
+
+  it('renders border color, dash, width, and rounded corners on frameless image blocks in Chromium', async () => {
+    await page.viewport(960, 640)
+    const imgId = canvasObjectId('0190a000-0000-7000-8000-00000000e971')
+    const blobId = documentId('0190a000-0000-7000-8000-00000000c971')
+    const pngBytes = Uint8Array.from(
+      atob(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      ),
+      (char) => char.charCodeAt(0),
+    )
+    const originalFetch = window.fetch.bind(window)
+    const fetchSpy = vi
+      .spyOn(window, 'fetch')
+      .mockImplementation(async (input, init) => {
+        const url = typeof input === 'string' ? input : input.toString()
+        if (url === `/api/blobs/${blobId}`) {
+          return new Response(pngBytes, {
+            status: 200,
+            headers: {
+              'Content-Type': 'image/png',
+              'Content-Length': String(pngBytes.byteLength),
+            },
+          })
+        }
+        return originalFetch(input, init)
+      })
+    const imageEmbedSnippet = createRawSnippet<[CanvasEmbedContext]>(
+      (context) => ({
+        render: () => `<div data-test-img-host style="height:100%"></div>`,
+        setup(target) {
+          const instance = mount(CanvasImageEmbed, {
+            target,
+            props: {
+              get ctx() {
+                return context()
+              },
+            },
+          })
+          return () => {
+            void unmount(instance)
+          }
+        },
+      }),
+    )
+    const onchange = vi.fn()
+    const baseImage = shape(imgId, {
+      shape: 'block',
+      x: 80,
+      y: 80,
+      width: 240,
+      height: 160,
+      stroke: 'ink',
+      stroke_width: 2,
+      stroke_style: 'none',
+      corner: 'sharp',
+      block: {
+        type: 'image',
+        image: { blob: blobId, width: 240, height: 160, alt: 'Framed diagram' },
+      },
+    })
+
+    block += 1
+    const view = render(CanvasBlock, {
+      props: {
+        sectionId: `canvas-image-border-round-${block}`,
+        fitOnMount: false,
+        objects: [baseImage],
+        blockContent: imageEmbedSnippet,
+        height: 460,
+        canWrite: true,
+        oncreate: vi.fn(async () =>
+          canvasObjectId('0190a000-0000-7000-8000-00000000e962'),
+        ),
+        onchange,
+        onremove: vi.fn(),
+        onduplicate: vi.fn(async () => []),
+        onlayer: vi.fn(),
+        onheight: vi.fn(),
+        onlink: vi.fn(),
+        onunlink: vi.fn(),
+        onimagefit: vi.fn(),
+        onpointer: vi.fn(),
+        onselection: vi.fn(),
+        onview: vi.fn(),
+        onexit: vi.fn(),
+        onvalue: vi.fn(),
+      },
+    })
+
+    try {
+      const objEl = await expect
+        .poll(() =>
+          view.container.querySelector<HTMLElement>(
+            `[data-canvas-object="${imgId}"]`,
+          ),
+        )
+        .not.toBeNull()
+        .then(() =>
+          view.container.querySelector<HTMLElement>(
+            `[data-canvas-object="${imgId}"]`,
+          ),
+        )
+      if (!objEl) throw new Error('image object missing')
+      const imgEl = await expect
+        .poll(() => objEl.querySelector<HTMLImageElement>('img'))
+        .not.toBeNull()
+        .then(() => objEl.querySelector<HTMLImageElement>('img'))
+      if (!imgEl) throw new Error('rendered img missing')
+      const frameEl = objEl.querySelector<HTMLElement>('.canvas-block-frame')!
+
+      expect(getComputedStyle(objEl).borderTopLeftRadius).toBe('0px')
+      expect(getComputedStyle(frameEl).borderTopWidth).toBe('0px')
+      expect(getComputedStyle(frameEl, '::after').content).toBe('none')
+
+      await view.rerender({
+        objects: [
+          {
+            ...baseImage,
+            stroke: 'blue',
+            stroke_width: 4,
+            stroke_style: 'dashed',
+            corner: 'round',
+          },
+        ],
+      })
+
+      await expect
+        .poll(() => getComputedStyle(objEl).borderTopLeftRadius)
+        .toBe('8px')
+      expect(getComputedStyle(frameEl).borderTopLeftRadius).toBe('8px')
+      expect(getComputedStyle(frameEl).borderTopWidth).toBe('0px')
+
+      const afterStyle = getComputedStyle(frameEl, '::after')
+      expect(afterStyle.borderTopWidth).toBe('4px')
+      expect(afterStyle.borderTopStyle).toBe('dashed')
+      expect(afterStyle.borderTopLeftRadius).toBe('8px')
+      expect(afterStyle.pointerEvents).toBe('none')
+      expect(afterStyle.borderTopColor).not.toBe('rgba(0, 0, 0, 0)')
+
+      const frameRect = frameEl.getBoundingClientRect()
+      const imgRect = imgEl.getBoundingClientRect()
+      expect(Math.abs(imgRect.width - frameRect.width)).toBeLessThan(1)
+      expect(Math.abs(imgRect.height - frameRect.height)).toBeLessThan(1)
+
+      const center = {
+        x: imgRect.left + imgRect.width / 2,
+        y: imgRect.top + imgRect.height / 2,
+      }
+      imgEl.dispatchEvent(
+        new MouseEvent('contextmenu', {
+          bubbles: true,
+          cancelable: true,
+          clientX: center.x,
+          clientY: center.y,
+        }),
+      )
+      const propsItem = await expect
+        .poll(() =>
+          view.container.querySelector<HTMLButtonElement>(
+            '[role="menuitem"]:has(> span)',
+          ),
+        )
+        .not.toBeNull()
+        .then(() =>
+          [...view.container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(
+            (btn) => btn.textContent?.includes('Properties'),
+          ),
+        )
+      if (!propsItem) throw new Error('Properties menuitem missing')
+      await userEvent.click(propsItem)
+
+      const straightBtn = await expect
+        .poll(() =>
+          view.container.querySelector<HTMLButtonElement>(
+            'button[aria-label="Straight corners"]',
+          ),
+        )
+        .not.toBeNull()
+        .then(() =>
+          view.container.querySelector<HTMLButtonElement>(
+            'button[aria-label="Straight corners"]',
+          ),
+        )
+      const dottedBtn = view.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Dotted border"]',
+      )
+      const redBtn = view.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Stroke red"]',
+      )
+      if (!straightBtn || !dottedBtn || !redBtn) {
+        throw new Error('image border/corner controls missing')
+      }
+      await userEvent.click(redBtn)
+      expect(onchange).toHaveBeenLastCalledWith([
+        { id: imgId, values: { stroke: 'red' } },
+      ])
+      await userEvent.click(dottedBtn)
+      expect(onchange).toHaveBeenLastCalledWith([
+        { id: imgId, values: { stroke_style: 'dotted' } },
+      ])
+      await userEvent.click(straightBtn)
+      expect(onchange).toHaveBeenLastCalledWith([
+        { id: imgId, values: { corner: 'sharp' } },
+      ])
+    } finally {
+      view.unmount()
+      fetchSpy.mockRestore()
     }
   })
 })

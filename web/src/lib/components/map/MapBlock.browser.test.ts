@@ -566,6 +566,8 @@ describe('MapBlock browser behavior (unified Canvas + Map)', () => {
       y: m.my - 0.00005,
       width: 180,
       height: 120,
+      stroke_style: 'none',
+      corner: 'sharp',
       ref_zoom: 12,
       links: {},
       locked: [],
@@ -647,6 +649,7 @@ describe('MapBlock browser behavior (unified Canvas + Map)', () => {
       onheight: vi.fn(),
       onlink: vi.fn(),
       onunlink: vi.fn(),
+      onimagefit: vi.fn(),
     })
 
     try {
@@ -902,6 +905,7 @@ describe('MapBlock browser behavior (unified Canvas + Map)', () => {
       onheight: vi.fn(),
       onlink: vi.fn(),
       onunlink: vi.fn(),
+      onimagefit: vi.fn(),
     })
 
     try {
@@ -930,20 +934,27 @@ describe('MapBlock browser behavior (unified Canvas + Map)', () => {
       expect(Math.abs(imgRect.width - objRect.width)).toBeLessThanOrEqual(1.5)
       expect(Math.abs(imgRect.height - objRect.height)).toBeLessThanOrEqual(1.5)
 
-      const downloadRect = objEl
-        .querySelector<HTMLElement>('.image-block-download')!
-        .getBoundingClientRect()
-      const actionsRect = objEl
-        .querySelector<HTMLElement>('.canvas-image-actions')!
-        .getBoundingClientRect()
-      expect(downloadRect.left).toBeGreaterThanOrEqual(imgRect.left - 0.5)
-      expect(downloadRect.top).toBeGreaterThanOrEqual(imgRect.top - 0.5)
-      expect(downloadRect.right).toBeLessThanOrEqual(imgRect.right + 0.5)
-      expect(downloadRect.bottom).toBeLessThanOrEqual(imgRect.bottom + 0.5)
-      expect(actionsRect.left).toBeGreaterThanOrEqual(imgRect.left - 0.5)
-      expect(actionsRect.top).toBeGreaterThanOrEqual(imgRect.top - 0.5)
-      expect(actionsRect.bottom).toBeLessThanOrEqual(imgRect.bottom + 0.5)
-      expect(actionsRect.right).toBeLessThanOrEqual(imgRect.right + 0.5)
+      expect(objEl.querySelector('.image-block-download')).toBeNull()
+      expect(objEl.querySelector('.canvas-image-actions')).toBeNull()
+
+      const cx = imgRect.left + imgRect.width / 2
+      const cy = imgRect.top + imgRect.height / 2
+      imgEl.dispatchEvent(
+        new MouseEvent('contextmenu', {
+          bubbles: true,
+          cancelable: true,
+          clientX: cx,
+          clientY: cy,
+        }),
+      )
+      await waitFor(() => {
+        const items = [
+          ...view.container.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+        ].map((item) => item.textContent?.trim())
+        expect(items).toEqual(
+          expect.arrayContaining(['Fill with image', 'Download']),
+        )
+      })
     } finally {
       view.unmount()
       fetchSpy.mockRestore()
@@ -974,6 +985,7 @@ describe('MapBlock browser behavior (unified Canvas + Map)', () => {
       onheight: vi.fn(),
       onlink: vi.fn(),
       onunlink: vi.fn(),
+      onimagefit: vi.fn(),
     })
 
     try {
@@ -1151,6 +1163,7 @@ describe('MapBlock browser behavior (unified Canvas + Map)', () => {
       onheight: vi.fn(),
       onlink: vi.fn(),
       onunlink: vi.fn(),
+      onimagefit: vi.fn(),
     })
 
     try {

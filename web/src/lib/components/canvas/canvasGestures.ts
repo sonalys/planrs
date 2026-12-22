@@ -268,6 +268,7 @@ export interface CanvasGestureContext {
     hit?: CanvasObject | null,
     dot?: number | null,
   ) => void
+  canOpenObjectMenu?: (hit: CanvasObject | null) => boolean
   canOpenSurfaceMenu?: () => boolean
   openSurfaceMenu?: (screen: Point) => void
   startEditing: (object: CanvasObject, rename?: boolean) => void
@@ -1239,32 +1240,39 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
       touchSelection = ctx.getSelection()
     }
     const canWrite = ctx.getCanWrite()
-    if (event.pointerType === 'touch' && canWrite) {
-      if (holdTimer) clearTimeout(holdTimer)
-      holdStart = screen
-      const holdPointerId = event.pointerId
-      const heldDot = dotAt(event)
-      holdTimer = setTimeout(() => {
-        holdTimer = null
-        ctx.setGesture(null)
-        ctx.setDrafts({})
-        clearMoveState()
-        releaseCapturedPointer()
-        const arrow = ctx.getEditedArrow()
-        if (heldDot !== null && arrow) {
-          holdOpenedPointerId = holdPointerId
-          ctx.openMenu(screen, arrow, heldDot)
-          return
-        }
-        const hit = objectAt(point)
-        if (hit || inSelectionFrame(point)) {
-          holdOpenedPointerId = holdPointerId
-          ctx.openMenu(screen, hit)
-        } else if (ctx.canOpenSurfaceMenu?.()) {
-          holdOpenedPointerId = holdPointerId
-          ctx.openSurfaceMenu?.(screen)
-        }
-      }, 550)
+    if (event.pointerType === 'touch') {
+      const canTouchMenu =
+        canWrite || Boolean(ctx.canOpenObjectMenu?.(objectAt(point)))
+      if (canTouchMenu) {
+        if (holdTimer) clearTimeout(holdTimer)
+        holdStart = screen
+        const holdPointerId = event.pointerId
+        const heldDot = canWrite ? dotAt(event) : null
+        holdTimer = setTimeout(() => {
+          holdTimer = null
+          ctx.setGesture(null)
+          ctx.setDrafts({})
+          clearMoveState()
+          releaseCapturedPointer()
+          const arrow = ctx.getEditedArrow()
+          if (heldDot !== null && arrow) {
+            holdOpenedPointerId = holdPointerId
+            ctx.openMenu(screen, arrow, heldDot)
+            return
+          }
+          const hit = objectAt(point)
+          if (
+            (hit && (canWrite || ctx.canOpenObjectMenu?.(hit))) ||
+            (canWrite && inSelectionFrame(point))
+          ) {
+            holdOpenedPointerId = holdPointerId
+            ctx.openMenu(screen, hit)
+          } else if (canWrite && ctx.canOpenSurfaceMenu?.()) {
+            holdOpenedPointerId = holdPointerId
+            ctx.openSurfaceMenu?.(screen)
+          }
+        }, 550)
+      }
     }
     const capture = () => {
       capturedPointerId = event.pointerId
@@ -1782,7 +1790,7 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
       return
     }
     if (blockContentAt(event)) return
-    if (!ctx.getCanWrite()) return
+    const canWrite = ctx.getCanWrite()
     if (holdTimer) {
       clearTimeout(holdTimer)
       holdTimer = null
@@ -1800,6 +1808,14 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
       ctx.setDrafts({})
       clearMoveState()
       releaseCapturedPointer()
+    }
+    if (!canWrite) {
+      const hit = objectAt(canvasPoint(event))
+      if (!hit || !ctx.canOpenObjectMenu?.(hit)) return
+      event.preventDefault()
+      cancelTouchHoldGesture()
+      ctx.openMenu(screenPoint(event), hit)
+      return
     }
     const dot = dotAt(event)
     const editedArrow = ctx.getEditedArrow()

@@ -1209,6 +1209,39 @@ describe('block objects', () => {
     expect(plain.shape).toBe('ellipse')
     expect(plain.block).toBeUndefined()
   })
+  it('defaults an image block to no border and straight corners unless stored', () => {
+    const imageBlock = { type: 'image', image: { blob: page } }
+    const defaults = resolveCanvasObject(
+      object,
+      {
+        shape: { type: 'string', value: 'block' },
+        block: imageBlock,
+      },
+      true,
+      () => undefined,
+    )
+    expect(defaults.block).toEqual(imageBlock)
+    expect(defaults.stroke_style).toBe('none')
+    expect(defaults.corner).toBe('sharp')
+
+    const styled = resolveCanvasObject(
+      object,
+      {
+        shape: { type: 'string', value: 'block' },
+        block: imageBlock,
+        stroke: { type: 'string', value: 'red' },
+        stroke_width: { type: 'integer', value: 4 },
+        stroke_style: { type: 'string', value: 'dashed' },
+        corner: { type: 'string', value: 'round' },
+      },
+      true,
+      () => undefined,
+    )
+    expect(styled.stroke).toBe('red')
+    expect(styled.stroke_width).toBe(4)
+    expect(styled.stroke_style).toBe('dashed')
+    expect(styled.corner).toBe('round')
+  })
   it('draws a block object whose value cannot be read as a rectangle', () => {
     for (const raw of [undefined, { type: 'canvas' }, { type: 'image' }]) {
       const resolved = resolveCanvasObject(

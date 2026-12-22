@@ -95,6 +95,7 @@ import {
   canvasObjectBlockType,
   canvasTableCopy,
   isCanvasObjectBlock,
+  isFramelessCanvasBlock,
   readCanvasBlock,
 } from '@/lib/models/canvas/canvasBlock'
 import {
@@ -1350,6 +1351,9 @@ export async function createCanvasBlockObject(
         ...storedValues(
           {
             ...readCanvasStyle(null),
+            ...(isFramelessCanvasBlock(value)
+              ? { stroke_style: 'none' as const, corner: 'sharp' as const }
+              : {}),
             shape: 'block',
             x,
             y,

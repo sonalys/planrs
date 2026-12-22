@@ -2,6 +2,7 @@ import {
   CANVAS_BLOCK_LABELS,
   CANVAS_BLOCK_PROPERTY,
   type CanvasBlockValue,
+  isFramelessCanvasBlock,
   readCanvasBlock,
 } from './canvasBlock'
 import {
@@ -305,6 +306,17 @@ export function resolveCanvasObject(
       : null
   if (values.shape === 'block' && !block) values.shape = 'rectangle'
   if (values.shape !== 'block') values.scale = 1
+  if (isFramelessCanvasBlock(block)) {
+    if (
+      !links.stroke_style &&
+      readCanvasValue('stroke_style', properties.stroke_style) === null
+    ) {
+      values.stroke_style = 'none'
+    }
+    if (!links.corner && readCanvasValue('corner', properties.corner) === null) {
+      values.corner = 'sharp'
+    }
+  }
   const refZoom = readRefZoom(properties.ref_zoom)
   return {
     ...(values as unknown as CanvasValues),

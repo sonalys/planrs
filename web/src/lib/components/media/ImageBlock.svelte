@@ -67,6 +67,12 @@
     restoreMissingBlob?: (id: DocumentId) => Promise<boolean>;
 
     onNaturalSize?: (width: number, height: number) => void;
+
+    showDownload?: boolean;
+
+    onDownloadChange?: (
+      download: { url: string; filename: string; alt: string } | null,
+    ) => void;
   }
 
   let {
@@ -84,6 +90,8 @@
     onBlobDownloaded,
     restoreMissingBlob,
     onNaturalSize,
+    showDownload = true,
+    onDownloadChange,
   }: Props = $props();
 
   const uid = $props.id();
@@ -238,6 +246,22 @@
   $effect(() => {
     if (!editable) untrack(resize.cancelResize);
   });
+  $effect(() => {
+    const callback = onDownloadChange;
+    if (!callback) return;
+    if (view.state === "shown") {
+      callback({
+        url: view.url,
+        filename: downloadName(alt, view.type),
+        alt,
+      });
+    } else {
+      callback(null);
+    }
+  });
+  $effect(() => () => {
+    onDownloadChange?.(null);
+  });
 </script>
 
 <svelte:window ononline={loader.reconnect} />
@@ -281,31 +305,33 @@
         {queued === "uploading" ? "Uploading…" : "Waiting to upload"}
       </span>
     {/if}
-    <a
-      class="image-block-download"
-      href={url}
-      download={downloadName(alt, view.type)}
-      draggable="false"
-      aria-label={`Download ${alt}`}
-      onclickcapture={(event) => {
-        event.stopPropagation();
-        if (!isAndroidNative()) return;
-        event.preventDefault();
-        const filename = downloadName(
-          alt,
-          view.state === "shown" ? view.type : "",
-        );
-        void fetch(url, { credentials: "include" })
-          .then((response) => (response.ok ? response.blob() : null))
-          .then((data) => {
-            if (data) return saveAndroidBlobFile(data, filename);
-            return false;
-          })
-          .catch(() => {});
-      }}
-    >
-      <Icon name="download" />
-    </a>
+    {#if showDownload}
+      <a
+        class="image-block-download"
+        href={url}
+        download={downloadName(alt, view.type)}
+        draggable="false"
+        aria-label={`Download ${alt}`}
+        onclickcapture={(event) => {
+          event.stopPropagation();
+          if (!isAndroidNative()) return;
+          event.preventDefault();
+          const filename = downloadName(
+            alt,
+            view.state === "shown" ? view.type : "",
+          );
+          void fetch(url, { credentials: "include" })
+            .then((response) => (response.ok ? response.blob() : null))
+            .then((data) => {
+              if (data) return saveAndroidBlobFile(data, filename);
+              return false;
+            })
+            .catch(() => {});
+        }}
+      >
+        <Icon name="download" />
+      </a>
+    {/if}
   {:else}
     <div
       class="image-block-placeholder image-block-focus"

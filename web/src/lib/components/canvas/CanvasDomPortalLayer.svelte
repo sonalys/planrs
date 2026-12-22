@@ -38,6 +38,7 @@
     CANVAS_BLOCK_LABELS,
     type CanvasBlockValue,
     type CanvasEmbedContext,
+    type CanvasImageDownload,
     isFramelessCanvasBlock,
   } from "@/lib/models/canvas/canvasBlock";
   import { BLOCK_ICONS } from "./CanvasInsertMenu.svelte";
@@ -74,6 +75,10 @@
       width: number,
       height: number,
     ) => void;
+    onImageDownload?: (
+      id: CanvasObjectId,
+      download: CanvasImageDownload | null,
+    ) => void;
   }
 
   let {
@@ -103,6 +108,7 @@
     onCommitEditing,
     onCollapseExpanded,
     onImageNaturalSize,
+    onImageDownload,
   }: Props = $props();
 
   const canvasInverse = $derived(1 / viewportZoom);
@@ -161,6 +167,12 @@
         ? {
             onImageNaturalSize: (width: number, height: number) =>
               onImageNaturalSize(object.id, width, height),
+          }
+        : {}),
+      ...(block.type === "image" && onImageDownload
+        ? {
+            onImageDownload: (download: CanvasImageDownload | null) =>
+              onImageDownload(object.id, download),
           }
         : {}),
     };
@@ -235,11 +247,11 @@
       class:selected={isSelected}
       class:dragging-self={dragSelf}
       class:dragging-remote={dragRemote}
-      class:sharp={!frameless && object.corner === "sharp"}
+      class:sharp={object.corner === "sharp"}
       class:tinted={!frameless && object.fill !== "transparent"}
-      class:inked={!frameless &&
-        object.stroke !== "ink" &&
-        object.stroke_style !== "none"}
+      class:inked={frameless
+        ? object.stroke_style !== "none"
+        : object.stroke !== "ink" && object.stroke_style !== "none"}
       data-canvas-object={object.id}
       data-canvas-dragging={dragState}
       data-visual-scale={object.visualScale !== undefined ? object.visualScale : undefined}
@@ -252,17 +264,11 @@
       style:width={`${object.width}px`}
       style:height={`${object.height}px`}
       style:transform={movingShapeIds?.has(object.id) ? dragTransform : undefined}
-      style:--block-stroke={frameless
-        ? undefined
-        : canvasPaint(object.stroke, "stroke")}
-      style:--block-border-width={frameless
-        ? undefined
-        : `${object.stroke_width}px`}
-      style:--block-border-style={frameless
-        ? undefined
-        : object.stroke_style === "none"
-          ? "solid"
-          : object.stroke_style}
+      style:--block-stroke={canvasPaint(object.stroke, "stroke")}
+      style:--block-border-width={`${object.stroke_width}px`}
+      style:--block-border-style={object.stroke_style === "none"
+        ? "solid"
+        : object.stroke_style}
       style:--block-fill={frameless || object.fill === "transparent"
         ? undefined
         : canvasPaint(object.fill, "fill")}
