@@ -4373,10 +4373,59 @@ describe('CanvasBlock low-zoom thin arrows, magnetic snapping, and Ctrl+C/Ctrl+V
           id: imgId,
           values: expect.objectContaining({
             width: 280,
+            height: 186.67,
+            scale: 1.1667,
+            y: 66.67,
+          }),
+        },
+      ])
+
+      await view.rerender({
+        objects: [
+          shape(imgId, {
+            shape: 'block',
+            x: 80,
+            y: 80,
+            width: 240,
+            height: 160,
+            block: {
+              type: 'image',
+              image: { blob: blobId, width: 240, height: 160, alt: 'Diagram' },
+              fit: 'fill',
+            },
+          }),
+          shape(targetId, { x: 460, y: 120, width: 120, height: 80 }),
+        ],
+      })
+      await mouse('mousePressed', eastHandle)
+      await mouse('mouseMoved', { x: eastHandle.x + 40, y: eastHandle.y })
+      await mouse('mouseReleased', { x: eastHandle.x + 40, y: eastHandle.y })
+      expect(onchange).toHaveBeenLastCalledWith([
+        {
+          id: imgId,
+          values: expect.objectContaining({
+            width: 280,
             height: 160,
           }),
         },
       ])
+
+      await view.rerender({
+        objects: [
+          shape(imgId, {
+            shape: 'block',
+            x: 80,
+            y: 80,
+            width: 240,
+            height: 160,
+            block: {
+              type: 'image',
+              image: { blob: blobId, width: 240, height: 160, alt: 'Diagram' },
+            },
+          }),
+          shape(targetId, { x: 460, y: 120, width: 120, height: 80 }),
+        ],
+      })
 
       await userEvent.keyboard('{Escape}')
       await expect
@@ -4423,6 +4472,231 @@ describe('CanvasBlock low-zoom thin arrows, magnetic snapping, and Ctrl+C/Ctrl+V
       expect(document.activeElement).toBe(surface)
       await userEvent.keyboard('{Delete}')
       expect(onremove).toHaveBeenCalledWith([imgId])
+    } finally {
+      view.unmount()
+      fetchSpy.mockRestore()
+    }
+  })
+
+  it('matches selection bounds to rendered image dimensions and contains overlay buttons inside legacy, unmeasured, and short images in Chromium', async () => {
+    const legacyId = canvasObjectId('0190a000-0000-7000-8000-00000000e961')
+    const unmeasuredId = canvasObjectId('0190a000-0000-7000-8000-00000000e962')
+    const bannerId = canvasObjectId('0190a000-0000-7000-8000-00000000e963')
+    const blobId = documentId('0190a000-0000-7000-8000-00000000c961')
+    const pngBytes = Uint8Array.from(
+      atob(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      ),
+      (char) => char.charCodeAt(0),
+    )
+    const originalFetch = window.fetch.bind(window)
+    const fetchSpy = vi
+      .spyOn(window, 'fetch')
+      .mockImplementation(async (input, init) => {
+        const url = typeof input === 'string' ? input : input.toString()
+        if (url === `/api/blobs/${blobId}`) {
+          return new Response(pngBytes, {
+            status: 200,
+            headers: {
+              'Content-Type': 'image/png',
+              'Content-Length': String(pngBytes.byteLength),
+            },
+          })
+        }
+        return originalFetch(input, init)
+      })
+    const imageEmbedSnippet = createRawSnippet<[CanvasEmbedContext]>(
+      (context) => ({
+        render: () => `<div data-test-img-bounds style="height:100%"></div>`,
+        setup(target) {
+          const instance = mount(CanvasImageEmbed, {
+            target,
+            props: {
+              get ctx() {
+                return context()
+              },
+            },
+          })
+          return () => {
+            void unmount(instance)
+          }
+        },
+      }),
+    )
+    const session = cdp() as unknown as {
+      send: (method: string, params: object) => Promise<unknown>
+    }
+    const hoverAt = async (at: Point) => {
+      await session.send('Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        ...framePoint(at.x, at.y),
+        button: 'none',
+        buttons: 0,
+      })
+    }
+    const onchange = vi.fn()
+    block += 1
+    const view = render(CanvasBlock, {
+      props: {
+        sectionId: `canvas-browser-image-bounds-${block}`,
+        fitOnMount: false,
+        objects: [
+          shape(legacyId, {
+            shape: 'block',
+            x: 40,
+            y: 40,
+            width: 240,
+            height: 268,
+            block: {
+              type: 'image',
+              image: { blob: blobId, width: 500, height: 500, alt: 'Legacy square' },
+            },
+          }),
+          shape(unmeasuredId, {
+            shape: 'block',
+            x: 320,
+            y: 40,
+            width: 200,
+            height: 228,
+            block: {
+              type: 'image',
+              image: { blob: blobId, alt: 'Unmeasured square' },
+            },
+          }),
+          shape(bannerId, {
+            shape: 'block',
+            x: 40,
+            y: 340,
+            width: 360,
+            height: 40,
+            block: {
+              type: 'image',
+              image: { blob: blobId, width: 360, height: 40, alt: 'Short banner' },
+            },
+          }),
+        ],
+        blockContent: imageEmbedSnippet,
+        height: 460,
+        canWrite: true,
+        oncreate: vi.fn(async () => null),
+        onchange,
+        onremove: vi.fn(),
+        onduplicate: vi.fn(async () => []),
+        onlayer: vi.fn(),
+        onheight: vi.fn(),
+        onlink: vi.fn(),
+        onunlink: vi.fn(),
+        onpointer: vi.fn(),
+        onselection: vi.fn(),
+        onview: vi.fn(),
+        onexit: vi.fn(),
+        onvalue: vi.fn(),
+      },
+    })
+
+    const assertContained = (outer: DOMRect, inner: DOMRect, label: string) => {
+      expect(inner.left, `${label} left`).toBeGreaterThanOrEqual(outer.left - 0.5)
+      expect(inner.top, `${label} top`).toBeGreaterThanOrEqual(outer.top - 0.5)
+      expect(inner.right, `${label} right`).toBeLessThanOrEqual(outer.right + 0.5)
+      expect(inner.bottom, `${label} bottom`).toBeLessThanOrEqual(outer.bottom + 0.5)
+    }
+
+    try {
+      const legacyEl = await expect
+        .poll(() =>
+          view.container.querySelector<HTMLElement>(
+            `[data-canvas-object="${legacyId}"]`,
+          ),
+        )
+        .not.toBeNull()
+        .then(() =>
+          view.container.querySelector<HTMLElement>(
+            `[data-canvas-object="${legacyId}"]`,
+          )!,
+        )
+      const unmeasuredEl = view.container.querySelector<HTMLElement>(
+        `[data-canvas-object="${unmeasuredId}"]`,
+      )!
+      const bannerEl = view.container.querySelector<HTMLElement>(
+        `[data-canvas-object="${bannerId}"]`,
+      )!
+
+      const legacyImg = await expect
+        .poll(() => legacyEl.querySelector<HTMLImageElement>('img'))
+        .not.toBeNull()
+        .then(() => legacyEl.querySelector<HTMLImageElement>('img')!)
+      const unmeasuredImg = await expect
+        .poll(() => unmeasuredEl.querySelector<HTMLImageElement>('img'))
+        .not.toBeNull()
+        .then(() => unmeasuredEl.querySelector<HTMLImageElement>('img')!)
+      const bannerImg = await expect
+        .poll(() => bannerEl.querySelector<HTMLImageElement>('img'))
+        .not.toBeNull()
+        .then(() => bannerEl.querySelector<HTMLImageElement>('img')!)
+
+      await expect
+        .poll(() => Math.round(unmeasuredEl.getBoundingClientRect().height))
+        .toBe(200)
+
+      for (const [id, el, img, expectedW, expectedH] of [
+        [legacyId, legacyEl, legacyImg, 240, 240],
+        [unmeasuredId, unmeasuredEl, unmeasuredImg, 200, 200],
+      ] as const) {
+        const objRect = el.getBoundingClientRect()
+        const imgRect = img.getBoundingClientRect()
+        expect(Math.abs(objRect.width - expectedW)).toBeLessThanOrEqual(1.5)
+        expect(Math.abs(objRect.height - expectedH)).toBeLessThanOrEqual(1.5)
+        expect(Math.abs(imgRect.width - objRect.width)).toBeLessThanOrEqual(1.5)
+        expect(Math.abs(imgRect.height - objRect.height)).toBeLessThanOrEqual(1.5)
+
+        const center = {
+          x: imgRect.left + imgRect.width / 2,
+          y: imgRect.top + imgRect.height / 2,
+        }
+        await hoverAt(center)
+        const download = el.querySelector<HTMLElement>('.image-block-download')!
+        const actions = el.querySelector<HTMLElement>('.canvas-image-actions')!
+        await expect
+          .poll(() => Number(getComputedStyle(actions).opacity))
+          .toBeGreaterThan(0.5)
+        assertContained(imgRect, download.getBoundingClientRect(), `${id} download`)
+        assertContained(imgRect, actions.getBoundingClientRect(), `${id} actions`)
+
+        await mouse('mousePressed', center)
+        await mouse('mouseReleased', center)
+        const sel = view.component.getCanvasDebugState().selectionBounds
+        expect(sel).not.toBeNull()
+        expect(Math.abs((sel?.width ?? 0) - expectedW)).toBeLessThanOrEqual(1)
+        expect(Math.abs((sel?.height ?? 0) - expectedH)).toBeLessThanOrEqual(1)
+      }
+
+      const legacyRect = legacyImg.getBoundingClientRect()
+      const dragStart = {
+        x: legacyRect.left + legacyRect.width / 2,
+        y: legacyRect.top + legacyRect.height / 2,
+      }
+      await mouse('mousePressed', dragStart)
+      await mouse('mouseMoved', { x: dragStart.x + 30, y: dragStart.y + 20 })
+      await mouse('mouseReleased', { x: dragStart.x + 30, y: dragStart.y + 20 })
+      await expect.poll(() => onchange.mock.calls.length).toBeGreaterThanOrEqual(1)
+      expect(onchange).toHaveBeenLastCalledWith([
+        { id: legacyId, values: { x: 70, y: 60 } },
+      ])
+
+      const bannerRect = bannerImg.getBoundingClientRect()
+      await hoverAt({
+        x: bannerRect.left + bannerRect.width / 2,
+        y: bannerRect.top + bannerRect.height / 2,
+      })
+      const bannerDownload = bannerEl
+        .querySelector<HTMLElement>('.image-block-download')!
+        .getBoundingClientRect()
+      const bannerActions = bannerEl
+        .querySelector<HTMLElement>('.canvas-image-actions')!
+        .getBoundingClientRect()
+      assertContained(bannerRect, bannerDownload, 'banner download')
+      assertContained(bannerRect, bannerActions, 'banner actions')
+      expect(bannerActions.right).toBeLessThanOrEqual(bannerDownload.left + 0.5)
     } finally {
       view.unmount()
       fetchSpy.mockRestore()

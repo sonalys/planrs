@@ -2122,6 +2122,56 @@ export function scaleBlockRect(
   }
 }
 
+export function scaleBlockSideRect(
+  rect: Rect,
+  handle: 'n' | 'e' | 's' | 'w',
+  dx: number,
+  dy: number,
+  scales: readonly number[],
+): { box: Rect; factor: number } {
+  const horizontal = handle === 'e' || handle === 'w'
+  const rawSize = horizontal
+    ? handle === 'e'
+      ? rect.width + dx
+      : rect.width - dx
+    : handle === 's'
+      ? rect.height + dy
+      : rect.height - dy
+  const baseSize = horizontal ? rect.width : rect.height
+  const minFactor = Math.max(
+    rect.width > 0 ? CANVAS_MIN_SIZE / rect.width : 0,
+    rect.height > 0 ? CANVAS_MIN_SIZE / rect.height : 0,
+  )
+  let factor = baseSize > 0 ? Math.max(minFactor, rawSize / baseSize) : 1
+  if (scales.length > 0) {
+    factor = Math.min(
+      CANVAS_MAX_SCALE / Math.max(...scales),
+      Math.max(CANVAS_MIN_SCALE / Math.min(...scales), minFactor, factor),
+    )
+  }
+  const width = rect.width * factor
+  const height = rect.height * factor
+  return {
+    box: {
+      x:
+        handle === 'w'
+          ? rect.x + rect.width - width
+          : handle === 'e'
+            ? rect.x
+            : rect.x + (rect.width - width) / 2,
+      y:
+        handle === 'n'
+          ? rect.y + rect.height - height
+          : handle === 's'
+            ? rect.y
+            : rect.y + (rect.height - height) / 2,
+      width,
+      height,
+    },
+    factor,
+  }
+}
+
 export function scaleRectInto(rect: Rect, from: Rect, to: Rect): Rect {
   const scaleX = from.width > 0 ? to.width / from.width : 1
   const scaleY = from.height > 0 ? to.height / from.height : 1

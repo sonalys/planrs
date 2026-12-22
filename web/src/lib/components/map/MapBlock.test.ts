@@ -507,6 +507,7 @@ describe('MapBlock unified with CanvasBlock', () => {
     const nameInput = container.querySelector<HTMLInputElement>(
       'input[placeholder="Pin name"]',
     )!
+    await waitFor(() => expect(document.activeElement).toBe(nameInput))
     await fireEvent.input(nameInput, { target: { value: 'Roastery' } })
     await fireEvent.blur(nameInput)
     expect(onchange).toHaveBeenCalledWith([

@@ -647,7 +647,10 @@ describe('MapBlock browser behavior (unified Canvas + Map)', () => {
     try {
       await waitFor(() => expect(mockMaps.length).toBeGreaterThanOrEqual(1))
       const map = mockMaps.at(-1)!
-      map.jumpTo({ center: [4.89, 52.37], zoom: 12 })
+      await waitFor(() => expect(map.fitBounds).toHaveBeenCalled())
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      )
 
       const objEl = await waitFor(() => {
         const el = view.container.querySelector<HTMLElement>(
@@ -669,7 +672,13 @@ describe('MapBlock browser behavior (unified Canvas + Map)', () => {
       const frameEl = objEl.querySelector<HTMLElement>('.canvas-block-frame')!
       expect(getComputedStyle(frameEl).borderTopWidth).toBe('0px')
 
-      const imgRect = imgEl.getBoundingClientRect()
+      const imgRect = await waitFor(() => {
+        const rect = imgEl.getBoundingClientRect()
+        expect(rect.width).toBeGreaterThan(100)
+        expect(rect.left).toBeGreaterThanOrEqual(0)
+        expect(rect.right).toBeLessThanOrEqual(window.innerWidth)
+        return rect
+      })
       const cx = imgRect.left + imgRect.width / 2
       const cy = imgRect.top + imgRect.height / 2
       await dispatchMouse('mousePressed', cx, cy)
@@ -719,6 +728,217 @@ describe('MapBlock browser behavior (unified Canvas + Map)', () => {
           end: pinObj.id,
         }),
       )
+    } finally {
+      view.unmount()
+      fetchSpy.mockRestore()
+    }
+  })
+
+  it('focuses the pin name input when placing a new map pin in Chromium', async () => {
+    const createdId = mapObjectId('0190a000-0000-7000-8000-000000000501')
+    let objects: MapPinObject[] = []
+    let rerenderMap: ((props: { objects: MapPinObject[] }) => Promise<void>) | null =
+      null
+    const onchange = vi.fn()
+    const oncreatepin = vi.fn(async (init: { coordinates: { lat: number; lng: number }; name?: string }) => {
+      objects = [
+        ...objects,
+        makePin(
+          createdId,
+          init.coordinates.lat,
+          init.coordinates.lng,
+          init.name ?? '',
+        ),
+      ]
+      await rerenderMap?.({ objects })
+      return createdId
+    })
+    const view = render(MapBlock, {
+      sectionId: 'map-browser-pin-focus',
+      objects,
+      canWrite: true,
+      networkOnline: true,
+      oncreatepin,
+      onchange,
+    })
+    rerenderMap = (props) => view.rerender(props)
+
+    await waitFor(() => expect(mockMaps.length).toBeGreaterThanOrEqual(1))
+    const surface = view.container.querySelector<HTMLElement>('.canvas-surface')!
+    await userEvent.click(surface)
+    const pinBtn = view.container.querySelector<HTMLButtonElement>(
+      '[data-canvas-tool="pin"]',
+    )!
+    await userEvent.click(pinBtn)
+    expect(pinBtn.getAttribute('aria-pressed')).toBe('true')
+
+    const rect = surface.getBoundingClientRect()
+    const session = cdp() as unknown as {
+      send: (method: string, params: object) => Promise<unknown>
+    }
+    const frame = window.frameElement?.getBoundingClientRect()
+    const x = Math.round((frame?.left ?? 0) + rect.left + rect.width / 2)
+    const y = Math.round((frame?.top ?? 0) + rect.top + rect.height / 2)
+    await session.send('Input.dispatchMouseEvent', {
+      type: 'mousePressed',
+      x,
+      y,
+      button: 'left',
+      buttons: 1,
+      clickCount: 1,
+    })
+    await session.send('Input.dispatchMouseEvent', {
+      type: 'mouseReleased',
+      x,
+      y,
+      button: 'left',
+      buttons: 0,
+      clickCount: 1,
+    })
+
+    const nameInput = await waitFor(() => {
+      const el = view.container.querySelector<HTMLInputElement>(
+        'input[placeholder="Pin name"]',
+      )
+      expect(el).not.toBeNull()
+      return el!
+    })
+    await waitFor(() => expect(document.activeElement).toBe(nameInput))
+
+    await userEvent.keyboard('Harbor Dock{Enter}')
+    await waitFor(() =>
+      expect(onchange).toHaveBeenCalledWith([
+        { id: createdId, values: { name: 'Harbor Dock' } },
+      ]),
+    )
+  })
+
+  it('matches legacy map image selection bounds to the rendered square image and keeps overlay buttons inside', async () => {
+    const imgId = canvasObjectId('0190a000-0000-7000-8000-000000000502')
+    const blobId = documentId('0190a000-0000-7000-8000-00000000c502')
+    const m = lngLatToMercator({ lat: 52.37, lng: 4.89 })
+    const pngBytes = Uint8Array.from(
+      atob(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      ),
+      (char) => char.charCodeAt(0),
+    )
+    const originalFetch = window.fetch.bind(window)
+    const fetchSpy = vi
+      .spyOn(window, 'fetch')
+      .mockImplementation(async (input, init) => {
+        const url = typeof input === 'string' ? input : input.toString()
+        if (url === `/api/blobs/${blobId}`) {
+          return new Response(pngBytes, {
+            status: 200,
+            headers: {
+              'Content-Type': 'image/png',
+              'Content-Length': String(pngBytes.byteLength),
+            },
+          })
+        }
+        return originalFetch(input, init)
+      })
+    const imageEmbedSnippet = createRawSnippet<[CanvasEmbedContext]>(
+      (context) => ({
+        render: () => `<div data-test-map-img-legacy style="height:100%"></div>`,
+        setup(target) {
+          const instance = mount(CanvasImageEmbed, {
+            target,
+            props: {
+              get ctx() {
+                return context()
+              },
+            },
+          })
+          return () => {
+            void unmount(instance)
+          }
+        },
+      }),
+    )
+    const imageObj: CanvasObject = {
+      ...CANVAS_DEFAULTS,
+      id: imgId,
+      shape: 'block',
+      x: m.mx - 0.00005,
+      y: m.my - 0.00005,
+      width: 240,
+      height: 268,
+      ref_zoom: 12,
+      links: {},
+      locked: [],
+      start: null,
+      end: null,
+      start_anchor: null,
+      end_anchor: null,
+      points: [],
+      group: null,
+      block: {
+        type: 'image',
+        image: { blob: blobId, width: 500, height: 500, alt: 'Map square' },
+      },
+    }
+    const view = render(CanvasBlock, {
+      sectionId: 'map-legacy-image-bounds',
+      objects: [imageObj],
+      blockContent: imageEmbedSnippet,
+      height: 440,
+      canWrite: true,
+      map: {
+        display: { ...DEFAULT_MAP_DISPLAY },
+        networkOnline: true,
+      },
+      oncreate: vi.fn(async () => null),
+      onchange: vi.fn(),
+      onremove: vi.fn(),
+      onduplicate: vi.fn(async () => []),
+      onlayer: vi.fn(),
+      onheight: vi.fn(),
+      onlink: vi.fn(),
+      onunlink: vi.fn(),
+    })
+
+    try {
+      await waitFor(() => expect(mockMaps.length).toBeGreaterThanOrEqual(1))
+      const map = mockMaps.at(-1)!
+      map.jumpTo({ center: [4.89, 52.37], zoom: 12 })
+
+      const objEl = await waitFor(() => {
+        const el = view.container.querySelector<HTMLElement>(
+          `[data-canvas-object="${imgId}"]`,
+        )
+        expect(el).not.toBeNull()
+        return el!
+      })
+      const imgEl = await waitFor(() => {
+        const el = objEl.querySelector<HTMLImageElement>('img')
+        expect(el).not.toBeNull()
+        return el!
+      })
+
+      await userEvent.hover(imgEl)
+      const objRect = objEl.getBoundingClientRect()
+      const imgRect = imgEl.getBoundingClientRect()
+      expect(Math.abs(objRect.width - 240)).toBeLessThanOrEqual(1.5)
+      expect(Math.abs(objRect.height - 240)).toBeLessThanOrEqual(1.5)
+      expect(Math.abs(imgRect.width - objRect.width)).toBeLessThanOrEqual(1.5)
+      expect(Math.abs(imgRect.height - objRect.height)).toBeLessThanOrEqual(1.5)
+
+      const downloadRect = objEl
+        .querySelector<HTMLElement>('.image-block-download')!
+        .getBoundingClientRect()
+      const actionsRect = objEl
+        .querySelector<HTMLElement>('.canvas-image-actions')!
+        .getBoundingClientRect()
+      expect(downloadRect.left).toBeGreaterThanOrEqual(imgRect.left - 0.5)
+      expect(downloadRect.top).toBeGreaterThanOrEqual(imgRect.top - 0.5)
+      expect(downloadRect.right).toBeLessThanOrEqual(imgRect.right + 0.5)
+      expect(downloadRect.bottom).toBeLessThanOrEqual(imgRect.bottom + 0.5)
+      expect(actionsRect.left).toBeGreaterThanOrEqual(imgRect.left - 0.5)
+      expect(actionsRect.top).toBeGreaterThanOrEqual(imgRect.top - 0.5)
+      expect(actionsRect.bottom).toBeLessThanOrEqual(imgRect.bottom + 0.5)
+      expect(actionsRect.right).toBeLessThanOrEqual(imgRect.right + 0.5)
     } finally {
       view.unmount()
       fetchSpy.mockRestore()
