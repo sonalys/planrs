@@ -94,7 +94,7 @@ pub(crate) async fn onboarding_groups_and_users_contract(backend: &dyn ContractB
 
     let oidc_user = member("oidc_member");
     users
-        .create_user_with_identity(&oidc_user, "https://idp.example", "sub-456")
+        .create_user_with_identity(&oidc_user, &[], "https://idp.example", "sub-456")
         .await
         .unwrap();
     let resolved_oidc = users
@@ -103,6 +103,62 @@ pub(crate) async fn onboarding_groups_and_users_contract(backend: &dyn ContractB
         .unwrap()
         .expect("created identity resolves");
     assert_eq!(resolved_oidc.id, oidc_user.id);
+
+    assert!(users.create_group("engineering").await.unwrap());
+    assert!(users.create_group("finance").await.unwrap());
+    assert!(users.create_group("ops").await.unwrap());
+    let synced_user = member("oidc_synced").with_groups(["engineering", "member"]);
+    users
+        .create_user_with_identity(
+            &synced_user,
+            &["engineering".to_string()],
+            "https://idp.example",
+            "sub-789",
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        users.list_manual_user_groups(synced_user.id).await.unwrap(),
+        vec!["member".to_string()]
+    );
+    let mut with_finance = synced_user.summary();
+    with_finance.groups = vec![
+        "engineering".to_string(),
+        "finance".to_string(),
+        "member".to_string(),
+    ];
+    users.update_user(&with_finance).await.unwrap();
+    assert_eq!(
+        users.list_manual_user_groups(synced_user.id).await.unwrap(),
+        vec!["finance".to_string(), "member".to_string()]
+    );
+    let synced = users
+        .sync_oidc_groups(synced_user.id, &["ops".to_string()], None)
+        .await
+        .unwrap()
+        .expect("synced user exists");
+    assert!(synced.changed);
+    assert_eq!(synced.groups, vec!["finance", "member", "ops"]);
+    let noop = users
+        .sync_oidc_groups(synced_user.id, &["ops".to_string()], None)
+        .await
+        .unwrap()
+        .expect("synced user exists");
+    assert!(!noop.changed);
+    assert_eq!(noop.groups, vec!["finance", "member", "ops"]);
+    let emptied = users
+        .sync_oidc_groups(synced_user.id, &[], None)
+        .await
+        .unwrap()
+        .expect("synced user exists");
+    assert!(emptied.changed);
+    assert_eq!(emptied.groups, vec!["finance", "member"]);
+    assert!(
+        users
+            .soft_delete_user(synced_user.id, first_admin.id)
+            .await
+            .unwrap()
+    );
 
     assert!(
         users

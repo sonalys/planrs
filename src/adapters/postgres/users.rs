@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap, HashSet},
     sync::{
         Mutex, PoisonError,
         atomic::{AtomicU64, Ordering},
@@ -264,14 +264,14 @@ use super::{
     user_write_error,
 };
 use crate::{
-    auth::ADMIN_GROUP,
+    auth::{ADMIN_GROUP, MEMBER_GROUP},
     ports::repository::{
         DirectoryUserRecord, DocumentId, GroupDeletion, GroupSummary, Invitation, InvitationId,
         InvitationRepository, NewUserNotification, NotificationAction, NotificationKind,
         NotificationReadCursor, OnboardingRepository, PushSubscriptionInput,
-        PushSubscriptionRecord, RepositoryError, RepositoryResult, SessionRepository, User, UserId,
-        UserNotificationRecord, UserProfile, UserRepository, UserSummary, VapidKeyRecord,
-        normalize_groups,
+        PushSubscriptionRecord, RepositoryError, RepositoryResult, SessionRepository,
+        SyncedUserGroups, User, UserId, UserNotificationRecord, UserProfile, UserRepository,
+        UserSummary, VapidKeyRecord, normalize_groups, plan_oidc_group_sync,
     },
 };
 macro_rules! user_columns {
@@ -326,8 +326,13 @@ async fn insert_identity(
 async fn insert_user(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     user: &User,
+    oidc_groups: &[String],
 ) -> Result<(), sqlx::Error> {
-    let groups = normalize_groups(&user.groups);
+    let oidc_set: HashSet<String> = normalize_groups(oidc_groups)
+        .into_iter()
+        .filter(|group| group != MEMBER_GROUP)
+        .collect();
+    let groups = normalize_groups(user.groups.iter().chain(oidc_set.iter()));
     sqlx::query(
         "INSERT INTO users (id, username, password_hash, first_name, last_name, avatar_url) \
          VALUES ($1, $2, $3, $4, $5, $6)",
@@ -341,17 +346,72 @@ async fn insert_user(
     .execute(&mut **transaction)
     .await?;
     if !groups.is_empty() {
+        let sources: Vec<&str> = groups
+            .iter()
+            .map(|group| {
+                if oidc_set.contains(group) {
+                    "oidc"
+                } else {
+                    "manual"
+                }
+            })
+            .collect();
         sqlx::query(
-            "INSERT INTO user_groups (user_id, group_name) \
-             SELECT $1, group_name FROM unnest($2::text[]) AS group_name \
+            "INSERT INTO user_groups (user_id, group_name, source) \
+             SELECT $1, entry.group_name, entry.source \
+             FROM unnest($2::text[], $3::text[]) AS entry(group_name, source) \
              ON CONFLICT (user_id, group_name) DO NOTHING",
         )
         .bind(user.id.as_uuid())
         .bind(&groups)
+        .bind(&sources)
         .execute(&mut **transaction)
         .await?;
     }
     Ok(())
+}
+
+async fn load_user_group_sources<'e, E>(
+    executor: E,
+    user_id: UserId,
+) -> RepositoryResult<Option<(String, BTreeSet<String>, BTreeSet<String>)>>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    let row = sqlx::query(
+        "SELECT account.username, \
+                COALESCE( \
+                    ARRAY_AGG(ug.group_name ORDER BY ug.group_name COLLATE \"C\" ASC) \
+                        FILTER (WHERE ug.group_name IS NOT NULL AND (ug.source <> 'oidc' OR ug.group_name = 'member')), \
+                    ARRAY[]::TEXT[] \
+                ) AS manual_groups, \
+                COALESCE( \
+                    ARRAY_AGG(ug.group_name ORDER BY ug.group_name COLLATE \"C\" ASC) \
+                        FILTER (WHERE ug.group_name IS NOT NULL AND ug.source = 'oidc' AND ug.group_name <> 'member'), \
+                    ARRAY[]::TEXT[] \
+                ) AS oidc_groups \
+         FROM users account \
+         LEFT JOIN user_groups ug ON ug.user_id = account.id \
+         WHERE account.id = $1 AND account.deleted_at IS NULL \
+         GROUP BY account.id",
+    )
+    .bind(user_id.as_uuid())
+    .fetch_optional(executor)
+    .await
+    .map_err(RepositoryError::storage("Failed to load user groups"))?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let username: String = column(&row, "username")?;
+    let manual_groups: BTreeSet<String> =
+        normalize_groups(column::<Vec<String>>(&row, "manual_groups")?)
+            .into_iter()
+            .collect();
+    let oidc_groups: BTreeSet<String> =
+        normalize_groups(column::<Vec<String>>(&row, "oidc_groups")?)
+            .into_iter()
+            .collect();
+    Ok(Some((username, manual_groups, oidc_groups)))
 }
 
 fn notification_from_row(row: &sqlx::postgres::PgRow) -> RepositoryResult<UserNotificationRecord> {
@@ -456,7 +516,7 @@ impl UserRepository for PostgresRepository {
             .begin()
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
-        insert_user(&mut transaction, user)
+        insert_user(&mut transaction, user, &[])
             .await
             .map_err(user_write_error(CONTEXT))?;
         commit_transaction(transaction)
@@ -683,8 +743,8 @@ impl UserRepository for PostgresRepository {
             .map_err(user_write_error(CONTEXT))?;
             if !groups.is_empty() {
                 sqlx::query(
-                    "INSERT INTO user_groups (user_id, group_name) \
-                     SELECT $1, group_name FROM unnest($2::text[]) AS group_name \
+                    "INSERT INTO user_groups (user_id, group_name, source) \
+                     SELECT $1, group_name, 'manual' FROM unnest($2::text[]) AS group_name \
                      ON CONFLICT (user_id, group_name) DO NOTHING",
                 )
                 .bind(user.id.as_uuid())
@@ -918,6 +978,7 @@ impl UserRepository for PostgresRepository {
     async fn create_user_with_identity(
         &self,
         user: &User,
+        oidc_groups: &[String],
         issuer: &str,
         subject: &str,
     ) -> RepositoryResult<()> {
@@ -927,7 +988,7 @@ impl UserRepository for PostgresRepository {
             .begin()
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
-        insert_user(&mut transaction, user)
+        insert_user(&mut transaction, user, oidc_groups)
             .await
             .map_err(user_write_error(CONTEXT))?;
         insert_identity(&mut transaction, user.id, issuer, subject).await?;
@@ -937,6 +998,135 @@ impl UserRepository for PostgresRepository {
         self.access_cache.note_local_access_change();
         self.directory_cache.invalidate_all();
         Ok(())
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn list_manual_user_groups(&self, id: UserId) -> RepositoryResult<Vec<String>> {
+        let groups: Vec<String> = sqlx::query_scalar(
+            "SELECT ug.group_name \
+             FROM users account \
+             JOIN user_groups ug ON ug.user_id = account.id \
+             WHERE account.id = $1 \
+               AND account.deleted_at IS NULL \
+               AND (ug.source <> 'oidc' OR ug.group_name = 'member') \
+             ORDER BY ug.group_name COLLATE \"C\" ASC",
+        )
+        .bind(id.as_uuid())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(RepositoryError::storage("Failed to load user groups"))?;
+        Ok(normalize_groups(groups))
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn sync_oidc_groups(
+        &self,
+        id: UserId,
+        oidc_groups: &[String],
+        fallback_group: Option<&str>,
+    ) -> RepositoryResult<Option<SyncedUserGroups>> {
+        const CONTEXT: &str = "Failed to sync OIDC user groups";
+        let Some((username, manual_groups, existing_oidc_groups)) =
+            load_user_group_sources(&self.pool, id).await?
+        else {
+            return Ok(None);
+        };
+        let initial_plan = plan_oidc_group_sync(
+            &manual_groups,
+            &existing_oidc_groups,
+            oidc_groups,
+            fallback_group,
+        );
+        if !initial_plan.changed() {
+            return Ok(Some(SyncedUserGroups {
+                username,
+                previous_groups: initial_plan.previous_groups,
+                groups: initial_plan.next_groups,
+                changed: false,
+            }));
+        }
+        let mut transaction = self
+            .pool
+            .begin()
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))?;
+        lock_administrators(&mut transaction)
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))?;
+        let Some((username, manual_groups, existing_oidc_groups)) =
+            load_user_group_sources(&mut *transaction, id).await?
+        else {
+            rollback_transaction(transaction)
+                .await
+                .map_err(RepositoryError::storage(CONTEXT))?;
+            return Ok(None);
+        };
+        let plan = plan_oidc_group_sync(
+            &manual_groups,
+            &existing_oidc_groups,
+            oidc_groups,
+            fallback_group,
+        );
+        if !plan.changed() {
+            rollback_transaction(transaction)
+                .await
+                .map_err(RepositoryError::storage(CONTEXT))?;
+            return Ok(Some(SyncedUserGroups {
+                username,
+                previous_groups: plan.previous_groups,
+                groups: plan.next_groups,
+                changed: false,
+            }));
+        }
+        if plan.drops_admin() && !another_administrator_remains(&mut transaction, id).await? {
+            return refuse_last_administrator(transaction).await;
+        }
+        if !plan.to_delete.is_empty() {
+            sqlx::query(
+                "DELETE FROM user_groups \
+                 WHERE user_id = $1 AND source = 'oidc' AND group_name = ANY($2::text[])",
+            )
+            .bind(id.as_uuid())
+            .bind(&plan.to_delete)
+            .execute(&mut *transaction)
+            .await
+            .map_err(user_write_error(CONTEXT))?;
+        }
+        if !plan.to_insert.is_empty() {
+            sqlx::query(
+                "INSERT INTO user_groups (user_id, group_name, source) \
+                 SELECT $1, group_name, 'oidc' FROM unnest($2::text[]) AS group_name \
+                 ON CONFLICT (user_id, group_name) DO NOTHING",
+            )
+            .bind(id.as_uuid())
+            .bind(&plan.to_insert)
+            .execute(&mut *transaction)
+            .await
+            .map_err(user_write_error(CONTEXT))?;
+        }
+        if plan.add_member_fallback {
+            sqlx::query(
+                "INSERT INTO user_groups (user_id, group_name, source) \
+                 VALUES ($1, 'member', 'manual') \
+                 ON CONFLICT (user_id, group_name) DO NOTHING",
+            )
+            .bind(id.as_uuid())
+            .execute(&mut *transaction)
+            .await
+            .map_err(user_write_error(CONTEXT))?;
+        }
+        commit_transaction(transaction)
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))?;
+        self.access_cache.note_local_access_change();
+        self.session_cache.invalidate_user(id);
+        self.directory_cache.invalidate_all();
+        Ok(Some(SyncedUserGroups {
+            username,
+            previous_groups: plan.previous_groups,
+            groups: plan.next_groups,
+            changed: true,
+        }))
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
@@ -1132,7 +1322,7 @@ impl UserRepository for PostgresRepository {
         let mut actor_ids: Vec<Option<uuid::Uuid>> = Vec::with_capacity(len);
         let mut document_ids: Vec<Option<uuid::Uuid>> = Vec::with_capacity(len);
         let mut target_document_ids: Vec<Option<uuid::Uuid>> = Vec::with_capacity(len);
-        let mut live_check_ids = std::collections::BTreeSet::new();
+        let mut live_check_ids = BTreeSet::new();
         let mut action_jsons: Vec<serde_json::Value> = Vec::with_capacity(len);
         let mut dedup_keys: Vec<Option<&str>> = Vec::with_capacity(len);
         let mut created_ats = Vec::with_capacity(len);
@@ -1658,7 +1848,7 @@ impl PostgresRepository {
                 .map_err(RepositoryError::storage("Failed to roll back onboarding"))?;
             return Ok(false);
         }
-        insert_user(&mut transaction, user)
+        insert_user(&mut transaction, user, &[])
             .await
             .map_err(user_write_error("Failed to create onboarding user"))?;
         if let Some((issuer, subject)) = identity {

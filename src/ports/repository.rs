@@ -7,9 +7,10 @@ pub use self::access::{AccessRepository, ClearOwnerOutcome, DeleteRelationOutcom
 pub use self::accounts::{
     DirectoryUserRecord, GroupDeletion, GroupSummary, Invitation, InvitationRepository,
     NewUserNotification, NotificationAction, NotificationKind, NotificationReadCursor,
-    OnboardingRepository, PushSubscriptionInput, PushSubscriptionRecord, SessionRepository, User,
-    UserFavoriteRecord, UserNotificationRecord, UserProfile, UserRepository, UserSummary,
-    UserViewPreferenceRecord, VapidKeyRecord, is_builtin_group, normalize_groups,
+    OidcGroupSyncPlan, OnboardingRepository, PushSubscriptionInput, PushSubscriptionRecord,
+    SessionRepository, SyncedUserGroups, User, UserFavoriteRecord, UserNotificationRecord,
+    UserProfile, UserRepository, UserSummary, UserViewPreferenceRecord, VapidKeyRecord,
+    is_builtin_group, normalize_groups, plan_oidc_group_sync,
 };
 pub use self::batch::{
     DocumentBatchEntry, DocumentBatchError, DocumentBatchWriter, PlannedDocument, UploadedBlobIndex,

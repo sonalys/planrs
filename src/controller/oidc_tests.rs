@@ -1206,19 +1206,54 @@ async fn groups_sync_all_resolved_groups_and_create_missing_custom_groups() {
 #[tokio::test]
 async fn group_sync_never_removes_the_last_administrator() {
     let harness = Harness::start(&[
+        ("PLANRS_OIDC_ALLOW_NEW_USERS", "true"),
         ("PLANRS_OIDC_GROUP_SYNC", "true"),
+        ("PLANRS_OIDC_GROUP_MAP", "Admins=admin"),
         ("PLANRS_OIDC_LINK_EXISTING_USERS", "true"),
     ])
     .await;
     let root = harness.finish_setup().await;
-    let (logs, _guard) = CapturedLogs::start();
-    let session = harness
+    let root_session = harness
         .sign_in(json!({ "sub": "root-1", "preferred_username": "root", "groups": [] }))
         .await
         .assert_signed_in();
-    assert_eq!(harness.me(&session).await["id"], root.id.to_string());
+    assert_eq!(harness.me(&root_session).await["id"], root.id.to_string());
     assert_eq!(harness.user("root").await.unwrap().groups, ["admin"]);
+
+    let ada_session = harness
+        .sign_in(json!({
+            "sub": "ada-1",
+            "preferred_username": "ada",
+            "groups": ["Admins", "Engineering"],
+        }))
+        .await
+        .assert_signed_in();
+    let ada = harness.user("ada").await.unwrap();
+    assert_eq!(ada.groups, ["admin", "engineering", "member"]);
+    assert!(
+        harness
+            .users
+            .soft_delete_user(root.id, ada.id)
+            .await
+            .unwrap()
+    );
+
+    let (logs, _guard) = CapturedLogs::start();
+    let session = harness
+        .sign_in(json!({
+            "sub": "ada-1",
+            "preferred_username": "ada",
+            "groups": ["Engineering"],
+        }))
+        .await
+        .assert_signed_in();
+    assert_eq!(harness.me(&session).await["id"], ada.id.to_string());
+    assert_eq!(
+        harness.user("ada").await.unwrap().groups,
+        ["admin", "engineering", "member"]
+    );
     assert!(logs.has("user.group_sync_skipped", "reason", "last_administrator"));
+    drop(ada_session);
 }
 #[tokio::test]
 async fn without_group_sync_groups_are_left_alone() {
@@ -1689,7 +1724,7 @@ async fn initial_sso_admin_syncs_claim_groups_while_keeping_admin() {
         .assert_signed_in();
     assert_eq!(
         harness.me(&session).await["groups"],
-        json!(["admin", "design", "engineering", "member"])
+        json!(["admin", "design", "member", "ops"])
     );
     let empty_claim = Harness::start(&[
         ("PLANRS_OIDC_DISABLE_PASSWORD_LOGIN", "true"),
@@ -1697,6 +1732,19 @@ async fn initial_sso_admin_syncs_claim_groups_while_keeping_admin() {
         ("PLANRS_OIDC_DEFAULT_GROUP", "guest"),
     ])
     .await;
+    let session = empty_claim
+        .sign_in(json!({
+            "sub": "root-1",
+            "preferred_username": "root",
+            "groups": [],
+        }))
+        .await
+        .assert_signed_in();
+    assert_eq!(
+        empty_claim.me(&session).await["groups"],
+        json!(["admin", "member"])
+    );
+    assert!(!empty_claim.groups().await.contains(&"guest".to_string()));
     let session = empty_claim
         .sign_in(json!({
             "sub": "root-1",
@@ -2039,4 +2087,245 @@ async fn android_oidc_rejects_missing_challenge_and_expired_code() {
         )
         .await;
     assert_eq!(expired.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn oidc_group_sync_preserves_manually_assigned_groups_while_syncing_idp_groups() {
+    let harness = Harness::start(&[
+        ("PLANRS_OIDC_ALLOW_NEW_USERS", "true"),
+        ("PLANRS_OIDC_GROUP_SYNC", "true"),
+        ("PLANRS_OIDC_GROUP_MAP", "Admins=admin"),
+    ])
+    .await;
+    let root = harness.finish_setup().await;
+    assert!(harness.users.create_group("finance").await.unwrap());
+
+    harness
+        .sign_in(json!({
+            "sub": "ada-1",
+            "preferred_username": "ada",
+            "groups": ["Engineering", "Design"],
+        }))
+        .await
+        .assert_signed_in();
+    let ada = harness.user("ada").await.unwrap();
+    assert_eq!(ada.groups, ["design", "engineering", "member"]);
+
+    let response = super::graphql::execute_graphql(
+        State(harness.state.clone()),
+        Some(axum::extract::Extension(
+            super::session::AuthenticatedUser {
+                user_id: root.id,
+                username: root.username.clone(),
+                groups: root.groups.clone(),
+            },
+        )),
+        Json(super::graphql::GraphqlRequest {
+            query: "mutation($id: String!, $groups: [String!]) { updateUser(id: $id, groups: $groups) { id groups } }".to_string(),
+            variables: Some(json!({
+                "id": ada.id.to_string(),
+                "groups": ["admin", "design", "engineering", "finance", "member"],
+            })),
+            operation_name: None,
+        }),
+    )
+    .await;
+    let body = Harness::json(response).await;
+    assert!(
+        body["errors"].as_array().is_none_or(Vec::is_empty),
+        "{body}"
+    );
+    assert_eq!(
+        body["data"]["updateUser"]["groups"],
+        json!(["admin", "design", "engineering", "finance", "member"])
+    );
+
+    let session = harness
+        .sign_in(json!({
+            "sub": "ada-1",
+            "preferred_username": "ada",
+            "groups": ["Engineering", "Ops"],
+        }))
+        .await
+        .assert_signed_in();
+    assert_eq!(
+        harness.me(&session).await["groups"],
+        json!(["admin", "engineering", "finance", "member", "ops"])
+    );
+
+    let session = harness
+        .sign_in(json!({
+            "sub": "ada-1",
+            "preferred_username": "ada",
+            "groups": [],
+        }))
+        .await
+        .assert_signed_in();
+    assert_eq!(
+        harness.me(&session).await["groups"],
+        json!(["admin", "finance", "member"])
+    );
+
+    let (logs, _guard) = CapturedLogs::start();
+    let mut quiet =
+        subscribe_access_events(&harness.state, access_subject_key(&SubjectId::user(ada.id)));
+    harness
+        .sign_in(json!({
+            "sub": "ada-1",
+            "preferred_username": "ada",
+            "groups": [],
+        }))
+        .await
+        .assert_signed_in();
+    assert!(quiet.try_recv().is_err());
+    assert!(!logs.has("user.updated", "reason", "oidc_group_sync"));
+}
+
+#[tokio::test]
+async fn manual_group_overlapping_with_oidc_claim_stays_assigned_after_idp_removal() {
+    let harness = Harness::start(&[
+        ("PLANRS_OIDC_ALLOW_NEW_USERS", "true"),
+        ("PLANRS_OIDC_GROUP_SYNC", "true"),
+        ("PLANRS_OIDC_LINK_EXISTING_USERS", "true"),
+    ])
+    .await;
+    harness.finish_setup().await;
+    assert!(harness.users.create_group("engineering").await.unwrap());
+    assert!(harness.users.create_group("finance").await.unwrap());
+
+    let bob = User::new("bob".to_string(), "x".to_string()).with_groups([
+        "engineering",
+        "finance",
+        "member",
+    ]);
+    harness.users.create_user(&bob).await.unwrap();
+
+    let session = harness
+        .sign_in(json!({
+            "sub": "bob-1",
+            "preferred_username": "bob",
+            "groups": ["Engineering", "Design"],
+        }))
+        .await
+        .assert_signed_in();
+    assert_eq!(
+        harness.me(&session).await["groups"],
+        json!(["design", "engineering", "finance", "member"])
+    );
+
+    let session = harness
+        .sign_in(json!({
+            "sub": "bob-1",
+            "preferred_username": "bob",
+            "groups": ["Design"],
+        }))
+        .await
+        .assert_signed_in();
+    assert_eq!(
+        harness.me(&session).await["groups"],
+        json!(["design", "engineering", "finance", "member"])
+    );
+
+    let session = harness
+        .sign_in(json!({
+            "sub": "bob-1",
+            "preferred_username": "bob",
+            "groups": [],
+        }))
+        .await
+        .assert_signed_in();
+    assert_eq!(
+        harness.me(&session).await["groups"],
+        json!(["engineering", "finance", "member"])
+    );
+}
+
+#[tokio::test]
+async fn oidc_default_group_applies_only_without_manual_groups_and_clears_when_claims_return() {
+    let harness = Harness::start(&[
+        ("PLANRS_OIDC_ALLOW_NEW_USERS", "true"),
+        ("PLANRS_OIDC_GROUP_SYNC", "true"),
+        ("PLANRS_OIDC_DEFAULT_GROUP", "guest"),
+    ])
+    .await;
+    let root = harness.finish_setup().await;
+    assert!(harness.users.create_group("finance").await.unwrap());
+
+    let session = harness
+        .sign_in(json!({
+            "sub": "ada-1",
+            "preferred_username": "ada",
+            "groups": ["Engineering"],
+        }))
+        .await
+        .assert_signed_in();
+    assert_eq!(
+        harness.me(&session).await["groups"],
+        json!(["engineering", "member"])
+    );
+
+    let session = harness
+        .sign_in(json!({
+            "sub": "ada-1",
+            "preferred_username": "ada",
+            "groups": [],
+        }))
+        .await
+        .assert_signed_in();
+    assert_eq!(
+        harness.me(&session).await["groups"],
+        json!(["guest", "member"])
+    );
+
+    let session = harness
+        .sign_in(json!({
+            "sub": "ada-1",
+            "preferred_username": "ada",
+            "groups": ["Design"],
+        }))
+        .await
+        .assert_signed_in();
+    assert_eq!(
+        harness.me(&session).await["groups"],
+        json!(["design", "member"])
+    );
+
+    let ada = harness.user("ada").await.unwrap();
+    let response = super::graphql::execute_graphql(
+        State(harness.state.clone()),
+        Some(axum::extract::Extension(
+            super::session::AuthenticatedUser {
+                user_id: root.id,
+                username: root.username.clone(),
+                groups: root.groups.clone(),
+            },
+        )),
+        Json(super::graphql::GraphqlRequest {
+            query: "mutation($id: String!, $groups: [String!]) { updateUser(id: $id, groups: $groups) { id groups } }".to_string(),
+            variables: Some(json!({
+                "id": ada.id.to_string(),
+                "groups": ["design", "finance", "member"],
+            })),
+            operation_name: None,
+        }),
+    )
+    .await;
+    let body = Harness::json(response).await;
+    assert!(
+        body["errors"].as_array().is_none_or(Vec::is_empty),
+        "{body}"
+    );
+
+    let session = harness
+        .sign_in(json!({
+            "sub": "ada-1",
+            "preferred_username": "ada",
+            "groups": [],
+        }))
+        .await
+        .assert_signed_in();
+    assert_eq!(
+        harness.me(&session).await["groups"],
+        json!(["finance", "member"])
+    );
 }

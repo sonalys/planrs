@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use chrono::{DateTime, Utc};
 
 use super::{DocumentId, InvitationId, RepositoryResult, UserId};
@@ -44,6 +46,94 @@ pub enum GroupDeletion {
     Deleted,
     NotFound,
     InUse,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SyncedUserGroups {
+    pub username: String,
+    pub previous_groups: Vec<String>,
+    pub groups: Vec<String>,
+    pub changed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OidcGroupSyncPlan {
+    pub previous_groups: Vec<String>,
+    pub next_groups: Vec<String>,
+    pub to_delete: Vec<String>,
+    pub to_insert: Vec<String>,
+    pub add_member_fallback: bool,
+}
+
+impl OidcGroupSyncPlan {
+    #[must_use]
+    pub fn changed(&self) -> bool {
+        !self.to_delete.is_empty() || !self.to_insert.is_empty() || self.add_member_fallback
+    }
+
+    #[must_use]
+    pub fn drops_admin(&self) -> bool {
+        self.previous_groups
+            .iter()
+            .any(|group| group == crate::auth::ADMIN_GROUP)
+            && !self
+                .next_groups
+                .iter()
+                .any(|group| group == crate::auth::ADMIN_GROUP)
+    }
+}
+
+#[must_use]
+pub fn plan_oidc_group_sync(
+    manual_groups: &BTreeSet<String>,
+    existing_oidc_groups: &BTreeSet<String>,
+    oidc_groups: &[String],
+    fallback_group: Option<&str>,
+) -> OidcGroupSyncPlan {
+    let mut manual = manual_groups.clone();
+    let mut existing_oidc = BTreeSet::new();
+    for group in existing_oidc_groups {
+        if group == crate::auth::MEMBER_GROUP {
+            manual.insert(group.clone());
+        } else if !manual.contains(group) {
+            existing_oidc.insert(group.clone());
+        }
+    }
+    let previous_groups = normalize_groups(manual.iter().chain(existing_oidc.iter()));
+    let normalized_oidc = normalize_groups(oidc_groups);
+    let mut desired_oidc: BTreeSet<String> = normalized_oidc
+        .iter()
+        .filter(|group| {
+            group.as_str() != crate::auth::MEMBER_GROUP && !manual.contains(group.as_str())
+        })
+        .cloned()
+        .collect();
+    if normalized_oidc.is_empty()
+        && let Some(fallback) = fallback_group
+            .map(str::trim)
+            .filter(|group| !group.is_empty())
+        && fallback != crate::auth::MEMBER_GROUP
+        && !manual
+            .iter()
+            .any(|group| group != crate::auth::MEMBER_GROUP)
+    {
+        desired_oidc.insert(fallback.to_string());
+    }
+    let to_delete: Vec<String> = existing_oidc.difference(&desired_oidc).cloned().collect();
+    let to_insert: Vec<String> = desired_oidc.difference(&existing_oidc).cloned().collect();
+    let add_member_fallback = manual.is_empty() && desired_oidc.is_empty();
+    let mut next_groups = normalize_groups(manual.iter().chain(desired_oidc.iter()));
+    if add_member_fallback {
+        next_groups.push(crate::auth::MEMBER_GROUP.to_string());
+        next_groups = normalize_groups(next_groups);
+    }
+    OidcGroupSyncPlan {
+        previous_groups,
+        next_groups,
+        to_delete,
+        to_insert,
+        add_member_fallback,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -126,9 +216,17 @@ pub trait UserRepository: Sync + Send {
     async fn create_user_with_identity(
         &self,
         user: &User,
+        oidc_groups: &[String],
         issuer: &str,
         subject: &str,
     ) -> RepositoryResult<()>;
+    async fn list_manual_user_groups(&self, id: UserId) -> RepositoryResult<Vec<String>>;
+    async fn sync_oidc_groups(
+        &self,
+        id: UserId,
+        oidc_groups: &[String],
+        fallback_group: Option<&str>,
+    ) -> RepositoryResult<Option<SyncedUserGroups>>;
     async fn list_user_favorites(
         &self,
         user_id: UserId,
@@ -357,5 +455,104 @@ impl User {
     pub fn with_profile(mut self, profile: UserProfile) -> Self {
         self.profile = profile;
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn set(items: &[&str]) -> BTreeSet<String> {
+        items.iter().map(|item| (*item).to_string()).collect()
+    }
+
+    fn vecs(items: &[&str]) -> Vec<String> {
+        items.iter().map(|item| (*item).to_string()).collect()
+    }
+
+    #[test]
+    fn plan_oidc_group_sync_preserves_manual_groups_and_syncs_oidc_groups() {
+        let plan = plan_oidc_group_sync(
+            &set(&["finance", "member"]),
+            &set(&["design", "engineering"]),
+            &vecs(&["engineering", "ops"]),
+            None,
+        );
+        assert!(plan.changed());
+        assert!(!plan.drops_admin());
+        assert_eq!(plan.to_delete, vecs(&["design"]));
+        assert_eq!(plan.to_insert, vecs(&["ops"]));
+        assert_eq!(
+            plan.next_groups,
+            vecs(&["engineering", "finance", "member", "ops"])
+        );
+    }
+
+    #[test]
+    fn plan_oidc_group_sync_keeps_manual_ownership_on_overlap() {
+        let plan = plan_oidc_group_sync(
+            &set(&["engineering", "member"]),
+            &set(&["design"]),
+            &vecs(&["engineering"]),
+            None,
+        );
+        assert!(plan.changed());
+        assert_eq!(plan.to_delete, vecs(&["design"]));
+        assert!(plan.to_insert.is_empty());
+        assert_eq!(plan.next_groups, vecs(&["engineering", "member"]));
+
+        let unchanged = plan_oidc_group_sync(
+            &set(&["engineering", "member"]),
+            &set(&[]),
+            &vecs(&["engineering"]),
+            None,
+        );
+        assert!(!unchanged.changed());
+    }
+
+    #[test]
+    fn plan_oidc_group_sync_applies_fallback_only_without_non_member_manual_groups() {
+        let with_fallback = plan_oidc_group_sync(
+            &set(&["member"]),
+            &set(&["engineering"]),
+            &[],
+            Some("guest"),
+        );
+        assert!(with_fallback.changed());
+        assert_eq!(with_fallback.to_delete, vecs(&["engineering"]));
+        assert_eq!(with_fallback.to_insert, vecs(&["guest"]));
+        assert_eq!(with_fallback.next_groups, vecs(&["guest", "member"]));
+
+        let skipped_for_manual = plan_oidc_group_sync(
+            &set(&["finance", "member"]),
+            &set(&["engineering"]),
+            &[],
+            Some("guest"),
+        );
+        assert!(skipped_for_manual.changed());
+        assert_eq!(skipped_for_manual.to_delete, vecs(&["engineering"]));
+        assert!(skipped_for_manual.to_insert.is_empty());
+        assert_eq!(skipped_for_manual.next_groups, vecs(&["finance", "member"]));
+    }
+
+    #[test]
+    fn plan_oidc_group_sync_detects_admin_drop_only_for_oidc_admin() {
+        let manual_admin = plan_oidc_group_sync(
+            &set(&["admin", "member"]),
+            &set(&["engineering"]),
+            &[],
+            None,
+        );
+        assert!(!manual_admin.drops_admin());
+        assert_eq!(manual_admin.next_groups, vecs(&["admin", "member"]));
+
+        let oidc_admin = plan_oidc_group_sync(
+            &set(&["member"]),
+            &set(&["admin", "engineering"]),
+            &vecs(&["engineering"]),
+            None,
+        );
+        assert!(oidc_admin.drops_admin());
+        assert_eq!(oidc_admin.to_delete, vecs(&["admin"]));
     }
 }
