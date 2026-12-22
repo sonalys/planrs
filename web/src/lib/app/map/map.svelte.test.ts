@@ -18,7 +18,9 @@ import {
 import type { PageHistoryEntry } from '@/lib/app/page/pageHistory'
 import { parseMapObjectsClipboard } from '@/lib/editor/pageClipboard'
 import {
+  type CanvasObjectId,
   type DocumentId,
+  newCanvasObjectId,
   newDocumentId,
   newSectionId,
   type MapObjectId,
@@ -96,28 +98,36 @@ vi.mock('@/lib/app/core/access.svelte', async (importOriginal) => {
 })
 
 const {
+  applyMapCanvasChanges,
   applyMapChanges,
   chooseMapLinkDocument,
   chooseMapLinkProperty,
   chooseMapStyle,
+  copyMapCanvasObjects,
   copyMapObjects,
   createMapLink,
   createMapPin,
+  duplicateMapCanvasObjects,
   duplicateMapObjects,
   forgetMapState,
   mapBlocks,
+  mapCanvasObjects,
   mapClipboardConfig,
   mapDocumentIds,
   mapObjects,
   mapState,
+  moveMapCanvasLayer,
   openMapLinkEditor,
+  pasteMapCanvasObjects,
   pasteMapObjects,
+  removeMapCanvasObjects,
   removeMapObjects,
   saveMapLink,
   setMapHeight,
   unbindDeletedMapLinks,
   unlinkMapProperty,
 } = await import('./map.svelte')
+const { createCanvasObject } = await import('@/lib/app/canvas/canvas.svelte')
 const { accessState } = await import('@/lib/app/core/access.svelte')
 const { workspace } = await import('@/lib/app/core/connection.svelte')
 const { documentsState } = await import('@/lib/app/core/documents.svelte')
@@ -652,5 +662,128 @@ describe('map app store (FR-MAP-026–FR-MAP-035, DR-0104)', () => {
     for (const id of offscreenPasted) {
       expect(afterUndoIds.has(id)).toBe(false)
     }
+  })
+
+  it('supports mixed pins, canvas shapes, arrows, atomic edits, cascade delete, duplicate, layer reorder, and Canvas-to-Map cross-paste', async () => {
+    const page = openMapPage()
+
+    const pinId = (await createMapPin(page.sectionId, {
+      coordinates: { lat: 52.3702, lng: 4.8952 },
+      name: 'Hub',
+      icon: 'star',
+      color: 'blue',
+    })) as unknown as CanvasObjectId
+    const rectId = (await createCanvasObject(page.sectionId, {
+      shape: 'rectangle',
+      x: 0.5136,
+      y: 0.3281,
+      width: 160,
+      height: 90,
+      ref_zoom: 12,
+      text: 'Zone A',
+      stroke: 'green',
+    })) as CanvasObjectId
+    const arrowId = (await createCanvasObject(page.sectionId, {
+      shape: 'arrow',
+      start: pinId,
+      end: rectId,
+      start_anchor: 'e',
+      end_anchor: 'w',
+      arrow_style: 'curved',
+      stroke: 'red',
+      text: 'Route 1',
+    })) as CanvasObjectId
+
+    const initial = mapCanvasObjects(page.section)
+    expect(initial.map((o) => o.shape)).toEqual(['pin', 'rectangle', 'arrow'])
+    expect(initial.find((o) => o.id === rectId)?.ref_zoom).toBe(12)
+
+    const historyBefore = history.steps.length
+    await applyMapCanvasChanges([
+      { id: pinId, values: { name: 'Central Hub', group: 'grp-1' } },
+      { id: rectId, values: { text: 'Zone B', group: 'grp-1' } },
+      { id: arrowId, values: { text: 'Express' } },
+    ])
+    expect(history.steps.length - historyBefore).toBe(1)
+    const afterEdit = mapCanvasObjects(page.section)
+    expect(afterEdit.find((o) => o.id === pinId)?.text).toBe('Central Hub')
+    expect(afterEdit.find((o) => o.id === pinId)?.group).toBe('grp-1')
+    expect(afterEdit.find((o) => o.id === rectId)?.text).toBe('Zone B')
+    expect(afterEdit.find((o) => o.id === arrowId)?.text).toBe('Express')
+
+    await history.steps.at(-1)?.undo()
+    const afterUndo = mapCanvasObjects(page.section)
+    expect(afterUndo.find((o) => o.id === pinId)?.text).toBe('Hub')
+    expect(afterUndo.find((o) => o.id === rectId)?.text).toBe('Zone A')
+
+    await moveMapCanvasLayer(page.sectionId, [pinId], 'front')
+    expect(mapCanvasObjects(page.section).at(-1)?.id).toBe(pinId)
+
+    const dupIds = await duplicateMapCanvasObjects(
+      page.sectionId,
+      [pinId, rectId, arrowId],
+      { offsetMercator: 0.001 },
+    )
+    expect(dupIds).toHaveLength(3)
+    const afterDup = mapCanvasObjects(page.section)
+    const dupArrow = afterDup.find(
+      (o) => dupIds.includes(o.id) && o.shape === 'arrow',
+    )
+    expect(dupArrow).toBeDefined()
+    expect(dupIds).toContain(dupArrow?.start)
+    expect(dupIds).toContain(dupArrow?.end)
+    expect(dupArrow?.start).not.toBe(pinId)
+    expect(dupArrow?.end).not.toBe(rectId)
+
+    const copied = copyMapCanvasObjects(page.sectionId, [
+      pinId,
+      rectId,
+      arrowId,
+    ])
+    expect(copied).not.toBeNull()
+    const parsedMap = parseMapObjectsClipboard(copied?.payload ?? '')
+    expect(parsedMap?.objects).toHaveLength(3)
+
+    const pastedFromCanvas = await pasteMapCanvasObjects(
+      page.sectionId,
+      {
+        version: 1,
+        objects: [
+          {
+            id: newCanvasObjectId(),
+            type: 'canvas_object',
+            fields: {
+              shape: 'ellipse',
+              x: 100,
+              y: 200,
+              width: 120,
+              height: 80,
+              text: 'From Canvas',
+            },
+          },
+        ],
+      },
+      {
+        center: { lat: 52.37, lng: 4.89 },
+        viewportBounds: null,
+        zoom: 11,
+        step: 1,
+      },
+    )
+    expect(pastedFromCanvas).toHaveLength(1)
+    const crossPastedObj = mapCanvasObjects(page.section).find(
+      (o) => o.id === pastedFromCanvas[0],
+    )
+    expect(crossPastedObj?.shape).toBe('ellipse')
+    expect(crossPastedObj?.text).toBe('From Canvas')
+    expect(crossPastedObj?.ref_zoom).toBe(11)
+    expect(crossPastedObj?.x).toBeGreaterThan(0)
+    expect(crossPastedObj?.x).toBeLessThan(1)
+
+    await removeMapCanvasObjects(page.sectionId, [pinId])
+    const remainingIds = new Set(mapCanvasObjects(page.section).map((o) => o.id))
+    expect(remainingIds.has(pinId)).toBe(false)
+    expect(remainingIds.has(arrowId)).toBe(false)
+    expect(remainingIds.has(rectId)).toBe(true)
   })
 })

@@ -10,6 +10,7 @@
   import PageTableRowActions from './PageTableRowActions.svelte'
   import PageViewSourceEditor from './PageViewSourceEditor.svelte'
   import ViewCanvas from './ViewCanvas.svelte'
+  import ViewMap from './ViewMap.svelte'
   import PageViewTableCell from './PageViewTableCell.svelte'
   import PageSections from '@/lib/components/page/PageSections.svelte'
   import {
@@ -281,6 +282,10 @@
   <ViewCanvas {section} {canvas} />
 {/snippet}
 
+{#snippet viewMapBlock(section: PageSectionEntry, mapSection: PageSectionEntry)}
+  <ViewMap {section} {mapSection} />
+{/snippet}
+
 {#snippet pageSectionDropzone(index: number)}
   <div
     class="page-section-dropzone"
@@ -456,6 +461,7 @@
   {mapBlock}
   resolveView={resolveViewTarget}
   {viewCanvasBlock}
+  {viewMapBlock}
   tableColumnEditor={tableColumnEditorPanel}
   viewSourceEditor={viewSourceEditorPanel}
   {addChecklistItemAfter}

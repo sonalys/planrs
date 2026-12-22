@@ -33,7 +33,7 @@ describe('icons', () => {
       'Icon.svelte',
       'CanvasObjectLayer.svelte',
       'CanvasArrowLayer.svelte',
-      'MapLinkLayer.svelte',
+      'MapPinLayer.svelte',
     ]
     const offenders = svelteFiles(src).filter(
       (file) =>

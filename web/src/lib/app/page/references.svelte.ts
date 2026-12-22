@@ -438,7 +438,7 @@ function collectModernPageFromCrdt(
         previousHeading = ''
         continue
       }
-      if (block.type === 'canvas') {
+      if (block.type === 'canvas' || block.type === 'map') {
         previousHeading = ''
         for (const child of inside[block.id] ?? []) {
           if (!isCanvasObjectBlock(child)) continue

@@ -7,7 +7,12 @@
   } from "@/lib/models/canvas/canvas";
   import type { CanvasBlockKind } from "@/lib/models/canvas/canvasBlock";
   import type { Tool } from "./canvasGestures";
-  import { ADD_PAGE_KEY, INSERT_KEY, TOOLS } from "./canvasKeyboard";
+  import {
+    getAddPageKey,
+    getInsertKey,
+    getTools,
+    type TOOLS,
+  } from "./canvasKeyboard";
   import CanvasInsertMenu from "./CanvasInsertMenu.svelte";
 
   interface Props {
@@ -18,6 +23,7 @@
     nextPanelOpen: boolean;
     addPageOpen?: boolean;
     hasInsert: boolean;
+    hasPin?: boolean;
     onChooseTool: (tool: Tool) => void;
     onAddFromPage: () => void;
     onInsert: (kind: CanvasBlockKind) => void;
@@ -34,6 +40,7 @@
     nextPanelOpen,
     addPageOpen = false,
     hasInsert,
+    hasPin = false,
     onChooseTool,
     onAddFromPage,
     onInsert,
@@ -50,8 +57,13 @@
     CANVAS_ARROW_STYLES.find((entry) => entry.value === arrowStyle) ??
       CANVAS_ARROW_STYLES[2],
   );
-  const creationTools = TOOLS.filter(
-    (entry) => entry.tool !== "hand" && entry.tool !== "select",
+  const toolsList = $derived(getTools(hasPin));
+  const addPageKey = $derived(getAddPageKey(hasPin));
+  const insertKey = $derived(getInsertKey(hasPin));
+  const creationTools = $derived(
+    toolsList.filter(
+      (entry) => entry.tool !== "hand" && entry.tool !== "select",
+    ),
   );
   const activeCreationEntry = $derived(
     creationTools.find((entry) => entry.tool === tool) ?? null,
@@ -142,6 +154,7 @@
 
   function hasPresetPopup(candidate: Tool): boolean {
     return (
+      candidate === "pin" ||
       candidate === "rectangle" ||
       candidate === "ellipse" ||
       candidate === "diamond" ||
@@ -150,11 +163,10 @@
     );
   }
   function toolIcon(entry: (typeof TOOLS)[number]) {
-    return entry.tool === "select"
-      ? "pointer"
-      : entry.tool === "arrow"
-        ? activeArrowMeta.icon
-        : entry.tool;
+    if (entry.tool === "select") return "pointer";
+    if (entry.tool === "pin") return "map-pin";
+    if (entry.tool === "arrow") return activeArrowMeta.icon;
+    return entry.tool;
   }
   function toolTitle(entry: (typeof TOOLS)[number]): string {
     const base =
@@ -196,10 +208,10 @@
   bind:this={toolbarEl}
   class="canvas-toolbar"
   role="toolbar"
-  aria-label="Canvas tools"
+  aria-label={hasPin ? "Map tools" : "Canvas tools"}
   {...{ focusgroup: "toolbar wrap" } as Record<string, string>}
 >
-  {#each TOOLS as entry (entry.tool)}
+  {#each toolsList as entry (entry.tool)}
     {#if canWrite || entry.tool === "hand" || entry.tool === "select"}
       {@const supportsPreset = hasPresetPopup(entry.tool)}
       {@const isActive = !addPageOpen && tool === entry.tool}
@@ -239,18 +251,19 @@
       class:active={addPageOpen}
       aria-expanded={addPageOpen}
       aria-label="Add an object from a page"
-      aria-keyshortcuts={ADD_PAGE_KEY}
+      aria-keyshortcuts={addPageKey}
       title="Add an object from a page"
       data-canvas-add-page
       onclick={onAddFromPage}
     >
       <Icon name="page" size={16} />
-      <span class="canvas-tool-key" aria-hidden="true">{ADD_PAGE_KEY}</span>
+      <span class="canvas-tool-key" aria-hidden="true">{addPageKey}</span>
     </button>
     {#if hasInsert}
       <CanvasInsertMenu
         bind:this={insertMenuRef}
         class="canvas-toolbar-collapsible"
+        shortcutKey={insertKey}
         fallbackAnchor={compactTriggerEl}
         {uid}
         onChoose={onInsert}
@@ -287,11 +300,11 @@
         type="button"
         class="canvas-tool canvas-toolbar-compact-trigger"
         class:active={compactMenuOpen || addPageOpen}
-        aria-label="Add to canvas"
+        aria-label={hasPin ? "Add to map" : "Add to canvas"}
         aria-haspopup="menu"
         aria-expanded={compactMenuOpen}
         aria-controls={compactMenuOpen ? compactMenuId : undefined}
-        title="Add to canvas"
+        title={hasPin ? "Add to map" : "Add to canvas"}
         data-canvas-compact-add
         onclick={toggleCompactMenu}
       >
@@ -308,7 +321,7 @@
           mode="menu"
           initialFocus={compactMenuEnter ? "first" : "container"}
           restoreFocus="escape"
-          ariaLabel="Add to canvas"
+          ariaLabel={hasPin ? "Add to map" : "Add to canvas"}
           onclose={() => {
             compactMenuOpen = false;
           }}
@@ -341,7 +354,7 @@
             <Icon name="page" size={15} />
             <span>Add from page</span>
             <span class="canvas-compact-add-key" aria-hidden="true">
-              {ADD_PAGE_KEY}
+              {addPageKey}
             </span>
           </button>
           {#if hasInsert}
@@ -355,7 +368,7 @@
               <Icon name="insert" size={15} />
               <span>Insert block…</span>
               <span class="canvas-compact-add-key" aria-hidden="true">
-                {INSERT_KEY}
+                {insertKey}
               </span>
             </button>
           {/if}

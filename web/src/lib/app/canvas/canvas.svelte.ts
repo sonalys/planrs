@@ -72,12 +72,19 @@ import {
   readCanvasStyle,
   readCanvasValue,
   readObjectRef,
+  readRefZoom,
   type Rect,
   rectsIntersect,
+  refZoomStoredValue,
   reorderCanvasObjects,
   resolveCanvasObject,
   roundCanvas,
 } from '@/lib/models/canvas/canvas'
+import {
+  DEFAULT_MAP_ZOOM,
+  mapWorldSize,
+  roundMapMercator,
+} from '@/lib/models/map/map'
 import {
   CANVAS_BLOCK_MIN_SIZE,
   CANVAS_BLOCK_PROPERTY,
@@ -140,8 +147,12 @@ class CanvasState {
 
 export const canvasState = new CanvasState()
 
+export function isCanvasLikeSectionType(type: string | undefined): boolean {
+  return type === 'canvas' || type === 'map'
+}
+
 function hasCanvasSection(sectionId: string): boolean {
-  return findPageSection(sectionId)?.type === 'canvas'
+  return isCanvasLikeSectionType(findPageSection(sectionId)?.type)
 }
 
 export function canvasBlocks(
@@ -162,7 +173,7 @@ export function findOpenCanvasObject(
   objectId: CanvasObjectId,
 ): { sectionId: string; block: CoreBlock } | null {
   for (const section of pageSectionsState.pageSections) {
-    if (section.type !== 'canvas') continue
+    if (!isCanvasLikeSectionType(section.type)) continue
     const block = canvasBlocks(section.id).find(
       (candidate) => candidate.id === objectId,
     )
@@ -171,7 +182,7 @@ export function findOpenCanvasObject(
   return null
 }
 
-function serializeCanvasBlockForClipboard(
+export function serializeCanvasBlockForClipboard(
   block: CoreBlock,
   viewSourcePageId?: DocumentId,
 ): CanvasClipboardObject {
@@ -292,8 +303,41 @@ export async function pasteCanvasObjects(
 ): Promise<CanvasObjectId[]> {
   if (!hasCanvasSection(sectionId) || payload.objects.length === 0) return []
   const step = Math.max(1, options.step ?? 1)
+  const sectionIsMap = findPageSection(sectionId)?.type === 'map'
+  const normalizedObjects = payload.objects.map((object) => {
+    if (sectionIsMap) return object
+    const refZoom = readRefZoom(object.fields.ref_zoom)
+    if (refZoom === null) return object
+    const world = mapWorldSize(refZoom)
+    const nextFields: Record<string, unknown> = structuredClone(object.fields)
+    delete nextFields.ref_zoom
+    if (nextFields.start !== undefined || nextFields.end !== undefined) {
+      const flat = (nextFields.points as { value?: unknown } | undefined)?.value
+      if (Array.isArray(flat)) {
+        nextFields.points = {
+          type: 'list',
+          item_type: 'float',
+          value: flat.map((value) => roundCanvas(Number(value) * world)),
+        }
+      }
+    } else {
+      if (!canvasLink(nextFields.x)) {
+        const rawX = readCanvasValue('x', nextFields.x)
+        if (rawX !== null) {
+          nextFields.x = canvasStoredValue('x', roundCanvas(rawX * world))
+        }
+      }
+      if (!canvasLink(nextFields.y)) {
+        const rawY = readCanvasValue('y', nextFields.y)
+        if (rawY !== null) {
+          nextFields.y = canvasStoredValue('y', roundCanvas(rawY * world))
+        }
+      }
+    }
+    return { ...object, fields: nextFields }
+  })
   const nonArrowRects: Rect[] = []
-  for (const object of payload.objects) {
+  for (const object of normalizedObjects) {
     if (object.fields.start !== undefined || object.fields.end !== undefined) {
       continue
     }
@@ -326,14 +370,14 @@ export async function pasteCanvasObjects(
   }
 
   const copyOf = new Map<string, CanvasObjectId>(
-    payload.objects.map((object) => [object.id, newCanvasObjectId()]),
+    normalizedObjects.map((object) => [object.id, newCanvasObjectId()]),
   )
   const copies: Array<Record<string, unknown>> = []
   const copyIds: CanvasObjectId[] = []
   const extraBlocks: NewPageBlock[] = []
   const groupCopies = new Map<string, string>()
 
-  for (const source of payload.objects) {
+  for (const source of normalizedObjects) {
     const copy: Record<string, unknown> = structuredClone(source.fields)
     const group = (copy.group as { value?: unknown } | undefined)?.value
     if (typeof group === 'string' && group !== '') {
@@ -416,19 +460,19 @@ export function canvasDocumentIds(): DocumentId[] {
         : null
       if (embed?.type !== 'view' || !embed.view) continue
       const source = viewSourceBlock(embed.view.$ref, embed.view.block)
-      if (source?.type === 'canvas') {
+      if (source && isCanvasLikeSectionType(source.type)) {
         addCanvas(source.id, false, embed.view.$ref)
       }
     }
   }
   for (const section of pageSectionsState.pageSections) {
-    if (section.type === 'canvas') {
+    if (isCanvasLikeSectionType(section.type)) {
       addCanvas(section.id, true)
       continue
     }
     if (section.type === 'view' && !section.draft && section.view) {
       const source = viewSourceBlock(section.view.$ref, section.view.block)
-      if (source?.type === 'canvas') {
+      if (source && isCanvasLikeSectionType(source.type)) {
         addCanvas(source.id, true, section.view.$ref)
       }
     }
@@ -701,6 +745,23 @@ export async function applyCanvasChanges(
     const found = findOpenCanvasObject(change.id)
     if (!found) continue
     const own = found.block
+    const isMap = findPageSection(found.sectionId)?.type === 'map'
+    if (change.values.ref_zoom !== undefined) {
+      putOwn(
+        change.id,
+        'ref_zoom',
+        refZoomStoredValue(change.values.ref_zoom),
+        own.ref_zoom,
+      )
+    }
+    if (change.values.arrow !== undefined) {
+      putOwn(
+        change.id,
+        'arrow',
+        { type: 'string', value: change.values.arrow },
+        own.arrow,
+      )
+    }
     if (change.values.group !== undefined) {
       putOwn(
         change.id,
@@ -715,7 +776,10 @@ export async function applyCanvasChanges(
       putOwn(
         change.id,
         'points',
-        pointsStoredValue(change.values.points),
+        pointsStoredValue(
+          change.values.points,
+          isMap ? roundMapMercator : roundCanvas,
+        ),
         own.points,
       )
     }
@@ -786,8 +850,13 @@ function mergedUpdate(updates: Uint8Array[]): Uint8Array | undefined {
 
 export function storedValues(
   values: CanvasObjectInit,
+  options: { precise?: boolean } = {},
 ): Record<string, unknown> {
   const complete = { ...CANVAS_DEFAULTS, ...values }
+  const pointRound =
+    options.precise || values.ref_zoom !== undefined
+      ? roundMapMercator
+      : roundCanvas
   return {
     ...Object.fromEntries(
       CANVAS_PROPERTIES.map((property) => [
@@ -795,6 +864,12 @@ export function storedValues(
         canvasStoredValue(property, complete[property]),
       ]),
     ),
+    ...(values.ref_zoom !== undefined
+      ? { ref_zoom: refZoomStoredValue(values.ref_zoom) }
+      : {}),
+    ...(values.arrowHeads !== undefined
+      ? { arrow: { type: 'string', value: values.arrowHeads } }
+      : {}),
     ...(values.start ? { start: objectRefStoredValue(values.start) } : {}),
     ...(values.end ? { end: objectRefStoredValue(values.end) } : {}),
     ...(values.start_anchor
@@ -803,7 +878,9 @@ export function storedValues(
     ...(values.end_anchor
       ? { end_anchor: anchorStoredValue(values.end_anchor) }
       : {}),
-    ...(values.points ? { points: pointsStoredValue(values.points) } : {}),
+    ...(values.points
+      ? { points: pointsStoredValue(values.points, pointRound) }
+      : {}),
   }
 }
 
@@ -813,7 +890,7 @@ interface DetachedObject {
   following: string[]
 }
 
-function blockTree(
+export function blockTree(
   document: WasmCrdtDocument,
   block: CoreBlock,
   parent: string,
@@ -930,7 +1007,10 @@ export async function createCanvasObject(
   sectionId: string,
   values: CanvasObjectInit,
 ): Promise<CanvasObjectId | null> {
-  const [id] = await createObjects(sectionId, [storedValues(values)])
+  const precise = findPageSection(sectionId)?.type === 'map'
+  const [id] = await createObjects(sectionId, [
+    storedValues(values, { precise }),
+  ])
   return id ?? null
 }
 
@@ -1149,10 +1229,15 @@ export async function createCanvasBlockObject(
     text?: unknown
     id?: CanvasObjectId
     blocks?: readonly NewPageBlock[]
+    ref_zoom?: number
   } = {},
 ): Promise<CanvasObjectId | null> {
   const width = Math.max(CANVAS_BLOCK_MIN_SIZE.width, rect.width)
   const height = Math.max(CANVAS_BLOCK_MIN_SIZE.height, rect.height)
+  const isMap =
+    init.ref_zoom !== undefined || findPageSection(sectionId)?.type === 'map'
+  const refZoom = isMap ? (init.ref_zoom ?? DEFAULT_MAP_ZOOM) : undefined
+  const mapWorld = refZoom !== undefined ? mapWorldSize(refZoom) : 1
   const occupied = canvasBlocks(sectionId).flatMap((block) => {
     const rawX = readCanvasValue('x', block.x)
     const rawY = readCanvasValue('y', block.y)
@@ -1163,33 +1248,62 @@ export async function createCanvasBlockObject(
       typeof rawW === 'number' && rawW > 0 ? rawW : CANVAS_BLOCK_MIN_SIZE.width
     const h =
       typeof rawH === 'number' && rawH > 0 ? rawH : CANVAS_BLOCK_MIN_SIZE.height
+    if (isMap) {
+      const blockWorld = mapWorldSize(
+        readRefZoom(block.ref_zoom) ?? DEFAULT_MAP_ZOOM,
+      )
+      return [
+        {
+          x: rawX,
+          y: rawY,
+          cx: rawX + w / (2 * blockWorld),
+          cy: rawY + h / (2 * blockWorld),
+        },
+      ]
+    }
     return [{ x: rawX, y: rawY, cx: rawX + w / 2, cy: rawY + h / 2 }]
   })
   let x = rect.x
   let y = rect.y
+  const tolerance = isMap ? 4 / mapWorld : 4
+  const step = isMap ? 24 / mapWorld : 24
+  const halfW = isMap ? width / (2 * mapWorld) : width / 2
+  const halfH = isMap ? height / (2 * mapWorld) : height / 2
+  let guard = 0
   while (
+    guard < 50 &&
     occupied.some(
       (pos) =>
-        (Math.abs(pos.x - x) < 4 && Math.abs(pos.y - y) < 4) ||
-        (Math.abs(pos.cx - (x + width / 2)) < 4 &&
-          Math.abs(pos.cy - (y + height / 2)) < 4),
+        (Math.abs(pos.x - x) < tolerance && Math.abs(pos.y - y) < tolerance) ||
+        (Math.abs(pos.cx - (x + halfW)) < tolerance &&
+          Math.abs(pos.cy - (y + halfH)) < tolerance),
     )
   ) {
-    x += 24
-    y += 24
+    guard += 1
+    if (isMap) {
+      x = roundMapMercator((((x + step) % 1) + 1) % 1)
+      y = roundMapMercator(Math.min(1, Math.max(0, y + step)))
+    } else {
+      x += step
+      y += step
+    }
   }
   const [id] = await createObjects(
     sectionId,
     [
       {
-        ...storedValues({
-          ...readCanvasStyle(null),
-          shape: 'block',
-          x,
-          y,
-          width,
-          height,
-        }),
+        ...storedValues(
+          {
+            ...readCanvasStyle(null),
+            shape: 'block',
+            x,
+            y,
+            width,
+            height,
+            ...(refZoom !== undefined ? { ref_zoom: refZoom } : {}),
+          },
+          { precise: isMap },
+        ),
         [CANVAS_BLOCK_PROPERTY]: canvasBlockStoredValue(value),
         ...(init.text !== undefined ? { text: init.text } : {}),
       },
@@ -1299,7 +1413,7 @@ export function canvasBlockObjects(): Array<{
     block: CanvasBlockValue
   }> = []
   for (const section of pageSectionsState.pageSections) {
-    if (section.type !== 'canvas') continue
+    if (!isCanvasLikeSectionType(section.type)) continue
     for (const entry of canvasBlocks(section.id)) {
       if (readCanvasValue('shape', entry.shape) !== 'block') continue
       const block = readCanvasBlock(entry[CANVAS_BLOCK_PROPERTY])
@@ -1326,6 +1440,7 @@ export {
   unbindDeletedCanvasLinks,
   unlinkCanvasProperty,
   type CanvasLinkEditor,
+  type CanvasLinkMapOptions,
 } from './canvasLinks.svelte'
 
 export {

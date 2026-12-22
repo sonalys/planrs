@@ -225,6 +225,7 @@
       class:inked={object.stroke !== "ink" && object.stroke_style !== "none"}
       data-canvas-object={object.id}
       data-canvas-dragging={dragState}
+      data-visual-scale={object.visualScale !== undefined ? object.visualScale : undefined}
       data-shape="block"
       data-block={block.type}
       role="group"
@@ -304,7 +305,8 @@
 
 {#each portalShapes as object (object.id)}
   {@const font = canvasFontMetrics(object.font_size)}
-  {@const hideText = shapeTextHidden(object, font.px)}
+  {@const vs = object.visualScale ?? 1}
+  {@const hideText = shapeTextHidden(object, font.px * vs)}
   {@const showValue =
     editing?.id !== object.id && !hideText && object.textValue !== undefined}
   {@const showLink = Boolean(object.links.text)}
@@ -326,8 +328,8 @@
       style:height={`${object.height}px`}
       style:transform={movingShapeIds?.has(object.id) ? dragTransform : undefined}
       style:color={canvasPaint(object.text_color, "stroke")}
-      style:--canvas-text-size={`${font.px}px`}
-      style:--canvas-text-leading={`${font.lineHeight}px`}
+      style:--canvas-text-size={`${Math.max(4, Math.min(240, font.px * vs))}px`}
+      style:--canvas-text-leading={`${Math.max(5, Math.min(300, font.lineHeight * vs))}px`}
       style:justify-content={ALIGN[object.text_align]}
       style:align-items={VALIGN[object.text_valign]}
       style:text-align={object.text_align}
@@ -371,6 +373,7 @@
 
 {#if editing && editingObject && !(editingObject.shape === "block" && editingObject.block)}
   {@const font = canvasFontMetrics(editingObject.font_size)}
+  {@const vs = editingObject.visualScale ?? 1}
   <div
     class="canvas-object canvas-portal-editor"
     class:text-shape={editingObject.shape === "text"}
@@ -381,8 +384,8 @@
     style:width={`${editingObject.width}px`}
     style:height={`${editingObject.height}px`}
     style:color={canvasPaint(editingObject.text_color, "stroke")}
-    style:--canvas-text-size={`${font.px}px`}
-    style:--canvas-text-leading={`${font.lineHeight}px`}
+    style:--canvas-text-size={`${Math.max(4, Math.min(240, font.px * vs))}px`}
+    style:--canvas-text-leading={`${Math.max(5, Math.min(300, font.lineHeight * vs))}px`}
     style:justify-content={ALIGN[editingObject.text_align]}
     style:align-items={VALIGN[editingObject.text_valign]}
     style:text-align={editingObject.text_align}

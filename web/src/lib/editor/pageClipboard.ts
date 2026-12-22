@@ -62,7 +62,7 @@ import {
   type RecurringClipboardConfig,
   type RecurringClipboardTask,
 } from '@/lib/models/page/recurring'
-import { remappedArrowEnds } from '@/lib/models/canvas/canvas'
+import { canvasPlainText, remappedArrowEnds } from '@/lib/models/canvas/canvas'
 import {
   type CanvasObjectId,
   type ColumnId,
@@ -164,7 +164,10 @@ export const MAP_CLIPBOARD_MIME = 'application/x-planrs-map+json'
 
 export interface MapClipboardObject {
   id: MapObjectId
+  type?: 'map_object' | 'canvas_object' | 'checklist' | 'table'
   fields: Record<string, unknown>
+  entries?: ChecklistClipboardEntry[]
+  table?: TableSectionConfig
 }
 
 export interface MapObjectsClipboardPayload {
@@ -368,6 +371,39 @@ function parseMapClipboard(value: unknown): MapClipboardConfig | null {
     if (!isRecord(raw)) return null
     const id = tryMapObjectId(raw.id)
     if (!id || seenIds.has(id) || !isRecord(raw.fields)) return null
+    let type: MapClipboardObject['type']
+    if (raw.type !== undefined) {
+      if (
+        raw.type !== 'map_object' &&
+        raw.type !== 'canvas_object' &&
+        raw.type !== 'checklist' &&
+        raw.type !== 'table'
+      ) {
+        return null
+      }
+      type = raw.type
+    }
+    let entries: ChecklistClipboardEntry[] | undefined
+    if (raw.entries !== undefined) {
+      if (!Array.isArray(raw.entries)) return null
+      if (!raw.entries.every((item) => isRecord(item))) return null
+      if (raw.entries.length > 0) {
+        const parsed = parseChecklistClipboard(
+          serializeChecklistClipboard(
+            raw.entries as unknown as ChecklistClipboardEntry[],
+          ),
+        )
+        entries = parsed ?? []
+      } else {
+        entries = []
+      }
+    }
+    let table: TableSectionConfig | undefined
+    if (raw.table !== undefined) {
+      const parsed = parseTable(raw.table)
+      if (!parsed) return null
+      table = parsed
+    }
     seenIds.add(id)
     const fields: Record<string, unknown> = {}
     for (const [key, fieldValue] of Object.entries(raw.fields)) {
@@ -376,7 +412,13 @@ function parseMapClipboard(value: unknown): MapClipboardConfig | null {
       }
       if (fieldValue !== undefined) fields[key] = fieldValue
     }
-    objects.push({ id, fields })
+    objects.push({
+      id,
+      ...(type !== undefined ? { type } : {}),
+      fields,
+      ...(entries !== undefined ? { entries } : {}),
+      ...(table !== undefined ? { table } : {}),
+    })
   }
   const height = value.height
   const display = readMapDisplayFields(value)
@@ -775,6 +817,26 @@ export function pageClipboardText(
       if (block.type === 'map') {
         const lines: string[] = []
         for (const object of block.map.objects) {
+          if (
+            object.type === 'canvas_object' ||
+            object.type === 'checklist' ||
+            object.type === 'table'
+          ) {
+            if (
+              typeof object.fields.title === 'string' &&
+              object.fields.title.trim() !== ''
+            ) {
+              lines.push(object.fields.title.trim())
+            }
+            const text = canvasPlainText(object.fields.text).trim()
+            if (text !== '') lines.push(text)
+            if (object.entries) {
+              for (const entry of object.entries) {
+                if (entry.text.trim() !== '') lines.push(entry.text.trim())
+              }
+            }
+            continue
+          }
           const kindRaw = object.fields.kind
           const kind =
             kindRaw && typeof kindRaw === 'object'
@@ -933,10 +995,19 @@ export async function pageSectionsFromClipboard(
     if (block.type === 'map') {
       const id = tools.newSectionId()
       const makeObjectId = tools.newMapObjectId ?? newMapObjectId
-      const idMap = new Map<MapObjectId, MapObjectId>()
+      const makeCanvasId = tools.newCanvasObjectId ?? newCanvasObjectId
+      const idMap = new Map<string, string>()
       for (const object of block.map.objects) {
-        idMap.set(object.id, makeObjectId())
+        const isCanvasType =
+          object.type === 'canvas_object' ||
+          object.type === 'checklist' ||
+          object.type === 'table'
+        idMap.set(
+          object.id,
+          isCanvasType ? makeCanvasId() : makeObjectId(),
+        )
       }
+      const groupMap = new Map<string, string>()
       const display = readMapDisplayFields(
         block.map as unknown as Record<string, unknown>,
       )
@@ -947,22 +1018,59 @@ export async function pageSectionsFromClipboard(
         ...display,
       })
       for (const object of block.map.objects) {
+        const blockType = object.type ?? MAP_OBJECT_BLOCK_TYPE
         const copyId = idMap.get(object.id) ?? makeObjectId()
         const copiedFields: Record<string, unknown> = structuredClone(
           object.fields,
         )
-        Object.assign(
-          copiedFields,
-          remappedMapLinkEnds(copiedFields, (end) => idMap.get(end)),
-        )
+        if (blockType === MAP_OBJECT_BLOCK_TYPE) {
+          Object.assign(
+            copiedFields,
+            remappedMapLinkEnds(
+              copiedFields,
+              (end) => idMap.get(end) as MapObjectId | undefined,
+            ),
+          )
+        } else {
+          Object.assign(
+            copiedFields,
+            remappedArrowEnds(
+              copiedFields,
+              (end) => idMap.get(end) as CanvasObjectId | undefined,
+            ),
+          )
+        }
+        if ('group' in copiedFields) {
+          copiedFields.group = remapGroupField(copiedFields.group, groupMap)
+        }
         inside.push({
           block: {
             id: copyId,
-            type: MAP_OBJECT_BLOCK_TYPE,
+            type: blockType,
             ...copiedFields,
           },
           parent: id,
         })
+        if (
+          blockType === 'checklist' &&
+          object.entries &&
+          object.entries.length > 0
+        ) {
+          const entries = clipboardEntryNewBlocks(
+            object.entries,
+            tools.newSectionId,
+            { normalize: true },
+          )
+          inside.push(...entries.map((entry) => ({ ...entry, parent: copyId })))
+        }
+        if (blockType === 'table' && object.table) {
+          inside.push(
+            ...tableConfigToBlocks(object.table, copyId, {
+              column: tools.newColumnId ?? newColumnId,
+              row: tools.newRowId ?? newRowId,
+            }),
+          )
+        }
       }
       continue
     }

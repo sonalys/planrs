@@ -272,6 +272,7 @@ export type CreateCanvasBlock = (
     text?: unknown
     id?: CanvasObjectId
     blocks?: readonly NewPageBlock[]
+    ref_zoom?: number
   },
 ) => Promise<CanvasObjectId | null>
 

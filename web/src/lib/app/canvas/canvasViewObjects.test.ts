@@ -188,7 +188,6 @@ describe('view object picker', () => {
       { type: 'image', expectedError: 'A view cannot show an image.' },
       { type: 'link', expectedError: 'A view cannot show a link.' },
       { type: 'poll', expectedError: 'A view cannot show a poll.' },
-      { type: 'map', expectedError: 'A view cannot show a map.' },
       { type: 'file', expectedError: 'A view cannot show a file.' },
       { type: 'math', expectedError: 'A view cannot show a math block.' },
       { type: 'embed', expectedError: 'A view cannot show an embed.' },

@@ -1,13 +1,96 @@
 <script lang="ts" module>
-  import type { Viewport } from "@/lib/models/canvas/canvas";
+  import type {
+    CanvasInk,
+    CanvasPinLinkableProperty,
+    CanvasStyle,
+    Point,
+    Rect,
+    Viewport,
+  } from "@/lib/models/canvas/canvas";
+  import type { CanvasBlockKind } from "@/lib/models/canvas/canvasBlock";
+  import type {
+    CanvasObjectsClipboardPayload,
+    MapObjectsClipboardPayload,
+  } from "@/lib/editor/pageClipboard";
+  import type { CanvasObjectId, DocumentId } from "@/lib/models/ids";
+  import type {
+    MapCoordinates,
+    MapDisplayConfig,
+    MapPinInit,
+    MapViewportBounds,
+  } from "@/lib/models/map/map";
+
+  export type CanvasMapRectConverter = (rect: Rect) => {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    ref_zoom: number;
+  };
+
+  export interface CanvasMapConfig {
+    display: MapDisplayConfig;
+    networkOnline: boolean;
+    pinStyle?: { icon: string; color: CanvasInk };
+    onPinStyle?: (patch: { icon?: string; color?: CanvasInk }) => void;
+    onDisplayChange?: (patch: Partial<MapDisplayConfig>) => void;
+    onCreatePin?: (init: MapPinInit) => Promise<CanvasObjectId | null>;
+    onPinLink?: (
+      objectId: CanvasObjectId | null,
+      property: CanvasPinLinkableProperty,
+      anchor: string,
+    ) => void;
+    onPinUnlink?: (
+      objectId: CanvasObjectId,
+      property: CanvasPinLinkableProperty,
+    ) => void;
+    onOpenLinkedSource?: (docId: DocumentId, property: string) => void;
+    onPasteMapObjects?: (
+      payload: MapObjectsClipboardPayload | CanvasObjectsClipboardPayload,
+      options: {
+        center: MapCoordinates | null;
+        viewportBounds: MapViewportBounds | null;
+        zoom: number;
+        step: number;
+      },
+    ) => Promise<CanvasObjectId[]>;
+    onDuplicateMap?: (
+      ids: CanvasObjectId[],
+      offsetMercator: number,
+    ) => Promise<CanvasObjectId[]>;
+    onInsertMap?: (
+      kind: CanvasBlockKind,
+      atScreen: Point,
+      toStoredRect: CanvasMapRectConverter,
+    ) => void;
+    onPasteFilesMap?: (
+      files: File[],
+      atScreen: Point,
+      toStoredRect: CanvasMapRectConverter,
+    ) => void;
+    onPasteLinkMap?: (
+      href: string,
+      atScreen: Point,
+      toStoredRect: CanvasMapRectConverter,
+    ) => void;
+    onAddFromPageMap?: (
+      anchor: string,
+      atScreen: Point,
+      init: Partial<CanvasStyle>,
+      toStoredRect: CanvasMapRectConverter,
+    ) => void;
+  }
+
   const viewports = new Map<string, Viewport>();
   const takenSelections = new Map<string, number>();
   const EMPTY_IDS: ReadonlySet<string> = new Set();
   let lastCanvasClipboard: { payload: string; plain: string } | null = null;
+  let lastMapClipboard: { payload: string; plain: string } | null = null;
 </script>
 
 <script lang="ts">
   import "@/styles/canvas.css";
+  import "@/styles/map-block.css";
   import { onDestroy, type Snippet, tick, untrack } from "svelte";
   import {
     type AwarenessCanvasDrag,
@@ -23,10 +106,15 @@
   } from "@/lib/collab/awareness";
   import BlockLayoutFooter from "@/lib/components/common/BlockLayoutFooter.svelte";
   import BlockResizeHandle from "@/lib/components/common/BlockResizeHandle.svelte";
+  import FloatingMenu from "@/lib/components/common/FloatingMenu.svelte";
   import HistoryControls from "@/lib/components/common/HistoryControls.svelte";
   import Icon from "@/lib/components/common/Icon.svelte";
   import PresenceAvatars from "@/lib/components/common/PresenceAvatars.svelte";
   import ZoomControl from "@/lib/components/common/ZoomControl.svelte";
+  import MapBackgroundLayer from "@/lib/components/map/MapBackgroundLayer.svelte";
+  import MapDisplayPopover from "@/lib/components/map/MapDisplayPopover.svelte";
+  import MapOfflineFallback from "@/lib/components/map/MapOfflineFallback.svelte";
+  import MapPinLayer from "@/lib/components/map/MapPinLayer.svelte";
   import PropertyValueEditor from "@/lib/components/properties/PropertyValueEditor.svelte";
   import {
     BLOCK_HEIGHT_STEP,
@@ -63,7 +151,6 @@
     type CanvasProperty,
     type CanvasShape,
     type CanvasSnapGuide,
-    type CanvasStyle,
     type CanvasValues,
     canvasBlockNamedApart,
     canvasPlainText,
@@ -71,11 +158,9 @@
     fitTextBox,
     followViewport,
     leastUsedInk,
-    type Point,
     pruneCanvasLodCache,
     readCanvasLodBit,
     readCanvasStyle,
-    type Rect,
     recenter,
     rectFromPoints,
     rectsIntersect,
@@ -97,22 +182,61 @@
     zoomAt,
   } from "@/lib/models/canvas/canvas";
   import {
-    type CanvasBlockKind,
     type CanvasBlockValue,
     type CanvasEmbedContext,
     type CanvasImageFit,
     type CanvasLinkConfig,
     canvasBlockBarHeight,
   } from "@/lib/models/canvas/canvasBlock";
-  import { type CanvasObjectId, type UserId, uuidv7 } from "@/lib/models/ids";
+  import {
+    type MapObjectId,
+    type UserId,
+    uuidv7,
+  } from "@/lib/models/ids";
   import { registerClipboardOwner } from "@/lib/editor/clipboardCommands";
   import { htmlIsLoneLink } from "@/lib/editor/clipboardHtml";
   import { transferImageFiles } from "@/lib/editor/imageFiles";
   import {
     CANVAS_CLIPBOARD_MIME,
-    type CanvasObjectsClipboardPayload,
+    MAP_CLIPBOARD_MIME,
     parseCanvasObjectsClipboard,
+    parseMapObjectsClipboard,
   } from "@/lib/editor/pageClipboard";
+  import {
+    buildMapProjectionFrame,
+    clampLat,
+    computeMapLod,
+    createMapFrameAnchor,
+    DEFAULT_MAP_DISPLAY,
+    DEFAULT_MAP_ZOOM,
+    formatDecimalCoordinates,
+    frameChangesToStoredMapChanges,
+    frameInitToStoredMapInit,
+    framePointToLngLat,
+    framePointToMercator,
+    isDefaultMapDisplay,
+    isGlobePointOccluded,
+    lngLatToMercator,
+    mapBoundsForCanvasObjects,
+    mapColorCss,
+    mapDisplaysEqual,
+    mapWorldSize,
+    mapZoomToScale,
+    MAX_MAP_ZOOM,
+    mercatorToFramePoint,
+    MIN_MAP_ZOOM,
+    normalizeMapDisplay,
+    projectMapObjectToFrame,
+    roundCoordinate,
+    screenRectToStoredMapRect,
+    shouldReanchorMapFrame,
+    wrapLng,
+    type MapCameraState,
+    type MapFrameAnchor,
+    type MapLodCluster,
+    type MapLodPinInput,
+    type MapProjectionFrame,
+  } from "@/lib/models/map/map";
   import { loneLink } from "@/lib/models/page/link";
   import { propertyEntry } from "@/lib/models/page/properties";
   import CanvasDomPortalLayer, {
@@ -241,7 +365,11 @@
       reveal?: boolean;
       select?: boolean;
       focusSurface?: boolean;
+      fit?: boolean;
+      openProperties?: boolean;
     } | null;
+
+    map?: CanvasMapConfig;
 
     canUndo?: boolean;
     canRedo?: boolean;
@@ -299,6 +427,7 @@
     oncopyobjects,
     onpasteobjects,
     selectRequest = null,
+    map,
     canUndo = false,
     canRedo = false,
     onundo,
@@ -307,6 +436,363 @@
     sharePlacementBusy = false,
     onshareplace,
   }: Props = $props();
+
+  const isMapMode = $derived(map !== undefined);
+  const mapOnline = $derived(map ? Boolean(map.networkOnline) : true);
+  let mapBgRef = $state<MapBackgroundLayer | null>(null);
+  let mapCamera = $state.raw<MapCameraState | null>(null);
+  let mapAnchor = $state.raw<MapFrameAnchor | null>(null);
+  let mapReady = $state(false);
+  let webglUnavailable = $state(false);
+  let mapDisplayMenuOpen = $state(false);
+  let mapDisplayTriggerEl = $state<HTMLButtonElement | null>(null);
+  let mapUnplacedMenuOpen = $state(false);
+  let mapUnplacedTriggerEl = $state<HTMLButtonElement | null>(null);
+  let localMapDisplayOverride = $state<Partial<MapDisplayConfig>>({});
+  let ownPinStyle = $state<{ icon: string; color: CanvasInk }>({
+    icon: "pin",
+    color: "blue",
+  });
+  const activePinStyle = $derived(map?.pinStyle ?? ownPinStyle);
+  const persistedMapDisplay = $derived(normalizeMapDisplay(map?.display));
+  const effectiveMapDisplay = $derived<MapDisplayConfig>(
+    canWrite && map?.onDisplayChange
+      ? persistedMapDisplay
+      : normalizeMapDisplay({
+          ...persistedMapDisplay,
+          ...localMapDisplayOverride,
+        }),
+  );
+  const hasReaderMapDisplayOverride = $derived(
+    !canWrite && !mapDisplaysEqual(effectiveMapDisplay, persistedMapDisplay),
+  );
+  const hasActiveMapDisplayCustomization = $derived(
+    canWrite
+      ? !isDefaultMapDisplay(effectiveMapDisplay)
+      : hasReaderMapDisplayOverride,
+  );
+  const mapInteractive = $derived(
+    isMapMode && mapOnline && !webglUnavailable,
+  );
+
+  function readDarkThemeActive(): boolean {
+    if (typeof document !== "undefined") {
+      const meta = document.head?.querySelector<HTMLMetaElement>(
+        'meta[name="color-scheme"]',
+      );
+      const content = meta?.getAttribute("content")?.trim().toLowerCase();
+      if (content === "dark") return true;
+      if (content === "light") return false;
+    }
+    if (
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function"
+    ) {
+      return window.matchMedia("(prefers-color-scheme: dark)").matches;
+    }
+    return false;
+  }
+
+  let darkTheme = $state(readDarkThemeActive());
+
+  const mapInitialFit = $derived(
+    isMapMode ? mapBoundsForCanvasObjects(objects) : null,
+  );
+  const mapBoundsSignature = $derived.by(() => {
+    if (!isMapMode) return "";
+    const parts: string[] = [];
+    for (const object of objects) {
+      if (object.shape === "pin") {
+        if (object.pin?.coordinates) {
+          parts.push(
+            `${object.id}:${object.pin.coordinates.lat},${object.pin.coordinates.lng}`,
+          );
+        }
+      } else if (object.shape !== "arrow") {
+        parts.push(
+          `${object.id}:${object.x},${object.y},${object.width},${object.height},${object.ref_zoom ?? DEFAULT_MAP_ZOOM}`,
+        );
+      }
+    }
+    return parts.join("|");
+  });
+  const unplacedPins = $derived.by(() => {
+    if (!isMapMode) return [] as CanvasObject[];
+    return objects.filter(
+      (object) => object.shape === "pin" && object.pin?.coordinates === null,
+    );
+  });
+  const rawObjectsById = $derived.by(() => {
+    const mapById = new Map<string, CanvasObject>();
+    for (const object of objects) mapById.set(object.id, object);
+    return mapById;
+  });
+  const effectiveMapCamera = $derived.by<MapCameraState | null>(() => {
+    if (!isMapMode) return null;
+    if (mapCamera) return mapCamera;
+    const fit = mapInitialFit;
+    const center =
+      fit?.kind === "bounds"
+        ? {
+            lat: (fit.bounds[0][1] + fit.bounds[1][1]) / 2,
+            lng: (fit.bounds[0][0] + fit.bounds[1][0]) / 2,
+          }
+        : fit
+          ? { lat: fit.center[1], lng: fit.center[0] }
+          : { lat: 20, lng: 0 };
+    const zoom =
+      fit && fit.kind !== "bounds" ? fit.zoom : DEFAULT_MAP_ZOOM;
+    return {
+      center,
+      zoom,
+      bearing: 0,
+      pitch: effectiveMapDisplay.tilt3d ? 45 : 0,
+      projection: effectiveMapDisplay.projection,
+      width: viewSize.width || 640,
+      height: viewSize.height || 420,
+    };
+  });
+  const activeMapAnchor = $derived.by<MapFrameAnchor | null>(() => {
+    if (!effectiveMapCamera) return null;
+    if (mapAnchor) return mapAnchor;
+    return createMapFrameAnchor(
+      effectiveMapCamera.center,
+      effectiveMapCamera.zoom,
+    );
+  });
+  const mapFrame = $derived.by<MapProjectionFrame | null>(() => {
+    if (!effectiveMapCamera || !activeMapAnchor) return null;
+    return buildMapProjectionFrame(effectiveMapCamera, activeMapAnchor);
+  });
+  const mapBearing = $derived(effectiveMapCamera?.bearing ?? 0);
+  const mapPitch = $derived(effectiveMapCamera?.pitch ?? 0);
+  const mapZoom = $derived(effectiveMapCamera?.zoom ?? DEFAULT_MAP_ZOOM);
+  const showMapCompass = $derived(
+    isMapMode &&
+      mapReady &&
+      (Math.abs(mapBearing) > 0.5 || Math.abs(mapPitch) > 0.5),
+  );
+
+  function handleMapCameraChange(cam: MapCameraState): void {
+    let nextAnchor = mapAnchor;
+    if (!nextAnchor || shouldReanchorMapFrame(nextAnchor, cam)) {
+      nextAnchor = createMapFrameAnchor(cam.center, cam.zoom);
+      mapAnchor = nextAnchor;
+    }
+    mapCamera = cam;
+    const frame = buildMapProjectionFrame(cam, nextAnchor);
+    liveViewport = frame.viewport;
+    engine?.setViewport(frame.viewport);
+    if (worldEl) {
+      worldEl.style.transform = `translate(${frame.viewport.x}px, ${frame.viewport.y}px) scale(${frame.viewport.zoom})`;
+    }
+    if (frame.viewport.zoom !== viewportZoom) {
+      viewportZoom = frame.viewport.zoom;
+    }
+    viewport = frame.viewport;
+    if (onview && cam.width > 0 && cam.height > 0) {
+      publishView({
+        x: roundCoordinate(cam.center.lng),
+        y: roundCoordinate(cam.center.lat),
+        zoom: Math.round(cam.zoom * 100) / 100,
+      });
+    }
+  }
+
+  function handleMapDisplayChange(patch: Partial<MapDisplayConfig>): void {
+    if (canWrite && map?.onDisplayChange) {
+      map.onDisplayChange(patch);
+    } else {
+      localMapDisplayOverride = { ...localMapDisplayOverride, ...patch };
+    }
+  }
+
+  function handleMapDisplayReset(): void {
+    if (canWrite && map?.onDisplayChange) {
+      map.onDisplayChange({ ...DEFAULT_MAP_DISPLAY });
+    } else {
+      localMapDisplayOverride = {};
+    }
+  }
+
+  function applyPinStyle(patch: { icon?: string; color?: CanvasInk }): void {
+    ownPinStyle = { ...activePinStyle, ...patch };
+    map?.onPinStyle?.(patch);
+  }
+
+  function toStoredMapRect(rect: Rect): {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    ref_zoom: number;
+  } {
+    if (!mapFrame) {
+      return {
+        x: 0.5,
+        y: 0.5,
+        width: rect.width,
+        height: rect.height,
+        ref_zoom: DEFAULT_MAP_ZOOM,
+      };
+    }
+    return screenRectToStoredMapRect(rect, mapFrame, (pt) =>
+      mapBgRef?.unproject(pt) ?? null,
+    );
+  }
+
+  function emitChanges(
+    changes: CanvasChange[],
+    options?: { fit?: boolean },
+  ): void {
+    if (changes.length === 0) return;
+    if (!isMapMode || !mapFrame) {
+      onchange(changes);
+      return;
+    }
+    const stored = frameChangesToStoredMapChanges(
+      changes,
+      rawObjectsById,
+      mapFrame,
+      {
+        unprojectScreen: (pt) => mapBgRef?.unproject(pt) ?? null,
+        pinModes: mapLodState.visiblePinModes,
+      },
+    );
+    onchange(stored);
+    if (options?.fit) {
+      for (const change of stored) {
+        if (change.values.coordinates) {
+          mapBgRef?.jumpToCamera({
+            center: [
+              change.values.coordinates.lng,
+              change.values.coordinates.lat,
+            ],
+          });
+          break;
+        }
+      }
+    }
+  }
+
+  function emitCreate(init: CanvasObjectInit): Promise<CanvasObjectId | null> {
+    if (!isMapMode || !mapFrame) return oncreate(init);
+    const stored = frameInitToStoredMapInit(init, mapFrame, (pt) =>
+      mapBgRef?.unproject(pt) ?? null,
+    );
+    return oncreate(stored);
+  }
+
+  function handleClusterClick(cluster: MapLodCluster): void {
+    if (!mapBgRef || !mapFrame) return;
+    const [[w, s], [e, n]] = cluster.bounds;
+    if (Math.abs(e - w) > 1e-6 || Math.abs(n - s) > 1e-6) {
+      mapBgRef.fitToFit(
+        {
+          kind: "bounds",
+          bounds: cluster.bounds,
+          maxZoom: Math.min(MAX_MAP_ZOOM, Math.max(mapFrame.zoom + 2, 16)),
+        },
+        true,
+      );
+    } else {
+      mapBgRef.zoomTo(
+        Math.min(MAX_MAP_ZOOM, mapFrame.zoom + 2),
+        { x: cluster.x, y: cluster.y },
+        true,
+      );
+    }
+  }
+
+  function copyPinCoordinates(lat: number, lng: number): void {
+    const text = formatDecimalCoordinates(lat, lng);
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(text).catch(() => undefined);
+    }
+    showFeedback(`Copied ${text}`);
+  }
+
+  function pinLinkAnchor(property: CanvasPinLinkableProperty): string {
+    return `[data-canvas="${CSS.escape(sectionId)}"] [data-map-link="${property}"]`;
+  }
+
+  function openPinProperties(pin: CanvasObject): void {
+    entered = true;
+    tool = "select";
+    nextPanelCollapsed = true;
+    selection = [pin.id];
+    pushSelectionToEngine([pin.id], false);
+    const projected = shownIndex.byId.get(pin.id);
+    const cx = projected
+      ? (projected.x + projected.width / 2) * liveViewport.zoom + liveViewport.x
+      : (viewSize.width || 320) / 2;
+    const cy = projected
+      ? (projected.y + projected.height / 2) * liveViewport.zoom + liveViewport.y
+      : toolbarClearTop();
+    menu = {
+      view: "properties",
+      x: Math.round(Math.max(8, cx)),
+      y: Math.round(Math.max(toolbarClearTop(), cy)),
+    };
+    void tick().then(() => {
+      if (!destroyed && menuOpen) popoverRef?.focusPanel();
+    });
+  }
+
+  async function placePin(screen: Point, point: Point): Promise<void> {
+    if (!canWrite || !map?.onCreatePin) return;
+    const coords =
+      mapBgRef?.unproject(screen) ??
+      (mapFrame ? framePointToLngLat(point, mapFrame) : null);
+    if (!coords) return;
+    const gen = (createGeneration += 1);
+    tool = "select";
+    nextPanelCollapsed = true;
+    const id = await map.onCreatePin({
+      coordinates: {
+        lat: roundCoordinate(clampLat(coords.lat)),
+        lng: roundCoordinate(wrapLng(coords.lng)),
+      },
+      name: "",
+      icon: activePinStyle.icon,
+      color: activePinStyle.color,
+    });
+    if (destroyed || !id || gen !== createGeneration) return;
+    selection = [id];
+    entered = true;
+    pushSelectionToEngine([id], false);
+    await tick();
+    if (destroyed || gen !== createGeneration) return;
+    const placed = shownIndex.byId.get(id) ?? rawObjectsById.get(id);
+    if (placed) openPinProperties(placed);
+  }
+
+  function zoomMapByWheel(event: WheelEvent, screen: Point): void {
+    if (!mapBgRef) return;
+    const unit =
+      event.deltaMode === 1 ? 32 : event.deltaMode === 2 ? 400 : 1;
+    const normalized = event.deltaY * unit;
+    if (!Number.isFinite(normalized) || normalized === 0) return;
+    const deltaZoom = Math.max(-1.5, Math.min(1.5, -normalized * 0.0025));
+    const current = mapBgRef.getCamera()?.zoom ?? mapZoom;
+    mapBgRef.zoomTo(current + deltaZoom, screen, false);
+  }
+
+  function pinchMapTo(
+    dx: number,
+    dy: number,
+    scaleFactor: number,
+    around: Point,
+  ): void {
+    if (!mapBgRef) return;
+    if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
+      mapBgRef.panBy(-dx, -dy, false);
+    }
+    if (Number.isFinite(scaleFactor) && scaleFactor > 0 && Math.abs(scaleFactor - 1) > 1e-4) {
+      const current = mapBgRef.getCamera()?.zoom ?? mapZoom;
+      mapBgRef.zoomTo(current + Math.log2(scaleFactor), around, false);
+    }
+  }
 
   const uid = $props.id();
 
@@ -549,11 +1035,22 @@
         return;
       }
       selection = withGroups(objects, picked);
-      if (request.reveal) {
+      if (request.reveal || request.fit) {
         revealSelection(request.focusSurface ?? true);
+        if (request.openProperties && picked.length === 1) {
+          const targetObj =
+            shownIndex.byId.get(picked[0]!) ?? rawObjectsById.get(picked[0]!);
+          if (targetObj) openPinProperties(targetObj);
+        }
         return;
       }
       if (picked.length > 0) entered = true;
+      if (request.openProperties && picked.length === 1) {
+        const targetObj =
+          shownIndex.byId.get(picked[0]!) ?? rawObjectsById.get(picked[0]!);
+        if (targetObj) openPinProperties(targetObj);
+        return;
+      }
       if (canWrite && !inView && picked.length === 1) {
         const created = objects.find((object) => object.id === picked[0]);
         if (created?.block?.type === "link" && created.block.link === null) {
@@ -582,6 +1079,16 @@
   }
 
   function centerViewportOn(targets: readonly CanvasObject[]): void {
+    if (isMapMode) {
+      const rawTargets = targets
+        .map((target) => rawObjectsById.get(target.id) ?? target)
+        .filter((target): target is CanvasObject => Boolean(target));
+      const fit = mapBoundsForCanvasObjects(rawTargets);
+      if (fit.kind !== "empty") {
+        mapBgRef?.fitToFit(fit, true);
+      }
+      return;
+    }
     const bounds = boundsForReveal(targets);
     const toolbar = root?.querySelector<HTMLElement>(".canvas-toolbar");
     const covered = toolbar ? toolbar.offsetTop + toolbar.offsetHeight : 0;
@@ -618,6 +1125,7 @@
   }
 
   $effect.pre(() => {
+    if (isMapMode) return;
     const saved = viewports.get(sectionId) ?? { x: 0, y: 0, zoom: 1 };
     liveViewport = saved;
     viewport = saved;
@@ -673,6 +1181,7 @@
   $effect(() => {
     const canvas = canvasEl;
     const hostSurface = surface;
+    const transparent = isMapMode;
     if (!canvas || !hostSurface) {
       untrack(() => {
         if (engine) {
@@ -692,6 +1201,7 @@
       const created = new CanvasBlockRenderEngine(
         canvas,
         root ?? hostSurface,
+        { transparentBackground: transparent },
       );
       const dpr =
         typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
@@ -722,13 +1232,19 @@
     document.addEventListener("visibilitychange", onVisibility);
 
     const media = window.matchMedia?.("(prefers-color-scheme: dark)");
-    const onSchemeChange = () => inst.refreshTheme();
+    const onSchemeChange = () => {
+      darkTheme = readDarkThemeActive();
+      inst.refreshTheme();
+    };
     media?.addEventListener?.("change", onSchemeChange);
 
     let rootObserver: MutationObserver | null = null;
     let headObserver: MutationObserver | null = null;
     if (typeof MutationObserver === "function") {
-      rootObserver = new MutationObserver(() => inst.refreshTheme());
+      rootObserver = new MutationObserver(() => {
+        darkTheme = readDarkThemeActive();
+        inst.refreshTheme();
+      });
       rootObserver.observe(document.documentElement, {
         attributes: true,
         attributeFilter: ["style", "class", "data-theme"],
@@ -740,6 +1256,7 @@
               rec.target instanceof HTMLMetaElement &&
               rec.target.name === "color-scheme"
             ) {
+              darkTheme = readDarkThemeActive();
               inst.refreshTheme();
               return;
             }
@@ -748,6 +1265,7 @@
                 node instanceof HTMLMetaElement &&
                 node.name === "color-scheme"
               ) {
+                darkTheme = readDarkThemeActive();
                 inst.refreshTheme();
                 return;
               }
@@ -781,7 +1299,7 @@
 
   $effect(() => {
     const inst = engine;
-    const overlay = hasDomPortals ? overlayCanvasEl : null;
+    const overlay = needsOverlayCanvas ? overlayCanvasEl : null;
     if (!inst) return;
     inst.setOverlayCanvas(overlay);
     return () => {
@@ -826,7 +1344,9 @@
         const from = size;
         size = next;
         viewSize = next;
-        if (
+        if (isMapMode) {
+          mapBgRef?.resize();
+        } else if (
           from.width !== 0 &&
           from.height !== 0 &&
           liveGesture?.kind !== "height"
@@ -869,6 +1389,7 @@
   });
   $effect(() => {
     if (
+      isMapMode ||
       !fitOnMount ||
       destroyed ||
       loading ||
@@ -946,6 +1467,13 @@
   }
 
   function panBy(dx: number, dy: number): void {
+    if (isMapMode) {
+      if (following !== null) following = null;
+      if (menu !== null) menu = null;
+      if (!nextPanelCollapsed) nextPanelCollapsed = true;
+      mapBgRef?.panBy(-dx, -dy, true);
+      return;
+    }
     moveView({ ...liveViewport, x: liveViewport.x + dx, y: liveViewport.y + dy });
   }
 
@@ -1066,6 +1594,7 @@
 
   function isPresetTool(candidate: Tool): boolean {
     return (
+      candidate === "pin" ||
       candidate === "rectangle" ||
       candidate === "ellipse" ||
       candidate === "diamond" ||
@@ -1141,6 +1670,7 @@
   }
 
   function dismissPopupsOnLeave(): void {
+    if (popoverRef?.isEmojiPickerOpen?.()) return;
     if (focusOutTimer !== null) {
       clearTimeout(focusOutTimer);
       focusOutTimer = null;
@@ -1159,7 +1689,7 @@
     const el = target instanceof Element ? target : target.parentElement;
     return Boolean(
       el?.closest(
-        ".view-source-picker, .search-picker-menu, .reference-picker, .mention-picker, .slash-picker, .table-column-editor, .rich-text-toolbar, .rich-text-link-popup, .rich-text-link-panel, .rich-text-colors, .floating-menu",
+        ".view-source-picker, .search-picker-menu, .reference-picker, .mention-picker, .slash-picker, .table-column-editor, .rich-text-toolbar, .rich-text-link-popup, .rich-text-link-panel, .rich-text-colors, .floating-menu, .emoji-picker-portal, .emoji-picker-popover",
       ),
     );
   }
@@ -1298,6 +1828,7 @@
     }
   }
   $effect(() => {
+    if (isMapMode) return;
     const size = viewSize;
     if (size.width === 0 || size.height === 0) return;
     const view = viewOf(liveViewport, size);
@@ -1331,6 +1862,15 @@
       untrack(() => (following = null));
       return;
     }
+    if (isMapMode) {
+      untrack(() =>
+        mapBgRef?.jumpToCamera({
+          center: [view.x, view.y],
+          zoom: view.zoom,
+        }),
+      );
+      return;
+    }
     const size = viewSize;
     untrack(() => setViewport(followViewport(view, size)));
   });
@@ -1345,13 +1885,133 @@
     following = key;
   }
 
+  const selectionSet = $derived(new Set(selection));
+
+  const mapLodState = $derived.by(() => {
+    if (!isMapMode || !mapFrame) {
+      return {
+        visiblePinModes: new Map<MapObjectId, "full" | "dot">(),
+        clusterPinIds: new Map<MapObjectId, string>(),
+        clusters: [] as readonly MapLodCluster[],
+        labeledPinIds: new Set<MapObjectId>(),
+      };
+    }
+    const projectLngLat = mapFrame.is3dOrGlobe
+      ? (coords: { lat: number; lng: number }) => mapBgRef?.project(coords) ?? null
+      : undefined;
+    const pinInputs: MapLodPinInput[] = [];
+    for (const object of objects) {
+      if (object.shape !== "pin" || !object.pin?.coordinates) continue;
+      const coords = object.pin.coordinates;
+      let screen: Point | null;
+      if (mapFrame.is3dOrGlobe && projectLngLat) {
+        if (
+          mapFrame.projection === "globe" &&
+          isGlobePointOccluded(mapFrame.center, coords)
+        ) {
+          continue;
+        }
+        screen = projectLngLat(coords);
+      } else {
+        const m = lngLatToMercator(coords);
+        const framePt = mercatorToFramePoint(m.mx, m.my, mapFrame);
+        screen = framePt
+          ? {
+              x: framePt.x * mapFrame.viewport.zoom + mapFrame.viewport.x,
+              y: framePt.y * mapFrame.viewport.zoom + mapFrame.viewport.y,
+            }
+          : null;
+      }
+      if (!screen || !Number.isFinite(screen.x) || !Number.isFinite(screen.y)) {
+        continue;
+      }
+      pinInputs.push({
+        id: object.id as unknown as MapObjectId,
+        x: screen.x,
+        y: screen.y,
+        lat: coords.lat,
+        lng: coords.lng,
+        name: object.text,
+        color: object.pin.color,
+        protected: selectionSet.has(object.id),
+      });
+    }
+    return computeMapLod(
+      pinInputs,
+      { width: mapFrame.width, height: mapFrame.height },
+      effectiveMapDisplay.pinLabels,
+    );
+  });
+
+  const projectedObjects = $derived.by(() => {
+    if (!isMapMode || !mapFrame) return objects;
+    const projectLngLat = mapFrame.is3dOrGlobe
+      ? (coords: { lat: number; lng: number }) => mapBgRef?.project(coords) ?? null
+      : undefined;
+    const out: CanvasObject[] = [];
+    for (const object of objects) {
+      if (object.shape === "pin") {
+        const pinId = object.id as unknown as MapObjectId;
+        if (mapLodState.clusterPinIds.has(pinId)) continue;
+        const pinMode = mapLodState.visiblePinModes.get(pinId) ?? "full";
+        const pinLabel = mapLodState.labeledPinIds.has(pinId)
+          ? object.text
+          : "";
+        const projected = projectMapObjectToFrame(object, mapFrame, {
+          projectLngLat,
+          pinMode,
+          pinLabel,
+        });
+        if (projected) out.push(projected);
+        continue;
+      }
+      const projected = projectMapObjectToFrame(object, mapFrame, {
+        projectLngLat,
+      });
+      if (projected) out.push(projected);
+    }
+    return out;
+  });
+
+  const projectedPointers = $derived.by<AwarenessPointer[]>(() => {
+    if (!isMapMode || !mapFrame || pointers.length === 0) return pointers;
+    const projectLngLat = mapFrame.is3dOrGlobe
+      ? (coords: { lat: number; lng: number }) => mapBgRef?.project(coords) ?? null
+      : undefined;
+    const out: AwarenessPointer[] = [];
+    for (const pointer of pointers) {
+      const mapped = mercatorToFramePoint(
+        pointer.x,
+        pointer.y,
+        mapFrame,
+        projectLngLat,
+      );
+      if (!mapped) continue;
+      out.push({ ...pointer, x: mapped.x, y: mapped.y });
+    }
+    return out;
+  });
+
   const shown = $derived.by(() => {
     const keys = Object.keys(drafts);
-    if (keys.length === 0) return objects;
-    return objects.map((object) => {
+    if (keys.length === 0) return projectedObjects;
+    return projectedObjects.map((object) => {
       const draft = drafts[object.id];
       return draft ? { ...object, ...draft } : object;
     });
+  });
+
+  const shownPins = $derived.by(() => {
+    if (!isMapMode) return [] as CanvasObject[];
+    return shown.filter((object) => object.shape === "pin" && Boolean(object.pin));
+  });
+
+  const mapClusters = $derived.by(() => {
+    if (!isMapMode) return [] as Array<{ cluster: MapLodCluster; screen: Point }>;
+    return mapLodState.clusters.map((cluster) => ({
+      cluster,
+      screen: { x: cluster.x, y: cluster.y },
+    }));
   });
 
   const shownIndex = $derived.by(() => {
@@ -1424,7 +2084,6 @@
     };
   });
 
-  const selectionSet = $derived(new Set(selection));
   const selected = $derived.by(() => {
     if (selection.length === 0) return [] as CanvasObject[];
     const result: CanvasObject[] = [];
@@ -1432,7 +2091,9 @@
     for (let i = 0; i < selection.length; i += 1) {
       const id = selection[i];
       if (!id || seen.has(id)) continue;
-      const obj = shownIndex.byId.get(id);
+      const obj =
+        shownIndex.byId.get(id) ??
+        (isMapMode ? rawObjectsById.get(id) : undefined);
       if (obj) {
         seen.add(id);
         result.push(obj);
@@ -1501,7 +2162,11 @@
     return next;
   });
   const selectedShapes = $derived(
-    selected.filter((object) => object.shape !== "arrow"),
+    selected.filter(
+      (object) =>
+        object.shape !== "arrow" &&
+        (object.shape !== "pin" || Boolean(object.pin?.coordinates)),
+    ),
   );
   const selectionBounds = $derived(boundsOf(selectedShapes));
   const objectIdSet = $derived(
@@ -2068,6 +2733,7 @@
         editingObject !== null &&
         !(editingObject.shape === "block" && editingObject.block)),
   );
+  const needsOverlayCanvas = $derived(isMapMode || hasDomPortals);
   const remoteFrames = $derived.by<CanvasRemoteFrame[]>(() => {
     if (selections.length === 0) return [];
     const rings = new Map<string, number>();
@@ -2193,16 +2859,18 @@
       snapGuides: liveSnapGuides,
       marqueeRect: liveMarqueeRect,
       remoteFrames,
-      remotePointers: pointers,
+      remotePointers: projectedPointers,
       liveBlockIds,
       linkLabel,
     });
   });
   const shapeTool = $derived(
-    tool !== "hand" && tool !== "select" && tool !== "arrow",
+    tool !== "hand" && tool !== "select" && tool !== "arrow" && tool !== "pin",
   );
   const menuOpen = $derived(
-    menu?.view === "properties" && canWrite && selected.length > 0,
+    menu?.view === "properties" &&
+      selected.length > 0 &&
+      (canWrite || (isMapMode && single?.shape === "pin")),
   );
   const actionsOpen = $derived(
     menu?.view === "menu" && canWrite && selected.length > 0,
@@ -2338,11 +3006,22 @@
       const movingIds = moveTopology?.shapeIds;
       let hasMovingDomPortal = false;
       if (next !== null && movingIds && movingIds.size > 0) {
-        for (let i = 0; i < liveBlocks.length; i += 1) {
-          const lb = liveBlocks[i];
-          if (lb && movingIds.has(lb.id)) {
-            hasMovingDomPortal = true;
-            break;
+        if (isMapMode) {
+          for (let i = 0; i < shownPins.length; i += 1) {
+            const sp = shownPins[i];
+            if (sp && movingIds.has(sp.id)) {
+              hasMovingDomPortal = true;
+              break;
+            }
+          }
+        }
+        if (!hasMovingDomPortal) {
+          for (let i = 0; i < liveBlocks.length; i += 1) {
+            const lb = liveBlocks[i];
+            if (lb && movingIds.has(lb.id)) {
+              hasMovingDomPortal = true;
+              break;
+            }
           }
         }
         if (!hasMovingDomPortal) {
@@ -2453,7 +3132,7 @@
       void create(init, edit);
     },
     showFeedback,
-    onChange: (changes) => onchange(changes),
+    onChange: (changes) => emitChanges(changes),
     onHeight: (next) => onheight(next),
     checkDragConflict: (ids) => {
       const winner = findWinningConflictingDrag(
@@ -2463,8 +3142,57 @@
       );
       return winner ? winner.name : null;
     },
-    getOnPointer: () => onpointer,
-    getOnPasteFiles: () => onpastefiles,
+    getOnPointer: () =>
+      onpointer
+        ? isMapMode
+          ? (point) => {
+              if (!point || !mapFrame) {
+                onpointer(null);
+                return;
+              }
+              const m = framePointToMercator(point, mapFrame, (pt) =>
+                mapBgRef?.unproject(pt) ?? null,
+              );
+              onpointer({ x: m.mx, y: m.my });
+            }
+          : onpointer
+        : undefined,
+    getOnPasteFiles: () =>
+      isMapMode && map?.onPasteFilesMap
+        ? (files, atFrame) => {
+            const atScreen = {
+              x: atFrame.x * liveViewport.zoom + liveViewport.x,
+              y: atFrame.y * liveViewport.zoom + liveViewport.y,
+            };
+            map.onPasteFilesMap?.(files, atScreen, toStoredMapRect);
+          }
+        : onpastefiles,
+    placePin: (screen, point) => {
+      void placePin(screen, point);
+    },
+    openPinProperties,
+    panCameraBy: (dx, dy) => {
+      if (!isMapMode) return;
+      if (following !== null) following = null;
+      if (menu !== null) menu = null;
+      if (!nextPanelCollapsed) nextPanelCollapsed = true;
+      mapBgRef?.panBy(-dx, -dy, false);
+    },
+    zoomCameraByWheel: (event, screen) => {
+      if (!isMapMode) return;
+      zoomMapByWheel(event, screen);
+    },
+    pinchCameraTo: (dx, dy, scaleFactor, around) => {
+      if (!isMapMode) return;
+      pinchMapTo(dx, dy, scaleFactor, around);
+    },
+    canTiltRotate: () =>
+      Boolean(isMapMode && effectiveMapDisplay.tilt3d && mapReady),
+    rotatePitchCameraBy: (dx, dy) => {
+      if (!isMapMode) return;
+      mapBgRef?.rotatePitchBy(dx * 0.45, -dy * 0.35);
+    },
+    isMapMode: () => isMapMode,
   });
 
   const keyboard = createCanvasKeyboardController({
@@ -2484,6 +3212,14 @@
       tool = next;
     },
     getShapeTool: () => shapeTool,
+    hasPin: () => isMapMode && Boolean(map?.onCreatePin),
+    toggleMapLayers: () => {
+      if (!isMapMode || !mapInteractive) return;
+      entered = true;
+      nextPanelCollapsed = true;
+      menu = null;
+      mapDisplayMenuOpen = !mapDisplayMenuOpen;
+    },
     getNextPanelCollapsed: () => nextPanelCollapsed,
     setNextPanelCollapsed: (next) => {
       nextPanelCollapsed = next;
@@ -2537,9 +3273,11 @@
     removeSelected,
     startEditing,
     addFromPage,
-    canInsert: () => Boolean(oninsert),
+    canInsert: () => Boolean(isMapMode ? (map?.onInsertMap ?? oninsert) : oninsert),
     openInsertMenu: (fromKey) => {
-      if (!canWrite || !oninsert) return;
+      if (!canWrite || !(isMapMode ? (map?.onInsertMap ?? oninsert) : oninsert)) {
+        return;
+      }
       nextPanelCollapsed = true;
       toolbarRef?.openInsertMenu(fromKey);
     },
@@ -2621,9 +3359,14 @@
         if (cut && !canWrite) return false;
         const copied = oncopyobjects(copyIds);
         if (!copied) return false;
-        data.setData(CANVAS_CLIPBOARD_MIME, copied.payload);
+        if (isMapMode) {
+          data.setData(MAP_CLIPBOARD_MIME, copied.payload);
+          lastMapClipboard = copied;
+        } else {
+          data.setData(CANVAS_CLIPBOARD_MIME, copied.payload);
+          lastCanvasClipboard = copied;
+        }
         if (copied.plain !== "") data.setData("text/plain", copied.plain);
-        lastCanvasClipboard = copied;
         lastPastedPayload = null;
         pasteCascade = 0;
         if (cut) {
@@ -2654,10 +3397,12 @@
           return false;
         }
         if (gestures.isRecentMiddleClick()) return true;
-        const at = toCanvasPoint(liveViewport, gestures.viewCenter());
+        const atScreen = gestures.viewCenter();
+        const at = toCanvasPoint(liveViewport, atScreen);
         const files = transferImageFiles(event?.clipboardData ?? null);
         const rawPlain = data.getData("text/plain") ?? "";
         const rawHtml = data.getData("text/html") ?? "";
+        const directMap = data.getData(MAP_CLIPBOARD_MIME);
         const directCanvas = data.getData(CANVAS_CLIPBOARD_MIME);
         const hasOtherPlanrs = data.types.some((type) =>
           type.startsWith("application/x-planrs-"),
@@ -2668,8 +3413,74 @@
             new DOMParser().parseFromString(rawHtml, "text/html").body
               .textContent ?? ""
           ).trim() === rawPlain.trim();
+        if (isMapMode && map?.onPasteMapObjects) {
+          const fallbackMap =
+            !directMap &&
+            !directCanvas &&
+            !hasOtherPlanrs &&
+            files.length === 0 &&
+            htmlMatchesPlain &&
+            lastMapClipboard !== null &&
+            rawPlain === lastMapClipboard.plain
+              ? lastMapClipboard.payload
+              : "";
+          const fallbackCanvas =
+            !directMap &&
+            !directCanvas &&
+            !fallbackMap &&
+            !hasOtherPlanrs &&
+            files.length === 0 &&
+            htmlMatchesPlain &&
+            lastCanvasClipboard !== null &&
+            rawPlain === lastCanvasClipboard.plain
+              ? lastCanvasClipboard.payload
+              : "";
+          const rawMapPayload = directMap || fallbackMap;
+          const rawCanvasPayload = directCanvas || fallbackCanvas;
+          const parsedPayload = rawMapPayload
+            ? parseMapObjectsClipboard(rawMapPayload)
+            : rawCanvasPayload
+              ? parseCanvasObjectsClipboard(rawCanvasPayload)
+              : null;
+          const activeRaw = rawMapPayload || rawCanvasPayload;
+          if (parsedPayload) {
+            const step =
+              activeRaw === lastPastedPayload ? pasteCascade + 1 : 1;
+            lastPastedPayload = activeRaw;
+            pasteCascade = step;
+            void map
+              .onPasteMapObjects(parsedPayload, {
+                center: mapFrame?.center ?? null,
+                viewportBounds: mapBgRef?.getBounds() ?? null,
+                zoom: mapFrame?.zoom ?? DEFAULT_MAP_ZOOM,
+                step,
+              })
+              .then((ids) => {
+                if (!destroyed && ids.length > 0) {
+                  selection = ids;
+                  entered = true;
+                  tool = "select";
+                  menu = null;
+                  pushSelectionToEngine(ids, false);
+                  surface?.focus({ preventScroll: true });
+                }
+              });
+            return true;
+          }
+          if (files.length > 0) {
+            if (!map.onPasteFilesMap) return false;
+            map.onPasteFilesMap(files, atScreen, toStoredMapRect);
+            return true;
+          }
+          const href = loneLink(rawPlain);
+          if (!href || !map.onPasteLinkMap) return false;
+          if (rawHtml && !htmlIsLoneLink(rawHtml, href)) return false;
+          map.onPasteLinkMap(href, atScreen, toStoredMapRect);
+          return true;
+        }
         const fallbackCanvas =
           !directCanvas &&
+          !directMap &&
           !hasOtherPlanrs &&
           files.length === 0 &&
           htmlMatchesPlain &&
@@ -2688,6 +3499,36 @@
             const viewportRect = canvasViewportRect(liveViewport, viewSize, 0);
             void pasteCopiedObjects(parsed, { at, viewportRect, step });
             return true;
+          }
+        }
+        if (directMap && onpasteobjects) {
+          const parsedMap = parseMapObjectsClipboard(directMap);
+          if (parsedMap) {
+            const canvasItems = parsedMap.objects.filter(
+              (entry) =>
+                entry.type === "canvas_object" ||
+                entry.type === "checklist" ||
+                entry.type === "table",
+            );
+            if (canvasItems.length > 0) {
+              const converted: CanvasObjectsClipboardPayload = {
+                version: 1,
+                objects: canvasItems.map((entry) => ({
+                  id: entry.id as unknown as CanvasObjectId,
+                  type: entry.type as "canvas_object" | "checklist" | "table",
+                  fields: entry.fields,
+                  ...(entry.entries ? { entries: entry.entries } : {}),
+                  ...(entry.table ? { table: entry.table } : {}),
+                })),
+              };
+              const step =
+                directMap === lastPastedPayload ? pasteCascade + 1 : 1;
+              lastPastedPayload = directMap;
+              pasteCascade = step;
+              const viewportRect = canvasViewportRect(liveViewport, viewSize, 0);
+              void pasteCopiedObjects(converted, { at, viewportRect, step });
+              return true;
+            }
           }
         }
         if (files.length > 0) {
@@ -2820,7 +3661,7 @@
     const ghost = { key: (ghostKey += 1), ...init };
     if (init.shape !== "arrow") ghosts = [...ghosts, ghost];
     tool = "select";
-    const id = await oncreate(init);
+    const id = await emitCreate(init);
     if (destroyed) return;
     ghosts = ghosts.filter((entry) => entry.key !== ghost.key);
     if (!id) return;
@@ -2860,6 +3701,7 @@
 
   function finishDraw(shape: CanvasShape, start: Point, end: Point): void {
     const dragged = rectFromPoints(start, end);
+    const screenToFrame = isMapMode ? Math.max(1e-6, liveViewport.zoom) : 1;
     const tiny =
       dragged.width * liveViewport.zoom < DRAG_THRESHOLD * 2 &&
       dragged.height * liveViewport.zoom < DRAG_THRESHOLD * 2;
@@ -2867,8 +3709,10 @@
       const box = fitTextBox(
         { ...start, width: 0, height: 0 },
         {
-          width: 120,
-          height: measureCanvasText("", surface, style.font_size).height,
+          width: 120 / screenToFrame,
+          height:
+            measureCanvasText("", surface, style.font_size).height /
+            screenToFrame,
         },
         style.text_align,
         style.text_valign,
@@ -2890,12 +3734,14 @@
       );
       return;
     }
+    const defaultW = CANVAS_DEFAULTS.width / screenToFrame;
+    const defaultH = CANVAS_DEFAULTS.height / screenToFrame;
     const rect = tiny
       ? {
-          x: start.x - CANVAS_DEFAULTS.width / 2,
-          y: start.y - CANVAS_DEFAULTS.height / 2,
-          width: CANVAS_DEFAULTS.width,
-          height: CANVAS_DEFAULTS.height,
+          x: start.x - defaultW / 2,
+          y: start.y - defaultH / 2,
+          width: defaultW,
+          height: defaultH,
         }
       : dragged;
     void create({
@@ -2953,7 +3799,7 @@
         ? []
         : arrow.points.filter((_, index) => !indexes.includes(index));
     if (points.length === arrow.points.length) return;
-    onchange([{ id: arrow.id, values: { points } }]);
+    emitChanges([{ id: arrow.id, values: { points } }]);
   }
 
   function toolbarClearTop(): number {
@@ -3015,11 +3861,15 @@
       }
 
       if (Math.abs(panX) > 2 || Math.abs(panY) > 2) {
-        setViewport({
-          ...liveViewport,
-          x: Math.round(liveViewport.x + panX),
-          y: Math.round(liveViewport.y + panY),
-        });
+        if (isMapMode) {
+          mapBgRef?.panBy(-Math.round(panX), -Math.round(panY), false);
+        } else {
+          setViewport({
+            ...liveViewport,
+            x: Math.round(liveViewport.x + panX),
+            y: Math.round(liveViewport.y + panY),
+          });
+        }
         selLeft = selectionBounds.x * liveViewport.zoom + liveViewport.x;
         selRight =
           (selectionBounds.x + selectionBounds.width) * liveViewport.zoom +
@@ -3086,13 +3936,15 @@
   function groupSelected(): void {
     if (!canGroup) return;
     const group = crypto.randomUUID();
-    onchange(selected.map((object) => ({ id: object.id, values: { group } })));
+    emitChanges(
+      selected.map((object) => ({ id: object.id, values: { group } })),
+    );
   }
 
   function ungroupSelected(): void {
     const members = selected.filter((object) => object.group !== null);
     if (members.length === 0) return;
-    onchange(
+    emitChanges(
       members.map((object) => ({ id: object.id, values: { group: null } })),
     );
   }
@@ -3150,7 +4002,9 @@
     if (!current) return;
     editing = null;
     if (destroyed) return;
-    const object = objects.find((entry) => entry.id === current.id);
+    const object =
+      shownIndex.byId.get(current.id) ??
+      objects.find((entry) => entry.id === current.id);
     if (!object) return;
     if (refocus) surface?.focus({ preventScroll: true });
     if (object.block && canvasBlockNamedApart(object.block)) {
@@ -3172,6 +4026,7 @@
     const nextValues: Partial<CanvasValues> = {};
     if (nextText !== object.text) nextValues.text = nextText;
     if (object.shape === "text") {
+      const vs = object.visualScale ?? 1;
       const measured = measureCanvasText(nextText, surface, object.font_size);
       const keepWidth =
         isLocked(object, "width") ||
@@ -3183,8 +4038,8 @@
         fitTextBox(
           object,
           {
-            width: keepWidth ? object.width : measured.width,
-            height: keepHeight ? object.height : measured.height,
+            width: keepWidth ? object.width : measured.width * vs,
+            height: keepHeight ? object.height : measured.height * vs,
           },
           object.text_align,
           object.text_valign,
@@ -3197,7 +4052,7 @@
       }
     }
     if (Object.keys(nextValues).length > 0) {
-      onchange([{ id: object.id, values: nextValues }]);
+      emitChanges([{ id: object.id, values: nextValues }]);
     }
   }
 
@@ -3210,7 +4065,13 @@
 
   async function duplicateSelected(): Promise<void> {
     if (selected.length === 0) return;
-    const ids = await onduplicate(selected.map((object) => object.id));
+    const ids =
+      isMapMode && map?.onDuplicateMap
+        ? await map.onDuplicateMap(
+            selected.map((object) => object.id),
+            16 / mapWorldSize(mapFrame?.zoom ?? DEFAULT_MAP_ZOOM),
+          )
+        : await onduplicate(selected.map((object) => object.id));
     if (!destroyed && ids.length > 0) selection = ids;
   }
 
@@ -3220,13 +4081,32 @@
     onstyle?.(next);
     if (!menuOpen) return;
     const changes = selected.flatMap((object): CanvasChange[] => {
-      const rest: Partial<CanvasValues> = { ...nextStyleValues };
+      if (object.shape === "pin") {
+        if (
+          nextStyleValues.stroke &&
+          !object.pin?.locked.includes("color")
+        ) {
+          return [{ id: object.id, values: { color: nextStyleValues.stroke } }];
+        }
+        return [];
+      }
+      const rest: CanvasChange["values"] = { ...nextStyleValues };
       if (object.shape === "arrow") {
         if (rest.stroke_style === "none") delete rest.stroke_style;
         delete rest.text_color;
         delete rest.font_size;
         delete rest.text_align;
         delete rest.text_valign;
+        if (object.arrowHeads !== undefined) {
+          if (rest.stroke && !isLocked(object, "stroke")) {
+            rest.color = rest.stroke;
+          }
+          delete rest.stroke;
+          delete rest.stroke_width;
+          delete rest.arrow_style;
+          delete rest.fill;
+          delete rest.corner;
+        }
       } else {
         delete rest.arrow_style;
       }
@@ -3237,6 +4117,7 @@
         delete rest.text_valign;
       }
       if (object.shape === "text" && rest.font_size) {
+        const vs = object.visualScale ?? 1;
         const measured = measureCanvasText(
           object.text,
           surface,
@@ -3245,7 +4126,7 @@
         const box = rounded(
           fitTextBox(
             object,
-            measured,
+            { width: measured.width * vs, height: measured.height * vs },
             rest.text_align ?? object.text_align,
             rest.text_valign ?? object.text_valign,
           ),
@@ -3258,7 +4139,7 @@
         ? [{ id: object.id, values: rest }]
         : [];
     });
-    if (changes.length > 0) onchange(changes);
+    if (changes.length > 0) emitChanges(changes);
   }
 
   function renameSelected(): void {
@@ -3277,6 +4158,10 @@
 
   function zoomBy(direction: 1 | -1): void {
     entered = true;
+    if (isMapMode) {
+      mapBgRef?.stepZoom(direction);
+      return;
+    }
     moveView(
       zoomAt(
         liveViewport,
@@ -3288,6 +4173,10 @@
 
   function resetZoom(): void {
     entered = true;
+    if (isMapMode) {
+      mapBgRef?.resetZoom();
+      return;
+    }
     moveView(zoomAt(liveViewport, gestures.viewCenter(), 1));
   }
 
@@ -3309,6 +4198,10 @@
 
   function fitToContent(): void {
     entered = true;
+    if (isMapMode) {
+      mapBgRef?.fitToFit(mapBoundsForCanvasObjects(objects), true, true);
+      return;
+    }
     const bounds = boundsForReveal(shown);
     if (!bounds) {
       moveView({ x: 0, y: 0, zoom: 1 });
@@ -3348,6 +4241,7 @@
       await tick();
       if (destroyed) return;
       gestures.invalidateSurfaceRect();
+      if (isMapMode) mapBgRef?.resize(true);
       if (moves && root) {
         animating = true;
         const animation = root.animate([inPlace, filling], timing);
@@ -3355,7 +4249,10 @@
           .catch(() => undefined)
           .finally(() => {
             animating = false;
-            if (!destroyed) gestures.invalidateSurfaceRect();
+            if (!destroyed) {
+              gestures.invalidateSurfaceRect();
+              if (isMapMode) mapBgRef?.resize(true);
+            }
           });
       }
     } else {
@@ -3373,6 +4270,7 @@
       await tick();
       if (destroyed) return;
       gestures.invalidateSurfaceRect();
+      if (isMapMode) mapBgRef?.resize(true);
     }
     surface?.focus({ preventScroll: true });
   }
@@ -3384,10 +4282,11 @@
   function addFromPage(): void {
     nextPanelCollapsed = true;
     const rect = surface?.getBoundingClientRect();
-    const center = toCanvasPoint(liveViewport, {
+    const screenCenter = {
       x: (rect?.width ?? 0) / 2,
       y: (rect?.height ?? 0) / 2,
-    });
+    };
+    const center = toCanvasPoint(liveViewport, screenCenter);
     const addPageEl = root?.querySelector<HTMLElement>("[data-canvas-add-page]");
     const compactAddEl = root?.querySelector<HTMLElement>(
       "[data-canvas-compact-add]",
@@ -3402,6 +4301,19 @@
     const anchor = useCompactAnchor
       ? `[data-canvas="${CSS.escape(sectionId)}"] [data-canvas-compact-add]`
       : `[data-canvas="${CSS.escape(sectionId)}"] [data-canvas-add-page]`;
+    if (isMapMode && map?.onAddFromPageMap) {
+      map.onAddFromPageMap(
+        anchor,
+        screenCenter,
+        { ...style, fill: leastUsedInk(objects) },
+        toStoredMapRect,
+      );
+      return;
+    }
+    if (isMapMode && map?.onPinLink) {
+      map.onPinLink(null, "coordinates", anchor);
+      return;
+    }
     onlink(
       null,
       "text",
@@ -3447,9 +4359,16 @@
     class:following={followed !== null}
     class:share-placing={sharePlacementActive && canWrite}
     data-canvas={sectionId}
+    data-map={isMapMode ? sectionId : undefined}
     data-canvas-entered={entered || expanded ? "" : undefined}
+    data-map-entered={isMapMode && (entered || expanded) ? "" : undefined}
     data-canvas-paste={canWrite &&
-    (onpasteobjects || onpastefiles || onpastelink)
+    (onpasteobjects ||
+      map?.onPasteMapObjects ||
+      onpastefiles ||
+      map?.onPasteFilesMap ||
+      onpastelink ||
+      map?.onPasteLinkMap)
       ? ""
       : undefined}
     style:--canvas-follow={followed?.color}
@@ -3473,14 +4392,15 @@
       bind:this={surface}
       class="canvas-surface"
       class:panning
-      class:dragging={gesture?.kind === "pan"}
+      class:dragging={gesture?.kind === "pan" || gesture?.kind === "tiltRotate"}
       class:zooming={zoomActive}
       class:dragging-many={draggingMany}
-      class:drawing={shapeTool || tool === "arrow"}
+      class:drawing={shapeTool || tool === "arrow" || tool === "pin"}
+      data-map-mode={isMapMode ? "" : undefined}
       tabindex="0"
       role="application"
-      aria-label="Canvas"
-      aria-roledescription="canvas"
+      aria-label={isMapMode ? "Map" : "Canvas"}
+      aria-roledescription={isMapMode ? "map" : "canvas"}
       aria-describedby={`${uid}-key-hint`}
       data-tool={tool}
       use:wheelAction
@@ -3503,67 +4423,144 @@
       ondragover={gestures.handleDragOver}
       ondrop={gestures.handleDrop}
       data-canvas-paste={canWrite &&
-      (onpasteobjects || onpastefiles || onpastelink)
+      (onpasteobjects ||
+        map?.onPasteMapObjects ||
+        onpastefiles ||
+        map?.onPasteFilesMap ||
+        onpastelink ||
+        map?.onPasteLinkMap)
         ? ""
         : undefined}
     >
-      <canvas
-        bind:this={canvasEl}
-        class="canvas-render-layer"
-        aria-hidden="true"
-      ></canvas>
-      {#if hasDomPortals}
-        <div bind:this={worldEl} class="canvas-world">
-          <CanvasDomPortalLayer
-            {sectionId}
-            {liveBlocks}
-            {portalShapes}
-            {editingObject}
-            {inViewportIds}
-            {selectionSet}
-            {draggingSelfIds}
-            {draggingRemoteIds}
-            {detailObjectIds}
-            {moveOffset}
-            movingShapeIds={moveTopology?.shapeIds}
+      {#if isMapMode && (!mapOnline || webglUnavailable)}
+        <div
+          class="map-card-offline-body"
+          onpointerdown={(event) => event.stopPropagation()}
+        >
+          <MapOfflineFallback
+            {uid}
+            online={mapOnline}
             {canWrite}
-            {inView}
-            {viewportZoom}
-            {barHeight}
-            {editing}
-            {values}
+            {objects}
+            {selectionSet}
+            pinIcon={activePinStyle.icon}
+            pinColor={activePinStyle.color}
             {linkLabel}
-            {blockContent}
-            {blockBarActions}
-            onEditInput={(value) => {
-              if (editing) editing.value = value;
+            hasAddFromPage={Boolean(map?.onAddFromPageMap || map?.onPinLink)}
+            onSelectObject={(id, additive) => {
+              entered = true;
+              if (additive) {
+                selection = selectionSet.has(id)
+                  ? selection.filter((entry) => entry !== id)
+                  : [...selection, id];
+              } else {
+                selection = [id];
+                const obj = rawObjectsById.get(id);
+                if (obj) openPinProperties(obj);
+              }
             }}
-            onEditorKeydown={keyboard.handleEditorKeydown}
-            onTitleKeydown={keyboard.handleTitleKeydown}
-            onCommitEditing={() => commitEditing()}
-            onCollapseExpanded={() => {
-              if (expanded) expanded = false;
-            }}
+            onCreatePin={map?.onCreatePin}
+            onAddFromPage={addFromPage}
+            onCopyCoordinates={copyPinCoordinates}
           />
         </div>
+      {:else}
+        {#if isMapMode && mapInitialFit}
+          <MapBackgroundLayer
+            bind:this={mapBgRef}
+            {sectionId}
+            display={effectiveMapDisplay}
+            active={expanded || !surfaceHidden}
+            online={mapOnline}
+            {canWrite}
+            initialFit={mapInitialFit}
+            boundsSignature={mapBoundsSignature}
+            hostEl={root}
+            onCameraChange={handleMapCameraChange}
+            onReadyChange={(ready) => {
+              mapReady = ready;
+            }}
+            onWebglUnavailable={(unavailable) => {
+              webglUnavailable = unavailable;
+            }}
+          />
+        {/if}
         <canvas
-          bind:this={overlayCanvasEl}
-          class="canvas-overlay-layer"
+          bind:this={canvasEl}
+          class="canvas-render-layer"
           aria-hidden="true"
         ></canvas>
+        {#if isMapMode}
+          <MapPinLayer
+            pins={shownPins}
+            clusters={mapClusters}
+            {viewport}
+            {selectionSet}
+            movingShapeIds={moveTopology?.shapeIds}
+            {moveOffset}
+            showLabels={effectiveMapDisplay.pinLabels}
+            hostEl={root}
+            {darkTheme}
+            onClusterClick={handleClusterClick}
+          />
+        {/if}
+        {#if hasDomPortals}
+          <div bind:this={worldEl} class="canvas-world">
+            <CanvasDomPortalLayer
+              {sectionId}
+              {liveBlocks}
+              {portalShapes}
+              {editingObject}
+              {inViewportIds}
+              {selectionSet}
+              {draggingSelfIds}
+              {draggingRemoteIds}
+              {detailObjectIds}
+              {moveOffset}
+              movingShapeIds={moveTopology?.shapeIds}
+              {canWrite}
+              {inView}
+              {viewportZoom}
+              {barHeight}
+              {editing}
+              {values}
+              {linkLabel}
+              {blockContent}
+              {blockBarActions}
+              onEditInput={(value) => {
+                if (editing) editing.value = value;
+              }}
+              onEditorKeydown={keyboard.handleEditorKeydown}
+              onTitleKeydown={keyboard.handleTitleKeydown}
+              onCommitEditing={() => commitEditing()}
+              onCollapseExpanded={() => {
+                if (expanded) expanded = false;
+              }}
+            />
+          </div>
+        {/if}
+        {#if needsOverlayCanvas}
+          <canvas
+            bind:this={overlayCanvasEl}
+            class="canvas-overlay-layer"
+            aria-hidden="true"
+          ></canvas>
+        {/if}
       {/if}
       <span class="visually-hidden" aria-live="polite">
         {announcedSelection}
       </span>
 
-      {#if loading && objects.length === 0}
-        <p class="canvas-hint">Loading canvas…</p>
-      {:else if objects.length === 0 && ghosts.length === 0 && !hasDrawPreview && !(sharePlacementActive && canWrite)}
-        <p class="canvas-hint">
-          {canWrite
-            ? "Pick a shape and drag to draw. Double-click to add text. Right-click an object for its properties."
-            : "This canvas is empty."}
-        </p>
+      {#if !isMapMode}
+        {#if loading && objects.length === 0}
+          <p class="canvas-hint">Loading canvas…</p>
+        {:else if objects.length === 0 && ghosts.length === 0 && !hasDrawPreview && !(sharePlacementActive && canWrite)}
+          <p class="canvas-hint">
+            {canWrite
+              ? "Pick a shape and drag to draw. Double-click to add text. Right-click an object for its properties."
+              : "This canvas is empty."}
+          </p>
+        {/if}
       {/if}
     </div>
 
@@ -3589,12 +4586,13 @@
       </div>
     {/if}
 
-    {#if !(sharePlacementActive && canWrite)}
+    {#if !(sharePlacementActive && canWrite) && (!isMapMode || mapInteractive)}
       <CanvasToolbar
         bind:this={toolbarRef}
         {uid}
         {canWrite}
         {tool}
+        hasPin={isMapMode && Boolean(map?.onCreatePin)}
         arrowStyle={style.arrow_style}
         nextPanelOpen={canWrite &&
           !menuOpen &&
@@ -3602,11 +4600,18 @@
           isPresetTool(tool) &&
           !nextPanelCollapsed}
         {addPageOpen}
-        hasInsert={Boolean(oninsert)}
+        hasInsert={Boolean(
+          isMapMode ? (map?.onInsertMap ?? oninsert) : oninsert,
+        )}
         onChooseTool={chooseTool}
         onAddFromPage={addFromPage}
-        onInsert={(kind) =>
-          oninsert?.(kind, toCanvasPoint(liveViewport, gestures.viewCenter()))}
+        onInsert={(kind) => {
+          if (isMapMode && map?.onInsertMap) {
+            map.onInsertMap(kind, gestures.viewCenter(), toStoredMapRect);
+          } else {
+            oninsert?.(kind, toCanvasPoint(liveViewport, gestures.viewCenter()));
+          }
+        }}
         onOpenInsertMenu={() => {
           entered = true;
           nextPanelCollapsed = true;
@@ -3648,7 +4653,9 @@
       class="canvas-expand"
       aria-label={expanded
         ? "Exit full screen"
-        : "Expand canvas to full screen"}
+        : isMapMode
+          ? "Expand map to full screen"
+          : "Expand canvas to full screen"}
       title={expanded ? "Exit full screen (Esc)" : "Full screen"}
       aria-pressed={expanded}
       onclick={() => void toggleExpanded()}
@@ -3703,56 +4710,193 @@
       }}
       onClosePanel={closePanel}
       onApplyStyle={applyStyle}
-      onChange={onchange}
+      onChange={emitChanges}
       onImageFit={onimagefit}
       onLinkLayout={onlinklayout}
       onLink={(objectId, property, anchor, at) =>
         onlink(objectId, property, anchor, at)}
       onUnlink={onunlink}
+      {isMapMode}
+      pinStyle={activePinStyle}
+      onApplyPinStyle={applyPinStyle}
+      onPinLink={map?.onPinLink}
+      onPinUnlink={map?.onPinUnlink}
+      {pinLinkAnchor}
+      onCopyPinCoordinates={copyPinCoordinates}
+      onOpenLinkedSource={map?.onOpenLinkedSource}
     />
 
-    <div class="canvas-bottom-controls">
-      {#if canWrite && onundo && onredo}
-        <HistoryControls
-          class="canvas-history"
-          {canUndo}
-          {canRedo}
-          {onundo}
-          {onredo}
-          onclick={refocus}
-        />
-      {/if}
-      <div class="canvas-controls-island">
-        <ZoomControl
-          variant="inline"
-          class="canvas-zoom"
-          zoom={viewportZoom}
-          onzoomstep={zoomBy}
-          onresetzoom={resetZoom}
-          onclick={refocus}
-        />
-        <div class="canvas-fit-reveal">
-          <div class="canvas-fit-reveal-inner">
-            <span class="canvas-controls-separator" aria-hidden="true"></span>
-            <button
-              type="button"
-              class="canvas-fit-btn has-key"
-              aria-label="Fit canvas to view"
-              aria-keyshortcuts="f"
-              title="Fit to view"
-              onclick={(event) => {
-                fitToContent();
-                refocus(event);
-              }}
+    {#if !isMapMode || mapInteractive}
+      <div class="canvas-bottom-controls">
+        {#if showMapCompass}
+          <button
+            type="button"
+            class="map-card-compass-btn"
+            aria-label="Reset map north and tilt"
+            title="Reset north and tilt"
+            onclick={(event) => {
+              mapBgRef?.resetNorthAndTilt();
+              refocus(event);
+            }}
+          >
+            <span
+              class="map-card-compass-needle"
+              style:transform={`rotate(${-mapBearing}deg)`}
+              aria-hidden="true"
             >
-              <Icon name="fit" size={15} />
-              <span class="canvas-fit-label">Fit</span>
-              <span class="canvas-fit-key" aria-hidden="true">F</span>
-            </button>
+              <Icon name="map-compass" size={16} />
+            </span>
+          </button>
+        {/if}
+        {#if canWrite && onundo && onredo}
+          <HistoryControls
+            class="canvas-history"
+            {canUndo}
+            {canRedo}
+            {onundo}
+            {onredo}
+            onclick={refocus}
+          />
+        {/if}
+        <div class="canvas-controls-island">
+          <ZoomControl
+            variant="inline"
+            class="canvas-zoom"
+            zoom={isMapMode ? mapZoomToScale(mapZoom) : viewportZoom}
+            canZoomOut={isMapMode ? mapZoom > MIN_MAP_ZOOM + 0.01 : true}
+            canZoomIn={isMapMode ? mapZoom < MAX_MAP_ZOOM - 0.01 : true}
+            onzoomstep={zoomBy}
+            onresetzoom={resetZoom}
+            onclick={refocus}
+          />
+          <div class="canvas-fit-reveal">
+            <div class="canvas-fit-reveal-inner">
+              <span class="canvas-controls-separator" aria-hidden="true"></span>
+              <button
+                type="button"
+                class="canvas-fit-btn has-key"
+                aria-label={isMapMode ? "Fit map to view" : "Fit canvas to view"}
+                aria-keyshortcuts="f"
+                title="Fit to view"
+                onclick={(event) => {
+                  fitToContent();
+                  refocus(event);
+                }}
+              >
+                <Icon name="fit" size={15} />
+                <span class="canvas-fit-label">Fit</span>
+                <span class="canvas-fit-key" aria-hidden="true">F</span>
+              </button>
+              {#if isMapMode}
+                <span class="canvas-controls-separator" aria-hidden="true"></span>
+                <button
+                  bind:this={mapDisplayTriggerEl}
+                  type="button"
+                  class="canvas-fit-btn has-key map-card-layers-btn"
+                  class:customized={hasActiveMapDisplayCustomization}
+                  aria-label="Layers"
+                  aria-expanded={mapDisplayMenuOpen}
+                  aria-haspopup="dialog"
+                  aria-keyshortcuts="m"
+                  title="Map display layers (M)"
+                  onclick={(event) => {
+                    event.stopPropagation();
+                    entered = true;
+                    nextPanelCollapsed = true;
+                    menu = null;
+                    mapDisplayMenuOpen = !mapDisplayMenuOpen;
+                  }}
+                >
+                  <Icon name="map-layers" size={15} />
+                  <span class="canvas-fit-label">Layers</span>
+                  <span class="canvas-fit-key" aria-hidden="true">M</span>
+                </button>
+              {/if}
+            </div>
           </div>
         </div>
       </div>
-    </div>
+    {/if}
+
+    {#if isMapMode && mapDisplayMenuOpen && mapDisplayTriggerEl}
+      <MapDisplayPopover
+        anchor={mapDisplayTriggerEl}
+        display={effectiveMapDisplay}
+        {canWrite}
+        hasReaderOverride={hasReaderMapDisplayOverride}
+        onChange={handleMapDisplayChange}
+        onReset={handleMapDisplayReset}
+        onclose={() => {
+          mapDisplayMenuOpen = false;
+        }}
+      />
+    {/if}
+
+    {#if isMapMode && mapInteractive && unplacedPins.length > 0}
+      <div class="map-unplaced-wrap">
+        <button
+          bind:this={mapUnplacedTriggerEl}
+          type="button"
+          class="map-unplaced-pill"
+          aria-expanded={mapUnplacedMenuOpen}
+          aria-haspopup="menu"
+          onclick={(event) => {
+            event.stopPropagation();
+            entered = true;
+            mapUnplacedMenuOpen = !mapUnplacedMenuOpen;
+          }}
+        >
+          <Icon name="alert-circle" size={13} />
+          <span>
+            {unplacedPins.length === 1
+              ? "1 unplaced pin"
+              : `${unplacedPins.length} unplaced pins`}
+          </span>
+        </button>
+        {#if mapUnplacedMenuOpen && mapUnplacedTriggerEl}
+          <FloatingMenu
+            class="map-unplaced-popover"
+            anchor={mapUnplacedTriggerEl}
+            placement="top-start"
+            gap={6}
+            mode="menu"
+            initialFocus="first"
+            restoreFocus="escape"
+            ariaLabel="Unplaced pins"
+            onclose={() => {
+              mapUnplacedMenuOpen = false;
+            }}
+          >
+            {#each unplacedPins as pin (pin.id)}
+              <button
+                type="button"
+                role="menuitem"
+                class="map-unplaced-item"
+                onclick={() => {
+                  mapUnplacedMenuOpen = false;
+                  openPinProperties(pin);
+                }}
+              >
+                <span
+                  class="map-unplaced-dot"
+                  style:background={mapColorCss(
+                    pin.pin?.color ?? pin.stroke,
+                  )}
+                ></span>
+                <span class="map-unplaced-name">
+                  {pin.text || "Unnamed pin"}
+                </span>
+                {#if pin.pin?.coordinatesStatus}
+                  <span class="map-unplaced-state">
+                    {pin.pin.coordinatesStatus}
+                  </span>
+                {/if}
+              </button>
+            {/each}
+          </FloatingMenu>
+        {/if}
+      </div>
+    {/if}
 
     {#if canWrite && !expanded && !sharePlacementActive}
       <div class="canvas-layout-control">
@@ -3761,7 +4905,7 @@
           fullWidth={blockWidth === "full"}
           resizing={resizeMode}
           hasCustomWidth={blockWidth !== null}
-          ariaLabel="Canvas layout settings"
+          ariaLabel={isMapMode ? "Map layout settings" : "Canvas layout settings"}
           placement="bottom-end"
           variant="island"
           onAlignChange={setBlockAlign}
@@ -3788,8 +4932,12 @@
           active={resizeMode}
           focusable={resizeMode}
           ariaLabel={align === "center"
-            ? "Resize canvas width from left"
-            : "Resize canvas width"}
+            ? isMapMode
+              ? "Resize map width from left"
+              : "Resize canvas width from left"
+            : isMapMode
+              ? "Resize map width"
+              : "Resize canvas width"}
           title={resizeMode
             ? "Drag or use ←/→ arrow keys to resize canvas width (double-click to reset, Esc to exit)"
             : "Drag to resize canvas width (double-click to reset)"}
@@ -3809,8 +4957,12 @@
           active={resizeMode}
           focusable={resizeMode}
           ariaLabel={align === "center"
-            ? "Resize canvas width from right"
-            : "Resize canvas width"}
+            ? isMapMode
+              ? "Resize map width from right"
+              : "Resize canvas width from right"
+            : isMapMode
+              ? "Resize map width"
+              : "Resize canvas width"}
           title={resizeMode
             ? "Drag or use ←/→ arrow keys to resize canvas width (double-click to reset, Esc to exit)"
             : "Drag to resize canvas width (double-click to reset)"}
@@ -3828,7 +4980,7 @@
         class:is-resizing={resizeMode}
         role="separator"
         aria-orientation="horizontal"
-        aria-label="Resize canvas height"
+        aria-label={isMapMode ? "Resize map height" : "Resize canvas height"}
         aria-valuemin={CANVAS_MIN_HEIGHT}
         aria-valuemax={CANVAS_MAX_HEIGHT}
         aria-valuenow={Math.round(shownHeight)}
@@ -3887,8 +5039,12 @@
 
     <span id={`${uid}-key-hint`} class="visually-hidden">
       {entered || expanded
-        ? "Inside canvas; use arrow keys to pan or move selection, press Escape to exit."
-        : "Press Enter to enter the canvas; use arrow keys to move between blocks."}
+        ? isMapMode
+          ? "Inside map; use arrow keys to pan or move selection, press Escape to exit."
+          : "Inside canvas; use arrow keys to pan or move selection, press Escape to exit."
+        : isMapMode
+          ? "Press Enter to enter the map; use arrow keys to move between blocks."
+          : "Press Enter to enter the canvas; use arrow keys to move between blocks."}
     </span>
     {@render linkForm?.()}
   </div>

@@ -157,8 +157,10 @@ export function resolvePageBlock(
 
   if (descendants.length === 1) {
     const [child] = descendants
-    if (rootSection.type === 'canvas') {
-      if (!isCanvasObjectBlock(child)) return null
+    if (rootSection.type === 'canvas' || rootSection.type === 'map') {
+      if (!isCanvasObjectBlock(child) && child.type !== 'map_object') {
+        return null
+      }
       return {
         kind: 'canvas-object',
         sectionId: rootSection.id,
@@ -205,7 +207,7 @@ export function resolvePageBlock(
 
   if (descendants.length === 2) {
     const [container, leaf] = descendants
-    if (rootSection.type === 'canvas') {
+    if (rootSection.type === 'canvas' || rootSection.type === 'map') {
       if (!isCanvasObjectBlock(container)) return null
       if (container.type === 'checklist' && leaf.type === 'entry') {
         return {
@@ -234,8 +236,13 @@ export function resolvePageBlock(
     }
   }
 
-  if (rootSection.type === 'canvas') {
-    if (!isCanvasObjectBlock(descendants[0])) return null
+  if (rootSection.type === 'canvas' || rootSection.type === 'map') {
+    if (
+      !isCanvasObjectBlock(descendants[0]) &&
+      descendants[0].type !== 'map_object'
+    ) {
+      return null
+    }
     return {
       kind: 'canvas-object',
       sectionId: rootSection.id,
@@ -264,7 +271,10 @@ export function owningCanvasSectionId(
   ) {
     return resolved.sectionId
   }
-  if (resolved.kind === 'section' && resolved.sectionType === 'canvas') {
+  if (
+    resolved.kind === 'section' &&
+    (resolved.sectionType === 'canvas' || resolved.sectionType === 'map')
+  ) {
     return resolved.sectionId
   }
   return null

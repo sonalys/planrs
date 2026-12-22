@@ -4,7 +4,10 @@ import {
   readBlocksInside,
   setBlocksFields,
 } from '@/lib/api/wasm'
-import { storeProperties } from '@/lib/app/canvas/canvas.svelte'
+import {
+  serializeCanvasBlockForClipboard,
+  storeProperties,
+} from '@/lib/app/canvas/canvas.svelte'
 import {
   accessState,
   canWriteReference,
@@ -28,6 +31,10 @@ import {
   pageSectionsState,
 } from '@/lib/app/page/pageSections.svelte'
 import { tableDataState } from '@/lib/app/page/tableData.svelte'
+import {
+  viewSourceBlock,
+  viewSourceBlocksInside,
+} from '@/lib/app/page/viewSources.svelte'
 import type { NewPageBlock } from '@/lib/collab/pageBlocks'
 import {
   type MapClipboardConfig,
@@ -35,6 +42,7 @@ import {
   type MapObjectsClipboardPayload,
   serializeMapObjectsClipboard,
 } from '@/lib/editor/pageClipboard'
+import { isCanvasObjectBlock } from '@/lib/models/canvas/canvasBlock'
 import {
   type DocumentId,
   type MapObjectId,
@@ -117,8 +125,13 @@ function hasMapSection(sectionId: string): boolean {
   return findPageSection(sectionId)?.type === 'map'
 }
 
-export function mapBlocks(sectionId: string): CoreBlock[] {
-  const children = pageDocumentState.snapshot.inside?.[sectionId] ?? []
+export function mapBlocks(
+  sectionId: string,
+  viewSourcePageId?: DocumentId,
+): CoreBlock[] {
+  const children = viewSourcePageId
+    ? viewSourceBlocksInside(viewSourcePageId, sectionId)
+    : (pageDocumentState.snapshot.inside?.[sectionId] ?? [])
   return children.filter(isMapObjectBlock)
 }
 
@@ -138,19 +151,30 @@ export function findOpenMapObject(
 export function mapDocumentIds(): DocumentId[] {
   const pageId = routingState.selectedId
   const ids: DocumentId[] = []
-  for (const section of pageSectionsState.pageSections) {
-    if (section.type !== 'map') continue
-    for (const block of mapBlocks(section.id)) {
+  const addMap = (sectionId: string, viewSourcePageId?: DocumentId) => {
+    for (const block of mapBlocks(sectionId, viewSourcePageId)) {
       for (const property of MAP_LINKABLE_PROPERTIES) {
         const link = mapPropertyLink(block[property])
         if (link && link.$ref !== pageId) ids.push(link.$ref)
       }
     }
   }
+  for (const section of pageSectionsState.pageSections) {
+    if (section.type === 'map') {
+      addMap(section.id)
+      continue
+    }
+    if (section.type === 'view' && !section.draft && section.view) {
+      const source = viewSourceBlock(section.view.$ref, section.view.block)
+      if (source?.type === 'map') {
+        addMap(source.id, section.view.$ref)
+      }
+    }
+  }
   return ids
 }
 
-function linkTargetFor(
+export function linkTargetFor(
   docId: DocumentId,
   pageCanWrite: boolean,
 ): MapLinkTarget | undefined {
@@ -203,9 +227,13 @@ const resolvedMapCache = new Map<string, CachedMapList>()
 
 export function clearMapObjectCache(sectionId: string): void {
   resolvedMapCache.delete(sectionId)
+  const suffix = `:${sectionId}`
+  for (const key of resolvedMapCache.keys()) {
+    if (key.endsWith(suffix)) resolvedMapCache.delete(key)
+  }
 }
 
-function readMapBlockKind(block: CoreBlock): unknown {
+export function readMapBlockKind(block: CoreBlock): unknown {
   const raw = block.kind
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
     const record = raw as Record<string, unknown>
@@ -259,10 +287,14 @@ function snapshotLinkDeps(
 export function mapObjects(
   section: PageSectionEntry,
   canWrite = accessState.pageCanWrite,
+  viewSourcePageId?: DocumentId,
 ): MapObject[] {
   const currentPageId = routingState.selectedId
-  const blocks = mapBlocks(section.id)
-  const previous = resolvedMapCache.get(section.id)
+  const blocks = mapBlocks(section.id, viewSourcePageId)
+  const cacheKey = viewSourcePageId
+    ? `${viewSourcePageId}:${section.id}`
+    : section.id
+  const previous = resolvedMapCache.get(cacheKey)
   const pinBlocks: Array<{ id: MapObjectId; block: CoreBlock }> = []
   const linkBlocks: Array<{ id: MapObjectId; block: CoreBlock }> = []
 
@@ -372,19 +404,34 @@ export function mapObjects(
     return previous.list
   }
   const result: MapObject[] = [...pins, ...links]
-  resolvedMapCache.set(section.id, { byId: nextById, list: result })
+  resolvedMapCache.set(cacheKey, { byId: nextById, list: result })
   return result
 }
 
 export function mapClipboardConfig(sectionId: string): MapClipboardConfig {
   const section = findPageSection(sectionId)
-  const objects: MapClipboardObject[] = mapBlocks(sectionId).map((block) => {
-    const { id, type: _type, parent: _parent, ...rest } = block
-    return {
-      id: id as MapObjectId,
-      fields: $state.snapshot(rest),
+  const children = pageDocumentState.snapshot.inside?.[sectionId] ?? []
+  const objects: MapClipboardObject[] = []
+  for (const block of children) {
+    if (isMapObjectBlock(block)) {
+      const { id, type: _type, parent: _parent, ...rest } = block
+      objects.push({
+        id: id as MapObjectId,
+        fields: $state.snapshot(rest),
+      })
+    } else if (isCanvasObjectBlock(block)) {
+      const serialized = serializeCanvasBlockForClipboard(block)
+      objects.push({
+        id: serialized.id as unknown as MapObjectId,
+        type: serialized.type,
+        fields: serialized.fields,
+        ...(serialized.entries !== undefined
+          ? { entries: serialized.entries }
+          : {}),
+        ...(serialized.table !== undefined ? { table: serialized.table } : {}),
+      })
     }
-  })
+  }
   const display =
     section?.type === 'map'
       ? readMapDisplayFields(section as unknown as Record<string, unknown>)
@@ -476,7 +523,7 @@ async function writeCurrentPageProperty(
   return savePageProperties({ [path]: value }, false)
 }
 
-async function writeTargetProperties(
+export async function writeTargetProperties(
   writes: Map<DocumentId, Record<string, unknown>>,
 ): Promise<boolean> {
   const currentPageId = routingState.selectedId
@@ -1084,12 +1131,25 @@ export {
   chooseMapLinkDocument,
   chooseMapLinkProperty,
   closeMapLinkEditor,
+  createLinkedMapPin,
   mapLinkEditorLinked,
   openMapLinkEditor,
   saveMapLink,
   unbindDeletedMapLinks,
   unlinkMapProperty,
 } from './mapLinks.svelte'
+export {
+  applyMapCanvasChanges,
+  clearMapCanvasCache,
+  copyMapCanvasObjects,
+  duplicateMapCanvasObjects,
+  isMapCanvasChildBlock,
+  mapCanvasChildBlocks,
+  mapCanvasObjects,
+  moveMapCanvasLayer,
+  pasteMapCanvasObjects,
+  removeMapCanvasObjects,
+} from './mapCanvas.svelte'
 export {
   chooseMapStyle,
   forgetMapState,

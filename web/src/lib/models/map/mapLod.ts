@@ -118,13 +118,6 @@ export interface ResolvedMapLink {
   readonly selected: boolean
 }
 
-export const EMPTY_MAP_LOD_STATE: MapLodState = {
-  clusterPinIds: new Map(),
-  clusters: [],
-  dotPinIds: new Set(),
-  labeledPinIds: new Set(),
-}
-
 interface RawCluster {
   indices: number[]
   cx: number

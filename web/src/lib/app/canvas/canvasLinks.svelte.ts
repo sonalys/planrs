@@ -42,6 +42,8 @@ import {
   CANVAS_BLOCK_PROPERTY,
   canvasBlockStoredValue,
 } from '@/lib/models/canvas/canvasBlock'
+import { isCompatibleMapPropertyType } from '@/lib/models/map/map'
+import type { Rect } from '@/lib/models/canvas/canvas'
 import type { CanvasObjectId, DocumentId } from '@/lib/models/ids'
 import { propertyLabel } from '@/lib/models/page/properties'
 import { sameValue } from '@/lib/utils/equality'
@@ -57,6 +59,20 @@ import {
 } from './canvas.svelte'
 import { requestCanvasSelection } from './canvasViewport'
 
+export interface CanvasLinkMapOptions {
+  toStoredRect: (rect: Rect) => {
+    x: number
+    y: number
+    width: number
+    height: number
+    ref_zoom: number
+  }
+  createLinkedPin: (
+    docId: DocumentId,
+    path: string,
+  ) => Promise<CanvasObjectId | null>
+}
+
 export interface CanvasLinkEditor {
   sectionId: string
 
@@ -65,13 +81,15 @@ export interface CanvasLinkEditor {
   anchor: string
   docId: DocumentId | null
   path: string
-  fields: Array<{ path: string; label: string; type: string }>
+  fields: Array<{ path: string; label: string; type: string; value?: string }>
   loading: boolean
   error: string
 
   at: { x: number; y: number }
 
   init: Partial<CanvasStyle>
+
+  mapOptions?: CanvasLinkMapOptions
 }
 
 class CanvasLinkState {
@@ -134,6 +152,7 @@ async function loadLinkFields(docId: DocumentId | null): Promise<void> {
         path: field.path,
         label: field.label,
         type: field.type,
+        ...(field.value !== undefined ? { value: field.value } : {}),
       }))
     if (
       editor.path !== '' &&
@@ -163,6 +182,7 @@ export function openCanvasLinkEditor(
   anchor: string,
   at = { x: 0, y: 0 },
   init: Partial<CanvasStyle> = {},
+  mapOptions?: CanvasLinkMapOptions,
 ): void {
   if (!requirePageWrite()) return
   if (!isLinkableCanvasProperty(property)) return
@@ -191,6 +211,7 @@ export function openCanvasLinkEditor(
     error: '',
     at,
     init,
+    ...(mapOptions ? { mapOptions } : {}),
   }
   void loadLinkFields(existing?.$ref ?? null)
 }
@@ -239,24 +260,61 @@ export async function saveCanvasLink(): Promise<CanvasObjectId | null> {
   const stored = canvasLinkValue({ $ref: editor.docId, property: editor.path })
   if (!editor.objectId) {
     const path = editor.path
-    const type = editor.fields.find((field) => field.path === path)?.type
+    const selectedField = editor.fields.find((field) => field.path === path)
+    const type = selectedField?.type
+    if (
+      editor.mapOptions &&
+      editor.property === 'text' &&
+      type !== undefined &&
+      isCompatibleMapPropertyType('coordinates', type, selectedField?.value)
+    ) {
+      const pinId = await editor.mapOptions.createLinkedPin(editor.docId, path)
+      if (!pinId) {
+        if (canvasLinkState.editor === editor)
+          editor.error = 'Could not add the pin.'
+        return null
+      }
+      if (canvasLinkState.editor === editor) canvasLinkState.editor = null
+      return pinId
+    }
     const kind =
       editor.property === 'text' && (type === 'list' || type === 'dict')
         ? type
         : null
+    const mapRect = editor.mapOptions
+      ? editor.mapOptions.toStoredRect(
+          kind
+            ? canvasBlockAt(kind, editor.at)
+            : {
+                x: editor.at.x,
+                y: editor.at.y,
+                width: CANVAS_DEFAULTS.width,
+                height: CANVAS_DEFAULTS.height,
+              },
+        )
+      : null
     const [id] = await createObjects(editor.sectionId, [
       kind
         ? {
-            ...storedValues({
-              ...editor.init,
-              shape: 'block',
-              ...canvasBlockAt(kind, editor.at),
-            }),
+            ...storedValues(
+              {
+                ...editor.init,
+                shape: 'block',
+                ...(mapRect ?? canvasBlockAt(kind, editor.at)),
+              },
+              { precise: mapRect !== null },
+            ),
             [CANVAS_BLOCK_PROPERTY]: canvasBlockStoredValue({ type: kind }),
             text: stored,
           }
         : {
-            ...storedValues({ ...editor.init, x: editor.at.x, y: editor.at.y }),
+            ...storedValues(
+              {
+                ...editor.init,
+                ...(mapRect ?? { x: editor.at.x, y: editor.at.y }),
+              },
+              { precise: mapRect !== null },
+            ),
             [editor.property]: stored,
           },
     ])
@@ -401,7 +459,7 @@ export function unbindDeletedCanvasLinks(): void {
     Array<{ object: CanvasObjectId; property: CanvasProperty; path: string }>
   >()
   for (const section of pageSectionsState.pageSections) {
-    if (section.type !== 'canvas') continue
+    if (section.type !== 'canvas' && section.type !== 'map') continue
     for (const block of canvasBlocks(section.id)) {
       for (const property of CANVAS_PROPERTIES) {
         const link = canvasLink(block[property])

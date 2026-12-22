@@ -8,8 +8,32 @@ const CANVAS_SHAPES = [
   'arrow',
   'text',
   'block',
+  'pin',
 ] as const
 export type CanvasShape = (typeof CANVAS_SHAPES)[number]
+
+export type CanvasPinLinkableProperty = 'coordinates' | 'name' | 'icon' | 'color'
+
+export type CanvasPinCoordinatesStatus =
+  | 'resolved'
+  | 'redacted'
+  | 'offline'
+  | 'waiting'
+  | 'invalid'
+
+export interface CanvasPinMeta {
+  coordinates: { lat: number; lng: number } | null
+  coordinatesStatus: CanvasPinCoordinatesStatus
+  name: string
+  icon: string
+  color: CanvasInk | `#${string}`
+  links: Partial<Record<CanvasPinLinkableProperty, CanvasLink>>
+  locked: CanvasPinLinkableProperty[]
+  lodMode?: 'full' | 'dot'
+  label?: string
+}
+
+export type CanvasArrowHeads = 'none' | 'end' | 'both'
 
 export const CANVAS_PROPERTIES = [
   'shape',
@@ -235,6 +259,16 @@ export interface CanvasObject extends CanvasValues {
   block?: CanvasBlockValue | null
 
   title?: string
+
+  ref_zoom?: number
+
+  visualScale?: number
+
+  pin?: CanvasPinMeta
+
+  arrowHeads?: CanvasArrowHeads
+
+  customStrokeColor?: `#${string}`
 }
 
 export interface CanvasChange {
@@ -247,6 +281,12 @@ export interface CanvasChange {
     end?: CanvasObjectId
     start_anchor?: CanvasAnchor | null
     end_anchor?: CanvasAnchor | null
+    ref_zoom?: number
+    coordinates?: { lat: number; lng: number }
+    name?: string
+    icon?: string
+    color?: CanvasInk | `#${string}`
+    arrow?: CanvasArrowHeads
   }
 }
 
@@ -256,6 +296,8 @@ export type CanvasObjectInit = Partial<CanvasValues> & {
   start_anchor?: CanvasAnchor
   end_anchor?: CanvasAnchor
   points?: Point[]
+  ref_zoom?: number
+  arrowHeads?: CanvasArrowHeads
 }
 
 export const CANVAS_PROPERTY_LABELS: Record<CanvasProperty, string> = {

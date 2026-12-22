@@ -27,7 +27,8 @@ export async function setCanvasHeight(
   height: number,
 ): Promise<void> {
   if (!requirePageWrite()) return
-  if (findPageSection(sectionId)?.type !== 'canvas') return
+  const type = findPageSection(sectionId)?.type
+  if (type !== 'canvas' && type !== 'map') return
   const clamped = Math.round(
     Math.min(CANVAS_MAX_HEIGHT, Math.max(CANVAS_MIN_HEIGHT, height)),
   )

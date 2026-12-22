@@ -26,6 +26,7 @@
   interface Props {
     uid: string;
     class?: string;
+    shortcutKey?: string;
     fallbackAnchor?: HTMLElement | null;
     onChoose: (kind: CanvasBlockKind) => void;
     onFocusSurface: () => void;
@@ -35,6 +36,7 @@
   let {
     uid,
     class: className = "",
+    shortcutKey = INSERT_KEY,
     fallbackAnchor = null,
     onChoose,
     onFocusSurface,
@@ -133,7 +135,7 @@
   class={`canvas-tool ${className}`.trim()}
   class:active={insertOpen}
   aria-label="Insert"
-  aria-keyshortcuts={INSERT_KEY}
+  aria-keyshortcuts={shortcutKey}
   aria-haspopup="menu"
   aria-expanded={insertOpen}
   aria-controls={insertOpen ? insertMenuId : undefined}
@@ -147,7 +149,7 @@
   onclick={(event) => toggleMenu(event.detail === 0)}
 >
   <Icon name="insert" size={16} />
-  <span class="canvas-tool-key" aria-hidden="true">{INSERT_KEY}</span>
+  <span class="canvas-tool-key" aria-hidden="true">{shortcutKey}</span>
 </button>
 {#if insertOpen}
   <FloatingMenu

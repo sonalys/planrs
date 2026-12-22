@@ -330,6 +330,39 @@ export async function loadCanvasPreview(
   return { shapes, bounds, total: all.length }
 }
 
+export interface MapPreview {
+  pins: string[]
+  totalPins: number
+  totalObjects: number
+}
+
+export function loadMapPreview(blocks: readonly CoreBlock[]): Promise<MapPreview> {
+  const seen = new Set<string>()
+  const pins: string[] = []
+  let totalPins = 0
+  let totalObjects = 0
+  for (const block of blocks) {
+    if (seen.has(block.id)) continue
+    seen.add(block.id)
+    if (block.type === 'map_object') {
+      totalObjects += 1
+      const kind = block.kind
+      if (kind !== 'link') {
+        totalPins += 1
+        if (pins.length < 6) {
+          const name = typeof block.name === 'string' ? block.name.trim() : ''
+          pins.push(name || 'Pin')
+        }
+      }
+      continue
+    }
+    if (isCanvasObjectBlock(block)) {
+      totalObjects += 1
+    }
+  }
+  return Promise.resolve({ pins, totalPins, totalObjects })
+}
+
 export function blockKindLabel(block: PageSectionEntry): string {
   switch (block.type) {
     case 'heading':
@@ -386,7 +419,7 @@ export function blockCountLabel(
           plural(tableCounts.rows, 'row', 'rows'),
         ].join(' · ')
   }
-  if (block.type === 'canvas') {
+  if (block.type === 'canvas' || block.type === 'map') {
     return canvasObjects === null
       ? ''
       : plural(canvasObjects, 'object', 'objects')

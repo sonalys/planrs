@@ -101,9 +101,12 @@
     const frame = el.closest<HTMLElement>(".canvas-block-frame");
     const card = el.closest<HTMLElement>(".canvas-block-object");
     const bar = frame?.querySelector<HTMLElement>(".canvas-block-bar");
-    const scale =
+    const rawScale =
       Number.parseFloat(card?.style.getPropertyValue("--block-scale") || "1") ||
       1;
+    const visualScale =
+      Number.parseFloat(card?.dataset.visualScale || "1") || 1;
+    const scale = rawScale / visualScale;
     const barH = bar?.offsetHeight || CANVAS_BLOCK_BAR_HEIGHT;
     const borderW = frame ? Math.max(0, frame.offsetWidth - frame.clientWidth) : 2;
     const borderH = frame

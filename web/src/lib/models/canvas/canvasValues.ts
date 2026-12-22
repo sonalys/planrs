@@ -305,6 +305,7 @@ export function resolveCanvasObject(
       : null
   if (values.shape === 'block' && !block) values.shape = 'rectangle'
   if (values.shape !== 'block') values.scale = 1
+  const refZoom = readRefZoom(properties.ref_zoom)
   return {
     ...(values as unknown as CanvasValues),
     id,
@@ -316,6 +317,7 @@ export function resolveCanvasObject(
     end_anchor: readAnchor(properties.end_anchor),
     points: readPoints(properties.points),
     group: readGroup(properties.group),
+    ...(refZoom !== null ? { ref_zoom: refZoom } : {}),
     ...(textValue !== undefined ? { textValue } : {}),
     ...(block
       ? {
@@ -356,7 +358,7 @@ function isCollectionValue(raw: unknown): boolean {
   return type === 'list' || type === 'dict'
 }
 
-function readGroup(raw: unknown): string | null {
+export function readGroup(raw: unknown): string | null {
   const value = storedValue(raw)
   return typeof value === 'string' && value !== '' ? value : null
 }
@@ -409,14 +411,14 @@ function readPoints(raw: unknown): Point[] {
   return points
 }
 
-export function pointsStoredValue(points: readonly Point[]): unknown {
+export function pointsStoredValue(
+  points: readonly Point[],
+  round: (value: number) => number = roundCanvas,
+): unknown {
   return {
     type: 'list',
     item_type: 'float',
-    value: points.flatMap((point) => [
-      roundCanvas(point.x),
-      roundCanvas(point.y),
-    ]),
+    value: points.flatMap((point) => [round(point.x), round(point.y)]),
   }
 }
 
@@ -435,6 +437,16 @@ export function remappedArrowEnds(
 
 export function objectRefStoredValue(id: CanvasObjectId): unknown {
   return id
+}
+
+export function readRefZoom(raw: unknown): number | null {
+  const number = readNumber(storedValue(raw))
+  if (number === null || number < 0 || number > 24) return null
+  return Math.round(number * 100) / 100
+}
+
+export function refZoomStoredValue(zoom: number): unknown {
+  return { type: 'float', value: Math.round(zoom * 100) / 100 }
 }
 
 function readAnchor(raw: unknown): CanvasAnchor | null {

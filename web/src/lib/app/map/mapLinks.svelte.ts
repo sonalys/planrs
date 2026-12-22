@@ -221,6 +221,31 @@ export function mapLinkEditorLinked(): boolean {
   )
 }
 
+export async function createLinkedMapPin(
+  sectionId: string,
+  docId: DocumentId,
+  path: string,
+): Promise<MapObjectId | null> {
+  if (!requirePageWrite() || !canReadReference(docId)) return null
+  const section = findPageSection(sectionId)
+  const existingObjects = section ? mapObjects(section) : []
+  const color = leastUsedMapInk(existingObjects)
+  const baseFields = storedPinFields({
+    coordinates: { lat: 0, lng: 0 },
+    color,
+    icon: MAP_PIN_DEFAULTS.icon,
+  })
+  const fields: Record<string, unknown> = {
+    ...baseFields,
+    coordinates: mapPropertyLinkValue({ $ref: docId, property: path }),
+    name: mapPropertyLinkValue({ $ref: docId, property: 'title' }),
+  }
+  const [id] = await createMapObjectBlocks(sectionId, [fields])
+  if (!id) return null
+  requestMapSelection(sectionId, [id], { fit: true })
+  return id
+}
+
 export async function saveMapLink(): Promise<MapObjectId | null> {
   const editor = mapLinkState.editor
   if (!editor) return null
@@ -242,20 +267,11 @@ export async function saveMapLink(): Promise<MapObjectId | null> {
     property: editor.path,
   })
   if (!editor.objectId) {
-    const section = findPageSection(editor.sectionId)
-    const existingObjects = section ? mapObjects(section) : []
-    const color = leastUsedMapInk(existingObjects)
-    const baseFields = storedPinFields({
-      coordinates: { lat: 0, lng: 0 },
-      color,
-      icon: MAP_PIN_DEFAULTS.icon,
-    })
-    const fields: Record<string, unknown> = {
-      ...baseFields,
-      coordinates: stored,
-      name: mapPropertyLinkValue({ $ref: editor.docId, property: 'title' }),
-    }
-    const [id] = await createMapObjectBlocks(editor.sectionId, [fields])
+    const id = await createLinkedMapPin(
+      editor.sectionId,
+      editor.docId,
+      editor.path,
+    )
     if (!id) {
       if (mapLinkState.editor === editor) {
         editor.error = 'Could not add the pin.'
@@ -263,7 +279,6 @@ export async function saveMapLink(): Promise<MapObjectId | null> {
       return null
     }
     if (mapLinkState.editor === editor) mapLinkState.editor = null
-    requestMapSelection(editor.sectionId, [id], { fit: true })
     return id
   }
 

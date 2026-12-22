@@ -620,6 +620,7 @@ fn collect_block(collector: &mut SearchTextCollector, whole: &Value) {
         "map_object" => {
             collector.push_field_str(object, "name");
             collector.push_field_str(object, "title");
+            collector.push_field_str(object, "text");
             collector.push_field_str(object, "description");
             collector.push_field_str(object, "label");
             collector.push_field_str(object, "notes");
