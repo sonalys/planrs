@@ -68,18 +68,34 @@ pub(crate) async fn onboarding_groups_and_users_contract(backend: &dyn ContractB
         GroupDeletion::Deleted
     );
 
+    let uploaded_key = "a".repeat(64);
+    let uploaded_avatar = UserProfile {
+        first_name: Some("Ada".to_string()),
+        last_name: Some("Lovelace".to_string()),
+        avatar_url: Some(format!("/api/avatars/{uploaded_key}.png")),
+    };
+    users
+        .set_user_profile(designer.id, &uploaded_avatar)
+        .await
+        .unwrap();
+    let keys = users.avatar_blob_keys().await.unwrap();
+    assert_eq!(keys.len(), 1);
+    assert!(keys.iter().any(|key| key.as_str() == uploaded_key));
+
     let profile = UserProfile {
         first_name: Some("Ada".to_string()),
         last_name: Some("Lovelace".to_string()),
         avatar_url: Some("https://example.test/ada.png".to_string()),
     };
     users.set_user_profile(designer.id, &profile).await.unwrap();
+    assert!(users.avatar_blob_keys().await.unwrap().is_empty());
     let reloaded = users
         .get_user_by_id(designer.id)
         .await
         .unwrap()
         .expect("designer exists");
     assert_eq!(reloaded.profile, profile);
+    assert!(!reloaded.oidc_managed);
 
     users
         .link_identity(designer.id, "https://idp.example", "sub-123")
@@ -91,6 +107,7 @@ pub(crate) async fn onboarding_groups_and_users_contract(backend: &dyn ContractB
         .unwrap()
         .expect("identity resolves");
     assert_eq!(by_identity.id, designer.id);
+    assert!(by_identity.oidc_managed);
 
     let oidc_user = member("oidc_member");
     users
@@ -103,6 +120,7 @@ pub(crate) async fn onboarding_groups_and_users_contract(backend: &dyn ContractB
         .unwrap()
         .expect("created identity resolves");
     assert_eq!(resolved_oidc.id, oidc_user.id);
+    assert!(resolved_oidc.oidc_managed);
 
     assert!(users.create_group("engineering").await.unwrap());
     assert!(users.create_group("finance").await.unwrap());

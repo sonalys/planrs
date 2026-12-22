@@ -2,6 +2,7 @@ pub(crate) mod access;
 mod android;
 mod apk_inject;
 mod automations;
+mod avatars;
 mod awareness;
 pub mod blobs;
 pub(crate) mod error;

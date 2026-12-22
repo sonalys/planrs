@@ -2548,6 +2548,7 @@ async fn graphql_restore_document_snapshot_preserves_title_and_author_without_pa
                 password_hash: "hash".to_string(),
                 groups: vec![group.to_string()],
                 profile: crate::ports::repository::UserProfile::default(),
+                oidc_managed: false,
             })
             .await
             .unwrap();

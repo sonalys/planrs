@@ -51,6 +51,7 @@ export interface LocalAuth extends MemberProfile {
   user_id: UserId
   username: string
   groups: string[]
+  oidc_managed?: boolean
   salt: string
   verifier: string
 }
@@ -115,9 +116,16 @@ class AuthState {
       ? {
           groups: normalizedGroups(this.session.groups),
           online: connectionState.networkOnline,
+          oidcManaged: this.session.oidc_managed === true,
+          ssoName: this.authMethods.oidc?.name ?? null,
           onSaveUsername: (username) => coreLifecycle.saveProfileName(username),
           onSavePassword: (password) =>
             coreLifecycle.saveProfilePassword(password),
+          onSaveName: (name) => coreLifecycle.saveProfileDisplayName(name),
+          onSaveAvatarUrl: (avatarUrl) =>
+            coreLifecycle.saveProfileAvatarUrl(avatarUrl),
+          onUploadAvatar: (file) => coreLifecycle.uploadProfileAvatar(file),
+          onRemoveAvatar: () => coreLifecycle.removeProfileAvatar(),
         }
       : null,
   )
@@ -231,6 +239,7 @@ export function saveLocalAuth(password: string): void {
       username: authState.session.username ?? '',
       groups: normalizedGroups(authState.session.groups),
       ...profileOf(authState.session),
+      ...(authState.session.oidc_managed ? { oidc_managed: true } : {}),
       salt,
       verifier,
     }
@@ -256,6 +265,7 @@ export function updateLocalAuthIdentity(): void {
       ? normalizedGroups(authState.session.groups)
       : normalizedGroups(authState.localAuth.groups),
     ...profileOf(authState.session),
+    oidc_managed: authState.session.oidc_managed === true,
   }
   cacheJson('localAuth', authState.localAuth)
 }
@@ -273,12 +283,14 @@ export function applyRefreshedSession(fresh: WhoAmI): boolean {
     current.username !== fresh.username ||
     (current.first_name ?? null) !== (fresh.first_name ?? null) ||
     (current.last_name ?? null) !== (fresh.last_name ?? null) ||
-    (current.avatar_url ?? null) !== (fresh.avatar_url ?? null)
+    (current.avatar_url ?? null) !== (fresh.avatar_url ?? null) ||
+    (current.oidc_managed === true) !== (fresh.oidc_managed === true)
   if (!identityChanged) return false
   authState.session = {
     ...fresh,
     groups: nextGroups,
     ...profileOf(fresh),
+    oidc_managed: fresh.oidc_managed === true,
   }
   cacheJson('session', authState.session)
   updateLocalAuthIdentity()
@@ -318,6 +330,7 @@ async function loginOffline(): Promise<boolean> {
     username: authState.localAuth.username,
     groups: normalizedGroups(authState.localAuth.groups),
     ...profileOf(authState.localAuth),
+    ...(authState.localAuth.oidc_managed ? { oidc_managed: true } : {}),
   }
   connectionState.networkOnline = false
   authState.offlineLoginAvailable = false

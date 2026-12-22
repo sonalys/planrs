@@ -1,12 +1,43 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use chrono::{DateTime, Utc};
 
 use super::{DocumentId, InvitationId, RepositoryResult, UserId};
+use crate::ports::blob_store::BlobKey;
 pub use planrs_api::{
     NewUserNotification, NotificationAction, NotificationKind, NotificationReadCursor,
     UserFavoriteRecord, UserNotificationRecord, UserViewPreferenceRecord,
 };
+
+pub const AVATAR_URL_PREFIX: &str = "/api/avatars/";
+
+#[must_use]
+pub fn parse_avatar_file(file: &str) -> Option<(&str, &'static str, &'static str)> {
+    let (stem, ext) = file.split_once('.')?;
+    if stem.len() != BlobKey::LENGTH
+        || !stem
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return None;
+    }
+    let (canonical_ext, media_type) = match ext {
+        "png" => ("png", "image/png"),
+        "jpg" => ("jpg", "image/jpeg"),
+        "gif" => ("gif", "image/gif"),
+        "webp" => ("webp", "image/webp"),
+        "avif" => ("avif", "image/avif"),
+        _ => return None,
+    };
+    Some((stem, canonical_ext, media_type))
+}
+
+#[must_use]
+pub fn avatar_blob_key(avatar_url: &str) -> Option<BlobKey> {
+    let file = avatar_url.strip_prefix(AVATAR_URL_PREFIX)?;
+    let (stem, _, _) = parse_avatar_file(file)?;
+    BlobKey::parse(stem)
+}
 
 pub fn normalize_groups<I, S>(groups: I) -> Vec<String>
 where
@@ -207,6 +238,21 @@ pub trait UserRepository: Sync + Send {
     async fn update_user(&self, user: &UserSummary) -> RepositoryResult<()>;
     async fn soft_delete_user(&self, id: UserId, actor_id: UserId) -> RepositoryResult<bool>;
     async fn set_user_profile(&self, id: UserId, profile: &UserProfile) -> RepositoryResult<()>;
+    async fn avatar_blob_keys(&self) -> RepositoryResult<HashSet<BlobKey>> {
+        Ok(self
+            .list_users_including_deleted()
+            .await?
+            .into_iter()
+            .filter_map(|record| {
+                record
+                    .summary
+                    .profile
+                    .avatar_url
+                    .as_deref()
+                    .and_then(avatar_blob_key)
+            })
+            .collect())
+    }
     async fn get_user_by_identity(
         &self,
         issuer: &str,
@@ -391,6 +437,7 @@ pub struct User {
     pub password_hash: String,
     pub groups: Vec<String>,
     pub profile: UserProfile,
+    pub oidc_managed: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
@@ -423,6 +470,7 @@ impl User {
             password_hash,
             groups: vec![crate::auth::MEMBER_GROUP.to_string()],
             profile: UserProfile::default(),
+            oidc_managed: false,
         }
     }
 

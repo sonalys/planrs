@@ -414,11 +414,34 @@ export const api = {
 
   async updateUser(
     id: UserId,
-    updates: { username?: string; password?: string; groups?: string[] },
+    updates: {
+      username?: string
+      password?: string
+      groups?: string[]
+      first_name?: string | null
+      last_name?: string | null
+      avatar_url?: string | null
+    },
   ): Promise<UserSummary> {
     const data = await graphqlOp<{ updateUser: GraphqlUser }>(
-      `mutation UpdateUser($id: String!, $username: String, $password: String, $groups: [String!]) {
-        updateUser(id: $id, username: $username, password: $password, groups: $groups) {
+      `mutation UpdateUser(
+        $id: String!,
+        $username: String,
+        $password: String,
+        $groups: [String!],
+        $firstName: String,
+        $lastName: String,
+        $avatarUrl: String
+      ) {
+        updateUser(
+          id: $id,
+          username: $username,
+          password: $password,
+          groups: $groups,
+          firstName: $firstName,
+          lastName: $lastName,
+          avatarUrl: $avatarUrl
+        ) {
           id username groups firstName lastName avatarUrl
         }
       }`,
@@ -427,9 +450,43 @@ export const api = {
         username: updates.username ?? null,
         password: updates.password ?? null,
         groups: updates.groups ?? null,
+        firstName:
+          updates.first_name === undefined ? null : (updates.first_name ?? ''),
+        lastName:
+          updates.last_name === undefined ? null : (updates.last_name ?? ''),
+        avatarUrl:
+          updates.avatar_url === undefined ? null : (updates.avatar_url ?? ''),
       },
     )
     return parseGraphqlUser(data.updateUser)
+  },
+
+  async uploadAvatar(file: Blob): Promise<UserSummary> {
+    const response = await send('/api/me/avatar', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': file.type || 'application/octet-stream' },
+      body: file,
+    })
+    if (!response.ok) throw await failure(response)
+    const user = (await response.json()) as Omit<UserSummary, 'id' | 'groups'> & {
+      id: string
+      groups?: string[]
+    }
+    return parseUserSummary(user)
+  },
+
+  async removeAvatar(): Promise<UserSummary> {
+    const response = await send('/api/me/avatar', {
+      method: 'DELETE',
+      credentials: 'include',
+    })
+    if (!response.ok) throw await failure(response)
+    const user = (await response.json()) as Omit<UserSummary, 'id' | 'groups'> & {
+      id: string
+      groups?: string[]
+    }
+    return parseUserSummary(user)
   },
 
   async deleteUser(id: UserId): Promise<void> {

@@ -1,6 +1,7 @@
 use super::android::{android_apk, android_release};
 pub use super::automations::AutomationScheduler;
 use super::automations::spawn_scheduler;
+use super::avatars::{delete_avatar, download_avatar, upload_avatar};
 use super::awareness::AwarenessOwners;
 use super::blobs::{download_blob, upload_blob};
 use super::events::{AccessEvent, AwarenessEvent, PublishedUpdate};
@@ -151,6 +152,8 @@ pub(super) fn app_with_state(state: Arc<AppState>) -> Router {
         .route("/invitations/code/{code}/accept", post(accept_invitation))
         .route("/blobs", post(upload_blob))
         .route("/blobs/{id}", get(download_blob))
+        .route("/me/avatar", post(upload_avatar).delete(delete_avatar))
+        .route("/avatars/{file}", get(download_avatar))
         .route("/push/config", get(push_config))
         .route(
             "/push/subscriptions",

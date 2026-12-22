@@ -5,12 +5,13 @@ pub mod documents;
 
 pub use self::access::{AccessRepository, ClearOwnerOutcome, DeleteRelationOutcome};
 pub use self::accounts::{
-    DirectoryUserRecord, GroupDeletion, GroupSummary, Invitation, InvitationRepository,
-    NewUserNotification, NotificationAction, NotificationKind, NotificationReadCursor,
-    OidcGroupSyncPlan, OnboardingRepository, PushSubscriptionInput, PushSubscriptionRecord,
-    SessionRepository, SyncedUserGroups, User, UserFavoriteRecord, UserNotificationRecord,
-    UserProfile, UserRepository, UserSummary, UserViewPreferenceRecord, VapidKeyRecord,
-    is_builtin_group, normalize_groups, plan_oidc_group_sync,
+    AVATAR_URL_PREFIX, DirectoryUserRecord, GroupDeletion, GroupSummary, Invitation,
+    InvitationRepository, NewUserNotification, NotificationAction, NotificationKind,
+    NotificationReadCursor, OidcGroupSyncPlan, OnboardingRepository, PushSubscriptionInput,
+    PushSubscriptionRecord, SessionRepository, SyncedUserGroups, User, UserFavoriteRecord,
+    UserNotificationRecord, UserProfile, UserRepository, UserSummary, UserViewPreferenceRecord,
+    VapidKeyRecord, avatar_blob_key, is_builtin_group, normalize_groups, parse_avatar_file,
+    plan_oidc_group_sync,
 };
 pub use self::batch::{
     DocumentBatchEntry, DocumentBatchError, DocumentBatchWriter, PlannedDocument, UploadedBlobIndex,

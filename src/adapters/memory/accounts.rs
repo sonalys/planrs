@@ -12,13 +12,17 @@ use tokio::sync::Mutex;
 use super::{LiveDocumentSet, NotificationStore, RelationStore, rejected};
 use crate::{
     auth::{ADMIN_GROUP, MEMBER_GROUP},
-    ports::repository::{
-        DirectoryUserRecord, DocumentId, GroupDeletion, GroupSummary, Invitation, InvitationId,
-        InvitationRepository, NewUserNotification, NotificationReadCursor, OnboardingRepository,
-        PushSubscriptionInput, PushSubscriptionRecord, RepositoryError, RepositoryResult,
-        SessionRepository, SubjectId, SyncedUserGroups, User, UserFavoriteRecord, UserId,
-        UserNotificationRecord, UserProfile, UserRepository, UserSummary, UserViewPreferenceRecord,
-        VapidKeyRecord, normalize_groups, plan_oidc_group_sync,
+    ports::{
+        blob_store::BlobKey,
+        repository::{
+            DirectoryUserRecord, DocumentId, GroupDeletion, GroupSummary, Invitation, InvitationId,
+            InvitationRepository, NewUserNotification, NotificationReadCursor,
+            OnboardingRepository, PushSubscriptionInput, PushSubscriptionRecord, RepositoryError,
+            RepositoryResult, SessionRepository, SubjectId, SyncedUserGroups, User,
+            UserFavoriteRecord, UserId, UserNotificationRecord, UserProfile, UserRepository,
+            UserSummary, UserViewPreferenceRecord, VapidKeyRecord, avatar_blob_key,
+            normalize_groups, plan_oidc_group_sync,
+        },
     },
 };
 
@@ -73,6 +77,16 @@ impl InMemoryUserRepository {
         {
             user.password_hash = password_hash.to_string();
         }
+    }
+
+    fn with_oidc_managed(&self, mut user: User) -> User {
+        user.oidc_managed = self
+            .identities
+            .lock()
+            .unwrap()
+            .values()
+            .any(|&linked| linked == user.id);
+        user
     }
 }
 
@@ -190,11 +204,15 @@ impl UserRepository for InMemoryUserRepository {
 
     async fn get_user_by_username(&self, username: &str) -> RepositoryResult<Option<User>> {
         let deleted = self.deleted.lock().unwrap();
-        let users = self.users.lock().unwrap();
-        Ok(users
+        let user = self
+            .users
+            .lock()
+            .unwrap()
             .iter()
             .find(|user| !deleted.contains_key(&user.id) && user.username == username)
-            .cloned())
+            .cloned();
+        drop(deleted);
+        Ok(user.map(|user| self.with_oidc_managed(user)))
     }
 
     async fn get_user_by_id(&self, id: UserId) -> RepositoryResult<Option<User>> {
@@ -202,8 +220,15 @@ impl UserRepository for InMemoryUserRepository {
         if deleted.contains_key(&id) {
             return Ok(None);
         }
-        let users = self.users.lock().unwrap();
-        Ok(users.iter().find(|user| user.id == id).cloned())
+        let user = self
+            .users
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|user| user.id == id)
+            .cloned();
+        drop(deleted);
+        Ok(user.map(|user| self.with_oidc_managed(user)))
     }
 
     async fn get_user_summaries_by_ids_including_deleted(
@@ -324,6 +349,16 @@ impl UserRepository for InMemoryUserRepository {
             user.profile = profile.clone();
         }
         Ok(())
+    }
+
+    async fn avatar_blob_keys(&self) -> RepositoryResult<HashSet<BlobKey>> {
+        Ok(self
+            .users
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|user| user.profile.avatar_url.as_deref().and_then(avatar_blob_key))
+            .collect())
     }
 
     async fn get_user_by_identity(

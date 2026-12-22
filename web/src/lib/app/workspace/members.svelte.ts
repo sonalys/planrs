@@ -146,6 +146,76 @@ export async function saveProfilePassword(
   return null
 }
 
+export async function saveProfileDisplayName(name: {
+  first_name: string | null
+  last_name: string | null
+}): Promise<string | null> {
+  if (!authState.session) return SIGNED_OUT_REASON
+  if (!accountOnline()) return 'Changing your name needs a connection.'
+  let updated: UserSummary
+  try {
+    updated = await api.updateUser(authState.session.user_id, {
+      first_name: name.first_name,
+      last_name: name.last_name,
+    })
+  } catch (error) {
+    if (handleUnauthorized(error)) return SIGNED_OUT_REASON
+    return errorText(error)
+  }
+  applyUserSummary(updated)
+  void refreshUserDirectory()
+  return null
+}
+
+export async function saveProfileAvatarUrl(
+  avatarUrl: string | null,
+): Promise<string | null> {
+  if (!authState.session) return SIGNED_OUT_REASON
+  if (!accountOnline()) return 'Changing your avatar needs a connection.'
+  let updated: UserSummary
+  try {
+    updated = await api.updateUser(authState.session.user_id, {
+      avatar_url: avatarUrl,
+    })
+  } catch (error) {
+    if (handleUnauthorized(error)) return SIGNED_OUT_REASON
+    return errorText(error)
+  }
+  applyUserSummary(updated)
+  void refreshUserDirectory()
+  return null
+}
+
+export async function uploadProfileAvatar(file: File): Promise<string | null> {
+  if (!authState.session) return SIGNED_OUT_REASON
+  if (!accountOnline()) return 'Uploading an avatar needs a connection.'
+  let updated: UserSummary
+  try {
+    updated = await api.uploadAvatar(file)
+  } catch (error) {
+    if (handleUnauthorized(error)) return SIGNED_OUT_REASON
+    return errorText(error)
+  }
+  applyUserSummary(updated)
+  void refreshUserDirectory()
+  return null
+}
+
+export async function removeProfileAvatar(): Promise<string | null> {
+  if (!authState.session) return SIGNED_OUT_REASON
+  if (!accountOnline()) return 'Removing your avatar needs a connection.'
+  let updated: UserSummary
+  try {
+    updated = await api.removeAvatar()
+  } catch (error) {
+    if (handleUnauthorized(error)) return SIGNED_OUT_REASON
+    return errorText(error)
+  }
+  applyUserSummary(updated)
+  void refreshUserDirectory()
+  return null
+}
+
 function cachedUserSummaries(
   entries: readonly UserDirectoryEntry[],
 ): UserSummary[] {

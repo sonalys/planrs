@@ -170,15 +170,26 @@ export async function graphqlMe(
 ): Promise<WhoAmI | null> {
   const data = await graphqlRequest<{
     me:
-      | ({ id: string; username: string; groups: string[] } & GraphqlProfile)
+      | ({
+          id: string
+          username: string
+          groups: string[]
+          oidcManaged?: boolean
+        } & GraphqlProfile)
       | null
-  }>(`query Me { me { id username groups ${PROFILE_FIELDS} } }`, {}, undefined, options)
+  }>(
+    `query Me { me { id username groups ${PROFILE_FIELDS} oidcManaged } }`,
+    {},
+    undefined,
+    options,
+  )
   return data.me
     ? {
         user_id: userId(data.me.id),
         username: data.me.username,
         groups: data.me.groups,
         ...memberProfile(data.me),
+        oidc_managed: data.me.oidcManaged === true,
       }
     : null
 }

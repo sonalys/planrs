@@ -88,6 +88,13 @@ export interface CoreLifecycleHooks {
   ) => void
   saveProfileName: (username: string) => Promise<string | null>
   saveProfilePassword: (password: string) => Promise<string | null>
+  saveProfileDisplayName: (name: {
+    first_name: string | null
+    last_name: string | null
+  }) => Promise<string | null>
+  saveProfileAvatarUrl: (avatarUrl: string | null) => Promise<string | null>
+  uploadProfileAvatar: (file: File) => Promise<string | null>
+  removeProfileAvatar: () => Promise<string | null>
 
   isPageInitialLoaded: () => boolean
   hasPageBlocks: () => boolean
@@ -180,6 +187,10 @@ const DEFAULT_CORE_LIFECYCLE: CoreLifecycleHooks = {
   mergeKnownActivityPeople: () => {},
   saveProfileName: async () => null,
   saveProfilePassword: async () => null,
+  saveProfileDisplayName: async () => null,
+  saveProfileAvatarUrl: async () => null,
+  uploadProfileAvatar: async () => null,
+  removeProfileAvatar: async () => null,
 
   isPageInitialLoaded: () => false,
   hasPageBlocks: () => false,

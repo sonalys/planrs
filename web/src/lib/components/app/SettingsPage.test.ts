@@ -64,6 +64,10 @@ function setup(overrides: Record<string, unknown> = {}) {
     online: networkOnline,
     onSaveUsername: vi.fn(async () => null),
     onSavePassword: vi.fn(async () => null),
+    onSaveName: vi.fn(async () => null),
+    onSaveAvatarUrl: vi.fn(async () => null),
+    onUploadAvatar: vi.fn(async () => null),
+    onRemoveAvatar: vi.fn(async () => null),
   }
   const callbacks = {
     onSelectTab: vi.fn(),
@@ -141,6 +145,12 @@ describe('SettingsPage', () => {
     const accountRegion = screen.getByRole('region', { name: 'Account' })
     expect(within(accountRegion).getByText('alice')).toBeVisible()
     expect(within(accountRegion).getByText('Admin')).toBeVisible()
+    expect(
+      within(accountRegion).getByRole('button', { name: 'Change name' }),
+    ).toBeEnabled()
+    expect(
+      within(accountRegion).getByRole('button', { name: 'Change avatar' }),
+    ).toBeEnabled()
     expect(
       within(accountRegion).getByRole('button', { name: 'Change username' }),
     ).toBeEnabled()
@@ -1068,5 +1078,42 @@ describe('SettingsPage', () => {
       fetchSpy.mockRestore()
       resetAndroidAppStateForTests()
     }
+  })
+
+  it('hides name and avatar edit buttons for OIDC-managed accounts', () => {
+    setup({
+      session: {
+        user_id: alice,
+        username: 'alice',
+        groups: ['admin'],
+        first_name: 'Alice',
+        last_name: 'Liddell',
+        avatar_url: 'https://id.example/alice.png',
+        oidc_managed: true,
+      },
+      account: {
+        groups: ['admin'],
+        online: true,
+        oidcManaged: true,
+        ssoName: 'Pocket ID',
+        onSaveUsername: vi.fn(async () => null),
+        onSavePassword: vi.fn(async () => null),
+        onSaveName: vi.fn(async () => null),
+        onSaveAvatarUrl: vi.fn(async () => null),
+        onUploadAvatar: vi.fn(async () => null),
+        onRemoveAvatar: vi.fn(async () => null),
+      },
+    })
+
+    const accountRegion = screen.getByRole('region', { name: 'Account' })
+    expect(
+      within(accountRegion).queryByRole('button', { name: 'Change name' }),
+    ).toBeNull()
+    expect(
+      within(accountRegion).queryByRole('button', { name: 'Change avatar' }),
+    ).toBeNull()
+    expect(
+      within(accountRegion).getAllByText(/Managed by Pocket ID\./),
+    ).toHaveLength(2)
   })
 })

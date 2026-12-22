@@ -320,4 +320,109 @@ describe('AccountSettings', () => {
     )
     expect(screen.getByLabelText('New password')).toHaveValue('long-enough-1')
   })
+
+  it('lets non-OIDC users set, update, and clear their name', async () => {
+    const onSaveName = vi.fn(async () => null)
+    const { user } = setup({
+      firstName: 'Ada',
+      lastName: 'Lovelace',
+      onSaveName,
+    })
+
+    const trigger = screen.getByRole('button', { name: 'Change name' })
+    await user.click(trigger)
+    const first = screen.getByLabelText('First name')
+    const last = screen.getByLabelText('Last name')
+    expect(first).toHaveValue('Ada')
+    expect(last).toHaveValue('Lovelace')
+    expect(first).toHaveFocus()
+
+    await user.clear(first)
+    await user.type(first, '  Augusta  ')
+    await user.clear(last)
+    await user.click(screen.getByRole('button', { name: 'Save name' }))
+
+    expect(await screen.findByText('Name updated.')).toBeVisible()
+    expect(onSaveName).toHaveBeenCalledExactlyOnceWith({
+      first_name: 'Augusta',
+      last_name: null,
+    })
+    expect(trigger).toHaveFocus()
+  })
+
+  it('lets non-OIDC users upload an avatar, set an image URL, and remove an avatar', async () => {
+    const onUploadAvatar = vi.fn(async () => null)
+    const onSaveAvatarUrl = vi.fn(async () => null)
+    const onRemoveAvatar = vi.fn(async () => null)
+    const uploadedUrl = `/api/avatars/${'c'.repeat(64)}.png`
+    const { user, rerender } = setup({
+      avatarUrl: null,
+      onUploadAvatar,
+      onSaveAvatarUrl,
+      onRemoveAvatar,
+    })
+
+    const trigger = screen.getByRole('button', { name: 'Change avatar' })
+    await user.click(trigger)
+
+    const fileInput = screen.getByLabelText(
+      'Upload avatar image',
+    ) as HTMLInputElement
+    const file = new File(['png'], 'me.png', { type: 'image/png' })
+    await user.upload(fileInput, file)
+
+    expect(await screen.findByText('Avatar updated.')).toBeVisible()
+    expect(onUploadAvatar).toHaveBeenCalledExactlyOnceWith(file)
+
+    await rerender({ avatarUrl: uploadedUrl })
+    await user.click(trigger)
+    expect(screen.getByLabelText('Or image URL')).toHaveValue('')
+    await user.click(screen.getByRole('button', { name: 'Save URL' }))
+    expect(onSaveAvatarUrl).not.toHaveBeenCalled()
+
+    await user.click(trigger)
+    await user.type(
+      screen.getByLabelText('Or image URL'),
+      'https://example.com/me.png',
+    )
+    await user.click(screen.getByRole('button', { name: 'Save URL' }))
+    expect(await screen.findByText('Avatar updated.')).toBeVisible()
+    expect(onSaveAvatarUrl).toHaveBeenCalledExactlyOnceWith(
+      'https://example.com/me.png',
+    )
+
+    await user.click(trigger)
+    await user.click(screen.getByRole('button', { name: 'Remove' }))
+    expect(await screen.findByText('Avatar removed.')).toBeVisible()
+    expect(onRemoveAvatar).toHaveBeenCalledOnce()
+  })
+
+  it('rejects invalid avatar URLs and locks name and avatar for OIDC users', async () => {
+    const onSaveAvatarUrl = vi.fn(async () => null)
+    const { user, rerender } = setup({
+      firstName: 'Ada',
+      lastName: 'Lovelace',
+      avatarUrl: 'https://id.example/ada.png',
+      onSaveName: vi.fn(async () => null),
+      onSaveAvatarUrl,
+      onUploadAvatar: vi.fn(async () => null),
+      onRemoveAvatar: vi.fn(async () => null),
+    })
+
+    await user.click(screen.getByRole('button', { name: 'Change avatar' }))
+    const urlInput = screen.getByLabelText('Or image URL')
+    await user.clear(urlInput)
+    await user.type(urlInput, 'javascript:alert(1)')
+    await user.click(screen.getByRole('button', { name: 'Save URL' }))
+    expect(
+      await screen.findByText('Enter an http or https image URL.'),
+    ).toBeVisible()
+    expect(onSaveAvatarUrl).not.toHaveBeenCalled()
+
+    await rerender({ oidcManaged: true, ssoName: 'Pocket ID' })
+    expect(screen.queryByRole('button', { name: 'Change name' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Change avatar' })).toBeNull()
+    expect(screen.getByText(/Ada Lovelace · Managed by Pocket ID\./)).toBeVisible()
+    expect(screen.getByText('Managed by Pocket ID.')).toBeVisible()
+  })
 })

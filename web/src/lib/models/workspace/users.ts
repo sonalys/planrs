@@ -22,11 +22,38 @@ export interface GroupAction {
   name: string
 }
 
+export const MAX_PROFILE_NAME_CHARS = 100
+const MAX_AVATAR_URL_BYTES = 2048
+const MAX_AVATAR_BYTES = 5 * 1024 * 1024
+
+export const AVATAR_ACCEPT =
+  'image/png,image/jpeg,image/gif,image/webp,image/avif'
+
+const ALLOWED_AVATAR_MEDIA_TYPES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/gif',
+  'image/webp',
+  'image/avif',
+])
+
+const UPLOADED_AVATAR_PATH =
+  /^\/api\/avatars\/[0-9a-f]{64}\.(png|jpg|gif|webp|avif)$/
+
 export interface AccountControls {
   groups: string[]
   online: boolean
+  oidcManaged?: boolean
+  ssoName?: string | null
   onSaveUsername: (username: string) => Promise<string | null>
   onSavePassword: (password: string) => Promise<string | null>
+  onSaveName?: (name: {
+    first_name: string | null
+    last_name: string | null
+  }) => Promise<string | null>
+  onSaveAvatarUrl?: (avatarUrl: string | null) => Promise<string | null>
+  onUploadAvatar?: (file: File) => Promise<string | null>
+  onRemoveAvatar?: () => Promise<string | null>
 }
 
 export function isAdminGroup(group: string): boolean {
@@ -357,16 +384,68 @@ export function nameInitial(name: string): string {
   return (Array.from(name.trim())[0] ?? '?').toUpperCase()
 }
 
+export function isUploadedAvatarUrl(value: unknown): boolean {
+  return typeof value === 'string' && UPLOADED_AVATAR_PATH.test(value.trim())
+}
+
 export function safeAvatarUrl(value: unknown): string | null {
-  if (typeof value !== 'string' || value.trim() === '') return null
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  if (trimmed === '') return null
+  if (UPLOADED_AVATAR_PATH.test(trimmed)) return trimmed
   try {
-    const url = new URL(value)
+    const url = new URL(trimmed)
     return url.protocol === 'https:' || url.protocol === 'http:'
       ? url.href
       : null
   } catch {
     return null
   }
+}
+
+export function validateProfileName(value: string): string | null {
+  const trimmed = value.trim()
+  if (trimmed === '') return null
+  if (/[\p{Cc}]/u.test(trimmed)) {
+    return 'Name cannot contain control characters.'
+  }
+  if (Array.from(trimmed).length > MAX_PROFILE_NAME_CHARS) {
+    return `Name can be at most ${MAX_PROFILE_NAME_CHARS} characters.`
+  }
+  return null
+}
+
+export function validateAvatarUrlInput(value: string): string | null {
+  const trimmed = value.trim()
+  if (trimmed === '') return null
+  if (new TextEncoder().encode(trimmed).length > MAX_AVATAR_URL_BYTES) {
+    return 'Avatar URL is too long.'
+  }
+  if (/[\p{Cc}]/u.test(trimmed)) {
+    return 'Enter an http or https image URL.'
+  }
+  try {
+    const url = new URL(trimmed)
+    if (
+      (url.protocol === 'https:' || url.protocol === 'http:') &&
+      url.hostname !== ''
+    ) {
+      return null
+    }
+  } catch {}
+  return 'Enter an http or https image URL.'
+}
+
+export function validateAvatarFile(file: File): string | null {
+  if (file.size === 0) return 'Choose an image to upload.'
+  if (file.size > MAX_AVATAR_BYTES) {
+    return 'Choose an image smaller than 5 MiB.'
+  }
+  const type = file.type.trim().toLowerCase()
+  if (type !== '' && !ALLOWED_AVATAR_MEDIA_TYPES.has(type)) {
+    return 'Upload a PNG, JPEG, GIF, WebP, or AVIF image.'
+  }
+  return null
 }
 
 export function groupLabel(group: string): string {

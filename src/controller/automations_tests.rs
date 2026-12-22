@@ -4054,6 +4054,7 @@ async fn semaphore_queued_run_reuses_valid_tick_cache_when_permissions_unchanged
             password_hash: "hash".to_string(),
             groups: vec!["member".to_string()],
             profile: crate::ports::repository::UserProfile::default(),
+            oidc_managed: false,
         })
         .await
         .unwrap();
@@ -4233,6 +4234,7 @@ async fn tick_cache_invalidates_across_semaphore_wait_for_document_and_user_muta
                 password_hash: "hash".to_string(),
                 groups: vec!["member".to_string()],
                 profile: crate::ports::repository::UserProfile::default(),
+                oidc_managed: false,
             })
             .await
             .unwrap();
@@ -4402,6 +4404,7 @@ async fn tick_cache_invalidates_across_semaphore_wait_for_document_and_user_muta
                             password_hash: String::new(),
                             groups: Vec::new(),
                             profile: crate::ports::repository::UserProfile::default(),
+                            oidc_managed: true,
                         },
                         &[],
                         "https://issuer.example",

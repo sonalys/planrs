@@ -265,13 +265,17 @@ use super::{
 };
 use crate::{
     auth::{ADMIN_GROUP, MEMBER_GROUP},
-    ports::repository::{
-        DirectoryUserRecord, DocumentId, GroupDeletion, GroupSummary, Invitation, InvitationId,
-        InvitationRepository, NewUserNotification, NotificationAction, NotificationKind,
-        NotificationReadCursor, OnboardingRepository, PushSubscriptionInput,
-        PushSubscriptionRecord, RepositoryError, RepositoryResult, SessionRepository,
-        SyncedUserGroups, User, UserId, UserNotificationRecord, UserProfile, UserRepository,
-        UserSummary, VapidKeyRecord, normalize_groups, plan_oidc_group_sync,
+    ports::{
+        blob_store::BlobKey,
+        repository::{
+            AVATAR_URL_PREFIX, DirectoryUserRecord, DocumentId, GroupDeletion, GroupSummary,
+            Invitation, InvitationId, InvitationRepository, NewUserNotification,
+            NotificationAction, NotificationKind, NotificationReadCursor, OnboardingRepository,
+            PushSubscriptionInput, PushSubscriptionRecord, RepositoryError, RepositoryResult,
+            SessionRepository, SyncedUserGroups, User, UserId, UserNotificationRecord, UserProfile,
+            UserRepository, UserSummary, VapidKeyRecord, avatar_blob_key, normalize_groups,
+            plan_oidc_group_sync,
+        },
     },
 };
 macro_rules! user_columns {
@@ -280,7 +284,8 @@ macro_rules! user_columns {
          COALESCE(ARRAY(SELECT ug.group_name FROM user_groups ug \
                         WHERE ug.user_id = account.id ORDER BY ug.group_name COLLATE \"C\" ASC), \
                   ARRAY[]::TEXT[]) AS groups, \
-         account.first_name, account.last_name, account.avatar_url"
+         account.first_name, account.last_name, account.avatar_url, \
+         EXISTS (SELECT 1 FROM user_identities ui WHERE ui.user_id = account.id) AS oidc_managed"
     };
 }
 macro_rules! invitation_columns {
@@ -926,6 +931,18 @@ impl UserRepository for PostgresRepository {
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn avatar_blob_keys(&self) -> RepositoryResult<HashSet<BlobKey>> {
+        let prefix = format!("{AVATAR_URL_PREFIX}%");
+        let urls: Vec<String> =
+            sqlx::query_scalar("SELECT avatar_url FROM users WHERE avatar_url LIKE $1")
+                .bind(prefix)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(RepositoryError::storage("Failed to list avatar blob keys"))?;
+        Ok(urls.iter().filter_map(|url| avatar_blob_key(url)).collect())
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn get_user_by_identity(
         &self,
         issuer: &str,
@@ -971,7 +988,9 @@ impl UserRepository for PostgresRepository {
         insert_identity(&mut transaction, id, issuer, subject).await?;
         commit_transaction(transaction)
             .await
-            .map_err(RepositoryError::storage(CONTEXT))
+            .map_err(RepositoryError::storage(CONTEXT))?;
+        self.session_cache.invalidate_user(id);
+        Ok(())
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]

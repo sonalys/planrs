@@ -165,8 +165,12 @@ import { pageSectionFocusKey } from '@/lib/app/page/viewSource.svelte'
 import {
   membersState,
   mergeKnownActivityPeople,
+  removeProfileAvatar,
+  saveProfileAvatarUrl,
+  saveProfileDisplayName,
   saveProfileName,
   saveProfilePassword,
+  uploadProfileAvatar,
 } from '@/lib/app/workspace/members.svelte'
 import {
   closeShare,
@@ -324,6 +328,10 @@ export function registerAppLifecycle(): () => void {
     mergeKnownActivityPeople: (people) => mergeKnownActivityPeople(people),
     saveProfileName: (username) => saveProfileName(username),
     saveProfilePassword: (password) => saveProfilePassword(password),
+    saveProfileDisplayName: (name) => saveProfileDisplayName(name),
+    saveProfileAvatarUrl: (avatarUrl) => saveProfileAvatarUrl(avatarUrl),
+    uploadProfileAvatar: (file) => uploadProfileAvatar(file),
+    removeProfileAvatar: () => removeProfileAvatar(),
 
     isPageInitialLoaded: () => pageDocumentState.initialLoaded,
     hasPageBlocks: () => Array.isArray(pageDocumentState.snapshot.blocks),

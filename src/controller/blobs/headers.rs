@@ -23,8 +23,8 @@ const INLINE_MEDIA_TYPES: [&str; 5] = [
     "image/webp",
     "image/avif",
 ];
-pub(super) const BLOB_CONTENT_SECURITY_POLICY: &str = "default-src 'none'; sandbox";
-pub(super) const BLOB_CACHE_CONTROL: &str = "private, no-cache";
+pub(in crate::controller) const BLOB_CONTENT_SECURITY_POLICY: &str = "default-src 'none'; sandbox";
+pub(in crate::controller) const BLOB_CACHE_CONTROL: &str = "private, no-cache";
 pub(super) fn upload_response(status: StatusCode, document: &DocumentSummary) -> Response {
     let property = |key: &str| document.properties.get(key).cloned().unwrap_or(Value::Null);
     let mut response = (
@@ -50,7 +50,7 @@ pub(in crate::controller) fn plain(status: StatusCode, message: impl Into<String
     (status, message.into()).into_response()
 }
 
-pub(super) fn not_found() -> Response {
+pub(in crate::controller) fn not_found() -> Response {
     StatusCode::NOT_FOUND.into_response()
 }
 
@@ -107,7 +107,7 @@ pub(super) fn declared_media_type(headers: &HeaderMap) -> Option<String> {
         .and_then(|value| value.to_str().ok())
         .and_then(media_type_essence)
 }
-pub(super) fn declared_length(headers: &HeaderMap) -> Option<u64> {
+pub(in crate::controller) fn declared_length(headers: &HeaderMap) -> Option<u64> {
     headers
         .get(CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok())
@@ -152,10 +152,10 @@ pub(super) fn content_disposition(media_type: &str, name: Option<&str>) -> Strin
         None => "attachment".to_string(),
     }
 }
-pub(super) fn entity_tag(key: &BlobKey) -> String {
+pub(in crate::controller) fn entity_tag(key: &BlobKey) -> String {
     format!("\"{key}\"")
 }
-pub(super) fn matches_if_none_match(headers: &HeaderMap, tag: &str) -> bool {
+pub(in crate::controller) fn matches_if_none_match(headers: &HeaderMap, tag: &str) -> bool {
     headers
         .get_all(IF_NONE_MATCH)
         .iter()
@@ -171,7 +171,7 @@ pub(in crate::controller) fn from_another_origin(headers: &HeaderMap) -> bool {
         .get("sec-fetch-site")
         .is_some_and(|site| site != "same-origin" && site != "none")
 }
-pub(super) fn protect_blob_response(response: &mut Response) {
+pub(in crate::controller) fn protect_blob_response(response: &mut Response) {
     insert_header(response, X_CONTENT_TYPE_OPTIONS, "nosniff");
     insert_header(
         response,
@@ -180,7 +180,7 @@ pub(super) fn protect_blob_response(response: &mut Response) {
     );
 }
 
-pub(super) fn insert_header(response: &mut Response, name: HeaderName, value: &str) {
+pub(in crate::controller) fn insert_header(response: &mut Response, name: HeaderName, value: &str) {
     match HeaderValue::from_str(value) {
         Ok(value) => {
             response.headers_mut().insert(name, value);

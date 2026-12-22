@@ -52,4 +52,13 @@ describe('MemberAvatar', () => {
       'https://id.example/new.png',
     )
   })
+
+  it('shows a same-origin uploaded avatar path', () => {
+    const uploaded = `/api/avatars/${'a'.repeat(64)}.png`
+    const { container } = render(MemberAvatar, {
+      name: 'Ada Lovelace',
+      avatarUrl: uploaded,
+    })
+    expect(container.querySelector('img')).toHaveAttribute('src', uploaded)
+  })
 })
