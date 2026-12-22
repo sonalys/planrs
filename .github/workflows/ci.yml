@@ -1,0 +1,72 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    uses: ./.github/workflows/_checks.yml
+
+  image-check:
+    name: Container image check
+    needs: [checks]
+    if: github.event_name != 'push'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Resolve Android build version
+        id: version
+        run: |
+          android_commit="$(git log -n 1 -m --first-parent --format=%H -- mobile/ 2>/dev/null || true)"
+          if [ -z "$android_commit" ]; then
+            android_commit="$(git rev-parse HEAD)"
+          fi
+          version_code="$(git rev-list --count "$android_commit" 2>/dev/null || echo 1)"
+          short_sha="$(git rev-parse --short=7 "$android_commit")"
+          version_name="0.1.0+${version_code}.${short_sha}"
+          {
+            echo "android_version_code=${version_code}"
+            echo "android_version_name=${version_name}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build container image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: planrs:pr-check
+          build-args: |
+            PLANRS_ANDROID_VERSION_CODE=${{ steps.version.outputs.android_version_code }}
+            PLANRS_ANDROID_VERSION_NAME=${{ steps.version.outputs.android_version_name }}
+          cache-from: |
+            type=gha,scope=web-assets
+            type=gha,scope=android-assets
+            type=gha,scope=server-amd64
+          cache-to: type=gha,scope=pr-amd64,mode=max
+
+      - name: Smoke test container filesystem
+        run: |
+          docker run --rm --entrypoint sh planrs:pr-check -c '
+            test -x /usr/local/bin/planrs
+            test -f /app/web/index.html
+            test -f /app/android/planrs.apk
+            test -f /app/android/metadata.json
+          '

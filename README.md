@@ -3,6 +3,12 @@
   <h1>planrs</h1>
   <p><strong>A private workspace for notes, tables, canvases, and maps that runs on your own computer or server.</strong></p>
   <p>Works offline. Syncs in real time. No subscriptions or third-party cloud.</p>
+  <p>
+    <a href="https://github.com/sonalys/planrs/actions/workflows/ci.yml"><img src="https://github.com/sonalys/planrs/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+    <a href="https://github.com/sonalys/planrs/actions/workflows/release.yml"><img src="https://github.com/sonalys/planrs/actions/workflows/release.yml/badge.svg" alt="Release" /></a>
+    <a href="https://github.com/sonalys/planrs/releases/latest"><img src="https://img.shields.io/github/v/release/sonalys/planrs?sort=semver" alt="Latest Release" /></a>
+    <a href="https://github.com/sonalys/planrs/pkgs/container/planrs"><img src="https://img.shields.io/badge/ghcr.io-planrs-2496ED?logo=docker&logoColor=white" alt="GHCR Image" /></a>
+  </p>
 </div>
 
 <p align="center">

@@ -1,6 +1,6 @@
 services:
   app:
-    image: ${PLANRS_IMAGE:-ghcr.io/sonalys/planrs:dev}
+    image: ${PLANRS_IMAGE:-ghcr.io/sonalys/planrs:latest}
     build:
       context: .
     environment:

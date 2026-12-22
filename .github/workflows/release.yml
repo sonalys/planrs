@@ -1,0 +1,314 @@
+name: release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-*'
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+      draft:
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Validate release tag
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      is_latest: ${{ steps.meta.outputs.is_latest }}
+      commit: ${{ steps.meta.outputs.commit }}
+      image_tags: ${{ steps.meta.outputs.image_tags }}
+      draft: ${{ steps.meta.outputs.draft }}
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+          fetch-depth: 0
+
+      - name: Validate SemVer and resolve tags
+        id: meta
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          RELEASE_DRAFT: ${{ inputs.draft || false }}
+        run: |
+          semver_re='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$'
+          if [[ ! "$RELEASE_TAG" =~ $semver_re ]]; then
+            echo "::error::Release tag '${RELEASE_TAG}' must match SemVer (vX.Y.Z or vX.Y.Z-prerelease)."
+            exit 1
+          fi
+          major="${BASH_REMATCH[1]}"
+          minor="${BASH_REMATCH[2]}"
+          pre_suffix="${BASH_REMATCH[4]}"
+          version="${RELEASE_TAG#v}"
+          commit="$(git rev-parse HEAD)"
+          short_sha="$(git rev-parse --short=12 HEAD)"
+          image_name="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+
+          prerelease="false"
+          is_latest="false"
+          tags=("${image_name}:${RELEASE_TAG}" "${image_name}:sha-${short_sha}")
+
+          if [[ -n "$pre_suffix" ]]; then
+            prerelease="true"
+          else
+            stable_tags="$(git tag -l 'v*' | grep -E '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' | sort -V || true)"
+            highest_stable="$(printf '%s\n' "$stable_tags" | tail -n 1)"
+            highest_major="$(printf '%s\n' "$stable_tags" | grep -E "^v${major}\." | tail -n 1)"
+            highest_minor="$(printf '%s\n' "$stable_tags" | grep -E "^v${major}\.${minor}\." | tail -n 1)"
+
+            if [[ "$RELEASE_TAG" == "$highest_minor" ]]; then
+              tags+=("${image_name}:v${major}.${minor}")
+            fi
+            if [[ "$RELEASE_TAG" == "$highest_major" ]]; then
+              tags+=("${image_name}:v${major}")
+            fi
+            if [[ "$RELEASE_TAG" == "$highest_stable" ]]; then
+              is_latest="true"
+              tags+=("${image_name}:latest")
+            fi
+          fi
+
+          {
+            echo "tag=${RELEASE_TAG}"
+            echo "version=${version}"
+            echo "prerelease=${prerelease}"
+            echo "is_latest=${is_latest}"
+            echo "commit=${commit}"
+            echo "draft=${RELEASE_DRAFT}"
+            echo "image_tags<<EOF"
+            printf '%s\n' "${tags[@]}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+  verify:
+    name: Verify release commit
+    needs: [prepare]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/_checks.yml
+    with:
+      ref: ${{ needs.prepare.outputs.commit }}
+
+  container:
+    name: Publish release image
+    needs: [prepare, verify]
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/_container.yml
+    with:
+      ref: ${{ needs.prepare.outputs.commit }}
+      version_name: ${{ needs.prepare.outputs.version }}
+      tags: ${{ needs.prepare.outputs.image_tags }}
+      attest: true
+    secrets: inherit
+
+  github-release:
+    name: Publish GitHub Release
+    needs: [prepare, container]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout release commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+
+      - name: Download Android release assets
+        uses: actions/download-artifact@v8
+        with:
+          name: android-ctx
+          path: ${{ runner.temp }}/android-ctx
+
+      - name: Stage and verify release artifacts
+        id: assets
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          stage="${RUNNER_TEMP}/release-assets"
+          rm -rf "$stage"
+          mkdir -p "$stage"
+          apk_name="planrs-${VERSION}.apk"
+          cp "${RUNNER_TEMP}/android-ctx/android-dist/planrs.apk" "${stage}/${apk_name}"
+          cp "${RUNNER_TEMP}/android-ctx/android-dist/metadata.json" "${stage}/metadata.json"
+          expected_sha="$(jq -r '.sha256' "${stage}/metadata.json")"
+          actual_sha="$(sha256sum "${stage}/${apk_name}" | awk '{print $1}')"
+          test -n "$expected_sha"
+          test "$expected_sha" = "$actual_sha"
+          (
+            cd "$stage"
+            sha256sum "$apk_name" metadata.json > SHA256SUMS.txt
+          )
+          {
+            echo "apk_name=${apk_name}"
+            echo "apk_path=${stage}/${apk_name}"
+            echo "apk_sha256=${actual_sha}"
+            echo "stage_dir=${stage}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Attest Android APK provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: ${{ steps.assets.outputs.apk_path }}
+
+      - name: Build release notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          COMMIT: ${{ needs.prepare.outputs.commit }}
+          IMAGE_NAME: ${{ needs.container.outputs.image_name }}
+          IMAGE_DIGEST: ${{ needs.container.outputs.image_digest }}
+          IMAGE_TAGS: ${{ needs.prepare.outputs.image_tags }}
+          ANDROID_VERSION_CODE: ${{ needs.container.outputs.android_version_code }}
+          ANDROID_SIGNED: ${{ needs.container.outputs.android_signed }}
+          APK_NAME: ${{ steps.assets.outputs.apk_name }}
+          APK_SHA256: ${{ steps.assets.outputs.apk_sha256 }}
+        run: |
+          notes_file="${RUNNER_TEMP}/release-notes.md"
+          generated="$(gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+            -f "tag_name=${TAG}" \
+            -f "target_commitish=${COMMIT}" \
+            --jq '.body' 2>/dev/null || true)"
+          {
+            echo "## Container Image"
+            echo ""
+            echo "Multi-architecture container images (\`linux/amd64\`, \`linux/arm64\`) are published to GHCR:"
+            echo ""
+            echo '```sh'
+            echo "docker pull ${IMAGE_NAME}:${TAG}"
+            echo '```'
+            echo ""
+            echo "Published tags:"
+            while IFS= read -r t; do
+              [ -n "$t" ] && echo "- \`${t}\`"
+            done <<< "$IMAGE_TAGS"
+            echo ""
+            echo "Manifest digest: \`${IMAGE_NAME}@${IMAGE_DIGEST}\`"
+            echo ""
+            echo "Verify container provenance:"
+            echo ""
+            echo '```sh'
+            echo "gh attestation verify oci://${IMAGE_NAME}@${IMAGE_DIGEST} -R ${GITHUB_REPOSITORY}"
+            echo '```'
+            echo ""
+            echo "## Android App"
+            echo ""
+            echo "- APK: \`${APK_NAME}\` (versionCode \`${ANDROID_VERSION_CODE}\`, release-signed: \`${ANDROID_SIGNED}\`)"
+            echo "- SHA-256: \`${APK_SHA256}\`"
+            echo "- Metadata and checksums: \`metadata.json\`, \`SHA256SUMS.txt\`"
+            echo ""
+            echo "Verify APK provenance:"
+            echo ""
+            echo '```sh'
+            echo "gh attestation verify ${APK_NAME} -R ${GITHUB_REPOSITORY}"
+            echo '```'
+            if [ -n "$generated" ]; then
+              echo ""
+              echo "$generated"
+            fi
+          } > "$notes_file"
+
+      - name: Create or update GitHub Release
+        id: release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          IS_LATEST: ${{ needs.prepare.outputs.is_latest }}
+          DRAFT: ${{ needs.prepare.outputs.draft }}
+          STAGE_DIR: ${{ steps.assets.outputs.stage_dir }}
+          APK_NAME: ${{ steps.assets.outputs.apk_name }}
+        run: |
+          notes_file="${RUNNER_TEMP}/release-notes.md"
+          assets=(
+            "${STAGE_DIR}/${APK_NAME}"
+            "${STAGE_DIR}/metadata.json"
+            "${STAGE_DIR}/SHA256SUMS.txt"
+          )
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            edit_args=(--title "$TAG" --notes-file "$notes_file")
+            if [ "$PRERELEASE" = "true" ]; then
+              edit_args+=(--prerelease)
+            else
+              edit_args+=(--prerelease=false)
+              if [ "$DRAFT" != "true" ]; then
+                if [ "$IS_LATEST" = "true" ]; then
+                  edit_args+=(--latest)
+                else
+                  edit_args+=(--latest=false)
+                fi
+              fi
+            fi
+            if [ "$DRAFT" = "true" ]; then
+              edit_args+=(--draft)
+            fi
+            gh release edit "$TAG" "${edit_args[@]}"
+            gh release upload "$TAG" "${assets[@]}" --clobber
+          else
+            create_args=(--title "$TAG" --notes-file "$notes_file" --verify-tag)
+            if [ "$PRERELEASE" = "true" ]; then
+              create_args+=(--prerelease)
+            elif [ "$DRAFT" != "true" ]; then
+              if [ "$IS_LATEST" = "true" ]; then
+                create_args+=(--latest)
+              else
+                create_args+=(--latest=false)
+              fi
+            fi
+            if [ "$DRAFT" = "true" ]; then
+              create_args+=(--draft)
+            fi
+            gh release create "$TAG" "${assets[@]}" "${create_args[@]}"
+          fi
+          url="$(gh release view "$TAG" --json url --jq '.url')"
+          echo "url=${url}" >> "$GITHUB_OUTPUT"
+
+      - name: Write job summary
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          RELEASE_URL: ${{ steps.release.outputs.url }}
+          IMAGE_NAME: ${{ needs.container.outputs.image_name }}
+          IMAGE_DIGEST: ${{ needs.container.outputs.image_digest }}
+          IMAGE_TAGS: ${{ needs.prepare.outputs.image_tags }}
+          ANDROID_SIGNED: ${{ needs.container.outputs.android_signed }}
+          APK_NAME: ${{ steps.assets.outputs.apk_name }}
+        run: |
+          {
+            echo "## Released ${TAG}"
+            echo ""
+            echo "- GitHub Release: ${RELEASE_URL}"
+            echo "- Multi-arch digest: \`${IMAGE_NAME}@${IMAGE_DIGEST}\`"
+            echo "- Android APK: \`${APK_NAME}\` (release-signed: \`${ANDROID_SIGNED}\`)"
+            echo ""
+            echo "### Published Image Tags"
+            while IFS= read -r t; do
+              [ -n "$t" ] && echo "- \`${t}\`"
+            done <<< "$IMAGE_TAGS"
+            if [ "$ANDROID_SIGNED" != "true" ]; then
+              echo ""
+              echo "> [!WARNING]"
+              echo "> Android release signing secrets were not configured; the APK was signed with the debug keystore."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
