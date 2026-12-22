@@ -143,7 +143,7 @@ RUN set -eu; \
     fi; \
     PLANRS_BUILD_VERSION="$version" bun run build
 
-FROM --platform=$BUILDPLATFORM eclipse-temurin:21-jdk-noble AS android
+FROM --platform=$BUILDPLATFORM eclipse-temurin:24-jdk-noble AS android
 
 ENV ANDROID_HOME=/opt/android-sdk \
     ANDROID_SDK_ROOT=/opt/android-sdk
