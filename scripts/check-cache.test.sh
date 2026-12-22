@@ -468,9 +468,9 @@ cache_affected_wasm=$(
     grep -oE 'crates/[a-z0-9-]+/\*' | sed 's|^crates/||; s|/\*$||' | LC_ALL=C sort
 )
 ci_clippy_wasm=$(
-  awk '/name: Lint the WASM build/ { inside=1; next } inside && /--lib --target wasm32-unknown-unknown/ { exit } inside { print }' \
+  awk '/name: Lint the WASM build/ { inside=1; next } inside && /^[[:space:]]*- name:/ { exit } inside { print }' \
     "$repo_root/.gitea/workflows/ci.yml" |
-    grep -oE -- '-p [a-z0-9-]+' | awk '{ print $2 }' | LC_ALL=C sort
+    grep -oE -- '-p [a-z0-9-]+' | awk '{ print $2 }' | LC_ALL=C sort -u
 )
 ci_cache_src_wasm=$(
   grep -E 'key:.*-wasm-.*hashFiles' "$repo_root/.gitea/workflows/ci.yml" |
@@ -519,6 +519,23 @@ assert_eq "T-M1 ci.yml clippy matches Makefile WASM_CRATES" "$ci_clippy_wasm" "$
 assert_eq "T-M1 ci.yml wasm-cache src/** matches Makefile" "$ci_cache_src_wasm" "$makefile_wasm"
 assert_eq "T-M1 ci.yml wasm-cache Cargo.toml matches Makefile" "$ci_cache_toml_wasm" "$makefile_wasm"
 assert_eq "T-M1 Dockerfile wasm-release clean matches Makefile" "$dockerfile_wasm" "$makefile_wasm"
+wasm_direct_workspace_deps=$(
+  {
+    printf 'planrs-wasm\n'
+    awk '/^\[dependencies\]/ { inside=1; next } inside && /^\[/ { exit } inside { print }' \
+      "$repo_root/crates/planrs-wasm/Cargo.toml" |
+      grep -oE '^[a-z0-9-]+' |
+      while IFS= read -r dep; do
+        if [[ -d "$repo_root/crates/$dep" ]]; then
+          printf '%s\n' "$dep"
+        fi
+      done
+  } | LC_ALL=C sort -u
+)
+while IFS= read -r dep; do
+  [[ -z $dep ]] && continue
+  assert_contains "T-M1 Makefile WASM_CRATES includes planrs-wasm dep $dep" "$makefile_wasm" "$dep"
+done <<<"$wasm_direct_workspace_deps"
 assert_eq "T-M1 Dockerfile COPY manifests match Cargo.toml members" "$dockerfile_copied_crates" "$cargo_member_crates"
 assert_contains "T-M1 session-build.sh uses --out-name planrs" \
   "$(cat "$repo_root/scripts/session-build.sh")" "--out-name planrs"
