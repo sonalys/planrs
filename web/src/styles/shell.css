@@ -577,7 +577,7 @@
 }
 
 .favorites-drop-hint {
-  margin: 4px 10px 2px;
+  margin: 4px 10px 8px;
   padding: 8px 10px;
   border: 1px dashed var(--border-strong);
   border-radius: 6px;
@@ -650,17 +650,30 @@
   contain: inline-size;
 }
 
+.favorite-row.kind-document {
+  padding-left: var(--sidebar-gutter-start, 12px);
+}
+
 .favorite-row:not(.collapsed) .folder-toggle-chevron {
   transform: rotate(90deg);
 }
 
-.favorite-main {
+.favorite-row > .favorite-main {
   flex: 1;
   min-width: 0;
   min-inline-size: 0;
   gap: 6px;
   padding: 5px 10px 5px 3px;
   user-select: none;
+}
+
+.favorite-row.kind-folder > .favorite-main,
+.favorite-row.kind-collection > .favorite-main {
+  font-weight: 600;
+}
+
+.favorite-row.kind-document > .favorite-main {
+  padding-left: 0;
 }
 
 .favorite-sub-row {
@@ -684,14 +697,8 @@
   padding: 5px 10px 5px 3px;
 }
 
-.favorite-sub-row.selected-folder > .folder-main,
-.favorite-sub-row.current-folder > .folder-main {
-  font-weight: 600;
-}
-
 .favorite-sub-row.selected > .page-list-item {
   color: var(--accent);
-  font-weight: 600;
 }
 
 .favorite-sub-row:not(.collapsed) .folder-toggle-chevron {
@@ -708,9 +715,11 @@
   opacity: 0.85;
 }
 
-.favorite-row.kind-document .favorite-kind-icon {
+.page-row:not(.selected) .sidebar-kind-icon,
+.favorite-row.kind-document:not(.selected) .favorite-kind-icon,
+.favorite-sub-row.kind-document:not(.selected) .sidebar-kind-icon {
   color: var(--muted);
-  opacity: 1;
+  opacity: 0.65;
 }
 
 .folder-row:not(.collection-row) > .folder-main,
@@ -729,11 +738,6 @@
 .favorite-row.kind-document:not(.selected) > .favorite-main,
 .favorite-sub-row.kind-document:not(.selected) > .page-main {
   color: var(--sidebar-doc-color);
-}
-
-.favorite-row.active-folder > .favorite-main,
-.favorite-row.selected > .favorite-main {
-  font-weight: 600;
 }
 
 .favorite-row.kind-document.selected > .favorite-main {
@@ -843,21 +847,22 @@
   align-items: center;
   gap: 1px;
   min-inline-size: 0;
-  padding-left: 10px;
+  padding-left: var(--sidebar-gutter-start, 12px);
   border-radius: 0;
   contain: inline-size;
 }
 
-.page-row > .page-list-item {
+.page-row > .page-list-item,
+.favorite-sub-row > .page-main {
   flex: 1;
   min-width: 0;
   min-inline-size: 0;
+  gap: 6px;
   padding: 5px 10px 5px 0;
 }
 
 .page-row.selected > .page-list-item {
   color: var(--accent);
-  font-weight: 600;
 }
 
 .page-row.dragging {
@@ -924,7 +929,7 @@
   min-inline-size: 0;
   gap: 6px;
   padding: 5px 10px 5px 3px;
-  font-weight: 500;
+  font-weight: 600;
   user-select: none;
 }
 
@@ -1027,7 +1032,13 @@
   --row-bar-width: 0px;
   --row-surface: transparent;
   --row-hover: transparent;
+  --row-bottom-border: transparent;
   background-image:
+    linear-gradient(
+      to right,
+      transparent 0 var(--row-inset, 0px),
+      var(--row-bottom-border) var(--row-inset, 0px) 100%
+    ),
     linear-gradient(
       to right,
       transparent 0 var(--row-inset, 0px),
@@ -1039,8 +1050,39 @@
       to right,
       transparent 0 var(--row-inset, 0px),
       var(--row-surface) var(--row-inset, 0px) 100%
-    ),
-    var(--tree-backdrop, none);
+    );
+  background-size: 100% 1px, 100% 100%, 100% 100%;
+  background-position: 0 100%, 0 0, 0 0;
+  background-repeat: no-repeat;
+}
+
+.favorite-sub-row::before,
+.favorites-list > .sidebar-show-more-row::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: var(--tree-guides, none);
+}
+
+.folder-row:not(.collection-row),
+.favorite-row.kind-folder,
+.favorite-sub-row.kind-folder {
+  --row-bottom-border: color-mix(
+    in oklab,
+    var(--sidebar-folder-color) 32%,
+    transparent
+  );
+}
+
+.folder-row.collection-row,
+.favorite-row.kind-collection,
+.favorite-sub-row.kind-collection {
+  --row-bottom-border: color-mix(
+    in oklab,
+    var(--sidebar-collection-color) 36%,
+    transparent
+  );
 }
 
 .page-row:focus-within,
@@ -1119,11 +1161,6 @@
     outline: 2px solid Highlight;
     outline-offset: -2px;
   }
-}
-
-.folder-row.selected-folder > .folder-main,
-.folder-row.current-folder > .folder-main {
-  font-weight: 600;
 }
 
 .folder-row.dragging {
@@ -1235,6 +1272,7 @@
   position: relative;
   display: flex;
   align-items: center;
+  padding-left: var(--sidebar-gutter-start, 12px);
   border-radius: 0;
   contain: inline-size;
 }

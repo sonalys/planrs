@@ -1,7 +1,8 @@
 import { render, screen } from '@testing-library/svelte'
+import { flushSync } from 'svelte'
 import type { ComponentProps } from 'svelte'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { page, userEvent } from 'vitest/browser'
+import { cdp, page, userEvent } from 'vitest/browser'
 import ContextMenu from '@/lib/components/common/ContextMenu.svelte'
 import Sidebar from './Sidebar.svelte'
 import { installTouchDrag } from '@/lib/drag/touchDrag'
@@ -322,12 +323,22 @@ describe('naming a new folder in the sidebar', () => {
     expect(rect.height).toBeGreaterThanOrEqual(24)
 
     const parentToggle = folderToggle.getBoundingClientRect()
-    const childPageTitle = container.querySelector('.page-row .page-list-title')
-    expect(childPageTitle).not.toBeNull()
+    const childPageIcon = container.querySelector('.page-row .sidebar-kind-icon')
+    const parentFolderIcon = container.querySelector(
+      '.folder-row .sidebar-kind-icon',
+    )
+    expect(childPageIcon).not.toBeNull()
+    expect(parentFolderIcon).not.toBeNull()
     const parentCenter = parentToggle.left + parentToggle.width / 2
-    const childLeft = (childPageTitle as HTMLElement).getBoundingClientRect().left
+    const childLeft = (childPageIcon as HTMLElement).getBoundingClientRect().left
     expect(childLeft - parentCenter).toBeGreaterThanOrEqual(8)
     expect(childLeft - parentCenter).toBeLessThanOrEqual(20)
+    expect(
+      Math.abs(
+        childLeft -
+          (parentFolderIcon as HTMLElement).getBoundingClientRect().left,
+      ),
+    ).toBeLessThanOrEqual(0.5)
   })
   it('keeps emoji-only sidebar rows at least 24px tall and preserves touch long-press dragging on row buttons only', () => {
     vi.useFakeTimers()
@@ -883,5 +894,443 @@ describe('mobile sidebar edge-to-edge rows', () => {
           (treeIconRect.top + treeIconRect.height / 2),
       ),
     ).toBeLessThanOrEqual(1)
+  })
+})
+
+describe('sidebar favorites alignment', () => {
+  it('aligns favorited documents and folders with top-level workspace rows and filled/outlined kind icons', async () => {
+    await page.viewport(1280, 800)
+    const workspaceRoot = folder({
+      id: 'workspace',
+      blockId: 'workspace',
+      name: '🏠 Workspace',
+    })
+    const expandableFolder = folder({
+      id: 'alysson',
+      blockId: 'alysson',
+      name: 'Alysson',
+      pages: [
+        {
+          id: OTHER,
+          created_at: '2026-01-01T00:00:00Z',
+          updated_at: '2026-01-01T00:00:00Z',
+          deleted_at: null,
+          properties: {},
+        },
+      ],
+    })
+    const emptyFolder = folder({
+      id: 'empty',
+      blockId: 'empty',
+      name: 'Empty',
+    })
+    const { container } = show({
+      workspaceRootFolder: workspaceRoot,
+      selectedId: PAGE,
+      pageTitle: (id) => (id === PAGE ? '⏰ Routines' : 'Child note'),
+      favorites: [
+        {
+          key: `document:${PAGE}`,
+          targetType: 'document',
+          targetId: PAGE,
+          label: '⏰ Routines',
+          documentId: PAGE,
+        },
+        {
+          key: 'folder:alysson',
+          targetType: 'folder',
+          targetId: 'alysson',
+          label: 'Alysson',
+          folder: expandableFolder,
+        },
+        {
+          key: 'folder:empty',
+          targetType: 'folder',
+          targetId: 'empty',
+          label: 'Empty',
+          folder: emptyFolder,
+        },
+      ],
+      favoritesCollapsed: false,
+      onToggleFavoritesCollapsed: vi.fn(),
+      onOpenFavoriteDocument: vi.fn(),
+      onOpenFavoriteFolder: vi.fn(),
+      onReorderFavorites: vi.fn(),
+      onOpenFavoriteContextMenu: vi.fn(),
+      sidebarRows: [
+        { kind: 'folder', id: 'alysson', depth: 0, folder: expandableFolder },
+        { kind: 'folder', id: 'empty', depth: 0, folder: emptyFolder },
+        pageRow(PAGE, 0),
+      ],
+    })
+
+    const favDocRow = container.querySelector<HTMLElement>(
+      '.favorite-row.kind-document',
+    )
+    const favDocIcon = favDocRow?.querySelector<HTMLElement>(
+      '.favorite-kind-icon',
+    )
+    const favDocTitle = favDocRow?.querySelector<HTMLElement>('.page-list-title')
+    const wsDocIcon = container.querySelector<HTMLElement>(
+      '.page-row .sidebar-kind-icon',
+    )
+    const wsDocTitle = container.querySelector<HTMLElement>(
+      '.page-row .page-list-title',
+    )
+    const wsHeaderLabel = container.querySelector<HTMLElement>(
+      '.sidebar-workspace-header .sidebar-section-label',
+    )
+    expect(favDocRow).not.toBeNull()
+    expect(favDocIcon).not.toBeNull()
+    expect(favDocTitle).not.toBeNull()
+    expect(wsDocIcon).not.toBeNull()
+    expect(wsDocTitle).not.toBeNull()
+    expect(wsHeaderLabel).not.toBeNull()
+    expect(favDocRow?.querySelector('.folder-toggle-spacer')).toBeNull()
+
+    const favDocIconLeft = (
+      favDocIcon as HTMLElement
+    ).getBoundingClientRect().left
+    const wsDocIconLeft = (wsDocIcon as HTMLElement).getBoundingClientRect().left
+    const favDocLeft = (favDocTitle as HTMLElement).getBoundingClientRect().left
+    const wsDocLeft = (wsDocTitle as HTMLElement).getBoundingClientRect().left
+    const wsHeaderLeft = (
+      wsHeaderLabel as HTMLElement
+    ).getBoundingClientRect().left
+    expect(Math.abs(favDocIconLeft - wsDocIconLeft)).toBeLessThanOrEqual(0.5)
+    expect(Math.abs(favDocIconLeft - wsHeaderLeft)).toBeLessThanOrEqual(0.5)
+    expect(Math.abs(favDocLeft - wsDocLeft)).toBeLessThanOrEqual(0.5)
+
+    const favFolderIcons = [
+      ...container.querySelectorAll<HTMLElement>(
+        '.favorite-row.kind-folder .favorite-kind-icon',
+      ),
+    ]
+    const wsFolderIcons = [
+      ...container.querySelectorAll<HTMLElement>(
+        '.folder-row .sidebar-kind-icon',
+      ),
+    ]
+    const favFolderTitles = [
+      ...container.querySelectorAll<HTMLElement>(
+        '.favorite-row.kind-folder .page-list-title',
+      ),
+    ]
+    const wsFolderTitles = [
+      ...container.querySelectorAll<HTMLElement>('.folder-row .page-list-title'),
+    ]
+    expect(favFolderIcons).toHaveLength(2)
+    expect(wsFolderIcons).toHaveLength(2)
+    expect(favFolderTitles).toHaveLength(2)
+    expect(wsFolderTitles).toHaveLength(2)
+    expect(
+      wsFolderIcons[0].querySelector('path')?.getAttribute('fill'),
+    ).toBe('currentColor')
+    expect(
+      wsFolderIcons[1].querySelector('path')?.getAttribute('fill'),
+    ).toBeNull()
+    expect(
+      favFolderIcons[0].querySelector('path')?.getAttribute('fill'),
+    ).toBe('currentColor')
+    expect(
+      favFolderIcons[1].querySelector('path')?.getAttribute('fill'),
+    ).toBeNull()
+    expect(getComputedStyle(wsFolderTitles[0]).fontWeight).toBe('600')
+    expect(getComputedStyle(favFolderTitles[0]).fontWeight).toBe('600')
+    expect(getComputedStyle(wsDocTitle as HTMLElement).fontWeight).toBe('400')
+    expect(getComputedStyle(favDocTitle as HTMLElement).fontWeight).toBe('400')
+    for (let index = 0; index < favFolderTitles.length; index += 1) {
+      expect(
+        Math.abs(
+          favFolderIcons[index].getBoundingClientRect().left -
+            wsFolderIcons[index].getBoundingClientRect().left,
+        ),
+      ).toBeLessThanOrEqual(0.5)
+      expect(
+        Math.abs(
+          favFolderTitles[index].getBoundingClientRect().left -
+            wsFolderTitles[index].getBoundingClientRect().left,
+        ),
+      ).toBeLessThanOrEqual(0.5)
+    }
+  })
+
+  it('terminates indent guides on last children without dangling outer lines or static fills', async () => {
+    await page.viewport(1280, 800)
+    const nestedCollection: ResolvedFolder = {
+      id: 'alysson.col',
+      blockId: 'col',
+      kind: 'collection',
+      name: 'Urgent',
+      depth: 1,
+      filter: {},
+      collectionFilter: { match: 'all', rules: [] },
+      pages: [
+        {
+          id: OTHER,
+          created_at: '2026-01-01T00:00:00Z',
+          updated_at: '2026-01-01T00:00:00Z',
+          deleted_at: null,
+          properties: { title: 'Urgent item' },
+        },
+      ],
+      children: [],
+    }
+    const parentFolder = folder({
+      id: 'alysson',
+      blockId: 'alysson',
+      name: 'Alysson',
+      pages: [
+        {
+          id: PAGE,
+          created_at: '2026-01-01T00:00:00Z',
+          updated_at: '2026-01-01T00:00:00Z',
+          deleted_at: null,
+          properties: { title: 'Child note' },
+        },
+      ],
+      children: [nestedCollection],
+    })
+    const { container } = show({
+      selectedFolderId: null,
+      favorites: [
+        {
+          key: 'folder:alysson',
+          targetType: 'folder',
+          targetId: 'alysson',
+          label: 'Alysson',
+          folder: parentFolder,
+        },
+      ],
+      favoritesCollapsed: false,
+      favoritesExpandedKeys: ['folder:alysson'],
+      onToggleFavoritesCollapsed: vi.fn(),
+      onOpenFavoriteDocument: vi.fn(),
+      onOpenFavoriteFolder: vi.fn(),
+      onReorderFavorites: vi.fn(),
+      onOpenFavoriteContextMenu: vi.fn(),
+      pageTitle: (id) => (id === PAGE ? 'Child note' : 'Urgent item'),
+      sidebarRows: [
+        {
+          kind: 'folder',
+          id: 'alysson',
+          depth: 0,
+          folder: parentFolder,
+          ancestors: [],
+        },
+        {
+          kind: 'page',
+          id: PAGE,
+          depth: 1,
+          folderId: 'alysson',
+          page: parentFolder.pages[0],
+          ancestors: ['folder'],
+        },
+        {
+          kind: 'folder',
+          id: 'alysson.col',
+          depth: 1,
+          folder: nestedCollection,
+          ancestors: ['folder'],
+        },
+        {
+          kind: 'page',
+          id: OTHER,
+          depth: 2,
+          folderId: 'alysson.col',
+          page: nestedCollection.pages[0],
+          fromCollection: true,
+          ancestors: ['folder', 'collection'],
+        },
+      ],
+    })
+
+    const topFolderCollapse = container
+      .querySelector('.folder-row')
+      ?.closest<HTMLElement>('.sidebar-row-collapse')
+    expect(topFolderCollapse).not.toBeNull()
+    expect(
+      getComputedStyle(topFolderCollapse as HTMLElement).backgroundImage,
+    ).toBe('none')
+
+    const topFavoriteRow = container.querySelector<HTMLElement>(
+      '.favorite-row.kind-folder',
+    )
+    expect(topFavoriteRow).not.toBeNull()
+    expect(topFavoriteRow?.getAttribute('style')).toBeNull()
+
+    const childPageCollapse = container
+      .querySelector('.page-row')
+      ?.closest<HTMLElement>('.sidebar-row-collapse')
+    expect(childPageCollapse?.getAttribute('style')).toContain(
+      '13px 0 / 1px 100% no-repeat',
+    )
+    expect(childPageCollapse?.getAttribute('style')).not.toContain('4%')
+
+    const subfolderCollapse = container
+      .querySelector('.folder-row.collection-row')
+      ?.closest<HTMLElement>('.sidebar-row-collapse')
+    expect(subfolderCollapse?.getAttribute('style')).toContain(
+      '13px 0 / 1px 100% no-repeat',
+    )
+    expect(subfolderCollapse?.getAttribute('style')).not.toContain('5px 1px')
+
+    const collectionChildCollapse = container
+      .querySelector('.page-row.collection-page-row')
+      ?.closest<HTMLElement>('.sidebar-row-collapse')
+    expect(collectionChildCollapse?.getAttribute('style')).not.toContain('13px')
+    expect(collectionChildCollapse?.getAttribute('style')).toContain(
+      '33px 0 / 1px calc(50% + 0.5px) no-repeat',
+    )
+    expect(collectionChildCollapse?.getAttribute('style')).toContain(
+      '34px 50% / 5px 1px no-repeat',
+    )
+
+    const favSubFolder = container.querySelector<HTMLElement>(
+      '.favorite-sub-row.kind-collection',
+    )
+    expect(favSubFolder?.getAttribute('style')).toContain(
+      '13px 0 / 1px 100% no-repeat',
+    )
+    expect(favSubFolder?.getAttribute('style')).not.toContain('5px 1px')
+
+    const favSubPage = container.querySelector<HTMLElement>(
+      '.favorite-sub-row.kind-document',
+    )
+    expect(favSubPage?.getAttribute('style')).toContain(
+      '13px 0 / 1px 100% no-repeat',
+    )
+    expect(favSubPage?.querySelector('.sidebar-kind-icon')).not.toBeNull()
+  })
+
+  it('allows dragging a page into empty Favorites in real Chromium without aborting the drag', async () => {
+    await page.viewport(1280, 800)
+    const workspaceRoot = folder({
+      id: 'workspace',
+      blockId: 'workspace',
+      name: '🏠 Workspace',
+    })
+    const onDropIntoFavorites = vi.fn()
+    let currentDragging: ComponentProps<typeof Sidebar>['dragging'] = null
+    let rerenderSidebar: ((next: ComponentProps<typeof Sidebar>) => Promise<void>) | null =
+      null
+    const renderProps = (): ComponentProps<typeof Sidebar> =>
+      props({
+        workspaceRootFolder: workspaceRoot,
+        favorites: [],
+        favoritesCollapsed: false,
+        dragging: currentDragging,
+        onToggleFavoritesCollapsed: vi.fn(),
+        onOpenFavoriteDocument: vi.fn(),
+        onOpenFavoriteFolder: vi.fn(),
+        onReorderFavorites: vi.fn(),
+        onOpenFavoriteContextMenu: vi.fn(),
+        onDragOverFavorites: vi.fn(),
+        onDropIntoFavorites: () => {
+          onDropIntoFavorites()
+          currentDragging = null
+          void rerenderSidebar?.(renderProps())
+        },
+        beginPageDrag: (event, id) => {
+          currentDragging = { kind: 'pages', ids: [id] }
+          if (event.dataTransfer) {
+            event.dataTransfer.effectAllowed = 'move'
+            event.dataTransfer.setData('text/plain', id)
+          }
+          flushSync(() => {
+            void rerenderSidebar?.(renderProps())
+          })
+        },
+        sidebarRows: [
+          {
+            kind: 'folder',
+            id: 'projects',
+            depth: 0,
+            folder: folder({
+              id: 'projects',
+              blockId: 'projects',
+              name: 'Projects',
+            }),
+          },
+          pageRow(OTHER, 0),
+          pageRow(PAGE, 0),
+        ],
+      })
+    const mounted = render(Sidebar, { target: host, props: renderProps() })
+    rerenderSidebar = mounted.rerender
+    const onWindowDragEnd = () => {
+      currentDragging = null
+      void rerenderSidebar?.(renderProps())
+    }
+    window.addEventListener('dragend', onWindowDragEnd)
+
+    try {
+      const pageBtn = mounted.container.querySelector<HTMLElement>(
+        `[data-sidebar-page-id="${PAGE}"]`,
+      )
+      expect(pageBtn).not.toBeNull()
+      const startRect = (pageBtn as HTMLElement).getBoundingClientRect()
+      const framePoint = (x: number, y: number) => {
+        const frame = window.frameElement?.getBoundingClientRect()
+        const scale =
+          frame && window.innerWidth > 0 ? frame.width / window.innerWidth : 1
+        return {
+          x: Math.round((frame?.left ?? 0) + x * scale),
+          y: Math.round((frame?.top ?? 0) + y * scale),
+        }
+      }
+      const session = cdp() as unknown as {
+        send: (method: string, params: object) => Promise<unknown>
+      }
+      const pStart = framePoint(
+        startRect.left + startRect.width / 2,
+        startRect.top + startRect.height / 2,
+      )
+      await session.send('Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        ...pStart,
+      })
+      await session.send('Input.dispatchMouseEvent', {
+        type: 'mousePressed',
+        ...pStart,
+        button: 'left',
+        buttons: 1,
+        clickCount: 1,
+      })
+      await session.send('Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        x: pStart.x,
+        y: pStart.y - 12,
+        button: 'left',
+        buttons: 1,
+      })
+      await new Promise((resolve) => setTimeout(resolve, 60))
+      const favZone =
+        mounted.container.querySelector<HTMLElement>('.sidebar-favorites')
+      expect(favZone).not.toBeNull()
+      const favRect = (favZone as HTMLElement).getBoundingClientRect()
+      const pTarget = framePoint(
+        favRect.left + favRect.width / 2,
+        favRect.top + favRect.height / 2,
+      )
+      await session.send('Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        ...pTarget,
+        button: 'left',
+        buttons: 1,
+      })
+      await new Promise((resolve) => setTimeout(resolve, 40))
+      await session.send('Input.dispatchMouseEvent', {
+        type: 'mouseReleased',
+        ...pTarget,
+        button: 'left',
+        buttons: 0,
+        clickCount: 1,
+      })
+      await new Promise((resolve) => setTimeout(resolve, 60))
+      expect(onDropIntoFavorites).toHaveBeenCalledOnce()
+    } finally {
+      window.removeEventListener('dragend', onWindowDragEnd)
+    }
   })
 })

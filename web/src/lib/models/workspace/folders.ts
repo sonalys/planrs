@@ -376,55 +376,62 @@ export type SidebarRow =
       hidden?: boolean
     }
 
+export function computeTreeContinuations(
+  rows: readonly Pick<SidebarRow, 'depth'>[],
+  baseDepth = 0,
+): boolean[][] {
+  const result: boolean[][] = new Array(rows.length)
+  const active: boolean[] = []
+  for (let i = rows.length - 1; i >= 0; i -= 1) {
+    const depth = Math.max(0, rows[i].depth - baseDepth)
+    active.length = Math.min(active.length, depth)
+    const rowContinues: boolean[] = []
+    for (let level = 0; level < depth; level += 1) {
+      rowContinues.push(Boolean(active[level]))
+    }
+    result[i] = rowContinues
+    if (depth > 0) {
+      active[depth - 1] = true
+    }
+  }
+  return result
+}
+
 export function buildTreeBackdropGradient(
   ancestors: readonly TreeContainerKind[],
-  selfKind?: TreeContainerKind,
+  continues?: readonly boolean[],
+  endsAtBottom = false,
 ): string {
   const depth = ancestors.length
-  if (depth === 0 && !selfKind) return ''
+  if (depth === 0) return ''
   const varFor = (kind: TreeContainerKind) =>
     kind === 'collection'
       ? 'var(--sidebar-collection-color)'
       : 'var(--sidebar-folder-color)'
-  const childTintFor = (kind: TreeContainerKind) =>
-    kind === 'collection'
-      ? `color-mix(in oklab, ${varFor(kind)} 4%, transparent)`
-      : 'transparent'
-  const headerTintFor = (kind: TreeContainerKind) => {
-    const pct = kind === 'collection' ? 9 : 8
-    return `color-mix(in oklab, ${varFor(kind)} ${pct}%, transparent)`
-  }
   const guideFor = (kind: TreeContainerKind) => {
     const pct = kind === 'collection' ? 36 : 32
     return `color-mix(in oklab, ${varFor(kind)} ${pct}%, transparent)`
   }
 
-  if (depth === 0 && selfKind) {
-    const tint = headerTintFor(selfKind)
-    return `linear-gradient(to right, ${tint} 0%, ${tint} 100%)`
-  }
-
-  const rootTint = childTintFor(ancestors[0])
-  const stops: string[] = [`${rootTint} 0px`, `${rootTint} 13px`]
+  const layers: string[] = []
   for (let i = 0; i < depth; i += 1) {
-    const start = 13 + i * 20
-    const end = 13 + (i + 1) * 20
-    const kind = ancestors[i]
-    const guide = guideFor(kind)
+    const hasMore = continues ? Boolean(continues[i]) : true
     const isLast = i === depth - 1
-    const fill = isLast
-      ? selfKind
-        ? headerTintFor(selfKind)
-        : childTintFor(kind)
-      : childTintFor(ancestors[i + 1])
-    stops.push(`${guide} ${start}px`, `${guide} ${start + 1}px`)
-    if (isLast) {
-      stops.push(`${fill} ${start + 1}px`, `${fill} 100%`)
+    if (!isLast && !hasMore) continue
+    const x = 13 + i * 20
+    const guide = guideFor(ancestors[i])
+    if (isLast && !hasMore && !endsAtBottom) {
+      layers.push(
+        `linear-gradient(${guide}, ${guide}) ${x}px 0 / 1px calc(50% + 0.5px) no-repeat`,
+      )
+      layers.push(
+        `linear-gradient(${guide}, ${guide}) ${x + 1}px 50% / 5px 1px no-repeat`,
+      )
     } else {
-      stops.push(`${fill} ${start + 1}px`, `${fill} ${end}px`)
+      layers.push(`linear-gradient(${guide}, ${guide}) ${x}px 0 / 1px 100% no-repeat`)
     }
   }
-  return `linear-gradient(to right, ${stops.join(', ')})`
+  return layers.join(', ')
 }
 
 export type WorkspaceSortBy = 'manual' | 'type' | 'name' | 'activity'

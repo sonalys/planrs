@@ -484,7 +484,7 @@ async function writeCurrentPageProperty(
       if (pageId) {
         documentsState.pageTitles = {
           ...documentsState.pageTitles,
-          [pageId]: '📄 Untitled',
+          [pageId]: 'Untitled',
         }
       }
       return true
@@ -495,7 +495,7 @@ async function writeCurrentPageProperty(
     if (saved && pageId) {
       documentsState.pageTitles = {
         ...documentsState.pageTitles,
-        [pageId]: title.trim() === '' ? '📄 Untitled' : title,
+        [pageId]: title.trim() === '' ? 'Untitled' : title,
       }
     }
     return saved

@@ -210,7 +210,7 @@ export async function newPage(targetFolder?: ResolvedFolder): Promise<void> {
   noticesState.editorError = ''
   try {
     const page = await createTemplatePage({
-      title: '📄 Untitled',
+      title: 'Untitled',
       intro: '',
       properties: { ...folder.filter },
     })

@@ -125,7 +125,14 @@
       }}
     >
       <span class="sidebar-kind-icon" aria-hidden="true">
-        <Icon name={isCollection ? 'collection' : 'folder'} size={13} />
+        <Icon
+          name={isCollection
+            ? 'collection-filled'
+            : hasRows
+              ? 'folder-filled'
+              : 'folder'}
+          size={13}
+        />
       </span>
       <span class="page-list-title">
         {folder.name}

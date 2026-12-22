@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from 'svelte'
+  import { tick, untrack } from 'svelte'
   import Chip from '@/lib/components/common/Chip.svelte'
   import FloatingMenu from '@/lib/components/common/FloatingMenu.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
@@ -19,13 +19,13 @@
   import type { ContextTarget } from '@/lib/models/workspace/contextTarget'
   import {
     buildTreeBackdropGradient,
+    computeTreeContinuations,
     type FolderViewSort,
     type ResolvedFolder,
     type SidebarRow,
     type TreeContainerKind,
     type WorkspaceSortBy,
   } from '@/lib/models/workspace/folders'
-  import { isCollectionNode } from '@/lib/models/workspace/indexTree'
   import type { DocumentId, UserId } from '@/lib/models/ids'
   import type { SettingsTab } from '@/lib/navigation/router'
   import type { SortDirection, WhoAmI } from '@/lib/models/types'
@@ -302,7 +302,9 @@
   }
 
   function leafIndent(depth: number): string {
-    return `padding-left: ${depth === 0 ? 10 : 5 + depth * 20}px; --row-inset: ${rowInset(depth)}px`
+    return depth === 0
+      ? '--row-inset: 0px'
+      : `padding-left: ${4 + depth * 20}px; --row-inset: ${rowInset(depth)}px`
   }
 
   function isRenamingRow(row: SidebarRow): boolean {
@@ -313,7 +315,9 @@
     return false
   }
 
-  function rowBackdropStyle(row: SidebarRow): string | undefined {
+  const rowContinuations = $derived(computeTreeContinuations(sidebarRows))
+
+  function rowBackdropStyle(row: SidebarRow, index: number): string | undefined {
     if (isRenamingRow(row)) return undefined
     const ancestors =
       row.ancestors && row.ancestors.length > 0
@@ -325,18 +329,16 @@
                 : 'folder',
             )
           : []
-    const selfKind: TreeContainerKind | undefined =
-      row.kind === 'folder'
-        ? isCollectionNode(row.folder)
-          ? 'collection'
-          : 'folder'
-        : row.kind === 'new-folder'
-          ? 'folder'
-          : row.kind === 'new-collection'
-            ? 'collection'
-            : undefined
-    const bg = buildTreeBackdropGradient(ancestors, selfKind)
-    return bg ? `background-image: ${bg}` : undefined
+    const endsAtBottom =
+      row.kind === 'folder' ||
+      row.kind === 'new-folder' ||
+      row.kind === 'new-collection'
+    const bg = buildTreeBackdropGradient(
+      ancestors,
+      rowContinuations[index],
+      endsAtBottom,
+    )
+    return bg ? `background: ${bg}` : undefined
   }
 
   function folderExpanded(folderId: string): boolean {
@@ -352,6 +354,19 @@
   let createTrigger = $state<HTMLButtonElement | null>(null)
   let connectionTrigger = $state<HTMLButtonElement | null>(null)
   let connectionPopoverEl = $state<HTMLDivElement | null>(null)
+
+  let showEmptyFavorites = $state(untrack(() => dragging !== null))
+  $effect(() => {
+    if (dragging === null) {
+      showEmptyFavorites = false
+      return
+    }
+    if (showEmptyFavorites) return
+    const frame = requestAnimationFrame(() => {
+      showEmptyFavorites = true
+    })
+    return () => cancelAnimationFrame(frame)
+  })
 
   const canShowCreateDocument = $derived(canCreatePage && Boolean(onNewPage))
   const showCreateButton = $derived(isAdmin || canShowCreateDocument)
@@ -578,7 +593,7 @@
       {displayUsername}
       {openUserProfile}
     />
-    {#if session && (favorites.length > 0 || (dragging !== null && Boolean(onDropIntoFavorites))) && onToggleFavoritesCollapsed && onOpenFavoriteDocument && onOpenFavoriteFolder && onReorderFavorites && onOpenFavoriteContextMenu}
+    {#if session && (favorites.length > 0 || (dragging !== null && showEmptyFavorites && Boolean(onDropIntoFavorites))) && onToggleFavoritesCollapsed && onOpenFavoriteDocument && onOpenFavoriteFolder && onReorderFavorites && onOpenFavoriteContextMenu}
       <SidebarFavorites
         items={favorites}
         collapsed={favoritesCollapsed}
@@ -848,11 +863,11 @@
             : 'The page index has no folders.'}
         </div>
       {:else}
-        {#each sidebarRows as row (row.id)}
+        {#each sidebarRows as row, rowIndex (row.id)}
           <div
             class="sidebar-row-collapse"
             class:hidden={row.hidden}
-            style={rowBackdropStyle(row)}
+            style={rowBackdropStyle(row, rowIndex)}
             inert={row.hidden}
           >
             {#if row.kind === 'folder'}
@@ -895,7 +910,7 @@
               />
             {:else if row.kind === 'new-collection'}
               <InlineForm
-                initialValue="✨ "
+                initialValue=""
                 ariaLabel="New collection name"
                 placeholder="Collection name"
                 confirmLabel="Create collection"
@@ -982,6 +997,9 @@
                       ? handlePageClick(event, row.page.id, row.folderId, true)
                       : handlePageClick(event, row.page.id, row.folderId)}
                 >
+                  <span class="sidebar-kind-icon" aria-hidden="true">
+                    <Icon name="page-filled" size={13} />
+                  </span>
                   <span class="page-list-title">
                     {title}
                   </span>

@@ -703,7 +703,7 @@ export async function storeProperties(
       const title = next.title
       documentsState.pageTitles = {
         ...documentsState.pageTitles,
-        [id]: title.trim() === '' ? '📄 Untitled' : title,
+        [id]: title.trim() === '' ? 'Untitled' : title,
       }
       documentsState.documents = documentsState.documents.map((document) =>
         document.id === id
