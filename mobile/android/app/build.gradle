@@ -102,7 +102,7 @@ dependencies {
     implementation project(':capacitor-cordova-android-plugins')
 
     testImplementation "junit:junit:$junitVersion"
-    testImplementation 'org.json:json:20240303'
+    testImplementation 'org.json:json:20261213'
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
 }
