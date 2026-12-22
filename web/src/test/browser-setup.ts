@@ -45,7 +45,7 @@ lockViewportScale()
 refuseFormatMisfitsForTests(true)
 
 const NO_WASM_BROWSER_TEST =
-  /(?:NoticeStack|NotificationBell|SettingsInvitationsTab|FloatingMenu|SegmentedControl|Select|Breadcrumb|pageBlocks|widgetFrameWhitespace|touchDrag|ColorField|PresenceAvatars|UserProfile|PageTitle|themeRuntime|appShell|focusNavigation|pageSectionFocus|textSelectionState|ExpressionField|PluginApiExplorer|PluginsTab|CommentsBlock|LinkPreviewCard|cellEditorSurface|ValueTreePicker)\.browser\.test\.ts$/
+  /(?:NoticeStack|NotificationBell|SettingsInvitationsTab|FloatingMenu|SegmentedControl|Select|Breadcrumb|pageBlocks|widgetFrameWhitespace|touchDrag|ColorField|PresenceAvatars|UserProfile|PageTitle|focusNavigation|pageSectionFocus|textSelectionState|ExpressionField|PluginApiExplorer|PluginsTab|CommentsBlock|LinkPreviewCard|cellEditorSurface|ValueTreePicker)\.browser\.test\.ts$/
 
 beforeAll(async () => {
   await resetViewportScale()

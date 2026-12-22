@@ -414,7 +414,10 @@ fn validate_color_inner(value: &str, depth: usize) -> Result<(), String> {
         "hsla(",
         "oklch(",
         "oklab(",
+        "lab(",
+        "lch(",
         "color-mix(",
+        "light-dark(",
     ] {
         if lower.starts_with(prefix) && is_single_function_call(v, prefix.len()) {
             let inner = &v[prefix.len()..v.len() - 1];
@@ -438,6 +441,9 @@ fn validate_paint(value: &str) -> Result<(), String> {
 
 fn validate_paint_inner(value: &str, depth: usize) -> Result<(), String> {
     let v = value.trim();
+    if v == "none" {
+        return Ok(());
+    }
     if v.starts_with("var(") {
         return validate_var_ref(v, TokenKind::Paint, depth);
     }
@@ -491,9 +497,20 @@ fn validate_length(value: &str, max_px: f64) -> Result<(), String> {
     validate_length_inner(value, max_px, 0)
 }
 
+pub(crate) fn is_unitless_zero(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes == b"0" {
+        return true;
+    }
+    if let Some(rest) = bytes.strip_prefix(b"0.") {
+        return !rest.is_empty() && rest.iter().all(|&b| b == b'0');
+    }
+    false
+}
+
 fn validate_length_inner(value: &str, max_px: f64, depth: usize) -> Result<(), String> {
     let v = value.trim();
-    if v == "0" {
+    if is_unitless_zero(v) {
         return Ok(());
     }
     if v.starts_with("var(") {
@@ -829,6 +846,7 @@ fn validate_safe_svg(text: &str, label: &str) -> Result<(), String> {
                 | "audio"
                 | "video"
                 | "a"
+                | "use"
         ) {
             return Err(format!(
                 "SVG theme {label} cannot contain `<{local_name}>` elements."
@@ -901,7 +919,9 @@ fn validate_safe_svg(text: &str, label: &str) -> Result<(), String> {
     }
     let without_ns = lower
         .replace("http://www.w3.org/2000/svg", "")
-        .replace("http://www.w3.org/1999/xlink", "");
+        .replace("https://www.w3.org/2000/svg", "")
+        .replace("http://www.w3.org/1999/xlink", "")
+        .replace("https://www.w3.org/1999/xlink", "");
     if without_ns.contains("http://")
         || without_ns.contains("https://")
         || without_ns.contains("//")

@@ -49,12 +49,51 @@ export interface WasmBridge {
     resolvedDeadline?: string,
   ): boolean
   pollTotals(optionsJson: string): string
+  defaultThemeManifest(): string
+  defaultThemeTokens(scheme: string): string
+  validateThemeTokenValue(name: string, value: string): string | undefined
+  validateThemeColor(value: string): string | undefined
+  parseHueOptionValue(raw: string): number | undefined
+  validateThemeManifest(manifestJson: string): string
+  extractThemePreview(manifestJson: string): string
+  parseThemeManifestJson(raw: string): string
+  parseRgba(raw: string): string
+  contrastRatio(aJson: string, bJson: string): number
+  pickReadableForeground(backgroundColor: string): string
+  resolveThemeColor(tokensJson: string, scheme: string, name: string): string
+  auditThemeContrast(manifestJson: string): string
+  accentTokensForHue(hueDeg: number, scheme: string): string
+  resolveEffectiveScheme(
+    manifestJson: string | undefined,
+    userScheme: string,
+  ): string
+  compileThemeCss(
+    manifestJson: string,
+    userScheme: string,
+    optionsJson: string,
+    optionsOnly?: boolean,
+  ): string
+  resolveWidgetThemeColors(
+    manifestJson: string | undefined,
+    scheme: string,
+    optionsJson: string,
+  ): string
+  hasCustomDefaultOptions(optionsJson?: string): boolean
+  resolveDefaultPreview(optionsJson?: string): string
+  createStarterCustomTheme(
+    baseJson?: string,
+    defaultOptionsJson?: string,
+  ): string
 }
 
 let activeBridge: WasmBridge | null = null
 
 export function registerWasmBridge(bridge: WasmBridge): void {
   activeBridge = bridge
+}
+
+export function hasWasmBridge(): boolean {
+  return activeBridge !== null
 }
 
 export function requireWasmBridge(op: string): WasmBridge {

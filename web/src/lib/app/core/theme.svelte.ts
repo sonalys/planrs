@@ -5,9 +5,10 @@ import {
 import { setAndroidSystemBars } from '@/lib/utils/androidBridge'
 import {
   DEFAULT_THEME_ID,
-  DEFAULT_THEME_MANIFEST,
+  defaultThemeManifest,
   hasCustomDefaultOptions,
 } from '@/lib/models/theme/builtins'
+import { hasWasmBridge } from '@/lib/models/wasmBridge'
 import {
   compileThemeCss,
   DEFAULT_DARK_SHELL_THEME_COLOR,
@@ -367,7 +368,7 @@ function resolvePersistedActive(): {
     return {
       key: 'default',
       name: 'Default',
-      manifest: DEFAULT_THEME_MANIFEST,
+      manifest: hasWasmBridge() ? defaultThemeManifest() : null,
       options: {},
     }
   }
@@ -410,7 +411,7 @@ function resolvePersistedActive(): {
   return {
     key: 'default',
     name: 'Default',
-    manifest: DEFAULT_THEME_MANIFEST,
+    manifest: hasWasmBridge() ? defaultThemeManifest() : null,
     options: appearance.theme_options.default ?? {},
   }
 }

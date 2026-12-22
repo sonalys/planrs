@@ -16,6 +16,7 @@ planrs-automation.workspace = true
 planrs-crdt.workspace = true
 planrs-local-graphql.workspace = true
 planrs-richtext.workspace = true
+planrs-themes = { workspace = true, default-features = false }
 postcard.workspace = true
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["unbounded_depth", "raw_value"] }

@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   createStarterCustomTheme,
-  DEFAULT_THEME_MANIFEST,
+  defaultThemeManifest,
   hasCustomDefaultOptions,
   resolveDefaultPreview,
 } from './builtins'
@@ -353,14 +353,15 @@ describe('theme model validation, contrast, and compiler', () => {
     expect(oceanLight.canvasTokens['--map-water']).toBe('#94d5f4')
   })
   it('validates built-in Default manifest, preserves zero overrides at defaults, guarantees >=4.5:1 WCAG contrast for all 361 hues, uses oklab tinting, and carries options into forks', () => {
-    expect(validateThemeManifest(DEFAULT_THEME_MANIFEST)).toEqual([])
-    const contrast = auditThemeContrast(DEFAULT_THEME_MANIFEST)
+    const defaultManifest = defaultThemeManifest()
+    expect(validateThemeManifest(defaultManifest)).toEqual([])
+    const contrast = auditThemeContrast(defaultManifest)
     expect(contrast.passed).toBe(true)
     expect(hasCustomDefaultOptions({})).toBe(false)
-    expect(compileThemeCss(DEFAULT_THEME_MANIFEST, 'light', {}).css).toBe('')
-    expect(compileThemeCss(DEFAULT_THEME_MANIFEST, 'dark', {}).css).toBe('')
+    expect(compileThemeCss(defaultManifest, 'light', {}).css).toBe('')
+    expect(compileThemeCss(defaultManifest, 'dark', {}).css).toBe('')
     expect(
-      compileThemeCss(DEFAULT_THEME_MANIFEST, 'light', {
+      compileThemeCss(defaultManifest, 'light', {
         accent: 'blue',
         surface_tint: 'neutral',
         corners: 'default',
@@ -393,7 +394,7 @@ describe('theme model validation, contrast, and compiler', () => {
     }
     expect(hasCustomDefaultOptions(customOptions)).toBe(true)
     const compiled = compileThemeCss(
-      DEFAULT_THEME_MANIFEST,
+      defaultManifest,
       'light',
       customOptions,
     )
@@ -449,7 +450,7 @@ describe('theme model validation, contrast, and compiler', () => {
       }
     }
     const baseHueManifest: ThemeManifest = {
-      ...DEFAULT_THEME_MANIFEST,
+      ...defaultManifest,
       options: [
         {
           key: 'tint',
@@ -463,7 +464,7 @@ describe('theme model validation, contrast, and compiler', () => {
     expect(validateThemeManifest(baseHueManifest)).toEqual([])
 
     const badHueManifest: ThemeManifest = {
-      ...DEFAULT_THEME_MANIFEST,
+      ...defaultManifest,
       options: [
         {
           key: 'tint',
@@ -490,7 +491,7 @@ describe('theme model validation, contrast, and compiler', () => {
     expect(hueProblems).toContain('options[0].choices[3].label')
 
     const tooManyChoices: ThemeManifest = {
-      ...DEFAULT_THEME_MANIFEST,
+      ...defaultManifest,
       options: [
         {
           key: 'tint',
@@ -557,19 +558,20 @@ describe('theme model validation, contrast, and compiler', () => {
     expect(resolvedPopover?.a).toBeCloseTo(0.46, 5)
   })
   it('resolves opaque hex themeColor and shellThemeColor for neutral custom accents, color-mix tints, and translucent topbars', () => {
-    const neutralRoseDark = compileThemeCss(DEFAULT_THEME_MANIFEST, 'dark', {
+    const defaultManifest = defaultThemeManifest()
+    const neutralRoseDark = compileThemeCss(defaultManifest, 'dark', {
       accent: 'rose',
     })
     expect(neutralRoseDark.themeColor).toMatch(/^#[0-9a-f]{6}$/)
     expect(neutralRoseDark.themeColor).not.toBe('#252525')
 
-    const neutralHueLight = compileThemeCss(DEFAULT_THEME_MANIFEST, 'light', {
+    const neutralHueLight = compileThemeCss(defaultManifest, 'light', {
       accent: 'hue:145',
     })
     expect(neutralHueLight.themeColor).toMatch(/^#[0-9a-f]{6}$/)
     expect(neutralHueLight.themeColor).not.toBe('#ffffff')
 
-    const subtleDark = compileThemeCss(DEFAULT_THEME_MANIFEST, 'dark', {
+    const subtleDark = compileThemeCss(defaultManifest, 'dark', {
       accent: 'indigo',
       surface_tint: 'subtle',
     })
@@ -578,14 +580,14 @@ describe('theme model validation, contrast, and compiler', () => {
     expect(subtleDark.shellThemeColor).toMatch(/^#[0-9a-f]{6}$/)
     expect(subtleDark.shellThemeColor).not.toBe('#171717')
 
-    const subtleLight = compileThemeCss(DEFAULT_THEME_MANIFEST, 'light', {
+    const subtleLight = compileThemeCss(defaultManifest, 'light', {
       accent: 'indigo',
       surface_tint: 'subtle',
     })
     expect(subtleLight.themeColor).toMatch(/^#[0-9a-f]{6}$/)
     expect(subtleLight.themeColor).not.toBe('#ffffff')
 
-    const richLight = compileThemeCss(DEFAULT_THEME_MANIFEST, 'light', {
+    const richLight = compileThemeCss(defaultManifest, 'light', {
       accent: 'indigo',
       surface_tint: 'rich',
     })

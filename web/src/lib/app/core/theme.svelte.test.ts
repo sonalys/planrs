@@ -17,7 +17,7 @@ import {
   themeState,
   toggleThemePreference,
 } from './theme.svelte'
-import { DEFAULT_THEME_MANIFEST } from '@/lib/models/theme/builtins'
+import { defaultThemeManifest } from '@/lib/models/theme/builtins'
 import { workspace } from './connection.svelte'
 import type { ThemeManifest, UserAppearance } from '@/lib/models/theme/schema'
 
@@ -403,7 +403,7 @@ describe('theme preference store (FR-ASSISTIVE-016)', () => {
     const manifestBeforeAccent = document.querySelector<HTMLLinkElement>(
       'link[rel="manifest"]',
     )
-    setThemePreview(DEFAULT_THEME_MANIFEST, { accent: 'rose' }, 'dark')
+    setThemePreview(defaultThemeManifest(), { accent: 'rose' }, 'dark')
     const metaAfterAccent = document.querySelector<HTMLMetaElement>(
       'meta[name="theme-color"]',
     )
@@ -420,7 +420,7 @@ describe('theme preference store (FR-ASSISTIVE-016)', () => {
     )
 
     setThemePreview(
-      DEFAULT_THEME_MANIFEST,
+      defaultThemeManifest(),
       { accent: 'rose', surface_tint: 'subtle' },
       'dark',
     )
@@ -436,7 +436,7 @@ describe('theme preference store (FR-ASSISTIVE-016)', () => {
     )
 
     setThemePreview(
-      DEFAULT_THEME_MANIFEST,
+      defaultThemeManifest(),
       { accent: 'rose', surface_tint: 'rich' },
       'dark',
     )
