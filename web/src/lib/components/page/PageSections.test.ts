@@ -451,28 +451,35 @@ describe('PageSections command menu binding', () => {
       expect.anything(),
     )
   })
-  it('renders before/after slot handles and an interactive canvas + handle in sharePlacementMode', async () => {
+  it('renders before/after slot handles and interactive canvas and map + handles in sharePlacementMode', async () => {
     const canvasId = trySectionId(
       '0190a000-0000-7000-8000-000000000624',
+    ) as PageSectionEntry['id']
+    const mapId = trySectionId(
+      '0190a000-0000-7000-8000-000000000623',
     ) as PageSectionEntry['id']
     const textId = trySectionId(
       '0190a000-0000-7000-8000-000000000625',
     ) as PageSectionEntry['id']
     const onShareSlot = vi.fn()
     const onShareCanvasPlace = vi.fn()
+    const onShareMapPlace = vi.fn()
 
     renderHarness(0, {
       sections: [
         heading,
         { id: canvasId, type: 'canvas', height: 240 },
+        { id: mapId, type: 'map', height: 280 },
         { id: textId, type: 'text', value: '<p>Notes</p>' },
       ],
       newSectionAfterKey: null,
       pageCanWrite: true,
       realCanvas: true,
+      networkOnline: false,
       sharePlacementMode: true,
       onShareSlot,
       onShareCanvasPlace,
+      onShareMapPlace,
     })
 
     const slots = [
@@ -483,6 +490,7 @@ describe('PageSections command menu binding', () => {
       '1',
       '2',
       '3',
+      '4',
     ])
 
     const headingContent = document.querySelector<HTMLElement>(
@@ -491,12 +499,16 @@ describe('PageSections command menu binding', () => {
     const canvasContent = document.querySelector<HTMLElement>(
       `[data-page-section="${canvasId}"] .page-block-content`,
     )
+    const mapContent = document.querySelector<HTMLElement>(
+      `[data-page-section="${mapId}"] .page-block-content`,
+    )
     const textContent = document.querySelector<HTMLElement>(
       `[data-page-section="${textId}"] > .page-block-content`,
     )
     expect(headingContent?.inert).toBe(true)
     expect(textContent?.inert).toBe(true)
     expect(Boolean(canvasContent?.inert)).toBe(false)
+    expect(Boolean(mapContent?.inert)).toBe(false)
 
     await fireEvent.click(slots[1] as HTMLButtonElement)
     expect(onShareSlot).toHaveBeenCalledWith(1)
@@ -511,6 +523,20 @@ describe('PageSections command menu binding', () => {
         x: expect.any(Number),
         y: expect.any(Number),
       }),
+    )
+
+    const mapPlus = screen.getByRole('button', {
+      name: 'Place shared items inside this map',
+    })
+    await fireEvent.click(mapPlus)
+    expect(onShareMapPlace).toHaveBeenCalledWith(
+      mapId,
+      expect.objectContaining({
+        x: expect.any(Number),
+        y: expect.any(Number),
+      }),
+      expect.any(Function),
+      expect.any(Number),
     )
   })
   it('omits invisible empty trailing text sections so only one slot appears after the last visible block', async () => {

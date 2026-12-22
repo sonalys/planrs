@@ -4,6 +4,7 @@ import {
   createCanvasBlockObject,
   revealCanvasObjects,
 } from '@/lib/app/canvas/canvas.svelte'
+import type { MapRectConverter } from '@/lib/app/canvas/canvasBlocks'
 import {
   canvasImageSize,
   cascadeRect,
@@ -59,6 +60,13 @@ import {
   type DocumentId,
   newSectionId,
 } from '@/lib/models/ids'
+import {
+  DEFAULT_MAP_ZOOM,
+  FIT_MAX_MAP_ZOOM,
+  MAX_MAP_ZOOM,
+  type MapCoordinates,
+  mapCanvasObjectAtCoordinates,
+} from '@/lib/models/map/map'
 import type { PageSectionEntry } from '@/lib/models/types'
 import {
   findFolderById,
@@ -88,6 +96,7 @@ import {
   readAndroidIncomingShareFile,
   readAndroidIncomingSharePreview,
 } from '@/lib/utils/androidBridge'
+import { extractExifGpsFromFile } from '@/lib/utils/exifGps'
 import { isFavorited } from './favorites.svelte'
 import { notificationsState } from './notifications.svelte'
 import {
@@ -485,6 +494,7 @@ interface UploadedCanvasShareItem {
   size: { width: number; height: number }
   queuedBlob: DocumentId | null
   item: AndroidIncomingShareItem
+  coordinates: MapCoordinates | null
 }
 
 async function uploadSharedItemsForCanvas(
@@ -492,6 +502,7 @@ async function uploadSharedItemsForCanvas(
   items: readonly AndroidIncomingShareItem[],
   pageId: DocumentId,
   imagePlacement: IncomingShareImagePlacement,
+  extractCoordinates = false,
 ): Promise<{
   entries: UploadedCanvasShareItem[]
   errors: string[]
@@ -518,6 +529,14 @@ async function uploadSharedItemsForCanvas(
       continue
     }
 
+    let coordinates: MapCoordinates | null = null
+    if (extractCoordinates) {
+      coordinates = item.coordinates ?? null
+      if (!coordinates && isShareImageItem(item)) {
+        coordinates = await extractExifGpsFromFile(file)
+      }
+    }
+
     if (imagePlacement === 'image' && isShareImageItem(item)) {
       const result = await uploadImageFiles([file], pageId)
       errors.push(...result.errors)
@@ -528,6 +547,7 @@ async function uploadSharedItemsForCanvas(
           size: canvasImageSize(entry.image),
           queuedBlob: entry.queued ? entry.image.blob : null,
           item,
+          coordinates,
         })
       }
     } else {
@@ -540,6 +560,7 @@ async function uploadSharedItemsForCanvas(
           size: CANVAS_BLOCK_DEFAULT_SIZE.file,
           queuedBlob: entry.queued ? entry.blob : null,
           item,
+          coordinates,
         })
       }
     }
@@ -884,6 +905,177 @@ export async function placeIncomingShareInCanvas(
       )
     } else {
       showNotice(`Added ${label} to canvas on ${targetTitle}.`)
+    }
+    if (uploaded.errors.length > 0) {
+      showError(uploaded.errors.join(' '))
+    }
+    return true
+  } catch (error) {
+    incomingShareState.error =
+      error instanceof Error && error.message.trim()
+        ? error.message.trim()
+        : 'Could not place the shared files.'
+    return false
+  } finally {
+    incomingShareState.placing = false
+    incomingShareState.progressText = ''
+  }
+}
+
+export async function placeIncomingShareInMap(
+  sectionId: string,
+  atScreen: Point,
+  toStoredRect: MapRectConverter,
+  zoom = DEFAULT_MAP_ZOOM,
+): Promise<boolean> {
+  const share = incomingShareState.pending
+  if (!share || incomingShareState.placing) return false
+  if (!authState.session) {
+    incomingShareState.error = 'Sign in to place shared files.'
+    return false
+  }
+  const activeItems = validIncomingShareItems()
+  if (activeItems.length === 0) {
+    incomingShareState.error = 'There are no valid files to place.'
+    return false
+  }
+  const targetPageId = routingState.selectedId
+  if (!targetPageId || !isIncomingShareSlotPickingOnPage(targetPageId)) {
+    incomingShareState.error = 'Open a writable page to place your files.'
+    return false
+  }
+  const hasMap = pageSectionsState.pageSections.some(
+    (section) => section.id === sectionId && section.type === 'map',
+  )
+  if (!hasMap) {
+    incomingShareState.error = 'That map is no longer on this page.'
+    return false
+  }
+
+  incomingShareState.placing = true
+  incomingShareState.error = null
+  incomingShareState.progressText = 'Preparing…'
+
+  try {
+    const uploaded = await uploadSharedItemsForCanvas(
+      share.id,
+      activeItems,
+      targetPageId,
+      incomingShareState.imagePlacement,
+      true,
+    )
+    if (uploaded.entries.length === 0) {
+      incomingShareState.error =
+        uploaded.errors.join(' ') || 'Could not upload the shared files.'
+      return false
+    }
+
+    const stillReady =
+      routingState.selectedId === targetPageId &&
+      canWriteLocally(targetPageId) &&
+      pageSectionsState.pageSections.some(
+        (section) => section.id === sectionId && section.type === 'map',
+      )
+    if (!stillReady) {
+      await dropBlobs(
+        uploaded.entries.flatMap((entry) =>
+          entry.queuedBlob ? [entry.queuedBlob] : [],
+        ),
+      )
+      incomingShareState.error =
+        'You left the page before the files finished uploading. Try again.'
+      return false
+    }
+
+    incomingShareState.progressText = 'Placing on map…'
+    const createdIds: CanvasObjectId[] = []
+    const placedItems: AndroidIncomingShareItem[] = []
+    const keptQueuedBlobs: DocumentId[] = []
+    const refusedQueuedBlobs: DocumentId[] = []
+    let refusedCount = 0
+    let locatedCount = 0
+
+    const unlocatedCount = uploaded.entries.filter(
+      (entry) => !entry.coordinates,
+    ).length
+    let unlocatedIndex = 0
+    const gpsZoom = Number.isFinite(zoom)
+      ? Math.min(MAX_MAP_ZOOM, Math.max(FIT_MAX_MAP_ZOOM, zoom))
+      : FIT_MAX_MAP_ZOOM
+
+    for (const entry of uploaded.entries) {
+      const stored = entry.coordinates
+        ? mapCanvasObjectAtCoordinates(
+            entry.coordinates,
+            entry.size.width,
+            entry.size.height,
+            gpsZoom,
+          )
+        : toStoredRect(
+            cascadeRect(atScreen, entry.size, unlocatedIndex++, unlocatedCount),
+          )
+      const id = await createCanvasBlockObject(
+        sectionId,
+        entry.value,
+        {
+          x: stored.x,
+          y: stored.y,
+          width: stored.width,
+          height: stored.height,
+        },
+        { ref_zoom: stored.ref_zoom },
+      ).catch(() => null)
+      if (id) {
+        createdIds.push(id)
+        placedItems.push(entry.item)
+        if (entry.coordinates) locatedCount += 1
+        if (entry.queuedBlob) keptQueuedBlobs.push(entry.queuedBlob)
+      } else {
+        refusedCount += 1
+        if (entry.queuedBlob) refusedQueuedBlobs.push(entry.queuedBlob)
+      }
+    }
+
+    await dropBlobs(refusedQueuedBlobs)
+
+    if (createdIds.length === 0) {
+      incomingShareState.error = 'Could not add the shared files to that map.'
+      return false
+    }
+
+    if (refusedCount > 0) {
+      uploaded.errors.push(
+        refusedCount === 1
+          ? '1 item could not be added to the map.'
+          : `${refusedCount} items could not be added to the map.`,
+      )
+    }
+
+    revealCanvasObjects(sectionId, createdIds)
+
+    if (keptQueuedBlobs.length > 0) {
+      void workspace.flushDocumentMutations()
+    }
+
+    setMobileSidebarOpen(false)
+    const targetTitle = pageTitle(targetPageId)
+    finishPlacedShare(share.id)
+
+    const label = itemCountLabel(placedItems, createdIds.length)
+    const locationNote =
+      locatedCount === 0
+        ? ''
+        : locatedCount === createdIds.length
+          ? createdIds.length === 1
+            ? ' at its photo location'
+            : ' at their photo locations'
+          : ` (${locatedCount} placed at photo location)`
+    if (keptQueuedBlobs.length > 0 && !connectionState.networkOnline) {
+      showNotice(
+        `Saved ${label} to map on ${targetTitle}${locationNote}. They will upload when you reconnect.`,
+      )
+    } else {
+      showNotice(`Added ${label} to map on ${targetTitle}${locationNote}.`)
     }
     if (uploaded.errors.length > 0) {
       showError(uploaded.errors.join(' '))

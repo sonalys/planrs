@@ -1,3 +1,5 @@
+import { normalizeExifGpsCoordinates } from './exifGps'
+
 export interface AndroidCapabilities {
   bridgeVersion: number
   versionCode: number
@@ -175,12 +177,18 @@ export interface AndroidPushReceivedPayload {
   tag?: string | null
 }
 
+export interface AndroidIncomingShareCoordinates {
+  lat: number
+  lng: number
+}
+
 export interface AndroidIncomingShareItem {
   id: string
   name: string
   mimeType: string
   size: number
   isImage: boolean
+  coordinates?: AndroidIncomingShareCoordinates
   error?: string | null
 }
 
@@ -554,12 +562,20 @@ export function parseAndroidIncomingShare(
       typeof item.error === 'string' && item.error.trim() !== ''
         ? item.error.trim()
         : null
+    let coordinates: AndroidIncomingShareCoordinates | null = null
+    if (item.coordinates && typeof item.coordinates === 'object') {
+      const coord = item.coordinates as Record<string, unknown>
+      if (typeof coord.lat === 'number' && typeof coord.lng === 'number') {
+        coordinates = normalizeExifGpsCoordinates(coord.lat, coord.lng)
+      }
+    }
     items.push({
       id: itemId,
       name,
       mimeType,
       size,
       isImage,
+      ...(coordinates ? { coordinates } : {}),
       ...(error ? { error } : {}),
     })
   }

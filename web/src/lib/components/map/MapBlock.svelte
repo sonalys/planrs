@@ -3,6 +3,7 @@
   import type { AwarenessPresence } from "@/lib/collab/awareness";
   import CanvasBlock, {
     type CanvasMapConfig,
+    type CanvasMapRectConverter,
   } from "@/lib/components/canvas/CanvasBlock.svelte";
   import type {
     CanvasObjectsClipboardPayload,
@@ -14,6 +15,7 @@
     CanvasLink,
     CanvasObject,
     CanvasObjectInit,
+    Point,
   } from "@/lib/models/canvas/canvas";
   import type {
     CanvasObjectId,
@@ -94,6 +96,13 @@
     canRedo?: boolean;
     onundo?: () => void;
     onredo?: () => void;
+    sharePlacementActive?: boolean;
+    sharePlacementBusy?: boolean;
+    onshareplace?: (
+      atScreen: Point,
+      toStoredRect: CanvasMapRectConverter,
+      zoom: number,
+    ) => void;
   }
 
   let {
@@ -130,6 +139,9 @@
     canRedo = false,
     onundo,
     onredo,
+    sharePlacementActive = false,
+    sharePlacementBusy = false,
+    onshareplace,
   }: Props = $props();
 
   let ownStyle = $state<MapStyle>({ ...MAP_DEFAULT_STYLE });
@@ -263,6 +275,7 @@
             ids as unknown as MapObjectId[],
           )) as unknown as CanvasObjectId[]
       : undefined,
+    onSharePlaceMap: onshareplace,
   });
 
   const mappedSelectRequest = $derived(
@@ -310,4 +323,6 @@
   {canRedo}
   {onundo}
   {onredo}
+  {sharePlacementActive}
+  {sharePlacementBusy}
 />

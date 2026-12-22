@@ -555,7 +555,10 @@
       (viewTarget.block.type === "text" || viewTarget.block.type === "heading"),
   );
   const blockInert = $derived(
-    pageReorderMode || (sharePlacementMode && section.type !== "canvas"),
+    pageReorderMode ||
+      (sharePlacementMode &&
+        section.type !== "canvas" &&
+        section.type !== "map"),
   );
 </script>
 

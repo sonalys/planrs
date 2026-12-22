@@ -90,6 +90,11 @@
   import { propertyLabel } from "@/lib/models/page/properties";
   import type { PageSectionEntry } from "@/lib/models/types";
   import { focusBlockEnd } from "@/lib/navigation/focusNavigation";
+  import {
+    incomingShareState,
+    isIncomingShareSlotPickingOnPage,
+    placeIncomingShareInMap,
+  } from "@/lib/app/workspace/incomingShare.svelte";
 
   let { section }: { section: PageSectionEntry } = $props();
 
@@ -117,6 +122,7 @@
   const objects = $derived(mapCanvasObjects(section));
   const mapHeight = $derived(section.height ?? MAP_DEFAULT_HEIGHT);
   const mapDisplay = $derived(normalizeMapDisplay(section));
+  const sharePlacementActive = $derived(isIncomingShareSlotPickingOnPage());
 
   type UnifiedSelectRequest = {
     ids: CanvasObjectId[];
@@ -217,6 +223,8 @@
             path,
           )) as unknown as CanvasObjectId | null,
       }),
+    onSharePlaceMap: (atScreen, toStoredRect, zoom) =>
+      void placeIncomingShareInMap(section.id, atScreen, toStoredRect, zoom),
   });
 </script>
 
@@ -367,6 +375,8 @@
     {canRedo}
     onundo={() => void pageUndoTimeline.step("undo")}
     onredo={() => void pageUndoTimeline.step("redo")}
+    {sharePlacementActive}
+    sharePlacementBusy={incomingShareState.placing}
   />
 {:else}
   <div

@@ -1,8 +1,11 @@
 import { cleanup, render, screen } from '@testing-library/svelte'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
-import CanvasBlock from '@/lib/components/canvas/CanvasBlock.svelte'
+import CanvasBlock, {
+  type CanvasMapConfig,
+} from '@/lib/components/canvas/CanvasBlock.svelte'
 import { documentId } from '@/lib/models/ids'
+import { DEFAULT_MAP_DISPLAY } from '@/lib/models/map/map'
 import type {
   ShareDestinationFolder,
   ShareDestinationPage,
@@ -248,5 +251,62 @@ describe('IncomingShareDialog in a browser', () => {
     const [point] = onshareplace.mock.calls[0]
     expect(Number.isFinite(point.x)).toBe(true)
     expect(Number.isFinite(point.y)).toBe(true)
+  })
+
+  it('shows a centered + handle inside a writable map block during share placement and emits map placement parameters', async () => {
+    await page.viewport(420, 640)
+    const onSharePlaceMap = vi.fn()
+    const noop = () => {}
+    const mapConfig: CanvasMapConfig = {
+      display: { ...DEFAULT_MAP_DISPLAY },
+      networkOnline: false,
+      onSharePlaceMap,
+    }
+    const { container } = render(CanvasBlock, {
+      sectionId: 'map-share-1',
+      objects: [],
+      height: 300,
+      canWrite: true,
+      map: mapConfig,
+      oncreate: async () => null,
+      onchange: noop,
+      onremove: noop,
+      onduplicate: async () => [],
+      onlayer: noop,
+      onheight: noop,
+      onlink: noop,
+      onunlink: noop,
+      sharePlacementActive: true,
+      sharePlacementBusy: false,
+    })
+
+    const plusBtn = screen.getByRole('button', {
+      name: 'Place shared items inside this map',
+    })
+    const rootRect = container
+      .querySelector<HTMLElement>('.canvas-root')!
+      .getBoundingClientRect()
+    const btnRect = plusBtn.getBoundingClientRect()
+    const btnCenterX = btnRect.left + btnRect.width / 2
+    const btnCenterY = btnRect.top + btnRect.height / 2
+    const rootCenterX = rootRect.left + rootRect.width / 2
+    const rootCenterY = rootRect.top + rootRect.height / 2
+    expect(Math.abs(btnCenterX - rootCenterX)).toBeLessThan(4)
+    expect(Math.abs(btnCenterY - rootCenterY)).toBeLessThan(4)
+    expect(container.querySelector('.canvas-toolbar')).toBeNull()
+
+    await userEvent.click(plusBtn)
+    expect(onSharePlaceMap).toHaveBeenCalledTimes(1)
+    const [atScreen, toStoredRect, zoom] = onSharePlaceMap.mock.calls[0]
+    expect(Number.isFinite(atScreen.x)).toBe(true)
+    expect(Number.isFinite(atScreen.y)).toBe(true)
+    expect(Number.isFinite(zoom)).toBe(true)
+    const stored = toStoredRect({ x: 100, y: 80, width: 200, height: 150 })
+    expect(stored.x).toBeGreaterThanOrEqual(0)
+    expect(stored.x).toBeLessThanOrEqual(1)
+    expect(stored.y).toBeGreaterThanOrEqual(0)
+    expect(stored.y).toBeLessThanOrEqual(1)
+    expect(stored.width).toBe(200)
+    expect(stored.height).toBe(150)
   })
 })

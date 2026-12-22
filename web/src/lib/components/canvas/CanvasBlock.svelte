@@ -79,6 +79,11 @@
       init: Partial<CanvasStyle>,
       toStoredRect: CanvasMapRectConverter,
     ) => void;
+    onSharePlaceMap?: (
+      atScreen: Point,
+      toStoredRect: CanvasMapRectConverter,
+      zoom: number,
+    ) => void;
   }
 
   const viewports = new Map<string, Viewport>();
@@ -4460,6 +4465,7 @@
       {#if isMapMode && (!mapOnline || webglUnavailable)}
         <div
           class="map-card-offline-body"
+          inert={sharePlacementActive && canWrite}
           onpointerdown={(event) => event.stopPropagation()}
         >
           <MapOfflineFallback
@@ -4589,7 +4595,7 @@
       {/if}
     </div>
 
-    {#if sharePlacementActive && canWrite && onshareplace}
+    {#if sharePlacementActive && canWrite && (isMapMode ? map?.onSharePlaceMap : onshareplace)}
       <div
         class="canvas-share-placement"
         data-canvas-share-placement={sectionId}
@@ -4597,13 +4603,23 @@
         <button
           type="button"
           class="canvas-share-plus"
-          aria-label="Place shared items inside this canvas"
-          title="Place in canvas"
+          aria-label={isMapMode
+            ? "Place shared items inside this map"
+            : "Place shared items inside this canvas"}
+          title={isMapMode ? "Place in map" : "Place in canvas"}
           disabled={sharePlacementBusy}
           onpointerdown={(event) => event.stopPropagation()}
           onclick={(event) => {
             event.stopPropagation();
-            onshareplace(toCanvasPoint(liveViewport, gestures.viewCenter()));
+            if (isMapMode && map?.onSharePlaceMap) {
+              map.onSharePlaceMap(
+                gestures.viewCenter(),
+                toStoredMapRect,
+                mapBgRef?.getCamera()?.zoom ?? mapZoom,
+              );
+            } else {
+              onshareplace?.(toCanvasPoint(liveViewport, gestures.viewCenter()));
+            }
           }}
         >
           <Icon name="plus" size={22} />

@@ -70,7 +70,8 @@ class IncomingShareStoreTest {
                         size = rawBytes.size.toLong(),
                         isImage = false,
                         diskName = "item_0.bin",
-                        error = null
+                        error = null,
+                        coordinates = IncomingShareCoordinates(48.85837, 2.294481)
                     ),
                     IncomingShareItem(
                         id = "item_1",
@@ -163,5 +164,57 @@ class IncomingShareStoreTest {
         assertEquals(1, IncomingShareStore.computeInSampleSize(240, 240, 240))
         assertEquals(4, IncomingShareStore.computeInSampleSize(1000, 800, 240))
         assertEquals(16, IncomingShareStore.computeInSampleSize(4000, 3000, 240))
+    }
+
+    @Test
+    fun parsesValidExifGpsCoordinatesAndRejectsInvalidOrNullIslandValues() {
+        val sf = IncomingShareStore.parseExifGpsCoordinates(
+            "37/1,46/1,2974/100",
+            "N",
+            "122/1,25/1,989/100",
+            "W"
+        )
+        assertNotNull(sf)
+        assertEquals(37.774928, sf!!.lat, 1e-6)
+        assertEquals(-122.419414, sf.lng, 1e-6)
+
+        val sydney = IncomingShareStore.parseExifGpsCoordinates(
+            "33/1, 52/1, 768/100",
+            " s\u0000 ",
+            "151/1, 12/1, 3348/100",
+            "e"
+        )
+        assertNotNull(sydney)
+        assertEquals(-33.8688, sydney!!.lat, 1e-6)
+        assertEquals(151.2093, sydney.lng, 1e-6)
+
+        val degreesMinutes = IncomingShareStore.parseExifGpsCoordinates(
+            "52/1,22212/1000",
+            "N",
+            "4/1,53712/1000",
+            "E"
+        )
+        assertNotNull(degreesMinutes)
+        assertEquals(52.3702, degreesMinutes!!.lat, 1e-6)
+        assertEquals(4.8952, degreesMinutes.lng, 1e-6)
+
+        val primeMeridian = IncomingShareStore.parseExifGpsCoordinates(
+            "51/1,30/1,0/1",
+            "N",
+            "0/1,0/1,0/1",
+            "E"
+        )
+        assertNotNull(primeMeridian)
+        assertEquals(51.5, primeMeridian!!.lat, 1e-6)
+        assertEquals(0.0, primeMeridian.lng, 1e-6)
+
+        assertNull(IncomingShareStore.parseExifGpsCoordinates("0/1,0/1,0/1", "N", "0/1,0/1,0/1", "E"))
+        assertNull(IncomingShareStore.parseExifGpsCoordinates("95/1,0/1,0/1", "N", "10/1,0/1,0/1", "E"))
+        assertNull(IncomingShareStore.parseExifGpsCoordinates("10/1,0/1,0/1", "N", "185/1,0/1,0/1", "W"))
+        assertNull(IncomingShareStore.parseExifGpsCoordinates("37/0,46/1,0/1", "N", "122/1,25/1,0/1", "W"))
+        assertNull(IncomingShareStore.parseExifGpsCoordinates("37/1,46/1,0/1", "", "122/1,25/1,0/1", "W"))
+        assertNull(IncomingShareStore.parseExifGpsCoordinates(null, "N", "122/1,25/1,0/1", "W"))
+        assertNull(IncomingShareStore.normalizeGpsCoordinates(Double.NaN, 10.0))
+        assertNull(IncomingShareStore.normalizeGpsCoordinates(0.0, 0.0))
     }
 }

@@ -695,6 +695,28 @@ export function mapBoundsForCanvasObjects(
   }
 }
 
+export function mapCanvasObjectAtCoordinates(
+  coords: MapCoordinates,
+  width: number,
+  height: number,
+  refZoom: number = FIT_MAX_MAP_ZOOM,
+): { x: number; y: number; width: number; height: number; ref_zoom: number } {
+  const safeZoom = Number.isFinite(refZoom)
+    ? Math.round(
+        Math.min(MAX_MAP_ZOOM, Math.max(MIN_MAP_ZOOM, refZoom)) * 100,
+      ) / 100
+    : FIT_MAX_MAP_ZOOM
+  const world = mapWorldSize(safeZoom)
+  const centerMerc = lngLatToMercator(coords)
+  const mx = roundMapMercator(
+    (((centerMerc.mx - width / (2 * world)) % 1) + 1) % 1,
+  )
+  const my = roundMapMercator(
+    Math.min(1, Math.max(0, centerMerc.my - height / (2 * world))),
+  )
+  return { x: mx, y: my, width, height, ref_zoom: safeZoom }
+}
+
 export function mapCanvasObjectAtScreenCenter(
   frame: MapProjectionFrame,
   screenPoint: Point,

@@ -3,6 +3,7 @@
   import Icon from '@/lib/components/common/Icon.svelte'
   import { modalDialog } from '@/lib/components/common/modalDialog'
   import type { DocumentId } from '@/lib/models/ids'
+  import { formatCoordinates } from '@/lib/models/map/map'
   import {
     fileCategory,
     fileCategoryLabel,
@@ -269,6 +270,15 @@
               <span>{formatFileSize(item.size)}</span>
               <span aria-hidden="true">·</span>
               <span>{fileCategoryLabel(category)}</span>
+              {#if item.coordinates}
+                <span aria-hidden="true">·</span>
+                <span class="incoming-share-item-location">
+                  <Icon name="map-pin" size={11} />
+                  <span>
+                    {formatCoordinates(item.coordinates.lat, item.coordinates.lng)}
+                  </span>
+                </span>
+              {/if}
             </span>
           {/if}
         </div>
