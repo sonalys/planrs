@@ -355,4 +355,95 @@ describe('GraphQL error status mapping and ported API operations (DR-0111)', () 
       image: { blob },
     })
   })
+
+  it('sends profile fields on updateUser and supports avatar upload and removal', async () => {
+    const u1 = userId('0190a000-0000-7000-8000-000000000099')
+    const uploadedUrl = `/api/avatars/${'b'.repeat(64)}.png`
+    const calls: Array<{ path: string; method: string; body: unknown }> = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (path: string, init?: RequestInit) => {
+        const method = init?.method ?? 'GET'
+        if (path === '/api/graphql') {
+          const parsed = JSON.parse(String(init?.body)) as {
+            query: string
+            variables: Record<string, unknown>
+          }
+          calls.push({ path, method, body: parsed.variables })
+          return new Response(
+            JSON.stringify({
+              data: {
+                updateUser: {
+                  id: u1,
+                  username: 'alice',
+                  groups: ['member'],
+                  firstName: 'Ada',
+                  lastName: null,
+                  avatarUrl: 'https://example.com/ada.png',
+                },
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          )
+        }
+        calls.push({ path, method, body: init?.body })
+        if (path === '/api/me/avatar' && method === 'POST') {
+          return new Response(
+            JSON.stringify({
+              id: u1,
+              username: 'alice',
+              groups: ['member'],
+              first_name: 'Ada',
+              last_name: null,
+              avatar_url: uploadedUrl,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          )
+        }
+        if (path === '/api/me/avatar' && method === 'DELETE') {
+          return new Response(
+            JSON.stringify({
+              id: u1,
+              username: 'alice',
+              groups: ['member'],
+              first_name: 'Ada',
+              last_name: null,
+              avatar_url: null,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          )
+        }
+        throw new Error(`unexpected request: ${method} ${path}`)
+      }),
+    )
+
+    const updated = await api.updateUser(u1, {
+      first_name: 'Ada',
+      last_name: null,
+      avatar_url: 'https://example.com/ada.png',
+    })
+    expect(updated).toMatchObject({
+      id: u1,
+      first_name: 'Ada',
+      last_name: null,
+      avatar_url: 'https://example.com/ada.png',
+    })
+    expect(calls[0]?.body).toEqual({
+      id: u1,
+      username: null,
+      password: null,
+      groups: null,
+      firstName: 'Ada',
+      lastName: '',
+      avatarUrl: 'https://example.com/ada.png',
+    })
+
+    const uploaded = await api.uploadAvatar(
+      new File(['png'], 'avatar.png', { type: 'image/png' }),
+    )
+    expect(uploaded.avatar_url).toBe(uploadedUrl)
+
+    const removed = await api.removeAvatar()
+    expect(removed.avatar_url).toBeNull()
+  })
 })

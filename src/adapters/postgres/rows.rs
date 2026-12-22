@@ -41,6 +41,7 @@ pub(super) fn user_from_row(row: &PgRow) -> RepositoryResult<User> {
         password_hash: column(row, "password_hash")?,
         groups: normalize_groups(column::<Vec<String>>(row, "groups")?),
         profile: user_profile_from_row(row)?,
+        oidc_managed: column(row, "oidc_managed")?,
     })
 }
 

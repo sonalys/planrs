@@ -2329,3 +2329,98 @@ async fn oidc_default_group_applies_only_without_manual_groups_and_clears_when_c
         json!(["finance", "member"])
     );
 }
+
+#[tokio::test]
+async fn oidc_users_cannot_override_their_provider_managed_name_or_avatar() {
+    let harness = Harness::start(&[("PLANRS_OIDC_ALLOW_NEW_USERS", "true")]).await;
+    let _root = harness.finish_setup().await;
+    let oidc_session = harness
+        .sign_in(json!({
+            "sub": "ada-1",
+            "preferred_username": "ada",
+            "given_name": "Ada",
+            "family_name": "Lovelace",
+            "picture": "https://id.example.com/ada.png",
+        }))
+        .await
+        .assert_signed_in();
+    let ada = harness.user("ada").await.unwrap();
+
+    let me_response = harness
+        .post_json(
+            "/api/graphql",
+            &json!({ "query": "{ me { id oidcManaged firstName lastName avatarUrl } }" }),
+            Some(&oidc_session),
+        )
+        .await;
+    let me_body = Harness::json(me_response).await;
+    assert_eq!(me_body["data"]["me"]["oidcManaged"], json!(true));
+
+    let blocked_name = harness
+        .post_json(
+            "/api/graphql",
+            &json!({
+                "query": "mutation($id: String!, $firstName: String) { updateUser(id: $id, firstName: $firstName) { id } }",
+                "variables": { "id": ada.id.to_string(), "firstName": "Local" },
+            }),
+            Some(&oidc_session),
+        )
+        .await;
+    let blocked_body = Harness::json(blocked_name).await;
+    assert_eq!(
+        blocked_body["errors"][0]["extensions"]["code"],
+        json!("FORBIDDEN")
+    );
+
+    let blocked_upload = ServiceExt::oneshot(
+        harness.app(),
+        Request::builder()
+            .method("POST")
+            .uri("/api/me/avatar")
+            .header(COOKIE, &oidc_session)
+            .header("content-type", "image/png")
+            .body(Body::from(b"\x89PNG\r\n\x1a\nblocked".as_slice()))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(blocked_upload.status(), StatusCode::FORBIDDEN);
+
+    let blocked_delete = ServiceExt::oneshot(
+        harness.app(),
+        Request::builder()
+            .method("DELETE")
+            .uri("/api/me/avatar")
+            .header(COOKIE, &oidc_session)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(blocked_delete.status(), StatusCode::FORBIDDEN);
+
+    let rename = harness
+        .post_json(
+            "/api/graphql",
+            &json!({
+                "query": "mutation($id: String!, $username: String) { updateUser(id: $id, username: $username) { username firstName avatarUrl } }",
+                "variables": { "id": ada.id.to_string(), "username": "countess" },
+            }),
+            Some(&oidc_session),
+        )
+        .await;
+    let rename_body = Harness::json(rename).await;
+    assert!(
+        rename_body["errors"].as_array().is_none_or(Vec::is_empty),
+        "{rename_body}"
+    );
+    assert_eq!(
+        rename_body["data"]["updateUser"]["username"],
+        json!("countess")
+    );
+    assert_eq!(rename_body["data"]["updateUser"]["firstName"], json!("Ada"));
+    assert_eq!(
+        rename_body["data"]["updateUser"]["avatarUrl"],
+        json!("https://id.example.com/ada.png")
+    );
+}

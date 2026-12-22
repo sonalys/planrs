@@ -13,6 +13,7 @@ import {
   isDeletedUser,
   isOwnProfile,
   isSelfOrMemberGroupMention,
+  isUploadedAvatarUrl,
   memberDisplayName,
   memberMatchesQuery,
   memberSearchOption,
@@ -26,6 +27,9 @@ import {
   updatedProfile,
   userInitial,
   userMentionOptions,
+  validateAvatarFile,
+  validateAvatarUrlInput,
+  validateProfileName,
   validUsername,
 } from './users'
 import type {
@@ -286,19 +290,54 @@ describe('memberSearchOption', () => {
   })
 })
 describe('safeAvatarUrl', () => {
-  it('keeps only absolute http and https URLs', () => {
+  it('keeps only absolute http/https URLs and uploaded avatar paths', () => {
+    const uploaded = `/api/avatars/${'a'.repeat(64)}.png`
     expect(safeAvatarUrl('https://id.example/a.png')).toBe(
       'https://id.example/a.png',
     )
     expect(safeAvatarUrl('http://id.example/a.png')).toBe(
       'http://id.example/a.png',
     )
+    expect(safeAvatarUrl(uploaded)).toBe(uploaded)
+    expect(isUploadedAvatarUrl(uploaded)).toBe(true)
+    expect(isUploadedAvatarUrl('https://id.example/a.png')).toBe(false)
+    expect(safeAvatarUrl(`/api/avatars/${'a'.repeat(64)}.svg`)).toBeNull()
+    expect(safeAvatarUrl('/api/avatars/short.png')).toBeNull()
     expect(safeAvatarUrl('javascript:alert(1)')).toBeNull()
     expect(safeAvatarUrl('data:image/png;base64,AAAA')).toBeNull()
     expect(safeAvatarUrl('/relative.png')).toBeNull()
+    expect(safeAvatarUrl('//evil.example/a.png')).toBeNull()
     expect(safeAvatarUrl('')).toBeNull()
     expect(safeAvatarUrl(null)).toBeNull()
     expect(safeAvatarUrl(42)).toBeNull()
+  })
+
+  it('validates profile names, external avatar URLs, and uploaded avatar files', () => {
+    expect(validateProfileName('Ada')).toBeNull()
+    expect(validateProfileName('   ')).toBeNull()
+    expect(validateProfileName('Ada\nLovelace')).toMatch(/control characters/)
+    expect(validateProfileName('a'.repeat(101))).toMatch(/at most 100/)
+
+    expect(validateAvatarUrlInput('')).toBeNull()
+    expect(validateAvatarUrlInput('https://example.com/a.png')).toBeNull()
+    expect(validateAvatarUrlInput('javascript:alert(1)')).toMatch(
+      /http or https/,
+    )
+    expect(
+      validateAvatarUrlInput(`/api/avatars/${'a'.repeat(64)}.png`),
+    ).toMatch(/http or https/)
+
+    expect(
+      validateAvatarFile(new File(['png'], 'pic.png', { type: 'image/png' })),
+    ).toBeNull()
+    expect(
+      validateAvatarFile(new File([], 'empty.png', { type: 'image/png' })),
+    ).toMatch(/Choose an image/)
+    expect(
+      validateAvatarFile(
+        new File(['<svg/>'], 'bad.svg', { type: 'image/svg+xml' }),
+      ),
+    ).toMatch(/PNG, JPEG, GIF, WebP, or AVIF/)
   })
 })
 describe('isOwnProfile', () => {

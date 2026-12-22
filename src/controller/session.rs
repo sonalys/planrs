@@ -111,7 +111,10 @@ pub(super) struct AuthenticatedUser {
     pub groups: Vec<String>,
 }
 #[derive(Clone)]
-pub(super) struct AuthenticatedUserProfile(pub UserProfile);
+pub(super) struct AuthenticatedUserProfile {
+    pub profile: UserProfile,
+    pub oidc_managed: bool,
+}
 pub(super) fn session_token(headers: &axum::http::HeaderMap) -> Option<&str> {
     headers
         .get(COOKIE)
@@ -222,7 +225,10 @@ pub(super) async fn recover_session(
                     username: user.username,
                     groups: user.groups,
                 });
-                extensions.insert(AuthenticatedUserProfile(user.profile));
+                extensions.insert(AuthenticatedUserProfile {
+                    profile: user.profile,
+                    oidc_managed: user.oidc_managed,
+                });
                 extensions.insert(SessionHash(token_hash));
             }
             Ok(None) => {

@@ -358,6 +358,7 @@ struct GraphqlUserInfo {
     first_name: Option<String>,
     last_name: Option<String>,
     avatar_url: Option<String>,
+    oidc_managed: bool,
 }
 
 #[derive(GraphQLObject)]
@@ -490,7 +491,7 @@ pub(super) struct GraphqlContext {
     state: Arc<AppState>,
     principal: AccessPrincipal,
     user: Option<AuthenticatedUser>,
-    profile: Option<UserProfile>,
+    profile: Option<AuthenticatedUserProfile>,
     session_hash: Option<SessionHash>,
 }
 
@@ -593,8 +594,8 @@ impl GraphqlQuery {
         let Some(user) = context.user.as_ref() else {
             return Ok(None);
         };
-        let profile = match context.profile.as_ref() {
-            Some(profile) => profile.clone(),
+        let (profile, oidc_managed) = match context.profile.as_ref() {
+            Some(cached) => (cached.profile.clone(), cached.oidc_managed),
             None => context
                 .state
                 .dependencies
@@ -602,7 +603,10 @@ impl GraphqlQuery {
                 .get_user_by_id(user.user_id)
                 .await
                 .map_err(graphql_repository_error)?
-                .map_or_default(|account| account.profile),
+                .map_or_else(
+                    || (UserProfile::default(), false),
+                    |account| (account.profile, account.oidc_managed),
+                ),
         };
         Ok(Some(GraphqlUserInfo {
             id: user.user_id.to_string(),
@@ -611,6 +615,7 @@ impl GraphqlQuery {
             first_name: profile.first_name,
             last_name: profile.last_name,
             avatar_url: profile.avatar_url,
+            oidc_managed,
         }))
     }
 
@@ -2086,12 +2091,16 @@ impl GraphqlMutation {
         .map(graphql_directory_user)
         .map_err(graphql_op_error)
     }
+    #[allow(clippy::too_many_arguments)]
     async fn update_user(
         context: &GraphqlContext,
         id: String,
         username: Option<String>,
         password: Option<String>,
         groups: Option<Vec<String>>,
+        first_name: Option<String>,
+        last_name: Option<String>,
+        avatar_url: Option<String>,
     ) -> FieldResult<GraphqlDirectoryUser> {
         update_user_op(
             &context.state,
@@ -2101,6 +2110,9 @@ impl GraphqlMutation {
             username,
             password,
             groups,
+            first_name,
+            last_name,
+            avatar_url,
         )
         .await
         .map(graphql_directory_user)
@@ -2815,7 +2827,7 @@ pub(super) async fn execute_graphql_with_session(
 
     let principal = AccessPrincipal::from_extension(user.as_ref()).with_relations_memo();
     let user = user.map(|Extension(user)| user);
-    let profile = profile.map(|Extension(AuthenticatedUserProfile(profile))| profile);
+    let profile = profile.map(|Extension(profile)| profile);
     let session_hash = session_hash.map(|Extension(hash)| hash);
     let context = GraphqlContext {
         state,

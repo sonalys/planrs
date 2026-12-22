@@ -1,4 +1,4 @@
-mod headers;
+pub(super) mod headers;
 
 pub(crate) use self::headers::{blob_name, media_type_essence};
 pub(super) use self::headers::{from_another_origin, internal_error, plain, service_error};
@@ -25,7 +25,7 @@ use crate::{
         blob_store::{BlobKey, BlobStore, BlobStoreError, BlobStream, PutBlob},
         repository::{
             DocumentBatchEntry, DocumentBatchError, DocumentId, DocumentRepository,
-            DocumentSummary, RepositoryError, UploadedBlobIndex,
+            DocumentSummary, RepositoryError, UploadedBlobIndex, UserRepository,
         },
     },
 };
@@ -653,6 +653,7 @@ pub struct BlobMaintenance {
 #[tracing::instrument(name = "maintenance.blobs", skip_all)]
 pub async fn maintain_blobs(
     documents: &dyn DocumentRepository,
+    users: &dyn UserRepository,
     blobs: &dyn BlobStore,
     now: SystemTime,
 ) -> Result<BlobMaintenance, BlobMaintenanceError> {
@@ -668,12 +669,13 @@ pub async fn maintain_blobs(
         + documents
             .purge_pending_blobs(DateTime::<Utc>::from(stale_pending))
             .await?;
-    let keep = documents
+    let mut keep = documents
         .blob_paths()
         .await?
         .iter()
         .filter_map(|path| BlobKey::parse(path))
         .collect::<HashSet<_>>();
+    keep.extend(users.avatar_blob_keys().await?);
     let files = blobs.sweep(cutoff, &keep).await?;
     Ok(BlobMaintenance {
         documents: purged,

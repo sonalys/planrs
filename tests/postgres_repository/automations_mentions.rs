@@ -2199,6 +2199,7 @@ async fn postgres_permission_generation_bumps_on_document_metadata_and_empty_gro
                 password_hash: "hash".to_string(),
                 groups: Vec::new(),
                 profile: UserProfile::default(),
+                oidc_managed: false,
             })
             .await
             .unwrap();
@@ -2217,6 +2218,7 @@ async fn postgres_permission_generation_bumps_on_document_metadata_and_empty_gro
                     password_hash: String::new(),
                     groups: Vec::new(),
                     profile: UserProfile::default(),
+                    oidc_managed: true,
                 },
                 &[],
                 "https://issuer.example",

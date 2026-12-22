@@ -152,6 +152,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let onboarding_repository: Arc<dyn OnboardingRepository> = postgres;
 
     let maintenance_repository = document_repository.clone();
+    let maintenance_users = user_repository.clone();
     let maintenance_sessions = session_repository.clone();
     let maintenance_blobs = blob_store.clone();
     let maintenance_plugins = plugins_on.then(|| plugin_repository.clone());
@@ -173,6 +174,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 match maintain_blobs(
                     maintenance_repository.as_ref(),
+                    maintenance_users.as_ref(),
                     maintenance_blobs.as_ref(),
                     SystemTime::now(),
                 )

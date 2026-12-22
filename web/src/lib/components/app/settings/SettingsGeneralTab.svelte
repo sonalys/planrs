@@ -113,11 +113,21 @@
 
 {#if account}
   <AccountSettings
+    userId={session.user_id}
     username={sessionUsername || session.user_id}
+    firstName={session.first_name ?? null}
+    lastName={session.last_name ?? null}
+    avatarUrl={session.avatar_url ?? null}
     groups={account.groups}
     online={account.online}
+    oidcManaged={account.oidcManaged ?? session.oidc_managed === true}
+    ssoName={account.ssoName ?? null}
     onSaveUsername={account.onSaveUsername}
     onSavePassword={account.onSavePassword}
+    onSaveName={account.onSaveName}
+    onSaveAvatarUrl={account.onSaveAvatarUrl}
+    onUploadAvatar={account.onUploadAvatar}
+    onRemoveAvatar={account.onRemoveAvatar}
   />
 {/if}
 

@@ -156,6 +156,7 @@ export interface WhoAmI extends MemberProfile {
   user_id: UserId
   username?: string
   groups?: string[]
+  oidc_managed?: boolean
 }
 
 export interface UserSummary extends MemberProfile {

@@ -355,6 +355,7 @@ impl Workspace {
     async fn maintain(&self, now: SystemTime) -> BlobMaintenance {
         maintain_blobs(
             self.state.dependencies.document_repository.as_ref(),
+            self.state.dependencies.user_repository.as_ref(),
             self.store.as_ref(),
             now,
         )

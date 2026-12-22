@@ -1311,3 +1311,410 @@ async fn auth_and_permission_errors_include_acknowledged_planrs_error_body() {
         json!("FORBIDDEN")
     );
 }
+
+#[tokio::test]
+async fn non_oidc_users_can_update_their_name_and_external_avatar_url() {
+    let server = TestServer::start().await;
+    let (alice_id, alice_token) = server.session("alice", "member").await;
+    let app = app_with_state(server.state.clone());
+
+    let post_gql = async |token: &str, query: &str, variables: Value| {
+        let request = axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/graphql")
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .header(COOKIE, format!("session={token}"))
+            .body(axum::body::Body::from(
+                json!({ "query": query, "variables": variables }).to_string(),
+            ))
+            .unwrap();
+        let response = tower::ServiceExt::oneshot(app.clone(), request)
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        serde_json::from_slice::<Value>(&bytes).unwrap()
+    };
+
+    let me = post_gql(
+        &alice_token,
+        "{ me { id username firstName lastName avatarUrl oidcManaged } }",
+        json!({}),
+    )
+    .await;
+    assert_eq!(me["data"]["me"]["oidcManaged"], json!(false));
+    assert_eq!(me["data"]["me"]["firstName"], Value::Null);
+    assert_eq!(me["data"]["me"]["lastName"], Value::Null);
+    assert_eq!(me["data"]["me"]["avatarUrl"], Value::Null);
+
+    let updated = post_gql(
+        &alice_token,
+        "mutation($id: String!, $firstName: String, $lastName: String, $avatarUrl: String) { \
+            updateUser(id: $id, firstName: $firstName, lastName: $lastName, avatarUrl: $avatarUrl) { \
+                id username firstName lastName avatarUrl \
+            } \
+        }",
+        json!({
+            "id": alice_id.to_string(),
+            "firstName": "  Ada  ",
+            "lastName": "Lovelace",
+            "avatarUrl": "https://example.com/ada.png",
+        }),
+    )
+    .await;
+    assert_eq!(gql_code(&updated), None, "{updated}");
+    assert_eq!(updated["data"]["updateUser"]["firstName"], json!("Ada"));
+    assert_eq!(updated["data"]["updateUser"]["lastName"], json!("Lovelace"));
+    assert_eq!(
+        updated["data"]["updateUser"]["avatarUrl"],
+        json!("https://example.com/ada.png")
+    );
+
+    let me = post_gql(
+        &alice_token,
+        "{ me { firstName lastName avatarUrl oidcManaged } }",
+        json!({}),
+    )
+    .await;
+    assert_eq!(
+        me["data"]["me"],
+        json!({
+            "firstName": "Ada",
+            "lastName": "Lovelace",
+            "avatarUrl": "https://example.com/ada.png",
+            "oidcManaged": false,
+        })
+    );
+
+    let partial = post_gql(
+        &alice_token,
+        "mutation($id: String!, $lastName: String) { \
+            updateUser(id: $id, lastName: $lastName) { firstName lastName avatarUrl } \
+        }",
+        json!({
+            "id": alice_id.to_string(),
+            "lastName": "",
+        }),
+    )
+    .await;
+    assert_eq!(gql_code(&partial), None, "{partial}");
+    assert_eq!(partial["data"]["updateUser"]["firstName"], json!("Ada"));
+    assert_eq!(partial["data"]["updateUser"]["lastName"], Value::Null);
+    assert_eq!(
+        partial["data"]["updateUser"]["avatarUrl"],
+        json!("https://example.com/ada.png")
+    );
+
+    let cleared_avatar = post_gql(
+        &alice_token,
+        "mutation($id: String!, $avatarUrl: String) { \
+            updateUser(id: $id, avatarUrl: $avatarUrl) { firstName lastName avatarUrl } \
+        }",
+        json!({
+            "id": alice_id.to_string(),
+            "avatarUrl": "",
+        }),
+    )
+    .await;
+    assert_eq!(gql_code(&cleared_avatar), None, "{cleared_avatar}");
+    assert_eq!(
+        cleared_avatar["data"]["updateUser"]["firstName"],
+        json!("Ada")
+    );
+    assert_eq!(
+        cleared_avatar["data"]["updateUser"]["avatarUrl"],
+        Value::Null
+    );
+
+    for bad_avatar in [
+        "javascript:alert(1)",
+        "data:image/png;base64,AAAA",
+        &format!("/api/avatars/{}.png", "a".repeat(64)),
+    ] {
+        let rejected = post_gql(
+            &alice_token,
+            "mutation($id: String!, $avatarUrl: String) { \
+                updateUser(id: $id, avatarUrl: $avatarUrl) { avatarUrl } \
+            }",
+            json!({
+                "id": alice_id.to_string(),
+                "avatarUrl": bad_avatar,
+            }),
+        )
+        .await;
+        assert_eq!(gql_code(&rejected), Some("BAD_REQUEST"), "{bad_avatar}");
+    }
+
+    let control_name = post_gql(
+        &alice_token,
+        "mutation($id: String!, $firstName: String) { \
+            updateUser(id: $id, firstName: $firstName) { firstName } \
+        }",
+        json!({
+            "id": alice_id.to_string(),
+            "firstName": "Ada\nEvil",
+        }),
+    )
+    .await;
+    assert_eq!(gql_code(&control_name), Some("BAD_REQUEST"));
+
+    let long_name = post_gql(
+        &alice_token,
+        "mutation($id: String!, $firstName: String) { \
+            updateUser(id: $id, firstName: $firstName) { firstName } \
+        }",
+        json!({
+            "id": alice_id.to_string(),
+            "firstName": "a".repeat(101),
+        }),
+    )
+    .await;
+    assert_eq!(gql_code(&long_name), Some("BAD_REQUEST"));
+}
+
+#[tokio::test]
+async fn non_oidc_users_can_upload_fetch_and_remove_avatars_safely() {
+    use crate::controller::blobs::{BLOB_GRACE_PERIOD, maintain_blobs};
+    use crate::ports::blob_store::BlobStream;
+    use futures_util::stream;
+    use std::time::SystemTime;
+
+    let server = TestServer::start().await;
+    let (alice_id, alice_token) = server.session("alice", "member").await;
+    let (_bob_id, bob_token) = server.session("bob", "member").await;
+    server
+        .grant(
+            &SubjectId::user(alice_id),
+            "folder",
+            WORKSPACE_FOLDER,
+            "viewer",
+        )
+        .await;
+    server
+        .state
+        .dependencies
+        .user_repository
+        .set_user_profile(
+            alice_id,
+            &crate::ports::repository::UserProfile {
+                first_name: Some("Alice".to_string()),
+                last_name: Some("Liddell".to_string()),
+                avatar_url: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    let app = app_with_state(server.state.clone());
+    let png = b"\x89PNG\r\n\x1a\navatar-image-bytes";
+
+    let unauth = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/me/avatar")
+            .body(axum::body::Body::from(png.as_slice()))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+    let cross_origin = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/me/avatar")
+            .header(COOKIE, format!("session={alice_token}"))
+            .header("sec-fetch-site", "cross-site")
+            .body(axum::body::Body::from(png.as_slice()))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(cross_origin.status(), StatusCode::FORBIDDEN);
+
+    let bad_format = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/me/avatar")
+            .header(COOKIE, format!("session={alice_token}"))
+            .header(axum::http::header::CONTENT_TYPE, "image/svg+xml")
+            .body(axum::body::Body::from("<svg></svg>"))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(bad_format.status(), StatusCode::BAD_REQUEST);
+
+    let uploaded = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/me/avatar")
+            .header(COOKIE, format!("session={alice_token}"))
+            .header(axum::http::header::CONTENT_TYPE, "image/png")
+            .body(axum::body::Body::from(png.as_slice()))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(uploaded.status(), StatusCode::OK);
+    let body: Value =
+        serde_json::from_slice(&to_bytes(uploaded.into_body(), usize::MAX).await.unwrap()).unwrap();
+    let avatar_url = body["avatar_url"].as_str().unwrap().to_string();
+    let file = avatar_url
+        .strip_prefix("/api/avatars/")
+        .expect("uploaded avatar URL should start with /api/avatars/");
+    let (hash, ext) = file
+        .rsplit_once('.')
+        .expect("avatar URL should include an extension");
+    assert_eq!(hash.len(), 64, "{avatar_url}");
+    assert_eq!(ext, "png", "{avatar_url}");
+    assert_eq!(body["first_name"], json!("Alice"));
+    assert_eq!(body["last_name"], json!("Liddell"));
+
+    let unauth_get = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("GET")
+            .uri(&avatar_url)
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(unauth_get.status(), StatusCode::UNAUTHORIZED);
+
+    let fetched = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("GET")
+            .uri(&avatar_url)
+            .header(COOKIE, format!("session={bob_token}"))
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(fetched.status(), StatusCode::OK);
+    assert_eq!(
+        fetched.headers()[axum::http::header::CONTENT_TYPE],
+        "image/png"
+    );
+    assert_eq!(
+        fetched.headers()[axum::http::header::CONTENT_DISPOSITION],
+        "inline"
+    );
+    assert_eq!(
+        fetched.headers()[axum::http::header::X_CONTENT_TYPE_OPTIONS],
+        "nosniff"
+    );
+    let etag = fetched.headers()[axum::http::header::ETAG]
+        .to_str()
+        .unwrap()
+        .to_string();
+    let fetched_bytes = to_bytes(fetched.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(fetched_bytes.as_ref(), png);
+
+    let not_modified = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("GET")
+            .uri(&avatar_url)
+            .header(COOKIE, format!("session={bob_token}"))
+            .header(axum::http::header::IF_NONE_MATCH, &etag)
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(not_modified.status(), StatusCode::NOT_MODIFIED);
+
+    let private_bytes = bytes::Bytes::from_static(b"\x89PNG\r\n\x1a\nprivate-document-blob");
+    let stream: BlobStream = Box::pin(stream::once(async move { Ok(private_bytes) }));
+    let private_put = server
+        .state
+        .dependencies
+        .blob_store
+        .put(stream, 1024)
+        .await
+        .unwrap();
+    let probed_private = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("GET")
+            .uri(format!("/api/avatars/{}.png", private_put.key))
+            .header(COOKIE, format!("session={bob_token}"))
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(probed_private.status(), StatusCode::NOT_FOUND);
+
+    let future = SystemTime::now() + BLOB_GRACE_PERIOD + Duration::from_secs(60);
+    let kept = maintain_blobs(
+        server.state.dependencies.document_repository.as_ref(),
+        server.state.dependencies.user_repository.as_ref(),
+        server.state.dependencies.blob_store.as_ref(),
+        future,
+    )
+    .await
+    .unwrap();
+    assert_eq!(kept.files, 1);
+
+    let still_there = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("GET")
+            .uri(&avatar_url)
+            .header(COOKIE, format!("session={alice_token}"))
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(still_there.status(), StatusCode::OK);
+
+    let removed = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("DELETE")
+            .uri("/api/me/avatar")
+            .header(COOKIE, format!("session={alice_token}"))
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(removed.status(), StatusCode::OK);
+    let removed_body: Value =
+        serde_json::from_slice(&to_bytes(removed.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(removed_body["avatar_url"], Value::Null);
+    assert_eq!(removed_body["first_name"], json!("Alice"));
+
+    let gone = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("GET")
+            .uri(&avatar_url)
+            .header(COOKIE, format!("session={alice_token}"))
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(gone.status(), StatusCode::NOT_FOUND);
+
+    let swept = maintain_blobs(
+        server.state.dependencies.document_repository.as_ref(),
+        server.state.dependencies.user_repository.as_ref(),
+        server.state.dependencies.blob_store.as_ref(),
+        future,
+    )
+    .await
+    .unwrap();
+    assert_eq!(swept.files, 1);
+}

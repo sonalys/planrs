@@ -2,24 +2,54 @@
   import { tick } from "svelte";
   import Chip from "@/lib/components/common/Chip.svelte";
   import Icon from "@/lib/components/common/Icon.svelte";
+  import MemberAvatar from "@/lib/components/common/MemberAvatar.svelte";
+  import { avatarColor } from "@/lib/utils/avatar";
   import {
+    AVATAR_ACCEPT,
     groupLabel,
     isAdminGroup,
+    isUploadedAvatarUrl,
+    MAX_PROFILE_NAME_CHARS,
     MEMBER_GROUP,
+    memberDisplayName,
+    safeAvatarUrl,
     sortGroups,
+    validateAvatarFile,
+    validateAvatarUrlInput,
+    validateProfileName,
     validUsername,
     type AccountControls,
   } from "@/lib/models/workspace/users";
   import { focusFirstInvalidField } from "./authForm";
 
   interface Props extends AccountControls {
+    userId?: string;
     username: string;
+    firstName?: string | null;
+    lastName?: string | null;
+    avatarUrl?: string | null;
   }
 
-  type Panel = "username" | "password";
+  type Panel = "name" | "avatar" | "username" | "password";
+  type AvatarBusy = "upload" | "remove" | "url" | null;
 
-  let { username, groups, online, onSaveUsername, onSavePassword }: Props =
-    $props();
+  let {
+    userId = "",
+    username,
+    firstName = null,
+    lastName = null,
+    avatarUrl = null,
+    groups,
+    online,
+    oidcManaged = false,
+    ssoName = null,
+    onSaveUsername,
+    onSavePassword,
+    onSaveName,
+    onSaveAvatarUrl,
+    onUploadAvatar,
+    onRemoveAvatar,
+  }: Props = $props();
 
   const uid = $props.id();
   const MIN_PASSWORD_LENGTH = 8;
@@ -27,11 +57,42 @@
     const ordered = sortGroups(groups);
     return ordered.length > 0 ? ordered : [MEMBER_GROUP];
   });
+  const trimmedFirstName = $derived(firstName?.trim() ?? "");
+  const trimmedLastName = $derived(lastName?.trim() ?? "");
+  const fullName = $derived(
+    [trimmedFirstName, trimmedLastName].filter((part) => part !== "").join(" "),
+  );
+  const shownName = $derived(
+    memberDisplayName({
+      username,
+      first_name: firstName,
+      last_name: lastName,
+    }) || username,
+  );
+  const resolvedAvatarUrl = $derived(safeAvatarUrl(avatarUrl));
+  const hasAvatar = $derived(resolvedAvatarUrl !== null);
+  const ssoLabel = $derived(ssoName?.trim() || "single sign-on");
+  const showNameRow = $derived(oidcManaged || onSaveName !== undefined);
+  const showAvatarRow = $derived(
+    oidcManaged ||
+      onUploadAvatar !== undefined ||
+      onSaveAvatarUrl !== undefined,
+  );
+  const colorKey = $derived(userId || username);
 
   let openPanel = $state<Panel | null>(null);
   let saving = $state(false);
-  let confirmed = $state<Panel | null>(null);
+  let avatarBusy = $state<AvatarBusy>(null);
+  let confirmed = $state<{ panel: Panel; message: string } | null>(null);
   let formError = $state("");
+
+  let firstNameDraft = $state("");
+  let lastNameDraft = $state("");
+  let firstNameError = $state("");
+  let lastNameError = $state("");
+
+  let avatarUrlDraft = $state("");
+  let avatarUrlError = $state("");
 
   let usernameDraft = $state("");
   let usernameError = $state("");
@@ -41,13 +102,38 @@
   let passwordConfirmError = $state("");
   let passwordVisible = $state(false);
 
+  let nameTrigger = $state<HTMLButtonElement>();
+  let avatarTrigger = $state<HTMLButtonElement>();
   let usernameTrigger = $state<HTMLButtonElement>();
   let passwordTrigger = $state<HTMLButtonElement>();
+  let firstNameInput = $state<HTMLInputElement>();
+  let avatarUploadButton = $state<HTMLButtonElement>();
+  let avatarFileInput = $state<HTMLInputElement>();
+  let avatarUrlInput = $state<HTMLInputElement>();
   let usernameInput = $state<HTMLInputElement>();
   let passwordInput = $state<HTMLInputElement>();
 
+  const previewAvatarUrl = $derived.by(() => {
+    const draft = avatarUrlDraft.trim();
+    if (draft !== "") {
+      const safe = safeAvatarUrl(draft);
+      if (safe) return safe;
+    }
+    return avatarUrl;
+  });
+
   function resetDrafts(): void {
     formError = "";
+    avatarBusy = null;
+    firstNameDraft = trimmedFirstName;
+    lastNameDraft = trimmedLastName;
+    firstNameError = "";
+    lastNameError = "";
+    avatarUrlDraft =
+      resolvedAvatarUrl && !isUploadedAvatarUrl(resolvedAvatarUrl)
+        ? resolvedAvatarUrl
+        : "";
+    avatarUrlError = "";
     usernameDraft = username;
     usernameError = "";
     password = "";
@@ -63,7 +149,13 @@
     confirmed = null;
     openPanel = panel;
     await tick();
-    if (panel === "username") {
+    if (panel === "name") {
+      firstNameInput?.focus();
+      firstNameInput?.select();
+    } else if (panel === "avatar") {
+      if (avatarUploadButton) avatarUploadButton.focus();
+      else avatarUrlInput?.focus();
+    } else if (panel === "username") {
       usernameInput?.focus();
       usernameInput?.select();
     } else {
@@ -83,7 +175,9 @@
     resetDrafts();
     await tick();
     if (!focusWouldBeLost) return;
-    if (panel === "username") usernameTrigger?.focus();
+    if (panel === "name") nameTrigger?.focus();
+    else if (panel === "avatar") avatarTrigger?.focus();
+    else if (panel === "username") usernameTrigger?.focus();
     else if (panel === "password") passwordTrigger?.focus();
   }
 
@@ -104,6 +198,7 @@
 
   async function save(
     panel: Panel,
+    message: string,
     request: () => Promise<string | null>,
   ): Promise<void> {
     saving = true;
@@ -115,12 +210,92 @@
       reason = "Something went wrong. Try again.";
     }
     saving = false;
+    avatarBusy = null;
     if (reason !== null) {
       formError = reason;
       return;
     }
     await close();
-    confirmed = panel;
+    confirmed = { panel, message };
+  }
+
+  async function submitName(form: HTMLFormElement): Promise<void> {
+    if (saving || !onSaveName) return;
+    const nextFirst = firstNameDraft.trim();
+    const nextLast = lastNameDraft.trim();
+    firstNameError = validateProfileName(nextFirst) ?? "";
+    lastNameError = validateProfileName(nextLast) ?? "";
+    if (firstNameError !== "" || lastNameError !== "") {
+      await focusFirstInvalidField(form);
+      return;
+    }
+    if (nextFirst === trimmedFirstName && nextLast === trimmedLastName) {
+      await close();
+      return;
+    }
+    await save("name", "Name updated.", () =>
+      onSaveName({
+        first_name: nextFirst === "" ? null : nextFirst,
+        last_name: nextLast === "" ? null : nextLast,
+      }),
+    );
+  }
+
+  async function handleAvatarFileChange(event: Event): Promise<void> {
+    const input = event.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = "";
+    if (!file || saving || !onUploadAvatar) return;
+    const problem = validateAvatarFile(file);
+    if (problem !== null) {
+      formError = problem;
+      return;
+    }
+    avatarBusy = "upload";
+    await save("avatar", "Avatar updated.", () => onUploadAvatar(file));
+  }
+
+  async function handleRemoveAvatar(): Promise<void> {
+    if (saving || !hasAvatar) return;
+    const remove = onRemoveAvatar
+      ? () => onRemoveAvatar()
+      : onSaveAvatarUrl
+        ? () => onSaveAvatarUrl(null)
+        : null;
+    if (!remove) return;
+    avatarBusy = "remove";
+    await save("avatar", "Avatar removed.", remove);
+  }
+
+  async function submitAvatarUrl(form: HTMLFormElement): Promise<void> {
+    if (saving || !onSaveAvatarUrl) return;
+    const next = avatarUrlDraft.trim();
+    avatarUrlError = validateAvatarUrlInput(next) ?? "";
+    if (avatarUrlError !== "") {
+      await focusFirstInvalidField(form);
+      return;
+    }
+    if (next === "") {
+      if (resolvedAvatarUrl && !isUploadedAvatarUrl(resolvedAvatarUrl)) {
+        avatarBusy = "url";
+        await save("avatar", "Avatar removed.", () => onSaveAvatarUrl(null));
+      } else {
+        await close();
+      }
+      return;
+    }
+    const normalized = safeAvatarUrl(next);
+    if (normalized === null) {
+      avatarUrlError = "Enter an http or https image URL.";
+      await focusFirstInvalidField(form);
+      return;
+    }
+    if (normalized === resolvedAvatarUrl) {
+      await close();
+      return;
+    }
+    avatarBusy = "url";
+    await save("avatar", "Avatar updated.", () => onSaveAvatarUrl(normalized));
   }
 
   async function submitUsername(form: HTMLFormElement): Promise<void> {
@@ -140,7 +315,7 @@
       await close();
       return;
     }
-    await save("username", () => onSaveUsername(next));
+    await save("username", "Username updated.", () => onSaveUsername(next));
   }
 
   async function submitPassword(form: HTMLFormElement): Promise<void> {
@@ -155,7 +330,7 @@
       await focusFirstInvalidField(form);
       return;
     }
-    await save("password", () => onSavePassword(password));
+    await save("password", "Password updated.", () => onSavePassword(password));
   }
 </script>
 
@@ -165,6 +340,298 @@
   </header>
 
   <div class="account-card">
+    {#if showNameRow}
+      <div class="account-row" class:open={openPanel === "name"}>
+        <div class="account-row-main">
+          <span class="account-row-icon" aria-hidden="true">
+            <Icon name="user" size={16} />
+          </span>
+          <div class="account-row-text">
+            <span class="account-row-label">Name</span>
+            <span class="account-row-value">
+              {#if oidcManaged}
+                {#if fullName !== ""}
+                  {fullName} · Managed by {ssoLabel}.
+                {:else}
+                  Managed by {ssoLabel}.
+                {/if}
+              {:else if fullName !== ""}
+                {fullName}
+              {:else}
+                Not set — your username is shown instead.
+              {/if}
+            </span>
+          </div>
+          {#if !oidcManaged}
+            <span class="account-row-status" role="status">
+              {#if confirmed?.panel === "name"}
+                <Icon name="check" size={13} />
+                {confirmed.message}
+              {/if}
+            </span>
+            <button
+              bind:this={nameTrigger}
+              type="button"
+              class="secondary small"
+              aria-label="Change name"
+              aria-expanded={openPanel === "name"}
+              aria-controls={openPanel === "name"
+                ? `${uid}-name-form`
+                : undefined}
+              aria-describedby={online ? undefined : `${uid}-offline`}
+              disabled={!online}
+              onclick={() => toggle("name")}
+            >
+              Change
+            </button>
+          {/if}
+        </div>
+        {#if !oidcManaged && openPanel === "name"}
+          <form
+            id={`${uid}-name-form`}
+            class="account-form"
+            aria-label="Change name"
+            novalidate
+            use:escapeCancels
+            onsubmit={(event) => {
+              event.preventDefault();
+              void submitName(event.currentTarget);
+            }}
+          >
+            <p class="account-hint" id={`${uid}-name-hint`}>
+              Shown on your profile, mentions, comments, and live cursors. Leave
+              blank to show your username.
+            </p>
+            <div class="account-field">
+              <label for={`${uid}-first-name`}>First name</label>
+              <input
+                bind:this={firstNameInput}
+                bind:value={firstNameDraft}
+                id={`${uid}-first-name`}
+                name="given-name"
+                type="text"
+                autocomplete="given-name"
+                maxlength={MAX_PROFILE_NAME_CHARS}
+                enterkeyhint="next"
+                readonly={saving}
+                class:invalid={firstNameError !== ""}
+                aria-invalid={firstNameError !== ""}
+                aria-describedby={firstNameError
+                  ? `${uid}-name-hint ${uid}-first-name-error`
+                  : `${uid}-name-hint`}
+                oninput={() => (firstNameError = "")}
+              />
+              <p class="field-error" id={`${uid}-first-name-error`}>
+                {firstNameError}
+              </p>
+            </div>
+            <div class="account-field">
+              <label for={`${uid}-last-name`}>Last name</label>
+              <input
+                bind:value={lastNameDraft}
+                id={`${uid}-last-name`}
+                name="family-name"
+                type="text"
+                autocomplete="family-name"
+                maxlength={MAX_PROFILE_NAME_CHARS}
+                enterkeyhint="done"
+                readonly={saving}
+                class:invalid={lastNameError !== ""}
+                aria-invalid={lastNameError !== ""}
+                aria-describedby={lastNameError
+                  ? `${uid}-last-name-error`
+                  : undefined}
+                oninput={() => (lastNameError = "")}
+              />
+              <p class="field-error" id={`${uid}-last-name-error`}>
+                {lastNameError}
+              </p>
+            </div>
+            {#if formError}
+              <p class="account-form-error" role="alert">{formError}</p>
+            {/if}
+            <div class="account-actions">
+              <button type="submit" class="small" disabled={saving}>
+                {saving ? "Saving…" : "Save name"}
+              </button>
+              <button
+                type="button"
+                class="secondary small"
+                disabled={saving}
+                onclick={() => void close()}
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        {/if}
+      </div>
+    {/if}
+
+    {#if showAvatarRow}
+      <div class="account-row" class:open={openPanel === "avatar"}>
+        <div class="account-row-main">
+          <span
+            class="account-row-icon account-row-avatar"
+            style={`--avatar-color: ${avatarColor(colorKey)}`}
+            aria-hidden="true"
+          >
+            <MemberAvatar name={shownName} {avatarUrl} />
+          </span>
+          <div class="account-row-text">
+            <span class="account-row-label">Avatar</span>
+            <span class="account-row-value">
+              {#if oidcManaged}
+                Managed by {ssoLabel}.
+              {:else if hasAvatar}
+                Custom avatar
+              {:else}
+                Using your initial
+              {/if}
+            </span>
+          </div>
+          {#if !oidcManaged}
+            <span class="account-row-status" role="status">
+              {#if confirmed?.panel === "avatar"}
+                <Icon name="check" size={13} />
+                {confirmed.message}
+              {/if}
+            </span>
+            <button
+              bind:this={avatarTrigger}
+              type="button"
+              class="secondary small"
+              aria-label="Change avatar"
+              aria-expanded={openPanel === "avatar"}
+              aria-controls={openPanel === "avatar"
+                ? `${uid}-avatar-form`
+                : undefined}
+              aria-describedby={online ? undefined : `${uid}-offline`}
+              disabled={!online}
+              onclick={() => toggle("avatar")}
+            >
+              Change
+            </button>
+          {/if}
+        </div>
+        {#if !oidcManaged && openPanel === "avatar"}
+          <form
+            id={`${uid}-avatar-form`}
+            class="account-form"
+            aria-label="Change avatar"
+            novalidate
+            use:escapeCancels
+            onsubmit={(event) => {
+              event.preventDefault();
+              void submitAvatarUrl(event.currentTarget);
+            }}
+          >
+            {#if onUploadAvatar}
+              <div class="account-avatar-editor">
+                <span
+                  class="account-avatar-preview"
+                  style={`--avatar-color: ${avatarColor(colorKey)}`}
+                  aria-hidden="true"
+                >
+                  <MemberAvatar name={shownName} avatarUrl={previewAvatarUrl} />
+                </span>
+                <div class="account-avatar-controls">
+                  <input
+                    bind:this={avatarFileInput}
+                    id={`${uid}-avatar-file`}
+                    class="visually-hidden"
+                    type="file"
+                    accept={AVATAR_ACCEPT}
+                    aria-label="Upload avatar image"
+                    tabindex="-1"
+                    disabled={saving}
+                    onchange={(event) => void handleAvatarFileChange(event)}
+                  />
+                  <div class="account-avatar-buttons">
+                    <button
+                      bind:this={avatarUploadButton}
+                      type="button"
+                      class="secondary small button-with-icon"
+                      disabled={saving}
+                      onclick={() => avatarFileInput?.click()}
+                    >
+                      <Icon name="upload" size={14} />
+                      {avatarBusy === "upload" ? "Uploading…" : "Upload image"}
+                    </button>
+                    {#if hasAvatar && (onRemoveAvatar || onSaveAvatarUrl)}
+                      <button
+                        type="button"
+                        class="secondary small danger-text"
+                        disabled={saving}
+                        onclick={() => void handleRemoveAvatar()}
+                      >
+                        {avatarBusy === "remove" ? "Removing…" : "Remove"}
+                      </button>
+                    {/if}
+                  </div>
+                  <p class="account-hint">
+                    PNG, JPEG, GIF, WebP, or AVIF up to 5 MiB.
+                  </p>
+                </div>
+              </div>
+            {/if}
+            {#if onSaveAvatarUrl}
+              <div class="account-field">
+                <label for={`${uid}-avatar-url`}>
+                  {onUploadAvatar ? "Or image URL" : "Image URL"}
+                </label>
+                <p class="account-hint" id={`${uid}-avatar-url-hint`}>
+                  Link an image over http or https.
+                </p>
+                <input
+                  bind:this={avatarUrlInput}
+                  bind:value={avatarUrlDraft}
+                  id={`${uid}-avatar-url`}
+                  name="avatar-url"
+                  type="url"
+                  inputmode="url"
+                  autocomplete="url"
+                  autocapitalize="none"
+                  autocorrect="off"
+                  spellcheck="false"
+                  enterkeyhint="done"
+                  placeholder="https://example.com/avatar.png"
+                  readonly={saving}
+                  class:invalid={avatarUrlError !== ""}
+                  aria-invalid={avatarUrlError !== ""}
+                  aria-describedby={avatarUrlError
+                    ? `${uid}-avatar-url-hint ${uid}-avatar-url-error`
+                    : `${uid}-avatar-url-hint`}
+                  oninput={() => (avatarUrlError = "")}
+                />
+                <p class="field-error" id={`${uid}-avatar-url-error`}>
+                  {avatarUrlError}
+                </p>
+              </div>
+            {/if}
+            {#if formError}
+              <p class="account-form-error" role="alert">{formError}</p>
+            {/if}
+            <div class="account-actions">
+              {#if onSaveAvatarUrl}
+                <button type="submit" class="small" disabled={saving}>
+                  {avatarBusy === "url" ? "Saving…" : "Save URL"}
+                </button>
+              {/if}
+              <button
+                type="button"
+                class="secondary small"
+                disabled={saving}
+                onclick={() => void close()}
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        {/if}
+      </div>
+    {/if}
+
     <div class="account-row" class:open={openPanel === "username"}>
       <div class="account-row-main">
         <span class="account-row-icon" aria-hidden="true">
@@ -175,9 +642,9 @@
           <span class="account-row-value">{username}</span>
         </div>
         <span class="account-row-status" role="status">
-          {#if confirmed === "username"}
+          {#if confirmed?.panel === "username"}
             <Icon name="check" size={13} />
-            Username updated.
+            {confirmed.message}
           {/if}
         </span>
         <button
@@ -268,9 +735,9 @@
           </span>
         </div>
         <span class="account-row-status" role="status">
-          {#if confirmed === "password"}
+          {#if confirmed?.panel === "password"}
             <Icon name="check" size={13} />
-            Password updated.
+            {confirmed.message}
           {/if}
         </span>
         <button
@@ -301,7 +768,7 @@
             void submitPassword(event.currentTarget);
           }}
         >
-                    <input
+          <input
             class="account-autofill-anchor"
             type="text"
             name="username"
@@ -436,7 +903,7 @@
     {#if !online}
       <p class="account-offline" id={`${uid}-offline`}>
         <Icon name="cloud-off" size={14} />
-        You’re offline. Changing your username or password needs a connection.
+        You’re offline. Changing your account details needs a connection.
       </p>
     {/if}
   </div>
@@ -507,7 +974,18 @@
       color 140ms ease;
   }
 
-  .account-row.open .account-row-icon {
+  .account-row-icon.account-row-avatar {
+    overflow: hidden;
+    border-radius: 50%;
+    background: var(--avatar-color, var(--accent));
+    color: #fff;
+    font-size: 13px;
+    font-weight: 700;
+    line-height: 1;
+    text-transform: uppercase;
+  }
+
+  .account-row.open .account-row-icon:not(.account-row-avatar) {
     background: var(--accent-soft);
     color: var(--accent);
   }
@@ -571,6 +1049,44 @@
       opacity: 0;
       transform: translateY(-4px);
     }
+  }
+
+  .account-avatar-editor {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    flex-wrap: wrap;
+  }
+
+  .account-avatar-preview {
+    display: grid;
+    place-items: center;
+    flex: none;
+    inline-size: 56px;
+    block-size: 56px;
+    overflow: hidden;
+    border-radius: 50%;
+    background: var(--avatar-color, var(--accent));
+    color: #fff;
+    font-size: 22px;
+    font-weight: 700;
+    line-height: 1;
+    text-transform: uppercase;
+  }
+
+  .account-avatar-controls {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-inline-size: 0;
+    flex: 1;
+  }
+
+  .account-avatar-buttons {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
   }
 
   .account-field {
@@ -643,7 +1159,6 @@
     .account-reveal:hover {
       background: var(--hover);
       color: var(--text);
-
     }
   }
 
@@ -725,7 +1240,8 @@
     }
 
     .account-row-main > button,
-    .account-actions button {
+    .account-actions button,
+    .account-avatar-buttons button {
       min-height: 36px;
       padding-inline: 14px;
     }

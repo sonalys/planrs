@@ -276,7 +276,10 @@ async function main(): Promise<void> {
     return payload.data
   }
 
-  async function loginAs(username: string, password: string): Promise<string> {
+  async function loginToken(
+    username: string,
+    password: string,
+  ): Promise<string> {
     const res = await fetch(new URL('api/login', options.url), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -289,8 +292,51 @@ async function main(): Promise<void> {
       .find((entry) => entry.startsWith(prefix))
     const token = setCookie?.slice(prefix.length).split(';')[0]
     if (!token) throw new Error(`No session cookie returned for ${username}`)
+    return token
+  }
+
+  async function loginAs(username: string, password: string): Promise<string> {
+    const token = await loginToken(username, password)
     sessionCookie = token
     return token
+  }
+
+  async function setUserProfile(
+    user: { id: UserId; username: string },
+    password: string,
+    profile: { firstName: string; lastName: string; avatarFile: string },
+  ): Promise<void> {
+    await graphql(
+      `mutation UpdateUser($id: String!, $firstName: String, $lastName: String) {
+        updateUser(id: $id, firstName: $firstName, lastName: $lastName) {
+          id firstName lastName
+        }
+      }`,
+      {
+        id: user.id,
+        firstName: profile.firstName,
+        lastName: profile.lastName,
+      },
+    )
+    const token = await loginToken(user.username, password)
+    const avatarPath = new URL(
+      `./readme-avatars/${profile.avatarFile}`,
+      import.meta.url,
+    )
+    const avatarBytes = readFileSync(avatarPath)
+    const res = await fetch(new URL('api/me/avatar', options.url), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'image/jpeg',
+        Cookie: `${options.cookieName}=${token}`,
+      },
+      body: avatarBytes,
+    })
+    if (!res.ok) {
+      throw new Error(
+        `Avatar upload failed for ${user.username} (${res.status})`,
+      )
+    }
   }
 
   async function ensureGroup(name: string): Promise<void> {
@@ -410,6 +456,27 @@ async function main(): Promise<void> {
     'member',
     'travelers',
   ])
+
+  await setUserProfile(clara, SHOWCASE_PASSWORD, {
+    firstName: 'Clara',
+    lastName: 'Silva',
+    avatarFile: 'clara.jpg',
+  })
+  await setUserProfile(maya, 'ShowcasePass123!_maya', {
+    firstName: 'Maya',
+    lastName: 'Chen',
+    avatarFile: 'maya.jpg',
+  })
+  await setUserProfile(lucas, 'ShowcasePass123!_lucas', {
+    firstName: 'Lucas',
+    lastName: 'Weber',
+    avatarFile: 'lucas.jpg',
+  })
+  await setUserProfile(sofia, 'ShowcasePass123!_sofia', {
+    firstName: 'Sofia',
+    lastName: 'Rossi',
+    avatarFile: 'sofia.jpg',
+  })
 
   const appleGlassId = await ensureAppleGlassTheme()
   const claraCookie = await loginAs(SHOWCASE_USER, SHOWCASE_PASSWORD)
@@ -672,7 +739,7 @@ async function main(): Promise<void> {
         {
           id: newSectionId(),
           type: 'text',
-          value: `<p>Four days in Lisbon with ${mentionHtml(maya.id, 'maya')}, ${mentionHtml(lucas.id, 'lucas')}, and ${mentionHtml(sofia.id, 'sofia')}. Stops live on ${refHtml(mapId, MAP_TITLE)}; forecast updated by the Weather plugin.</p>`,
+          value: `<p>Four days in Lisbon with ${mentionHtml(maya.id, 'Maya Chen')}, ${mentionHtml(lucas.id, 'Lucas Weber')}, and ${mentionHtml(sofia.id, 'Sofia Rossi')}. Stops live on ${refHtml(mapId, MAP_TITLE)}; forecast updated by the Weather plugin.</p>`,
         },
         tripTable.block,
         {

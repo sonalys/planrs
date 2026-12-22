@@ -718,6 +718,7 @@ async fn sessions_resolve_expire_and_are_revoked() {
         password_hash: "not-a-real-hash".to_string(),
         groups: vec!["member".to_string()],
         profile: UserProfile::default(),
+        oidc_managed: false,
     };
     let alice = member("alice");
     let bob = member("bob");

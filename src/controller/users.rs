@@ -13,10 +13,15 @@ use crate::{
             is_builtin_group, normalize_groups,
         },
     },
-    services::{password, seed::WORKSPACE_FOLDER},
+    services::{
+        oidc::{MAX_NAME_CHARS, MAX_PICTURE_URL_BYTES},
+        password,
+        seed::WORKSPACE_FOLDER,
+    },
 };
 use axum::http::StatusCode;
 use std::collections::HashSet;
+use url::Url;
 
 pub(super) async fn create_user_op(
     state: &AppState,
@@ -133,6 +138,7 @@ pub(super) async fn create_user_op(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn update_user_op(
     state: &AppState,
     current: Option<&AuthenticatedUser>,
@@ -141,13 +147,17 @@ pub(super) async fn update_user_op(
     username: Option<String>,
     password: Option<String>,
     groups: Option<Vec<String>>,
+    first_name: Option<String>,
+    last_name: Option<String>,
+    avatar_url: Option<String>,
 ) -> Result<UserSummary, ApiOpError> {
     let Some(current) = current else {
         return Err(ApiOpError::Forbidden("Unauthorized".to_string()));
     };
     let user_id = UserId::parse(user_id_raw)
         .map_err(|_| ApiOpError::BadRequest("Invalid user id".to_string()))?;
-    if username.is_none() && password.is_none() && groups.is_none() {
+    let profile_requested = first_name.is_some() || last_name.is_some() || avatar_url.is_some();
+    if username.is_none() && password.is_none() && groups.is_none() && !profile_requested {
         return Err(ApiOpError::BadRequest("Nothing to update".to_string()));
     }
     let principal = AccessPrincipal::from_user(current);
@@ -181,6 +191,27 @@ pub(super) async fn update_user_op(
             return Err(ApiOpError::Internal(INTERNAL_ERROR_MESSAGE.to_string()));
         }
     };
+    if profile_requested && existing.oidc_managed {
+        return Err(ApiOpError::Forbidden(
+            "Name and avatar are managed by single sign-on".to_string(),
+        ));
+    }
+    let next_profile = UserProfile {
+        first_name: match first_name {
+            Some(raw) => validate_profile_name(&raw)?,
+            None => existing.profile.first_name.clone(),
+        },
+        last_name: match last_name {
+            Some(raw) => validate_profile_name(&raw)?,
+            None => existing.profile.last_name.clone(),
+        },
+        avatar_url: match avatar_url {
+            Some(raw) => validate_avatar_url(&raw)?,
+            None => existing.profile.avatar_url.clone(),
+        },
+    };
+    let username_requested = username.is_some();
+    let groups_requested = groups.is_some();
     let username = match username {
         Some(username) => {
             let username = username.trim().to_string();
@@ -240,32 +271,49 @@ pub(super) async fn update_user_op(
     };
     let username_changed = existing.username != username;
     let groups_changed = existing_groups != groups;
+    let profile_changed = existing.profile != next_profile;
     let updated = UserSummary {
         id: existing.id,
         username: username.clone(),
         groups: groups.clone(),
-        profile: existing.profile.clone(),
+        profile: next_profile.clone(),
     };
-    match state
-        .dependencies
-        .user_repository
-        .update_user(&updated)
-        .await
+    if username_requested || groups_requested || password_changed {
+        match state
+            .dependencies
+            .user_repository
+            .update_user(&updated)
+            .await
+        {
+            Ok(()) => {}
+            Err(error @ RepositoryError::UsernameTaken) => {
+                return Err(ApiOpError::Conflict(error.to_string()));
+            }
+            Err(error @ RepositoryError::LastAdministrator) => {
+                return Err(ApiOpError::BadRequest(error.to_string()));
+            }
+            Err(error) => {
+                tracing::error!(
+                    error = &error as &dyn std::error::Error,
+                    "Failed to update user"
+                );
+                return Err(ApiOpError::Internal(INTERNAL_ERROR_MESSAGE.to_string()));
+            }
+        }
+    }
+    if profile_changed
+        && let Err(error) = state
+            .dependencies
+            .user_repository
+            .set_user_profile(existing.id, &next_profile)
+            .await
     {
-        Ok(()) => {}
-        Err(error @ RepositoryError::UsernameTaken) => {
-            return Err(ApiOpError::Conflict(error.to_string()));
-        }
-        Err(error @ RepositoryError::LastAdministrator) => {
-            return Err(ApiOpError::BadRequest(error.to_string()));
-        }
-        Err(error) => {
-            tracing::error!(
-                error = &error as &dyn std::error::Error,
-                "Failed to update user"
-            );
-            return Err(ApiOpError::Internal(INTERNAL_ERROR_MESSAGE.to_string()));
-        }
+        tracing::error!(
+            error = &error as &dyn std::error::Error,
+            user_id = %existing.id,
+            "Failed to update user profile"
+        );
+        return Err(ApiOpError::Internal(INTERNAL_ERROR_MESSAGE.to_string()));
     }
     let keep_session = session
         .filter(|_| current.user_id == existing.id)
@@ -294,6 +342,7 @@ pub(super) async fn update_user_op(
         username_changed,
         password_changed,
         groups_changed,
+        profile_changed,
         "Updated user"
     );
     if groups_changed {
@@ -305,7 +354,7 @@ pub(super) async fn update_user_op(
         id: existing.id,
         username,
         groups,
-        profile: existing.profile,
+        profile: next_profile,
     })
 }
 
@@ -409,6 +458,47 @@ pub(super) fn valid_username(username: &str) -> bool {
         && username
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+}
+
+fn validate_profile_name(raw: &str) -> Result<Option<String>, ApiOpError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err(ApiOpError::BadRequest(
+            "Name cannot contain control characters".to_string(),
+        ));
+    }
+    if trimmed.chars().count() > MAX_NAME_CHARS {
+        return Err(ApiOpError::BadRequest(format!(
+            "Name can be at most {MAX_NAME_CHARS} characters long"
+        )));
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
+fn validate_avatar_url(raw: &str) -> Result<Option<String>, ApiOpError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.len() > MAX_PICTURE_URL_BYTES {
+        return Err(ApiOpError::BadRequest("Avatar URL is too long".to_string()));
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err(ApiOpError::BadRequest(
+            "Enter an http or https image URL".to_string(),
+        ));
+    }
+    let parsed = Url::parse(trimmed)
+        .map_err(|_| ApiOpError::BadRequest("Enter an http or https image URL".to_string()))?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err(ApiOpError::BadRequest(
+            "Enter an http or https image URL".to_string(),
+        ));
+    }
+    Ok(Some(parsed.to_string()))
 }
 
 pub(super) async fn workspace_groups_exist(
