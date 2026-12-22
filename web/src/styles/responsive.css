@@ -154,7 +154,7 @@
   }
 
   .page {
-    padding: 36px 28px calc(100px + env(safe-area-inset-bottom, 0px)) 28px;
+    padding: 24px 20px calc(96px + env(safe-area-inset-bottom, 0px)) 20px;
   }
 
   .page-shell.toc-open {
@@ -203,7 +203,20 @@
   }
 
   .page {
-    padding: 24px 16px calc(90px + env(safe-area-inset-bottom, 0px)) 16px;
+    padding: 16px 12px calc(80px + env(safe-area-inset-bottom, 0px)) 12px;
+  }
+
+  .page-meta {
+    margin: 8px 0 12px;
+  }
+
+  .page-actions {
+    margin-top: 6px;
+    padding-bottom: 8px;
+  }
+
+  .page-properties {
+    margin-bottom: 14px;
   }
 
   .page-title-mirror,

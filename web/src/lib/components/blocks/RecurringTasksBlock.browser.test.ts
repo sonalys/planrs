@@ -1091,4 +1091,163 @@ describe('RecurringTasksBlock (browser)', () => {
       host.remove()
     }
   })
+
+  it('keeps compact paddings, coherent column widths, single-line dates/headers, and scroll indicators on mobile widths', async () => {
+    await initWasm()
+    const now = Date.now()
+    const mobileUsers: UserDirectoryEntry[] = [
+      {
+        id: ALICE_ID,
+        username: 'alysson',
+        first_name: 'Alysson',
+        last_name: 'Ribeiro',
+      },
+    ]
+    const routines: RecurringTaskState[] = [
+      {
+        id: newSectionId(),
+        title: 'Limpar Feeder',
+        schedule: { cron: '0 9 * * 1,4', time_zone: 'UTC' },
+        scheduleMode: 'fixed',
+        rotationMode: 'rotate',
+        poolMode: 'exclude',
+        assignees: [],
+        rotateAfter: 1,
+        rotationSeed: 1,
+        createdAt: new Date(now - 5 * 86_400_000).toISOString(),
+        createdAtMs: now - 5 * 86_400_000,
+        nextDueAt: new Date(now + 35 * 3_600_000).toISOString(),
+        nextDueAtMs: now + 35 * 3_600_000,
+        nextDueCount: 1,
+        completions: [],
+      },
+      {
+        id: newSectionId(),
+        title: 'Limpar Fonte',
+        schedule: { cron: '0 9 * * 1', time_zone: 'UTC' },
+        scheduleMode: 'fixed',
+        rotationMode: 'rotate',
+        poolMode: 'exclude',
+        assignees: [],
+        rotateAfter: 1,
+        rotationSeed: 2,
+        createdAt: new Date(now - 5 * 86_400_000).toISOString(),
+        createdAtMs: now - 5 * 86_400_000,
+        nextDueAt: new Date(now + 131 * 3_600_000).toISOString(),
+        nextDueAtMs: now + 131 * 3_600_000,
+        nextDueCount: 1,
+        completions: [],
+      },
+      {
+        id: newSectionId(),
+        title: 'Trocar Filtro Fonte de Agua',
+        schedule: { cron: '0 9 4 * *', time_zone: 'UTC' },
+        scheduleMode: 'fixed',
+        rotationMode: 'rotate',
+        poolMode: 'exclude',
+        assignees: [],
+        rotateAfter: 1,
+        rotationSeed: 3,
+        createdAt: new Date(now - 5 * 86_400_000).toISOString(),
+        createdAtMs: now - 5 * 86_400_000,
+        nextDueAt: new Date(now + 300 * 3_600_000).toISOString(),
+        nextDueAtMs: now + 300 * 3_600_000,
+        nextDueCount: 1,
+        completions: [],
+      },
+    ]
+
+    const host = document.createElement('div')
+    host.style.width = '505px'
+    document.body.append(host)
+
+    try {
+      await page.viewport(390, 844)
+      const { container } = render(RecurringTasksBlock, {
+        target: host,
+        props: {
+          tasks: routines,
+          canWrite: true,
+          currentUserId: ALICE_ID,
+          users: mobileUsers,
+          writableUserIds: [ALICE_ID],
+          nextOccurrence: nextRecurringOccurrence,
+          onUpdateTask: vi.fn(),
+          onRemoveTask: vi.fn(),
+        },
+      })
+
+      const shell = container.querySelector('.recurring-table-shell') as HTMLElement
+      const wrap = container.querySelector('.recurring-table-wrap') as HTMLElement
+      const table = container.querySelector('.recurring-table') as HTMLTableElement
+
+      await waitFor(() => {
+        expect(shell.classList.contains('can-scroll-right')).toBe(true)
+        expect(wrap.getAttribute('tabindex')).toBe('0')
+      })
+
+      for (const widthPx of [505, 366]) {
+        host.style.width = `${widthPx}px`
+        await waitFor(() => {
+          expect(wrap.scrollWidth).toBeGreaterThan(wrap.clientWidth)
+          expect(shell.classList.contains('can-scroll-right')).toBe(true)
+        })
+
+        expect(table.classList.contains('headers-wrapped')).toBe(false)
+
+        const rows = [...container.querySelectorAll<HTMLElement>('tr.recurring-row')]
+        expect(rows).toHaveLength(3)
+
+        for (const row of rows) {
+          const taskCell = row.querySelector('th.recurring-task-cell') as HTMLElement
+          const scheduleCell = row.querySelector('td.recurring-schedule-cell') as HTMLElement
+          const assigneeCell = row.querySelector('td.recurring-assignee-cell') as HTMLElement
+          const statusCell = row.querySelector('td.recurring-status-cell') as HTMLElement
+
+          expect(Number.parseFloat(getComputedStyle(scheduleCell).paddingLeft)).toBeLessThanOrEqual(6)
+          expect(Number.parseFloat(getComputedStyle(scheduleCell).paddingTop)).toBeLessThanOrEqual(6)
+
+          const taskMain = taskCell.querySelector('.recurring-task-main') as HTMLElement
+          const taskTrigger = taskCell.querySelector('.recurring-expand-trigger') as HTMLElement
+          expect(taskMain.getBoundingClientRect().right).toBeLessThanOrEqual(
+            scheduleCell.getBoundingClientRect().left + 1,
+          )
+          expect(taskTrigger.getBoundingClientRect().right).toBeLessThanOrEqual(
+            scheduleCell.getBoundingClientRect().left + 1,
+          )
+
+          const tableWidth = table.getBoundingClientRect().width
+          expect(taskCell.getBoundingClientRect().width).toBeGreaterThanOrEqual(132)
+          expect(taskCell.getBoundingClientRect().width / tableWidth).toBeLessThan(0.35)
+          expect(scheduleCell.getBoundingClientRect().width).toBeGreaterThanOrEqual(105)
+          expect(assigneeCell.getBoundingClientRect().width).toBeGreaterThanOrEqual(100)
+          expect(statusCell.getBoundingClientRect().width).toBeGreaterThanOrEqual(120)
+
+          expect(row.getBoundingClientRect().height).toBeLessThanOrEqual(68)
+
+          for (const selector of [
+            '.recurring-schedule-text',
+            '.recurring-mode-tag',
+            '.recurring-assignee-row',
+            '.recurring-rotation-meta',
+            '.recurring-due-primary',
+            '.recurring-due-date',
+          ]) {
+            const el = row.querySelector(selector) as HTMLElement | null
+            expect(el).not.toBeNull()
+            expect((el as HTMLElement).getBoundingClientRect().height).toBeLessThanOrEqual(24)
+          }
+        }
+      }
+
+      wrap.scrollLeft = wrap.scrollWidth
+      wrap.dispatchEvent(new Event('scroll'))
+      await waitFor(() => {
+        expect(shell.classList.contains('can-scroll-left')).toBe(true)
+        expect(shell.classList.contains('can-scroll-right')).toBe(false)
+      })
+    } finally {
+      host.remove()
+    }
+  })
 })

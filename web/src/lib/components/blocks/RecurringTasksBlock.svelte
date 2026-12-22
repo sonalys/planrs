@@ -112,13 +112,60 @@
 
   let now = $state(Date.now());
   let rootEl = $state<HTMLElement | null>(null);
+  let tableWrapEl = $state<HTMLDivElement | null>(null);
   let tableEl = $state<HTMLTableElement | null>(null);
   let addBtnEl = $state<HTMLButtonElement | null>(null);
+  let tableScrollable = $state(false);
+  let canScrollLeft = $state(false);
+  let canScrollRight = $state(false);
+
+  function updateTableScrollIndicators(): void {
+    const wrap = tableWrapEl;
+    if (!wrap) {
+      tableScrollable = false;
+      canScrollLeft = false;
+      canScrollRight = false;
+      return;
+    }
+    const maxScroll = Math.max(0, wrap.scrollWidth - wrap.clientWidth);
+    tableScrollable = maxScroll > 2;
+    canScrollLeft = tableScrollable && wrap.scrollLeft > 2;
+    canScrollRight = tableScrollable && wrap.scrollLeft < maxScroll - 2;
+  }
 
   $effect(() => {
     const tableNode = tableEl;
     if (!tableNode) return;
     return syncTableHeaderWrap(tableNode);
+  });
+
+  $effect(() => {
+    const wrap = tableWrapEl;
+    const tableNode = tableEl;
+    void visibleRows.length;
+    void canWrite;
+    if (!wrap) return;
+    let frame = 0;
+    const schedule = () => {
+      if (typeof requestAnimationFrame === "undefined") {
+        updateTableScrollIndicators();
+        return;
+      }
+      if (frame !== 0) cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        updateTableScrollIndicators();
+      });
+    };
+    updateTableScrollIndicators();
+    if (typeof ResizeObserver !== "function") return;
+    const observer = new ResizeObserver(schedule);
+    observer.observe(wrap);
+    if (tableNode) observer.observe(tableNode);
+    return () => {
+      if (frame !== 0) cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
   });
 
   let addingTask = $state(false);
@@ -749,11 +796,22 @@
     </div>
   {/if}
   <div
-    class="recurring-table-wrap"
-    role="region"
-    aria-label="Recurring tasks"
+    class={[
+      "recurring-table-shell",
+      canScrollLeft && "can-scroll-left",
+      canScrollRight && "can-scroll-right",
+    ]}
   >
-    <table class="recurring-table" bind:this={tableEl}>
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+    <div
+      bind:this={tableWrapEl}
+      class="recurring-table-wrap"
+      role="region"
+      aria-label="Recurring tasks"
+      tabindex={tableScrollable ? 0 : undefined}
+      onscroll={updateTableScrollIndicators}
+    >
+      <table class="recurring-table" bind:this={tableEl}>
       <caption class="visually-hidden">Recurring tasks</caption>
       <thead>
         <tr>
@@ -1239,6 +1297,7 @@
           {/each}
       </tbody>
     </table>
+    </div>
   </div>
 
   {#if canWrite && addingTask}
