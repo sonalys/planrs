@@ -110,6 +110,12 @@ export function canvasBlockRect(
   }
 }
 
+export function isFramelessCanvasBlock(
+  block?: CanvasBlockValue | null,
+): boolean {
+  return block?.type === 'image'
+}
+
 export function inCanvasBlockContent(
   object: {
     x: number
@@ -117,10 +123,12 @@ export function inCanvasBlockContent(
     width: number
     height: number
     scale?: number
+    block?: CanvasBlockValue | null
   },
   point: { x: number; y: number },
   barHeight: number,
 ): boolean {
+  if (isFramelessCanvasBlock(object.block)) return false
   const bar = barHeight * (object.scale ?? 1)
   return (
     point.x >= object.x &&

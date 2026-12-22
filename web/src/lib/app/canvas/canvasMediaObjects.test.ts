@@ -214,14 +214,14 @@ afterEach(() => {
 })
 
 describe('image object size and place', () => {
-  it('scales the natural size to fit 480 by 360 and adds the top bar', () => {
+  it('scales the natural size to fit 480 by 360 without adding a header bar', () => {
     expect(canvasImageSize({ width: 960, height: 720 })).toEqual({
       width: 480,
-      height: 388,
+      height: 360,
     })
     expect(canvasImageSize({ width: 400, height: 2000 })).toEqual({
       width: 120,
-      height: 388,
+      height: 360,
     })
     expect(canvasImageSize({ width: 200, height: 30 })).toEqual({
       width: 200,
@@ -274,7 +274,7 @@ describe('adding image objects', () => {
       { type: 'image', image: { blob: BLOB_B, alt: 'b.png' } },
     ])
     expect(calls.map((call) => call.rect)).toEqual([
-      cascadeRect({ x: 0, y: 0 }, { width: 480, height: 388 }, 0, 2),
+      cascadeRect({ x: 0, y: 0 }, { width: 480, height: 360 }, 0, 2),
       cascadeRect({ x: 0, y: 0 }, { width: 320, height: 240 }, 1, 2),
     ])
     expect(fake.errors).toEqual([])

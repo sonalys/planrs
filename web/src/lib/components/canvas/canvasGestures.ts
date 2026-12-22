@@ -40,6 +40,7 @@ import {
 import {
   CANVAS_BLOCK_MIN_SIZE,
   inCanvasBlockContent,
+  isFramelessCanvasBlock,
 } from '@/lib/models/canvas/canvasBlock'
 import type { CanvasObjectId } from '@/lib/models/ids'
 import type { CanvasHoveredControl } from './canvasDraw'
@@ -161,9 +162,10 @@ export function blockContentBox(
   barHeight: number,
 ): { width: number; height: number } {
   const height = object.height / object.scale
+  const bar = isFramelessCanvasBlock(object.block) ? 0 : barHeight
   return {
     width: object.width / object.scale,
-    height: Math.max(0, height - Math.min(barHeight, height)),
+    height: Math.max(0, height - Math.min(bar, height)),
   }
 }
 
@@ -459,6 +461,42 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
     const hit = objectAt(point)
     if (!hit || hit.id !== content.dataset.canvasBlockContent) return null
     return inCanvasBlockContent(hit, point, ctx.getBarHeight()) ? content : null
+  }
+
+  function framelessControlAt(event: {
+    target: EventTarget | null
+    clientX: number
+    clientY: number
+    button?: number
+    pointerType?: string
+  }): HTMLElement | null {
+    if (
+      event.pointerType !== 'touch' &&
+      event.button !== undefined &&
+      event.button !== 0
+    ) {
+      return null
+    }
+    const surface = ctx.getSurface()
+    const target = event.target instanceof Element ? event.target : null
+    const content = target?.closest<HTMLElement>('[data-canvas-block-content]')
+    if (!content || !surface?.contains(content)) return null
+    if (content.hasAttribute('data-canvas-block-skeleton')) return null
+    if (ctx.getTool() !== 'select' || ctx.getSpaceHeld()) return null
+    const control = target?.closest<HTMLElement>(
+      'button, a, input, select, textarea',
+    )
+    if (!control || !content.contains(control)) return null
+    const point = canvasPoint(event)
+    const hit = objectAt(point)
+    if (
+      !hit ||
+      hit.id !== content.dataset.canvasBlockContent ||
+      !isFramelessCanvasBlock(hit.block)
+    ) {
+      return null
+    }
+    return control
   }
 
   function scrollsInside(
@@ -1126,7 +1164,10 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
     if (event.button === 1) middleButtonAt = performance.now()
     const target = event.target as HTMLElement | null
     if (target?.closest('.canvas-text-editor')) return
-    if (event.button !== 1 && blockContentAt(event)) {
+    if (
+      event.button !== 1 &&
+      (blockContentAt(event) || framelessControlAt(event))
+    ) {
       const overControl =
         (event.button === 0 ||
           (event.pointerType === 'touch' && event.isPrimary)) &&
@@ -1393,6 +1434,10 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
     const hit = objectAt(point)
     const selection = ctx.getSelection()
     if (hit) {
+      if (isFramelessCanvasBlock(hit.block)) {
+        event.preventDefault()
+        ctx.getSurface()?.focus({ preventScroll: true })
+      }
       const selectionSet = new Set<string>(selection)
       if (event.shiftKey) {
         const whole = grouped([hit.id])
@@ -1659,7 +1704,7 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
     if (!ctx.getCanWrite() || ctx.getTool() !== 'select') return
     const target = event.target as HTMLElement | null
     if (target?.closest('.canvas-text-editor')) return
-    if (blockContentAt(event)) return
+    if (blockContentAt(event) || framelessControlAt(event)) return
     const dot = dotAt(event)
     if (dot !== null) {
       ctx.removeDots([dot])

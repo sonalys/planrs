@@ -2701,16 +2701,15 @@ describe('block objects', () => {
       { id: blockId, values: { fill: 'blue' } },
     ])
   })
-  it('offers one image object its fit', async () => {
+  it('offers one image object its fit without card frame controls', async () => {
     const onimagefit = vi.fn()
     const image: CanvasBlockValue = { type: 'image', image: { blob: page } }
     const { properties, onchange } = setupBlocks({
       onimagefit,
       objects: [blockObject(blockId, { block: image })],
     })
-    await properties(150, 110)
-    expect(tabNames()).toEqual(['Card', 'Image', 'Position'])
-    await fireEvent.click(screen.getByRole('tab', { name: 'Image' }))
+    await properties(150, 200)
+    expect(tabNames()).toEqual(['Image', 'Position'])
     const fit = screen.getByRole('button', { name: 'Fit image' })
     expect(fit.getAttribute('aria-pressed')).toBe('true')
     await fireEvent.click(fit)
@@ -2720,6 +2719,188 @@ describe('block objects', () => {
     )
     expect(onimagefit).toHaveBeenCalledExactlyOnceWith(blockId, 'fill')
     expect(onchange).not.toHaveBeenCalled()
+  })
+  it('renders an image block frameless without a header and drags from anywhere on the image', async () => {
+    const image: CanvasBlockValue = { type: 'image', image: { blob: page } }
+    const view = setupBlocks({
+      objects: [blockObject(blockId, { block: image })],
+    })
+    view.surface.setPointerCapture = vi.fn()
+    expect(view.frame()?.classList.contains('frameless')).toBe(true)
+    expect(view.frame()?.querySelector('[data-canvas-block-bar]')).toBeNull()
+    expect(view.embed().dataset.size).toBe('300x200')
+    expect(view.context(blockId)).toMatchObject({ width: 300, height: 200 })
+
+    const button = view.embed().querySelector('button')
+    if (!button) throw new Error('expected interactive button inside embed')
+    const buttonPress = new PointerEvent('pointerdown', {
+      bubbles: true,
+      cancelable: true,
+      button: 0,
+      clientX: 150,
+      clientY: 200,
+    })
+    await fireEvent(button, buttonPress)
+    expect(buttonPress.defaultPrevented).toBe(false)
+    expect(view.selectedIds()).toEqual([])
+    expect(view.surface.setPointerCapture).not.toHaveBeenCalled()
+
+    const press = new MouseEvent('pointerdown', {
+      bubbles: true,
+      cancelable: true,
+      button: 0,
+      clientX: 150,
+      clientY: 200,
+    })
+    await fireEvent(view.embed(), press)
+    expect(press.defaultPrevented).toBe(true)
+    expect(view.selectedIds()).toEqual([blockId])
+    expect(document.activeElement).toBe(view.surface)
+    expect(view.surface.setPointerCapture).toHaveBeenCalled()
+    await view.pointer('pointermove', 210, 245)
+    await nextFrame()
+    expect(visualLeft(view.frame())).toBe('160px')
+    expect(view.frame()?.style.transform).toBe('translate3d(60px, 45px, 0px)')
+    await view.pointer('pointerup', 210, 245)
+    expect(view.onchange).toHaveBeenCalledExactlyOnceWith([
+      { id: blockId, values: { x: 160, y: 145 } },
+    ])
+
+    await fireEvent(
+      view.embed(),
+      new MouseEvent('dblclick', {
+        bubbles: true,
+        cancelable: true,
+        clientX: 200,
+        clientY: 220,
+      }),
+    )
+    expect(view.container.querySelector('.canvas-text-editor')).toBeNull()
+    expect(view.oncreate).not.toHaveBeenCalled()
+
+    await view.menu(200, 220)
+    expect(screen.getByRole('menuitem', { name: 'Properties…' })).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: 'Rename' })).toBeNull()
+  })
+  it('resizes a frameless image block from corners and sides and connects it with arrows', async () => {
+    const image: CanvasBlockValue = { type: 'image', image: { blob: page } }
+    const view = setupBlocks({
+      objects: [
+        blockObject(blockId, {
+          x: 100,
+          y: 100,
+          width: 300,
+          height: 200,
+          block: image,
+        }),
+        shape(second, { x: 500, y: 150, width: 100, height: 80 }),
+      ],
+    })
+    view.surface.setPointerCapture = vi.fn()
+
+    await fireEvent(
+      view.embed(),
+      new MouseEvent('pointerdown', {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        clientX: 200,
+        clientY: 200,
+      }),
+    )
+    await view.pointer('pointerup', 200, 200)
+    expect(view.selectedIds()).toEqual([blockId])
+
+    await view.pointer('pointerdown', 404, 304)
+    await view.pointer('pointermove', 344, 264)
+    await view.pointer('pointerup', 344, 264)
+    expect(view.onchange).toHaveBeenLastCalledWith([
+      {
+        id: blockId,
+        values: { x: 100, y: 100, width: 240, height: 160, scale: 0.8 },
+      },
+    ])
+
+    await view.pointer('pointerdown', 404, 200)
+    await view.pointer('pointermove', 354, 200)
+    await view.pointer('pointerup', 354, 200)
+    expect(view.onchange).toHaveBeenLastCalledWith([
+      {
+        id: blockId,
+        values: { x: 100, y: 100, width: 250, height: 200 },
+      },
+    ])
+
+    await fireEvent.keyDown(view.surface, { key: 'Escape' })
+    expect(view.selectedIds()).toEqual([])
+
+    await view.pointer('pointermove', 400, 200)
+    await nextFrame()
+    await view.pointer('pointerdown', 400, 200)
+    await view.pointer('pointermove', 500, 190)
+    await view.pointer('pointerup', 500, 190)
+    expect(view.oncreate).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        shape: 'arrow',
+        start: blockId,
+        start_anchor: 'e',
+        end: second,
+        end_anchor: 'w',
+      }),
+    )
+
+    await fireEvent.keyDown(view.surface, { key: 'a' })
+    await view.pointer('pointerdown', 500, 190)
+    await view.pointer('pointermove', 400, 200)
+    await view.pointer('pointerup', 400, 200)
+    expect(view.oncreate).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        shape: 'arrow',
+        start: second,
+        start_anchor: 'w',
+        end: blockId,
+        end_anchor: 'e',
+      }),
+    )
+  })
+  it('offers fit for multiple selected images and skips frame styles on images in mixed selections', async () => {
+    const onimagefit = vi.fn()
+    const imageA: CanvasBlockValue = { type: 'image', image: { blob: page } }
+    const imageB: CanvasBlockValue = {
+      type: 'image',
+      image: { blob: page },
+      fit: 'fill',
+    }
+    const multi = setupBlocks({
+      onimagefit,
+      objects: [
+        blockObject(blockId, { block: imageA }),
+        blockObject(first, { x: 460, y: 100, block: imageB }),
+      ],
+    })
+    await fireEvent.keyDown(multi.surface, { key: 'a', ctrlKey: true })
+    await multi.properties(200, 200)
+    expect(screen.queryAllByRole('tab')).toEqual([])
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Fill with image' }),
+    )
+    expect(onimagefit).toHaveBeenCalledExactlyOnceWith(blockId, 'fill')
+    multi.unmount()
+
+    const mixed = setupBlocks({
+      onimagefit,
+      objects: [
+        blockObject(blockId, { block: imageA }),
+        shape(second, { x: 500, y: 100, width: 140, height: 80 }),
+      ],
+    })
+    await fireEvent.keyDown(mixed.surface, { key: 'a', ctrlKey: true })
+    await mixed.properties(550, 130)
+    expect(tabNames()).toEqual(['Card', 'Text'])
+    await fireEvent.click(screen.getByRole('button', { name: 'Dashed border' }))
+    expect(mixed.onchange).toHaveBeenCalledExactlyOnceWith([
+      { id: second, values: { stroke_style: 'dashed' } },
+    ])
   })
   it('offers one link object its card layout', async () => {
     const onlinklayout = vi.fn()
@@ -2746,8 +2927,10 @@ describe('block objects', () => {
     const view = setupBlocks({
       objects: [blockObject(blockId, { block: image })],
     })
-    await view.properties(150, 110)
-    expect(tabNames()).toEqual(['Card', 'Position'])
+    await view.properties(150, 200)
+    expect(screen.queryAllByRole('tab')).toEqual([])
+    expect(screen.queryByRole('button', { name: 'Fit image' })).toBeNull()
+    expect(screen.getByRole('spinbutton', { name: 'Width' })).toBeTruthy()
     view.unmount()
     const empty = setupBlocks({
       onlinklayout: vi.fn(),

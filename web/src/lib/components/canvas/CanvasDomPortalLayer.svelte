@@ -38,6 +38,7 @@
     CANVAS_BLOCK_LABELS,
     type CanvasBlockValue,
     type CanvasEmbedContext,
+    isFramelessCanvasBlock,
   } from "@/lib/models/canvas/canvasBlock";
   import { BLOCK_ICONS } from "./CanvasInsertMenu.svelte";
   import { blockContentBox, isLocked } from "./canvasGestures";
@@ -209,6 +210,7 @@
 {#each liveBlocks as object (object.id)}
   {#if object.block}
     {@const block = object.block}
+    {@const frameless = isFramelessCanvasBlock(block)}
     {@const isSelected = selectionSet.has(object.id)}
     {@const dragSelf = draggingSelfIds.has(object.id)}
     {@const dragRemote = !dragSelf && draggingRemoteIds.has(object.id)}
@@ -217,12 +219,15 @@
     {@const title = blockTitle(object, block)}
     <div
       class="canvas-object canvas-block-object"
+      class:frameless
       class:selected={isSelected}
       class:dragging-self={dragSelf}
       class:dragging-remote={dragRemote}
-      class:sharp={object.corner === "sharp"}
-      class:tinted={object.fill !== "transparent"}
-      class:inked={object.stroke !== "ink" && object.stroke_style !== "none"}
+      class:sharp={!frameless && object.corner === "sharp"}
+      class:tinted={!frameless && object.fill !== "transparent"}
+      class:inked={!frameless &&
+        object.stroke !== "ink" &&
+        object.stroke_style !== "none"}
       data-canvas-object={object.id}
       data-canvas-dragging={dragState}
       data-visual-scale={object.visualScale !== undefined ? object.visualScale : undefined}
@@ -235,15 +240,21 @@
       style:width={`${object.width}px`}
       style:height={`${object.height}px`}
       style:transform={movingShapeIds?.has(object.id) ? dragTransform : undefined}
-      style:--block-stroke={canvasPaint(object.stroke, "stroke")}
-      style:--block-border-width={`${object.stroke_width}px`}
-      style:--block-border-style={object.stroke_style === "none"
-        ? "solid"
-        : object.stroke_style}
-      style:--block-fill={object.fill === "transparent"
+      style:--block-stroke={frameless
+        ? undefined
+        : canvasPaint(object.stroke, "stroke")}
+      style:--block-border-width={frameless
+        ? undefined
+        : `${object.stroke_width}px`}
+      style:--block-border-style={frameless
+        ? undefined
+        : object.stroke_style === "none"
+          ? "solid"
+          : object.stroke_style}
+      style:--block-fill={frameless || object.fill === "transparent"
         ? undefined
         : canvasPaint(object.fill, "fill")}
-      style:--block-bar={`${barHeight}px`}
+      style:--block-bar={frameless ? undefined : `${barHeight}px`}
       style:--block-scale={object.scale}
     >
       <div
@@ -252,46 +263,48 @@
         style:height={`${object.height / object.scale}px`}
         style:transform={`scale(${object.scale})`}
       >
-        <div class="canvas-block-bar" data-canvas-block-bar={object.id}>
-          <span class="canvas-block-grip" aria-hidden="true">
-            <Icon name="grip" size={12} />
-          </span>
-          <span class="canvas-block-icon" aria-hidden="true">
-            <Icon name={BLOCK_ICONS[block.type]} size={14} />
-          </span>
-          {#if editing?.id === object.id}
-            <textarea
-              class="canvas-text-editor canvas-block-title-editor"
-              aria-label="Object title"
-              rows="1"
-              value={editing?.value ?? ""}
-              oninput={(event) => onEditInput(event.currentTarget.value)}
-              use:focusEditor
-              onkeydown={onTitleKeydown}
-              onblur={() => onCommitEditing()}></textarea>
-          {:else}
-            <span class="canvas-block-title">{title}</span>
-          {/if}
-          {#if object.links.text}
-            {@const badge = linkedBadgeLabel(object)}
-            <a
-              class="canvas-block-linked"
-              href={`#/p/${encodeURIComponent(object.links.text.$ref)}`}
-              aria-label={badge}
-              title={badge}
-              onpointerdown={(event) => {
-                if (event.button === 0) event.stopPropagation();
-              }}
-              onclick={(event) => {
-                event.stopPropagation();
-                onCollapseExpanded();
-              }}
-            >
-              <Icon name="link" size={10} />
-            </a>
-          {/if}
-          {@render blockBarActions?.(embedContext(object, block, isSelected))}
-        </div>
+        {#if !frameless}
+          <div class="canvas-block-bar" data-canvas-block-bar={object.id}>
+            <span class="canvas-block-grip" aria-hidden="true">
+              <Icon name="grip" size={12} />
+            </span>
+            <span class="canvas-block-icon" aria-hidden="true">
+              <Icon name={BLOCK_ICONS[block.type]} size={14} />
+            </span>
+            {#if editing?.id === object.id}
+              <textarea
+                class="canvas-text-editor canvas-block-title-editor"
+                aria-label="Object title"
+                rows="1"
+                value={editing?.value ?? ""}
+                oninput={(event) => onEditInput(event.currentTarget.value)}
+                use:focusEditor
+                onkeydown={onTitleKeydown}
+                onblur={() => onCommitEditing()}></textarea>
+            {:else}
+              <span class="canvas-block-title">{title}</span>
+            {/if}
+            {#if object.links.text}
+              {@const badge = linkedBadgeLabel(object)}
+              <a
+                class="canvas-block-linked"
+                href={`#/p/${encodeURIComponent(object.links.text.$ref)}`}
+                aria-label={badge}
+                title={badge}
+                onpointerdown={(event) => {
+                  if (event.button === 0) event.stopPropagation();
+                }}
+                onclick={(event) => {
+                  event.stopPropagation();
+                  onCollapseExpanded();
+                }}
+              >
+                <Icon name="link" size={10} />
+              </a>
+            {/if}
+            {@render blockBarActions?.(embedContext(object, block, isSelected))}
+          </div>
+        {/if}
         <div
           class="canvas-block-content"
           data-canvas-block-content={object.id}

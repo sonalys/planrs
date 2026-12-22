@@ -4180,4 +4180,252 @@ describe('CanvasBlock low-zoom thin arrows, magnetic snapping, and Ctrl+C/Ctrl+V
       host.remove()
     }
   })
+
+  it('renders frameless image blocks without a header, drags from the image body, resizes, and connects edges in Chromium', async () => {
+    await page.viewport(960, 640)
+    const imgId = canvasObjectId('0190a000-0000-7000-8000-00000000e951')
+    const targetId = canvasObjectId('0190a000-0000-7000-8000-00000000e952')
+    const blobId = documentId('0190a000-0000-7000-8000-00000000c951')
+    const pngBytes = Uint8Array.from(
+      atob(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      ),
+      (char) => char.charCodeAt(0),
+    )
+    const originalFetch = window.fetch.bind(window)
+    const fetchSpy = vi
+      .spyOn(window, 'fetch')
+      .mockImplementation(async (input, init) => {
+        const url = typeof input === 'string' ? input : input.toString()
+        if (url === `/api/blobs/${blobId}`) {
+          return new Response(pngBytes, {
+            status: 200,
+            headers: {
+              'Content-Type': 'image/png',
+              'Content-Length': String(pngBytes.byteLength),
+            },
+          })
+        }
+        return originalFetch(input, init)
+      })
+    const imageEmbedSnippet = createRawSnippet<[CanvasEmbedContext]>(
+      (context) => ({
+        render: () => `<div data-test-img-host style="height:100%"></div>`,
+        setup(target) {
+          const instance = mount(CanvasImageEmbed, {
+            target,
+            props: {
+              get ctx() {
+                return context()
+              },
+            },
+          })
+          return () => {
+            void unmount(instance)
+          }
+        },
+      }),
+    )
+    const onchange = vi.fn()
+    const oncreate = vi.fn(async () =>
+      canvasObjectId('0190a000-0000-7000-8000-00000000e953'),
+    )
+    const onremove = vi.fn()
+    const session = cdp() as unknown as {
+      send: (method: string, params: object) => Promise<unknown>
+    }
+    const hoverAt = async (at: Point) => {
+      await session.send('Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        ...framePoint(at.x, at.y),
+        button: 'none',
+        buttons: 0,
+      })
+    }
+
+    block += 1
+    const view = render(CanvasBlock, {
+      props: {
+        sectionId: `canvas-frameless-image-${block}`,
+        fitOnMount: false,
+        objects: [
+          shape(imgId, {
+            shape: 'block',
+            x: 80,
+            y: 80,
+            width: 240,
+            height: 160,
+            block: {
+              type: 'image',
+              image: { blob: blobId, width: 240, height: 160, alt: 'Diagram' },
+            },
+          }),
+          shape(targetId, { x: 460, y: 120, width: 120, height: 80 }),
+        ],
+        blockContent: imageEmbedSnippet,
+        height: 460,
+        canWrite: true,
+        oncreate,
+        onchange,
+        onremove,
+        onduplicate: vi.fn(async () => []),
+        onlayer: vi.fn(),
+        onheight: vi.fn(),
+        onlink: vi.fn(),
+        onunlink: vi.fn(),
+        onpointer: vi.fn(),
+        onselection: vi.fn(),
+        onview: vi.fn(),
+        onexit: vi.fn(),
+        onvalue: vi.fn(),
+      },
+    })
+
+    try {
+      const surface = view.container.querySelector<HTMLElement>('.canvas-surface')
+      if (!surface) throw new Error('canvas surface missing')
+      const objEl = await expect
+        .poll(() =>
+          view.container.querySelector<HTMLElement>(
+            `[data-canvas-object="${imgId}"]`,
+          ),
+        )
+        .not.toBeNull()
+        .then(() =>
+          view.container.querySelector<HTMLElement>(
+            `[data-canvas-object="${imgId}"]`,
+          ),
+        )
+      if (!objEl) throw new Error('image object missing')
+      const imgEl = await expect
+        .poll(() => objEl.querySelector<HTMLImageElement>('img'))
+        .not.toBeNull()
+        .then(() => objEl.querySelector<HTMLImageElement>('img'))
+      if (!imgEl) throw new Error('rendered img missing')
+
+      expect(objEl.classList.contains('frameless')).toBe(true)
+      expect(objEl.querySelector('[data-canvas-block-bar]')).toBeNull()
+      const frameEl = objEl.querySelector<HTMLElement>('.canvas-block-frame')
+      const contentEl = objEl.querySelector<HTMLElement>('.canvas-block-content')
+      if (!frameEl || !contentEl) throw new Error('image wrappers missing')
+
+      const objStyle = getComputedStyle(objEl)
+      const frameStyle = getComputedStyle(frameEl)
+      const contentStyle = getComputedStyle(contentEl)
+      expect(objStyle.backgroundColor).toBe('rgba(0, 0, 0, 0)')
+      expect(objStyle.boxShadow).toBe('none')
+      expect(objStyle.borderTopLeftRadius).toBe('0px')
+      expect(frameStyle.borderTopWidth).toBe('0px')
+      expect(frameStyle.borderTopLeftRadius).toBe('0px')
+      expect(contentStyle.cursor).toBe('grab')
+
+      const imgRect = imgEl.getBoundingClientRect()
+      const center = {
+        x: imgRect.left + imgRect.width / 2,
+        y: imgRect.top + imgRect.height / 2,
+      }
+
+      await mouse('mousePressed', center)
+      await mouse('mouseMoved', { x: center.x + 50, y: center.y + 30 })
+      await mouse('mouseReleased', { x: center.x + 50, y: center.y + 30 })
+      await expect
+        .poll(() => onchange.mock.calls.length)
+        .toBeGreaterThanOrEqual(1)
+      expect(onchange).toHaveBeenLastCalledWith([
+        { id: imgId, values: { x: 130, y: 110 } },
+      ])
+      expect(document.activeElement).toBe(surface)
+
+      const vp = view.component.getViewport()
+      const box = surface.getBoundingClientRect()
+      const clientFor = (pt: Point): Point => {
+        const sp = surfacePointFor(vp, pt)
+        return { x: box.left + sp.x, y: box.top + sp.y }
+      }
+
+      const seHandle = clientFor({
+        x: 80 + 240 + 4 / vp.zoom,
+        y: 80 + 160 + 4 / vp.zoom,
+      })
+      await mouse('mousePressed', seHandle)
+      await mouse('mouseMoved', { x: seHandle.x - 48, y: seHandle.y - 32 })
+      await mouse('mouseReleased', { x: seHandle.x - 48, y: seHandle.y - 32 })
+      expect(onchange).toHaveBeenLastCalledWith([
+        {
+          id: imgId,
+          values: expect.objectContaining({
+            width: 192,
+            height: 128,
+            scale: 0.8,
+          }),
+        },
+      ])
+
+      const eastHandle = clientFor({
+        x: 80 + 240 + 4 / vp.zoom,
+        y: 80 + 80,
+      })
+      await mouse('mousePressed', eastHandle)
+      await mouse('mouseMoved', { x: eastHandle.x + 40, y: eastHandle.y })
+      await mouse('mouseReleased', { x: eastHandle.x + 40, y: eastHandle.y })
+      expect(onchange).toHaveBeenLastCalledWith([
+        {
+          id: imgId,
+          values: expect.objectContaining({
+            width: 280,
+            height: 160,
+          }),
+        },
+      ])
+
+      await userEvent.keyboard('{Escape}')
+      await expect
+        .poll(() => view.component.getCanvasDebugState().selectionBounds)
+        .toBeNull()
+
+      const eastAnchor = clientFor({ x: 80 + 240, y: 80 + 80 })
+      const targetWest = clientFor({ x: 460, y: 120 + 40 })
+      await hoverAt(eastAnchor)
+      await expect
+        .poll(() => surface.style.cursor)
+        .toBe('crosshair')
+      await mouse('mousePressed', eastAnchor)
+      await mouse('mouseMoved', targetWest)
+      await mouse('mouseReleased', targetWest)
+      await expect.poll(() => oncreate.mock.calls.length).toBe(1)
+      expect(oncreate).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          shape: 'arrow',
+          start: imgId,
+          start_anchor: 'e',
+          end: targetId,
+          end_anchor: 'w',
+        }),
+      )
+
+      const callsBeforeButton = onchange.mock.calls.length
+      await hoverAt(center)
+      const fillBtn = objEl.querySelector<HTMLButtonElement>(
+        '[data-fit-choice="fill"]',
+      )
+      if (!fillBtn) throw new Error('image fit button missing')
+      await expect
+        .poll(() => getComputedStyle(fillBtn).pointerEvents)
+        .toBe('auto')
+      const clicked = vi.fn()
+      fillBtn.addEventListener('click', clicked, { once: true })
+      await userEvent.click(fillBtn)
+      expect(clicked).toHaveBeenCalledTimes(1)
+      expect(onchange.mock.calls.length).toBe(callsBeforeButton)
+
+      await mouse('mousePressed', center)
+      await mouse('mouseReleased', center)
+      expect(document.activeElement).toBe(surface)
+      await userEvent.keyboard('{Delete}')
+      expect(onremove).toHaveBeenCalledWith([imgId])
+    } finally {
+      view.unmount()
+      fetchSpy.mockRestore()
+    }
+  })
 })
