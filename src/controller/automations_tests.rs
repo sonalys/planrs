@@ -4403,6 +4403,7 @@ async fn tick_cache_invalidates_across_semaphore_wait_for_document_and_user_muta
                             groups: Vec::new(),
                             profile: crate::ports::repository::UserProfile::default(),
                         },
+                        &[],
                         "https://issuer.example",
                         "sub-empty",
                     )

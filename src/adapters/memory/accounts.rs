@@ -16,15 +16,16 @@ use crate::{
         DirectoryUserRecord, DocumentId, GroupDeletion, GroupSummary, Invitation, InvitationId,
         InvitationRepository, NewUserNotification, NotificationReadCursor, OnboardingRepository,
         PushSubscriptionInput, PushSubscriptionRecord, RepositoryError, RepositoryResult,
-        SessionRepository, SubjectId, User, UserFavoriteRecord, UserId, UserNotificationRecord,
-        UserProfile, UserRepository, UserSummary, UserViewPreferenceRecord, VapidKeyRecord,
-        normalize_groups,
+        SessionRepository, SubjectId, SyncedUserGroups, User, UserFavoriteRecord, UserId,
+        UserNotificationRecord, UserProfile, UserRepository, UserSummary, UserViewPreferenceRecord,
+        VapidKeyRecord, normalize_groups, plan_oidc_group_sync,
     },
 };
 
 pub struct InMemoryUserRepository {
     users: std::sync::Mutex<Vec<User>>,
     groups: std::sync::Mutex<BTreeSet<String>>,
+    oidc_groups: std::sync::Mutex<HashMap<UserId, BTreeSet<String>>>,
     deleted: std::sync::Mutex<HashMap<UserId, DateTime<Utc>>>,
     identities: std::sync::Mutex<HashMap<(String, String), UserId>>,
     favorites: std::sync::Mutex<HashMap<UserId, Vec<UserFavoriteRecord>>>,
@@ -43,6 +44,7 @@ impl InMemoryUserRepository {
         Self {
             users: std::sync::Mutex::new(Vec::new()),
             groups: std::sync::Mutex::new(BTreeSet::new()),
+            oidc_groups: std::sync::Mutex::new(HashMap::new()),
             deleted: std::sync::Mutex::new(HashMap::new()),
             identities: std::sync::Mutex::new(HashMap::new()),
             favorites: std::sync::Mutex::new(HashMap::new()),
@@ -158,6 +160,12 @@ impl UserRepository for InMemoryUserRepository {
                 }
             }
         }
+        let mut oidc_groups = self.oidc_groups.lock().unwrap();
+        for synced in oidc_groups.values_mut() {
+            synced.remove(name);
+        }
+        oidc_groups.retain(|_, synced| !synced.is_empty());
+        drop(oidc_groups);
         let subject = SubjectId::group(name).to_string();
         relations.retain(|(holder, _, _), _| *holder != subject);
         groups.remove(name);
@@ -272,6 +280,14 @@ impl UserRepository for InMemoryUserRepository {
         };
         existing.username.clone_from(&user.username);
         if existing.groups != next_groups {
+            let kept: HashSet<&str> = next_groups.iter().map(String::as_str).collect();
+            let mut oidc_groups = self.oidc_groups.lock().unwrap();
+            if let Some(synced) = oidc_groups.get_mut(&user.id) {
+                synced.retain(|group| kept.contains(group.as_str()));
+                if synced.is_empty() {
+                    oidc_groups.remove(&user.id);
+                }
+            }
             existing.groups = next_groups;
             self.bump_permission_generation();
         }
@@ -356,6 +372,7 @@ impl UserRepository for InMemoryUserRepository {
     async fn create_user_with_identity(
         &self,
         user: &User,
+        oidc_groups: &[String],
         issuer: &str,
         subject: &str,
     ) -> RepositoryResult<()> {
@@ -374,12 +391,99 @@ impl UserRepository for InMemoryUserRepository {
         {
             return Err(RepositoryError::IdentityTaken);
         }
+        let oidc_set: BTreeSet<String> = normalize_groups(oidc_groups)
+            .into_iter()
+            .filter(|group| group != MEMBER_GROUP)
+            .collect();
         let mut stored = user.clone();
-        stored.groups = normalize_groups(&stored.groups);
+        stored.groups = normalize_groups(stored.groups.iter().chain(oidc_set.iter()));
         users.push(stored);
+        if !oidc_set.is_empty() {
+            self.oidc_groups.lock().unwrap().insert(user.id, oidc_set);
+        }
         identities.insert(key, user.id);
         self.bump_permission_generation();
         Ok(())
+    }
+
+    async fn list_manual_user_groups(&self, id: UserId) -> RepositoryResult<Vec<String>> {
+        let deleted = self.deleted.lock().unwrap();
+        if deleted.contains_key(&id) {
+            return Ok(Vec::new());
+        }
+        let users = self.users.lock().unwrap();
+        let Some(user) = users.iter().find(|user| user.id == id) else {
+            return Ok(Vec::new());
+        };
+        let oidc_groups = self.oidc_groups.lock().unwrap();
+        let synced = oidc_groups.get(&id);
+        Ok(normalize_groups(user.groups.iter().filter(|group| {
+            group.as_str() == MEMBER_GROUP
+                || !synced.is_some_and(|set| set.contains(group.as_str()))
+        })))
+    }
+
+    async fn sync_oidc_groups(
+        &self,
+        id: UserId,
+        oidc_groups: &[String],
+        fallback_group: Option<&str>,
+    ) -> RepositoryResult<Option<SyncedUserGroups>> {
+        let _relations = self.relations.lock().await;
+        let deleted = self.deleted.lock().unwrap();
+        if deleted.contains_key(&id) {
+            return Ok(None);
+        }
+        let mut users = self.users.lock().unwrap();
+        let Some(index) = users.iter().position(|user| user.id == id) else {
+            return Ok(None);
+        };
+        let mut oidc_map = self.oidc_groups.lock().unwrap();
+        let existing_oidc: BTreeSet<String> = oidc_map
+            .get(&id)
+            .into_iter()
+            .flat_map(|set| set.iter())
+            .filter(|group| group.as_str() != MEMBER_GROUP)
+            .cloned()
+            .collect();
+        let manual_groups: BTreeSet<String> = normalize_groups(&users[index].groups)
+            .into_iter()
+            .filter(|group| group == MEMBER_GROUP || !existing_oidc.contains(group))
+            .collect();
+        let plan =
+            plan_oidc_group_sync(&manual_groups, &existing_oidc, oidc_groups, fallback_group);
+        let username = users[index].username.clone();
+        if !plan.changed() {
+            return Ok(Some(SyncedUserGroups {
+                username,
+                previous_groups: plan.previous_groups,
+                groups: plan.next_groups,
+                changed: false,
+            }));
+        }
+        if plan.drops_admin() && !another_administrator_remains(&users, &deleted, id) {
+            return Err(RepositoryError::LastAdministrator);
+        }
+        let mut next_oidc = existing_oidc;
+        for removed in &plan.to_delete {
+            next_oidc.remove(removed);
+        }
+        for added in &plan.to_insert {
+            next_oidc.insert(added.clone());
+        }
+        if next_oidc.is_empty() {
+            oidc_map.remove(&id);
+        } else {
+            oidc_map.insert(id, next_oidc);
+        }
+        users[index].groups.clone_from(&plan.next_groups);
+        self.bump_permission_generation();
+        Ok(Some(SyncedUserGroups {
+            username,
+            previous_groups: plan.previous_groups,
+            groups: plan.next_groups,
+            changed: true,
+        }))
     }
 
     async fn list_user_favorites(
@@ -804,7 +908,7 @@ impl OnboardingRepository for InMemoryOnboardingRepository {
             return Ok(false);
         }
         self.users
-            .create_user_with_identity(user, issuer, subject)
+            .create_user_with_identity(user, &[], issuer, subject)
             .await?;
         *self.onboarding_complete.lock().unwrap() = true;
         Ok(true)

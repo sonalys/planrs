@@ -524,7 +524,7 @@ async fn identities_link_one_live_account_each_and_profiles_round_trip() {
             avatar_url: Some("https://id.example.com/ada.png".to_string()),
         });
         repository
-            .create_user_with_identity(&ada, issuer, "ada-1")
+            .create_user_with_identity(&ada, &[], issuer, "ada-1")
             .await
             .unwrap();
         let found = repository
@@ -571,7 +571,7 @@ async fn identities_link_one_live_account_each_and_profiles_round_trip() {
         );
         let again = member("ada");
         repository
-            .create_user_with_identity(&again, issuer, "ada-1")
+            .create_user_with_identity(&again, &[], issuer, "ada-1")
             .await
             .unwrap();
         assert_eq!(
@@ -585,7 +585,7 @@ async fn identities_link_one_live_account_each_and_profiles_round_trip() {
         );
         assert!(matches!(
             repository
-                .create_user_with_identity(&member("bob"), issuer, "someone")
+                .create_user_with_identity(&member("bob"), &[], issuer, "someone")
                 .await,
             Err(RepositoryError::UsernameTaken)
         ));
@@ -755,7 +755,7 @@ async fn oidc_multi_group_sync_round_trips_in_canonical_ascii_order() {
         let issuer = "https://id.example.com";
         let ada = account("ada", &["engineering", "eng_lead", "eng-ops"]);
         repository
-            .create_user_with_identity(&ada, issuer, "ada-1")
+            .create_user_with_identity(&ada, &[], issuer, "ada-1")
             .await
             .unwrap();
         repository
@@ -968,6 +968,130 @@ async fn directory_cache_invalidates_across_instances_and_batches_user_lookups()
             );
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn oidc_group_sync_preserves_manual_groups_and_skips_redundant_writes() {
+    with_database(|database| async move {
+        let repository = &database.repository;
+        seed_groups(repository).await;
+        for group in ["design", "engineering", "finance", "ops"] {
+            assert!(repository.create_group(group).await.unwrap());
+        }
+        let issuer = "https://id.example.com";
+        let ada = account("ada", &["design", "engineering", "member"]);
+        repository
+            .create_user_with_identity(
+                &ada,
+                &["design".to_string(), "engineering".to_string()],
+                issuer,
+                "ada-1",
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            repository.list_manual_user_groups(ada.id).await.unwrap(),
+            vec!["member".to_string()]
+        );
+
+        let mut with_manual = ada.summary();
+        with_manual.groups = vec![
+            "admin".to_string(),
+            "design".to_string(),
+            "engineering".to_string(),
+            "finance".to_string(),
+            "member".to_string(),
+        ];
+        repository.update_user(&with_manual).await.unwrap();
+        assert_eq!(
+            repository.list_manual_user_groups(ada.id).await.unwrap(),
+            vec![
+                "admin".to_string(),
+                "finance".to_string(),
+                "member".to_string(),
+            ]
+        );
+
+        let gen_before_noop = repository.permission_generation().await.unwrap();
+        let noop = repository
+            .sync_oidc_groups(
+                ada.id,
+                &["design".to_string(), "engineering".to_string()],
+                None,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!noop.changed);
+        assert_eq!(
+            noop.groups,
+            vec!["admin", "design", "engineering", "finance", "member"]
+        );
+        assert_eq!(
+            repository.permission_generation().await.unwrap(),
+            gen_before_noop,
+            "unchanged OIDC group sync must not fire user_groups write triggers"
+        );
+
+        let synced = repository
+            .sync_oidc_groups(ada.id, &["engineering".to_string(), "ops".to_string()], None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(synced.changed);
+        assert_eq!(
+            synced.groups,
+            vec!["admin", "engineering", "finance", "member", "ops"]
+        );
+        assert_eq!(
+            repository.list_manual_user_groups(ada.id).await.unwrap(),
+            vec![
+                "admin".to_string(),
+                "finance".to_string(),
+                "member".to_string(),
+            ]
+        );
+
+        let cleared = repository
+            .sync_oidc_groups(ada.id, &[], None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(cleared.changed);
+        assert_eq!(cleared.groups, vec!["admin", "finance", "member"]);
+
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT group_name, source FROM user_groups WHERE user_id = $1 ORDER BY group_name COLLATE \"C\" ASC",
+        )
+        .bind(ada.id.as_uuid())
+        .fetch_all(&database.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                ("admin".to_string(), "manual".to_string()),
+                ("finance".to_string(), "manual".to_string()),
+                ("member".to_string(), "manual".to_string()),
+            ]
+        );
+
+        let overlap = repository
+            .sync_oidc_groups(ada.id, &["finance".to_string(), "ops".to_string()], None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(overlap.changed);
+        assert_eq!(overlap.groups, vec!["admin", "finance", "member", "ops"]);
+        let after_drop = repository
+            .sync_oidc_groups(ada.id, &[], None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(after_drop.changed);
+        assert_eq!(after_drop.groups, vec!["admin", "finance", "member"]);
     })
     .await;
 }

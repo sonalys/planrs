@@ -5,8 +5,7 @@ use super::session::{issue_session_cookie, session_cookie_secure};
 use crate::{
     auth::{ADMIN_GROUP, MEMBER_GROUP},
     ports::repository::{
-        GroupSummary, RepositoryError, SubjectId, User, UserId, UserProfile, UserSummary,
-        normalize_groups,
+        GroupSummary, RepositoryError, SubjectId, User, UserId, UserProfile, normalize_groups,
     },
     services::{
         oidc::{self, OidcConfig, OidcProvider, VerifiedIdentity},
@@ -619,17 +618,24 @@ async fn sign_in(
 
     Ok(user)
 }
-fn chosen_groups(config: &OidcConfig, identity: &VerifiedIdentity) -> Vec<String> {
-    let mut groups = if config.group_sync {
+fn new_user_groups(config: &OidcConfig, identity: &VerifiedIdentity) -> (Vec<String>, Vec<String>) {
+    if config.group_sync {
         let claim_groups = oidc::groups(&identity.claims, &config.groups_claim);
-        config.resolve_groups(&claim_groups)
-    } else {
-        vec![config.default_group.clone()]
-    };
-    if !groups.iter().any(|group| group == MEMBER_GROUP) {
+        let oidc_groups: Vec<String> = config
+            .resolve_groups(&claim_groups)
+            .into_iter()
+            .filter(|group| group != MEMBER_GROUP)
+            .collect();
+        let mut groups = oidc_groups.clone();
         groups.push(MEMBER_GROUP.to_string());
+        (normalize_groups(groups), oidc_groups)
+    } else {
+        let mut groups = vec![config.default_group.clone()];
+        if !groups.iter().any(|group| group == MEMBER_GROUP) {
+            groups.push(MEMBER_GROUP.to_string());
+        }
+        (normalize_groups(groups), Vec::new())
     }
-    normalize_groups(groups)
 }
 async fn ensure_groups(
     state: &AppState,
@@ -718,13 +724,13 @@ async fn account(
     if !config.allow_new_users {
         return Err(Refusal::NotAllowed);
     }
-    let groups = chosen_groups(config, identity);
+    let (groups, oidc_groups) = new_user_groups(config, identity);
     ensure_groups(state, &groups, known_groups).await?;
     let user = User::new(username, password::unusable_hash())
         .with_groups(&groups)
         .with_profile(profile.clone());
     match users
-        .create_user_with_identity(&user, &identity.issuer, &identity.subject)
+        .create_user_with_identity(&user, &oidc_groups, &identity.issuer, &identity.subject)
         .await
     {
         Ok(()) => {}
@@ -814,31 +820,24 @@ async fn first_administrator(
         Ok(true) => {
             if config.group_sync {
                 let claim_groups = oidc::groups(&identity.claims, &config.groups_claim);
-                let mut synced = config.resolve_claim_groups(&claim_groups);
-                synced.push(ADMIN_GROUP.to_string());
-                synced.push(MEMBER_GROUP.to_string());
-                let synced = normalize_groups(synced);
-                if synced != user.groups {
+                let resolved = config.resolve_claim_groups(&claim_groups);
+                if !resolved.is_empty() {
                     let known_groups = state
                         .dependencies
                         .user_repository
                         .list_groups()
                         .await
                         .map_err(server_error("Failed to list groups"))?;
-                    ensure_groups(state, &synced, &known_groups).await?;
-                    let updated = UserSummary {
-                        id: user.id,
-                        username: user.username.clone(),
-                        groups: synced.clone(),
-                        profile: user.profile.clone(),
-                    };
-                    state
+                    ensure_groups(state, &resolved, &known_groups).await?;
+                    if let Some(synced) = state
                         .dependencies
                         .user_repository
-                        .update_user(&updated)
+                        .sync_oidc_groups(user.id, &resolved, None)
                         .await
-                        .map_err(server_error("Failed to sync initial administrator groups"))?;
-                    user.groups = synced;
+                        .map_err(server_error("Failed to sync initial administrator groups"))?
+                    {
+                        user.groups = synced.groups;
+                    }
                 }
             }
             grant_workspace_access(state, &user, "setup").await;
@@ -855,55 +854,63 @@ async fn sync_groups(
     known_groups: &[GroupSummary],
     user: &mut User,
 ) -> Result<(), Refusal> {
-    let groups = chosen_groups(config, identity);
-    user.groups = normalize_groups(&user.groups);
-    if groups == user.groups {
-        return Ok(());
-    }
-    ensure_groups(state, &groups, known_groups).await?;
-    if let Some(current) = state
-        .dependencies
-        .user_repository
-        .get_user_by_id(user.id)
-        .await
-        .map_err(server_error("Failed to load a user"))?
-    {
-        user.username = current.username;
-        user.groups = normalize_groups(&current.groups);
-        if groups == user.groups {
-            return Ok(());
+    let claim_groups = oidc::groups(&identity.claims, &config.groups_claim);
+    let resolved_claims = config.resolve_claim_groups(&claim_groups);
+    let fallback = if resolved_claims.is_empty() && config.default_group != MEMBER_GROUP {
+        let manual_groups = state
+            .dependencies
+            .user_repository
+            .list_manual_user_groups(user.id)
+            .await
+            .map_err(server_error("Failed to load user groups"))?;
+        if manual_groups.iter().any(|group| group != MEMBER_GROUP) {
+            None
+        } else {
+            Some(config.default_group.as_str())
         }
-    }
-    let updated = UserSummary {
-        id: user.id,
-        username: user.username.clone(),
-        groups: groups.clone(),
-        profile: user.profile.clone(),
+    } else {
+        None
     };
+    if !resolved_claims.is_empty() {
+        ensure_groups(state, &resolved_claims, known_groups).await?;
+    } else if let Some(fallback_group) = fallback {
+        ensure_groups(state, &[fallback_group.to_string()], known_groups).await?;
+    }
     match state
         .dependencies
         .user_repository
-        .update_user(&updated)
+        .sync_oidc_groups(user.id, &resolved_claims, fallback)
         .await
     {
-        Ok(()) => {
-            tracing::info!(
-                target: "audit",
-                event = "user.updated",
-                actor_id = "oidc",
-                user_id = %user.id,
-                username = %user.username,
-                groups = ?groups,
-                previous_groups = ?user.groups,
-                groups_changed = true,
-                reason = "oidc_group_sync",
-                "Synced groups from single sign-on"
-            );
-            user.groups = groups;
-            end_live_sessions(state, user.id, None);
+        Ok(Some(synced)) => {
+            user.username = synced.username;
+            user.groups = synced.groups;
+            if synced.changed {
+                tracing::info!(
+                    target: "audit",
+                    event = "user.updated",
+                    actor_id = "oidc",
+                    user_id = %user.id,
+                    username = %user.username,
+                    groups = ?user.groups,
+                    previous_groups = ?synced.previous_groups,
+                    groups_changed = true,
+                    reason = "oidc_group_sync",
+                    "Synced groups from single sign-on"
+                );
+                end_live_sessions(state, user.id, None);
+            }
             Ok(())
         }
+        Ok(None) => Ok(()),
         Err(RepositoryError::LastAdministrator) => {
+            let wanted_groups = if !resolved_claims.is_empty() {
+                resolved_claims
+            } else if let Some(fallback_group) = fallback {
+                vec![fallback_group.to_string()]
+            } else {
+                Vec::new()
+            };
             tracing::warn!(
                 target: "audit",
                 event = "user.group_sync_skipped",
@@ -911,7 +918,7 @@ async fn sync_groups(
                 user_id = %user.id,
                 username = %user.username,
                 groups = ?user.groups,
-                wanted_groups = ?groups,
+                wanted_groups = ?wanted_groups,
                 reason = "last_administrator",
                 "Kept the groups: the workspace needs an administrator"
             );

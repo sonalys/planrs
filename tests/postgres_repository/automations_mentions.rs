@@ -2218,6 +2218,7 @@ async fn postgres_permission_generation_bumps_on_document_metadata_and_empty_gro
                     groups: Vec::new(),
                     profile: UserProfile::default(),
                 },
+                &[],
                 "https://issuer.example",
                 "sub-pg-empty",
             )
