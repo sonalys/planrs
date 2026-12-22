@@ -66,7 +66,6 @@
     inherited?: InheritedAccess[];
     currentUserId?: UserId | null;
     saving: boolean;
-    dirty: boolean;
     loading: boolean;
     error: string;
     membersError: string;
@@ -80,9 +79,6 @@
     onOpenUser: (id: UserId) => void;
     onReloadUsers: () => void;
     onCopyLink?: () => void;
-    onDiscard: () => void;
-    onClose: () => void;
-    onSave: () => void;
   }
 
   let {
@@ -96,7 +92,6 @@
     inherited = [],
     currentUserId = null,
     saving,
-    dirty,
     loading,
     error,
     membersError,
@@ -110,9 +105,6 @@
     onOpenUser,
     onReloadUsers,
     onCopyLink,
-    onDiscard,
-    onClose,
-    onSave,
   }: Props = $props();
 
   const uid = $props.id();
@@ -268,7 +260,7 @@
     ownerId !== null
       ? "Direct"
       : pendingPrivateOwner !== null
-        ? "Direct (on save)"
+        ? "Direct"
         : inheritedOwner !== null
           ? `Inherited from ${inheritedOwner.folderLabel ?? "parent folder"}`
           : "Inherited from Workspace",
@@ -288,7 +280,7 @@
             ? "Always can create and edit. Transfer or revert to inherited."
             : "Always can edit. Transfer or revert to inherited."
       : pendingPrivateOwner !== null
-        ? "Will become owner when saved as private."
+        ? "Direct owner. Switch to Inherit to inherit ownership."
         : inheritedOwner !== null
           ? `Inherited from ${inheritedOwner.folderLabel ?? "parent folder"}. Assign an owner to override.`
           : "Inherited from Workspace. Assign an owner or make private to take ownership.",
@@ -490,7 +482,6 @@
       class="icon-button borderless"
       title={copyLabel}
       aria-label={copyLabel}
-      disabled={saving}
       onmousedown={(event) => event.preventDefault()}
       onclick={onCopyLink}
     >
@@ -508,37 +499,6 @@
   />
 {/snippet}
 
-{#snippet footer()}
-  <div class="share-footer-status">
-    {#if dirty}
-      <span class="share-dirty-dot" aria-hidden="true"></span>
-      <span class="small">Unsaved changes</span>
-    {:else}
-      <span class="muted small">All changes saved.</span>
-    {/if}
-  </div>
-  <div class="share-footer-actions">
-    {#if dirty}
-      <button
-        type="button"
-        class="secondary"
-        disabled={saving}
-        onclick={onDiscard}
-      >
-        Discard
-      </button>
-    {/if}
-    <button
-      type="button"
-      class:secondary={!dirty}
-      disabled={saving}
-      onclick={() => (dirty ? onSave() : onClose())}
-    >
-      {saving ? "Saving…" : dirty ? "Save changes" : "Done"}
-    </button>
-  </div>
-{/snippet}
-
 <ViewLayout
   layout="standard"
   width="wide"
@@ -551,7 +511,6 @@
   bodyClass="share-page-body"
   headerActions={hasPublicLink && onCopyLink ? headerActions : undefined}
   {tabs}
-  footer={activeTab === "permissions" || dirty ? footer : undefined}
 >
   {#snippet subtitleContent()}
     <p class="muted small share-page-subtitle">
@@ -673,7 +632,6 @@
                     { value: "private", label: "Private" },
                   ]}
                   ariaLabel="Folder inheritance"
-                  disabled={saving}
                   onchange={(mode) => onInheritChange(mode === "inherit")}
                 />
               </div>
@@ -694,7 +652,6 @@
                 ariaLabel="General access"
                 value={publicValue}
                 options={publicOptions}
-                disabled={saving}
                 onchange={onPublicChange}
               />
             </div>
@@ -730,7 +687,6 @@
             otherBucketLabels={editorOtherBuckets}
             inheritedHints={inheritedHintMap}
             placeholder="Add people or groups who can edit…"
-            disabled={saving}
             onadd={(subject) => onSubjectChange(subject, "editor")}
             onremove={(subject) => onSubjectChange(subject, "")}
           />
@@ -748,7 +704,6 @@
             otherBucketLabels={viewerOtherBuckets}
             inheritedHints={inheritedHintMap}
             placeholder="Add people or groups who can view…"
-            disabled={saving}
             onadd={(subject) => onSubjectChange(subject, "viewer")}
             onremove={(subject) => onSubjectChange(subject, "")}
           />
@@ -764,7 +719,6 @@
             otherBucketLabels={blockedOtherBuckets}
             inheritedHints={inheritedHintMap}
             placeholder="Block specific people or groups…"
-            disabled={saving}
             onadd={(subject) => onSubjectChange(subject, "none")}
             onremove={(subject) => onSubjectChange(subject, "")}
           />
@@ -776,7 +730,6 @@
             <button
               type="button"
               class="secondary small"
-              disabled={saving}
               onclick={onReloadUsers}
             >
               Reload members
@@ -823,7 +776,6 @@
                   ariaLabel={row.ariaLabel}
                   value={row.value}
                   options={row.options}
-                  disabled={saving}
                   onchange={(value) => {
                     const subject =
                       row.group !== null
@@ -848,7 +800,6 @@
       ownerId={hasOwner ? ownerId : null}
       {currentUserId}
       {inherited}
-      {dirty}
     />
   {/if}
 </ViewLayout>

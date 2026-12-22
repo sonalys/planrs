@@ -1,6 +1,5 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
-  import Chip from "@/lib/components/common/Chip.svelte";
   import Icon from "@/lib/components/common/Icon.svelte";
   import ZoomControl from "@/lib/components/common/ZoomControl.svelte";
   import {
@@ -45,7 +44,6 @@
     ownerId: UserId | null;
     currentUserId?: UserId | null;
     inherited: readonly InheritedAccess[];
-    dirty?: boolean;
   }
 
   let {
@@ -57,7 +55,6 @@
     ownerId,
     currentUserId = null,
     inherited,
-    dirty = false,
   }: Props = $props();
 
   const MIN_FIT_ZOOM = 0.35;
@@ -876,9 +873,6 @@
         <span class="access-graph-legend-line"></span>
         Restricted
       </span>
-      {#if dirty}
-        <Chip tone="accent" size="sm">Unsaved preview</Chip>
-      {/if}
     </div>
 
     <div class="access-graph-hud" role="group" aria-label="Canvas controls">

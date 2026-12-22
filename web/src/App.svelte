@@ -176,12 +176,10 @@
   import {
     canShareFolder,
     copyShareTargetLink,
-    discardShareChanges,
     exitShare,
     requestOwnerClear,
     requestOwnerTransfer,
-    saveShareChanges,
-    setShareDraft,
+    setShareRelation,
     setShareTab,
     shareFolder,
     shareShown,
@@ -925,31 +923,27 @@
           activeTab={shareState.shareTab}
           ancestors={shareState.shareAncestors}
           users={membersState.userDirectory}
-          relations={shareState.shareDraft.value}
+          relations={shareState.shareRelations}
           groups={shareState.shareGroupSummaries}
           ownerId={shareState.shareOwnerId}
           inherited={shareState.shareInherited}
           currentUserId={authState.session?.user_id}
           saving={shareState.shareSaving}
-          dirty={shareState.shareDirty}
           loading={membersState.usersLoading || shareState.shareLoading}
           error={shareState.shareError}
           membersError={membersState.usersError}
           notice={shareState.shareNotice}
           onTabChange={setShareTab}
           onInheritChange={(inherit) =>
-            setShareDraft(INHERIT_SUBJECT, inherit ? '' : 'none')}
-          onPublicChange={(relation) => setShareDraft('*', relation)}
+            void setShareRelation(INHERIT_SUBJECT, inherit ? '' : 'none')}
+          onPublicChange={(relation) => void setShareRelation('*', relation)}
           onSubjectChange={(subject, relation) =>
-            setShareDraft(subject, relation)}
+            void setShareRelation(subject, relation)}
           onOwnerChange={requestOwnerTransfer}
           onClearOwner={requestOwnerClear}
           onOpenUser={openUserProfile}
           onReloadUsers={() => void loadShareUsers()}
           onCopyLink={copyShareTargetLink}
-          onDiscard={discardShareChanges}
-          onClose={exitShare}
-          onSave={() => void saveShareChanges()}
         />
       {:else if lazySharePage.failed}
         <LazyRouteFallback

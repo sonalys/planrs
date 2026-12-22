@@ -36,9 +36,6 @@ function setup(overrides: Record<string, unknown> = {}) {
     onOpenUser: vi.fn(),
     onReloadUsers: vi.fn(),
     onCopyLink: vi.fn(),
-    onDiscard: vi.fn(),
-    onClose: vi.fn(),
-    onSave: vi.fn(),
   }
   const result = render(SharePage, {
     shareTarget: { kind: 'document', id: 'doc-1', label: 'Roadmap' },
@@ -50,7 +47,6 @@ function setup(overrides: Record<string, unknown> = {}) {
     ownerId: alice,
     currentUserId: alice,
     saving: false,
-    dirty: false,
     loading: false,
     error: '',
     membersError: '',
@@ -167,7 +163,6 @@ describe('SharePage', () => {
         },
       ],
       saving: false,
-      dirty: false,
       loading: false,
       error: '',
       membersError: '',
@@ -180,9 +175,6 @@ describe('SharePage', () => {
       onClearOwner,
       onOpenUser: vi.fn(),
       onReloadUsers: vi.fn(),
-      onDiscard: vi.fn(),
-      onClose: vi.fn(),
-      onSave: vi.fn(),
     })
     expect(within(directPage.container).getByText('Direct')).toBeInTheDocument()
     await user.click(
@@ -201,7 +193,6 @@ describe('SharePage', () => {
       ownerId: null,
       currentUserId: bob,
       saving: false,
-      dirty: true,
       loading: false,
       error: '',
       membersError: '',
@@ -214,29 +205,21 @@ describe('SharePage', () => {
       onClearOwner: vi.fn(),
       onOpenUser: vi.fn(),
       onReloadUsers: vi.fn(),
-      onDiscard: vi.fn(),
-      onClose: vi.fn(),
-      onSave: vi.fn(),
     })
     expect(
-      within(container).getByText('Will become owner when saved as private.'),
+      within(container).getByText(
+        'Direct owner. Switch to Inherit to inherit ownership.',
+      ),
     ).toBeInTheDocument()
     expect(
       within(container).queryByRole('button', { name: 'Use inherited' }),
     ).not.toBeInTheDocument()
   })
 
-  it('switches to Access graph tab, handles discard/save/copy link, and edits inherited rows', async () => {
+  it('omits the save/done footer, switches to Access graph tab, handles copy link, and edits inherited rows', async () => {
     const user = userEvent.setup()
-    const {
-      onTabChange,
-      onDiscard,
-      onSave,
-      onCopyLink,
-      onSubjectChange,
-    } = setup({
+    const { onTabChange, onCopyLink, onSubjectChange } = setup({
       relations: { '*': 'viewer' },
-      dirty: true,
       inherited: [
         {
           subject_id: 'group:member',
@@ -247,16 +230,17 @@ describe('SharePage', () => {
       ],
     })
 
+    expect(screen.queryByText('All changes saved.')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Done' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Discard' })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Save changes' }),
+    ).not.toBeInTheDocument()
+
     await user.click(
       screen.getByRole('button', { name: 'Copy link to page' }),
     )
     expect(onCopyLink).toHaveBeenCalledTimes(1)
-
-    await user.click(screen.getByRole('button', { name: 'Discard' }))
-    expect(onDiscard).toHaveBeenCalledTimes(1)
-
-    await user.click(screen.getByRole('button', { name: 'Save changes' }))
-    expect(onSave).toHaveBeenCalledTimes(1)
 
     const memberSelect = screen.getByRole('combobox', {
       name: 'Inherited access for member',
