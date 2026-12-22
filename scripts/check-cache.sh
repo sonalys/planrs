@@ -46,6 +46,14 @@ is_known_check() {
   return 1
 }
 
+default_base_ref() {
+  if git rev-parse --verify --quiet "refs/heads/develop^{commit}" >/dev/null 2>&1; then
+    printf 'develop\n'
+  else
+    printf 'main\n'
+  fi
+}
+
 cache_dir() {
   if [[ -n ${PLANRS_CHECK_CACHE_DIR:-} ]]; then
     printf '%s\n' "$PLANRS_CHECK_CACHE_DIR"
@@ -158,7 +166,7 @@ check_key() {
       fixtures-check)
         printf 'jq=%s\n' "$(jq --version 2>/dev/null || echo none)"
         local append_only="${FIXTURES_APPEND_ONLY:-1}"
-        local fixtures_base="${FIXTURES_BASE:-main}"
+        local fixtures_base="${FIXTURES_BASE:-$(default_base_ref)}"
         printf 'FIXTURES_APPEND_ONLY=%s\n' "$append_only"
         if [[ $append_only != 0 ]]; then
           printf 'fixtures_base_tree=%s\n' "$(git rev-parse --verify --quiet "${fixtures_base}:fixtures" 2>/dev/null || echo none)"
@@ -672,7 +680,7 @@ store_cache_hit() {
 }
 
 cmd_affected() {
-  local base=main
+  local base=''
   while (($#)); do
     case $1 in
       --base)
@@ -686,11 +694,12 @@ cmd_affected() {
     esac
     shift
   done
+  [[ -n $base ]] || base=$(default_base_ref)
   affected_checks "$base"
 }
 
 cmd_run() {
-  local base=main all=0 no_cache=0 dry_run=0 explicit=''
+  local base='' all=0 no_cache=0 dry_run=0 explicit=''
   local parallel="${PLANRS_CHECK_PARALLEL:-1}"
   local lock_timeout="${PLANRS_CHECK_LOCK_TIMEOUT:-}"
   while (($#)); do
@@ -718,6 +727,7 @@ cmd_run() {
     esac
     shift
   done
+  [[ -n $base ]] || base=$(default_base_ref)
 
   local checks=() c
   if [[ -n $explicit ]]; then
@@ -956,7 +966,7 @@ cmd_run() {
 }
 
 cmd_status() {
-  local base=main all=0
+  local base='' all=0
   while (($#)); do
     case $1 in
       --base)
@@ -971,6 +981,7 @@ cmd_status() {
     esac
     shift
   done
+  [[ -n $base ]] || base=$(default_base_ref)
 
   local cdir
   cdir=$(cache_dir)

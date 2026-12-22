@@ -343,14 +343,26 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-bun-
 
-      - name: Fetch main
-        run: git fetch --no-tags origin main
-
       - name: Check fixtures
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_BASE_REF: ${{ github.base_ref }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
         run: |
-          base_ref="origin/main"
-          if ! git merge-base --is-ancestor origin/main HEAD 2>/dev/null; then
-            mb="$(git merge-base HEAD origin/main 2>/dev/null || true)"
+          target_branch="main"
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ -n "$GITHUB_BASE_REF" ]; then
+            target_branch="$GITHUB_BASE_REF"
+          elif [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$GITHUB_REF_NAME" = "develop" ]; then
+            target_branch="develop"
+          fi
+          if ! git fetch --no-tags origin "$target_branch" 2>/dev/null; then
+            target_branch="main"
+            git fetch --no-tags origin main
+          fi
+          remote_ref="origin/${target_branch}"
+          base_ref="$remote_ref"
+          if ! git merge-base --is-ancestor "$remote_ref" HEAD 2>/dev/null; then
+            mb="$(git merge-base HEAD "$remote_ref" 2>/dev/null || true)"
             if [ -n "$mb" ]; then
               base_ref="$mb"
             fi

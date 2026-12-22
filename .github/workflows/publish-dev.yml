@@ -4,7 +4,7 @@ on:
   workflow_run:
     workflows: [ci]
     types: [completed]
-    branches: [main]
+    branches: [develop]
   workflow_dispatch:
 
 concurrency:
@@ -37,7 +37,7 @@ jobs:
             echo "commit=${TARGET_SHA}"
             echo "tags<<EOF"
             echo "${image_name}:dev"
-            echo "${image_name}:main"
+            echo "${image_name}:develop"
             echo "${image_name}:sha-${short_sha}"
             echo "EOF"
           } >> "$GITHUB_OUTPUT"

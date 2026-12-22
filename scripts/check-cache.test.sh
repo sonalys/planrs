@@ -621,6 +621,25 @@ assert_contains "T-M1 .dockerignore excludes web/src/stories" "$dockerignore_tex
 assert_contains "T-M1 .dockerignore excludes web/src/**/*.test.*" "$dockerignore_text" "web/src/**/*.test.*"
 assert_contains "T-M1 .dockerignore excludes crates/*/tests" "$dockerignore_text" "crates/*/tests"
 
+git -C "$main_wt" checkout -q -b develop
+printf '\npub fn dev_commit() {}\n' >>"$main_wt/src/lib.rs"
+printf '{"dev":true}\n' >"$main_wt/fixtures/rich-text/v1/dev.json"
+git -C "$main_wt" add src/lib.rs fixtures/rich-text/v1/dev.json
+git -C "$main_wt" commit -q -m "develop rust and fixture commit"
+wt_dev="$tmp/wt-dev-default"
+git -C "$main_wt" worktree add -q -b feat/dev-default "$wt_dev" develop
+printf '\nexport const devOnly = 1\n' >>"$wt_dev/web/src/app.ts"
+assert_eq "affected defaults to develop when develop exists" \
+  "$(bash "$wt_dev/scripts/check-cache.sh" affected | tr '\n' ',')" \
+  "no-comments,web-check,web-lint,web-cache,web-deadcode,web-test,web-build,"
+assert_contains "affected --base main still diffs against main" \
+  "$(bash "$wt_dev/scripts/check-cache.sh" affected --base main)" \
+  "clippy"
+k_fix_dev_default=$(FIXTURES_BASE="" bash "$wt_dev/scripts/check-cache.sh" key fixtures-check)
+k_fix_main_explicit=$(FIXTURES_BASE=main bash "$wt_dev/scripts/check-cache.sh" key fixtures-check)
+assert_neq "fixtures-check key defaults to develop tree when develop exists" \
+  "$k_fix_dev_default" "$k_fix_main_explicit"
+
 if ((fail)); then
   exit 1
 fi
