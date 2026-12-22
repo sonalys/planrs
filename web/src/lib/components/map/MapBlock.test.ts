@@ -1142,4 +1142,63 @@ describe('MapBlock unified with CanvasBlock', () => {
       vi.unstubAllGlobals()
     }
   })
+
+  it('shows drop preview slots on dragover and forwards dropped files to ondropfiles in MapBlock', async () => {
+    const ondropfiles = vi.fn()
+    const { container } = render(MapBlock, {
+      sectionId: 'map-drop-slot-test',
+      objects: [],
+      canWrite: true,
+      networkOnline: true,
+      ondropfiles,
+    })
+    await waitFor(() => expect(mapMocks.maps.length).toBeGreaterThanOrEqual(1))
+    const surface = container.querySelector<HTMLElement>('.canvas-surface')!
+    surface.getBoundingClientRect = () => new DOMRect(0, 0, 800, 420)
+
+    const img = new File(['png'], 'aerial.png', { type: 'image/png' })
+    const pdf = new File(['pdf'], 'route.pdf', { type: 'application/pdf' })
+    const dragOver = new MouseEvent('dragover', {
+      bubbles: true,
+      cancelable: true,
+      clientX: 300,
+      clientY: 200,
+    })
+    Object.defineProperty(dragOver, 'dataTransfer', {
+      value: {
+        files: [],
+        items: [
+          { kind: 'file', type: 'image/png' },
+          { kind: 'file', type: 'application/pdf' },
+        ],
+        types: ['Files'],
+        dropEffect: 'none',
+      },
+    })
+    await fireEvent(surface, dragOver)
+    expect(dragOver.defaultPrevented).toBe(true)
+    const slots = container.querySelectorAll<HTMLElement>('[data-canvas-drop-slot]')
+    expect(slots).toHaveLength(2)
+    expect(slots[0]?.dataset.canvasDropSlot).toBe('image')
+    expect(slots[1]?.dataset.canvasDropSlot).toBe('file')
+
+    const dropped = new MouseEvent('drop', {
+      bubbles: true,
+      cancelable: true,
+      clientX: 300,
+      clientY: 200,
+    })
+    Object.defineProperty(dropped, 'dataTransfer', {
+      value: {
+        files: [img, pdf],
+        items: [],
+        types: ['Files'],
+      },
+    })
+    await fireEvent(surface, dropped)
+    expect(dropped.defaultPrevented).toBe(true)
+    expect(container.querySelector('[data-canvas-drop-preview]')).toBeNull()
+    expect(ondropfiles).toHaveBeenCalledTimes(1)
+    expect(ondropfiles.mock.calls[0]?.[0]).toEqual([img, pdf])
+  })
 })

@@ -3,11 +3,13 @@ import { ClipboardContent } from './clipboardCommands'
 import {
   clipboardImageFiles,
   clipboardTextAccompaniesImages,
+  draggedFileKinds,
   draggedImageCount,
   htmlDataImageFiles,
   imageFilesOf,
   readClipboardForPaste,
   readClipboardImages,
+  transferFiles,
   transferImageFiles,
 } from './imageFiles'
 
@@ -69,6 +71,73 @@ describe('draggedImageCount', () => {
       ),
     ).toBe(0)
     expect(draggedImageCount(null)).toBe(0)
+  })
+})
+
+describe('draggedFileKinds and transferFiles', () => {
+  it('classifies dragged image, non-image, and untyped files', () => {
+    expect(
+      draggedFileKinds(
+        dragged(
+          ['Files'],
+          [
+            { kind: 'file', type: 'image/png' },
+            { kind: 'file', type: 'application/pdf' },
+            { kind: 'string', type: 'text/plain' },
+          ],
+        ),
+      ),
+    ).toEqual(['image', 'file'])
+
+    expect(
+      draggedFileKinds(
+        dragged(
+          ['Files'],
+          [
+            { kind: 'file', type: 'image/png' },
+            { kind: 'file', type: 'application/pdf' },
+          ],
+        ),
+        { imagesOnly: true },
+      ),
+    ).toEqual(['image'])
+
+    expect(
+      draggedFileKinds(
+        dragged(
+          ['Files'],
+          [
+            { kind: 'file', type: '' },
+            { kind: 'file', type: '' },
+          ],
+        ),
+      ),
+    ).toEqual(['unknown', 'unknown'])
+
+    expect(draggedFileKinds(dragged(['Files'], []))).toEqual(['unknown'])
+    expect(
+      draggedFileKinds(dragged(['Files'], []), { imagesOnly: true }),
+    ).toEqual(['image'])
+    expect(
+      draggedFileKinds(
+        dragged(['Files'], [{ kind: 'file', type: 'application/pdf' }]),
+        { imagesOnly: true },
+      ),
+    ).toEqual([])
+  })
+
+  it('extracts both image and non-image files from transfers', () => {
+    const img = new File(['png'], 'photo.png', { type: '' })
+    const pdf = new File(['pdf'], 'spec.pdf', { type: 'application/pdf' })
+    const extracted = transferFiles({
+      files: [img, pdf],
+      items: [],
+      types: ['Files'],
+    } as unknown as DataTransfer)
+    expect(extracted).toHaveLength(2)
+    expect(extracted[0]?.name).toBe('photo.png')
+    expect(extracted[0]?.type).toBe('image/png')
+    expect(extracted[1]).toBe(pdf)
   })
 })
 

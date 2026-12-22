@@ -3663,18 +3663,75 @@ describe('block objects', () => {
     expect(zoom).toBeCloseTo(1.1)
     const over = await dragFiles('dragover', surface, 250, 150, [png])
     expect(over.defaultPrevented).toBe(true)
+    const slot = container.querySelector<HTMLElement>('[data-canvas-drop-slot="image"]')
+    expect(slot).not.toBeNull()
+    expect(container.querySelector('.canvas-root.file-dropping')).not.toBeNull()
     const dropped = await dragFiles('drop', surface, 250, 150, [png])
     expect(dropped.defaultPrevented).toBe(true)
+    expect(container.querySelector('[data-canvas-drop-preview]')).toBeNull()
     expect(onpastefiles).toHaveBeenCalledTimes(1)
     const [given, at] = onpastefiles.mock.calls[0] as [File[], Point]
     expect(given).toEqual([png])
     expect(at.x).toBeCloseTo((250 - (x ?? 0)) / (zoom ?? 1))
     expect(at.y).toBeCloseTo((150 - (y ?? 0)) / (zoom ?? 1))
   })
+  it('shows tiled image and file drop slots avoiding obstacles and clears on leave or cancel', async () => {
+    const ondropfiles = vi.fn()
+    const pdf = new File(['pdf'], 'spec.pdf', { type: 'application/pdf' })
+    const { surface, container, embed } = setupBlocks({ ondropfiles })
+    await dragFiles('dragover', surface, 200, 140, [png, pdf])
+    const slots = container.querySelectorAll<HTMLElement>('[data-canvas-drop-slot]')
+    expect(slots).toHaveLength(2)
+    expect(slots[0]?.dataset.canvasDropSlot).toBe('image')
+    expect(slots[1]?.dataset.canvasDropSlot).toBe('file')
+    expect(Number.parseFloat(slots[0]?.style.width ?? '0')).toBe(320)
+    expect(Number.parseFloat(slots[0]?.style.height ?? '0')).toBe(240)
+    expect(Number.parseFloat(slots[1]?.style.width ?? '0')).toBe(380)
+    expect(Number.parseFloat(slots[1]?.style.height ?? '0')).toBe(120)
+
+    const insideLeave = new MouseEvent('dragleave', {
+      bubbles: true,
+      cancelable: true,
+      relatedTarget: embed(),
+    })
+    await fireEvent(surface, insideLeave)
+    expect(container.querySelectorAll('[data-canvas-drop-slot]')).toHaveLength(2)
+
+    const outsideLeave = new MouseEvent('dragleave', {
+      bubbles: true,
+      cancelable: true,
+      relatedTarget: document.body,
+    })
+    await fireEvent(surface, outsideLeave)
+    expect(container.querySelector('[data-canvas-drop-preview]')).toBeNull()
+
+    await dragFiles('dragover', surface, 220, 160, [pdf])
+    expect(container.querySelector('[data-canvas-drop-slot="file"]')).not.toBeNull()
+    await fireEvent(window, new Event('dragend'))
+    expect(container.querySelector('[data-canvas-drop-preview]')).toBeNull()
+
+    await dragFiles('dragover', surface, 220, 160, [png, pdf])
+    const dropped = await dragFiles('drop', surface, 220, 160, [png, pdf])
+    expect(dropped.defaultPrevented).toBe(true)
+    expect(container.querySelector('[data-canvas-drop-preview]')).toBeNull()
+    expect(ondropfiles).toHaveBeenCalledTimes(1)
+    expect(ondropfiles.mock.calls[0]?.[0]).toEqual([png, pdf])
+  })
+  it('hides the empty canvas hint while showing a drop slot', async () => {
+    const ondropfiles = vi.fn()
+    const { surface, container } = setup({ objects: [], ondropfiles })
+    surface.getBoundingClientRect = () => new DOMRect(0, 0, 800, 420)
+    expect(container.querySelector('.canvas-hint')).not.toBeNull()
+    await dragFiles('dragover', surface, 300, 200, [png])
+    expect(container.querySelector('.canvas-hint')).toBeNull()
+    expect(container.querySelector('[data-canvas-drop-slot="image"]')).not.toBeNull()
+    await fireEvent(surface, new MouseEvent('dragleave', { bubbles: true, relatedTarget: null }))
+    expect(container.querySelector('.canvas-hint')).not.toBeNull()
+  })
   it('takes no paste or drop from a reader', async () => {
     const onpastefiles = vi.fn()
     const onpastelink = vi.fn()
-    const { surface } = setupBlocks({
+    const { surface, container } = setupBlocks({
       canWrite: false,
       onpastefiles,
       onpastelink,
@@ -3690,6 +3747,7 @@ describe('block objects', () => {
     expect(
       (await dragFiles('dragover', surface, 250, 150, [png])).defaultPrevented,
     ).toBe(false)
+    expect(container.querySelector('[data-canvas-drop-preview]')).toBeNull()
     expect(
       (await dragFiles('drop', surface, 250, 150, [png])).defaultPrevented,
     ).toBe(false)

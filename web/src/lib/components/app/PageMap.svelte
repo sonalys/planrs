@@ -25,6 +25,7 @@
     unlinkCanvasProperty,
   } from "@/lib/app/canvas/canvas.svelte";
   import {
+    dropCanvasFiles,
     insertCanvasBlock,
     pasteCanvasImageBlocks,
     pasteCanvasImages,
@@ -212,6 +213,8 @@
       void insertCanvasBlock(section.id, kind, atScreen, toStoredRect),
     onPasteFilesMap: (files, atScreen, toStoredRect) =>
       void pasteCanvasImages(section.id, files, atScreen, toStoredRect),
+    onDropFilesMap: (files, atScreen, toStoredRect) =>
+      void dropCanvasFiles(section.id, files, atScreen, toStoredRect),
     onPasteImageBlocksMap: (images, atScreen, toStoredRect) =>
       void pasteCanvasImageBlocks(section.id, images, atScreen, toStoredRect),
     onPasteLinkMap: (href, atScreen, toStoredRect) =>

@@ -76,6 +76,11 @@
       atScreen: Point,
       toStoredRect: CanvasMapRectConverter,
     ) => void;
+    ondropfiles?: (
+      files: File[],
+      atScreen: Point,
+      toStoredRect: CanvasMapRectConverter,
+    ) => void;
     onpasteimageblocks?: (
       images: ImageBlockConfig[],
       atScreen: Point,
@@ -143,6 +148,7 @@
     oncopyobjects,
     onpasteobjects,
     onpastefiles,
+    ondropfiles,
     onpasteimageblocks,
     onpastelink,
     onheight,
@@ -295,6 +301,7 @@
           )) as unknown as CanvasObjectId[]
       : undefined,
     onPasteFilesMap: onpastefiles,
+    onDropFilesMap: ondropfiles,
     onPasteImageBlocksMap: onpasteimageblocks,
     onPasteLinkMap: onpastelink,
     onSharePlaceMap: onshareplace,

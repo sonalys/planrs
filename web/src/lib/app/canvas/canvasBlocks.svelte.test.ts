@@ -14,6 +14,7 @@ vi.mock('./canvas.svelte', () => ({
   createCanvasBlockObject: vi.fn(async () => 'object'),
 }))
 vi.mock('./canvasMediaObjects', () => ({
+  insertCanvasDroppedFiles: vi.fn(async () => undefined),
   insertCanvasImageBlocks: vi.fn(async () => undefined),
   insertCanvasImages: vi.fn(async () => undefined),
   insertCanvasLink: vi.fn(async () => undefined),
@@ -28,6 +29,7 @@ vi.mock('./canvasViewObjects.svelte', () => ({
 }))
 
 const {
+  dropCanvasFiles,
   insertCanvasBlock,
   pasteCanvasImageBlocks,
   pasteCanvasImages,
@@ -160,6 +162,25 @@ describe('inserting a block object', () => {
     expect(media.insertCanvasImageBlocks).toHaveBeenCalledWith(
       'map-1',
       images,
+      at,
+      expect.any(Function),
+      toStoredRect,
+    )
+    const dropped = [
+      new File(['x'], 'plan.png', { type: 'image/png' }),
+      new File(['pdf'], 'brief.pdf', { type: 'application/pdf' }),
+    ]
+    await dropCanvasFiles('canvas', dropped, at)
+    expect(media.insertCanvasDroppedFiles).toHaveBeenCalledWith(
+      'canvas',
+      dropped,
+      at,
+      expect.any(Function),
+    )
+    await dropCanvasFiles('map-1', dropped, at, toStoredRect)
+    expect(media.insertCanvasDroppedFiles).toHaveBeenLastCalledWith(
+      'map-1',
+      dropped,
       at,
       expect.any(Function),
       toStoredRect,

@@ -1252,4 +1252,72 @@ describe('MapBlock browser behavior (unified Canvas + Map)', () => {
       await session.send('Emulation.setTouchEmulationEnabled', { enabled: true })
     }
   })
+
+  it('shows a file drop preview slot on dragover in MapBlock and drops files cleanly in Chromium', async () => {
+    const ondropfiles = vi.fn()
+    const view = render(MapBlock, {
+      sectionId: 'map-browser-drop-slot',
+      objects: [],
+      height: 360,
+      canWrite: true,
+      networkOnline: true,
+      ondropfiles,
+    })
+    try {
+      await waitFor(() => expect(mockMaps.length).toBeGreaterThanOrEqual(1))
+      const surface =
+        view.container.querySelector<HTMLElement>('.canvas-surface')!
+      const box = surface.getBoundingClientRect()
+      const dt = new DataTransfer()
+      dt.items.add(
+        new File([new Uint8Array([1, 2, 3])], 'notes.pdf', {
+          type: 'application/pdf',
+        }),
+      )
+      const over = new DragEvent('dragover', {
+        bubbles: true,
+        cancelable: true,
+        clientX: box.left + 320,
+        clientY: box.top + 180,
+        dataTransfer: dt,
+      })
+      surface.dispatchEvent(over)
+      expect(over.defaultPrevented).toBe(true)
+
+      const slot = await waitFor(() => {
+        const el = view.container.querySelector<HTMLElement>(
+          '[data-canvas-drop-slot="file"]',
+        )
+        if (!el) throw new Error('map file drop slot missing')
+        return el
+      })
+      const slotRect = slot.getBoundingClientRect()
+      expect(slotRect.width).toBeCloseTo(380, 0)
+      expect(slotRect.height).toBeCloseTo(120, 0)
+      expect(getComputedStyle(slot).borderTopStyle).toBe('dashed')
+      expect(slot.textContent).toContain('Drop file')
+
+      const drop = new DragEvent('drop', {
+        bubbles: true,
+        cancelable: true,
+        clientX: box.left + 320,
+        clientY: box.top + 180,
+        dataTransfer: dt,
+      })
+      surface.dispatchEvent(drop)
+      expect(drop.defaultPrevented).toBe(true)
+      await waitFor(() => {
+        expect(
+          view.container.querySelector('[data-canvas-drop-preview]'),
+        ).toBeNull()
+      })
+      expect(ondropfiles).toHaveBeenCalledTimes(1)
+      expect(
+        (ondropfiles.mock.calls[0]?.[0] as File[] | undefined)?.[0]?.name,
+      ).toBe('notes.pdf')
+    } finally {
+      view.unmount()
+      localStorage.clear()
+    }
+  })
 })
