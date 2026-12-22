@@ -8,7 +8,6 @@ import {
 } from '@/lib/editor/imageFiles'
 import { type Point, roundCanvas } from '@/lib/models/canvas/canvas'
 import {
-  CANVAS_BLOCK_BAR_HEIGHT,
   CANVAS_BLOCK_DEFAULT_SIZE,
   CANVAS_BLOCK_MIN_SIZE,
   type CanvasBlockValue,
@@ -68,10 +67,7 @@ export function canvasImageSize(
   )
   return {
     width: Math.max(CANVAS_BLOCK_MIN_SIZE.width, Math.round(width * scale)),
-    height: Math.max(
-      CANVAS_BLOCK_MIN_SIZE.height,
-      Math.round(height * scale) + CANVAS_BLOCK_BAR_HEIGHT,
-    ),
+    height: Math.max(CANVAS_BLOCK_MIN_SIZE.height, Math.round(height * scale)),
   }
 }
 

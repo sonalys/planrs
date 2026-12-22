@@ -187,6 +187,7 @@
     type CanvasImageFit,
     type CanvasLinkConfig,
     canvasBlockBarHeight,
+    isFramelessCanvasBlock,
   } from "@/lib/models/canvas/canvasBlock";
   import {
     type MapObjectId,
@@ -3577,6 +3578,7 @@
 
   function canRename(object: CanvasObject | null): boolean {
     if (!canWrite || !object?.block) return false;
+    if (isFramelessCanvasBlock(object.block)) return false;
     if (canvasBlockNamedApart(object.block)) {
       return !!onrename && !isLocked(object, "shape");
     }
@@ -3904,7 +3906,10 @@
     const allText =
       selected.length > 0 &&
       selected.every((object) => object.shape === "text");
-    panelTab = allText ? "text" : "card";
+    const allFrameless =
+      selected.length > 0 &&
+      selected.every((object) => isFramelessCanvasBlock(object.block));
+    panelTab = allText ? "text" : allFrameless ? "image" : "card";
     nextPanelCollapsed = true;
     menu = {
       view: "properties",
@@ -3950,6 +3955,19 @@
   }
 
   function startEditing(object: CanvasObject, rename = false): void {
+    if (object.block && isFramelessCanvasBlock(object.block)) {
+      if (rename) return;
+      selection = grouped([object.id]);
+      if (!focusBlockContent(object.id)) {
+        centerViewportOn([object]);
+        pendingFocusId = object.id;
+        void tick().then(() => {
+          if (!destroyed) focusBlockContent(object.id);
+          if (pendingFocusId === object.id) pendingFocusId = null;
+        });
+      }
+      return;
+    }
     if (object.block && canvasBlockNamedApart(object.block)) {
       if (rename) {
         if (!canRename(object)) return;
@@ -4115,6 +4133,13 @@
         delete rest.font_size;
         delete rest.text_align;
         delete rest.text_valign;
+        if (isFramelessCanvasBlock(object.block)) {
+          delete rest.stroke;
+          delete rest.fill;
+          delete rest.stroke_width;
+          delete rest.stroke_style;
+          delete rest.corner;
+        }
       }
       if (object.shape === "text" && rest.font_size) {
         const vs = object.visualScale ?? 1;

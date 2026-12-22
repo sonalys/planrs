@@ -1,6 +1,7 @@
 import { cleanup, render, waitFor } from '@testing-library/svelte'
+import { createRawSnippet, mount, unmount } from 'svelte'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { userEvent } from 'vitest/browser'
+import { cdp, userEvent } from 'vitest/browser'
 import { clearThemePreview } from '@/lib/app/core/theme.svelte'
 import { serializeMapObjectsClipboard } from '@/lib/editor/pageClipboard'
 import {
@@ -8,13 +9,20 @@ import {
   type CanvasObject,
   type CanvasObjectInit,
 } from '@/lib/models/canvas/canvas'
-import { canvasObjectId, mapObjectId, type SectionId } from '@/lib/models/ids'
+import type { CanvasEmbedContext } from '@/lib/models/canvas/canvasBlock'
+import {
+  canvasObjectId,
+  documentId,
+  mapObjectId,
+  type SectionId,
+} from '@/lib/models/ids'
 import {
   DEFAULT_MAP_DISPLAY,
   lngLatToMercator,
   type MapPinObject,
 } from '@/lib/models/map/map'
 import type { PageSectionEntry } from '@/lib/models/types'
+import CanvasImageEmbed from '@/lib/components/app/canvas/CanvasImageEmbed.svelte'
 import CanvasBlock, {
   type CanvasMapConfig,
 } from '@/lib/components/canvas/CanvasBlock.svelte'
@@ -485,5 +493,235 @@ describe('MapBlock browser behavior (unified Canvas + Map)', () => {
     const after = cluster.getBoundingClientRect()
     expect(Math.abs(after.left - before.left)).toBeLessThan(1.5)
     expect(Math.abs(after.top - before.top)).toBeLessThan(1.5)
+  })
+
+  it('renders frameless draggable image blocks on a map that can be resized and connected with arrows', async () => {
+    const pin = makePin(
+      '0190a000-0000-7000-8000-000000000401',
+      52.37,
+      4.89,
+      'Harbor',
+    )
+    const imgId = canvasObjectId('0190a000-0000-7000-8000-000000000402')
+    const blobId = documentId('0190a000-0000-7000-8000-00000000c402')
+    const m = lngLatToMercator({ lat: 52.37, lng: 4.89 })
+    const pngBytes = Uint8Array.from(
+      atob(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      ),
+      (char) => char.charCodeAt(0),
+    )
+    const originalFetch = window.fetch.bind(window)
+    const fetchSpy = vi
+      .spyOn(window, 'fetch')
+      .mockImplementation(async (input, init) => {
+        const url = typeof input === 'string' ? input : input.toString()
+        if (url === `/api/blobs/${blobId}`) {
+          return new Response(pngBytes, {
+            status: 200,
+            headers: {
+              'Content-Type': 'image/png',
+              'Content-Length': String(pngBytes.byteLength),
+            },
+          })
+        }
+        return originalFetch(input, init)
+      })
+    const imageEmbedSnippet = createRawSnippet<[CanvasEmbedContext]>(
+      (context) => ({
+        render: () => `<div data-test-map-img style="height:100%"></div>`,
+        setup(target) {
+          const instance = mount(CanvasImageEmbed, {
+            target,
+            props: {
+              get ctx() {
+                return context()
+              },
+            },
+          })
+          return () => {
+            void unmount(instance)
+          }
+        },
+      }),
+    )
+    const onchange = vi.fn()
+    const oncreate = vi.fn(async (_init: CanvasObjectInit) =>
+      canvasObjectId('0190a000-0000-7000-8000-000000000499'),
+    )
+    const mapConfig: CanvasMapConfig = {
+      display: { ...DEFAULT_MAP_DISPLAY },
+      networkOnline: true,
+    }
+    const imageObj: CanvasObject = {
+      ...CANVAS_DEFAULTS,
+      id: imgId,
+      shape: 'block',
+      x: m.mx - 0.00018,
+      y: m.my - 0.00005,
+      width: 180,
+      height: 120,
+      ref_zoom: 12,
+      links: {},
+      locked: [],
+      start: null,
+      end: null,
+      start_anchor: null,
+      end_anchor: null,
+      points: [],
+      group: null,
+      block: {
+        type: 'image',
+        image: { blob: blobId, width: 180, height: 120, alt: 'Map photo' },
+      },
+    }
+    const pinObj: CanvasObject = {
+      ...CANVAS_DEFAULTS,
+      id: pin.id as unknown as ReturnType<typeof canvasObjectId>,
+      shape: 'pin',
+      x: 0,
+      y: 0,
+      width: 38,
+      height: 47,
+      text: pin.name,
+      links: {},
+      locked: [],
+      start: null,
+      end: null,
+      start_anchor: null,
+      end_anchor: null,
+      points: [],
+      group: null,
+      pin: {
+        coordinates: pin.coordinates,
+        coordinatesStatus: 'resolved',
+        name: pin.name,
+        icon: pin.icon,
+        color: pin.color,
+        links: {},
+        locked: [],
+      },
+    }
+
+    const session = cdp() as unknown as {
+      send: (method: string, params: object) => Promise<unknown>
+    }
+    const frameOrigin = () => {
+      const frame = window.frameElement?.getBoundingClientRect()
+      return { x: frame?.left ?? 0, y: frame?.top ?? 0 }
+    }
+    const dispatchMouse = async (
+      type: 'mousePressed' | 'mouseMoved' | 'mouseReleased',
+      x: number,
+      y: number,
+      buttons = type === 'mouseReleased' ? 0 : 1,
+    ) => {
+      const origin = frameOrigin()
+      await session.send('Input.dispatchMouseEvent', {
+        type,
+        x: Math.round(origin.x + x),
+        y: Math.round(origin.y + y),
+        button: buttons === 0 && type === 'mouseMoved' ? 'none' : 'left',
+        buttons,
+        clickCount: type === 'mouseMoved' ? 0 : 1,
+      })
+    }
+
+    const view = render(CanvasBlock, {
+      sectionId: 'map-frameless-image',
+      objects: [pinObj, imageObj],
+      blockContent: imageEmbedSnippet,
+      height: 440,
+      canWrite: true,
+      map: mapConfig,
+      oncreate,
+      onchange,
+      onremove: vi.fn(),
+      onduplicate: vi.fn(async () => []),
+      onlayer: vi.fn(),
+      onheight: vi.fn(),
+      onlink: vi.fn(),
+      onunlink: vi.fn(),
+    })
+
+    try {
+      await waitFor(() => expect(mockMaps.length).toBeGreaterThanOrEqual(1))
+      const map = mockMaps.at(-1)!
+      map.jumpTo({ center: [4.89, 52.37], zoom: 12 })
+
+      const objEl = await waitFor(() => {
+        const el = view.container.querySelector<HTMLElement>(
+          `[data-canvas-object="${imgId}"]`,
+        )
+        expect(el).not.toBeNull()
+        return el!
+      })
+      const imgEl = await waitFor(() => {
+        const el = objEl.querySelector<HTMLImageElement>('img')
+        expect(el).not.toBeNull()
+        return el!
+      })
+
+      expect(objEl.classList.contains('frameless')).toBe(true)
+      expect(objEl.querySelector('[data-canvas-block-bar]')).toBeNull()
+      expect(getComputedStyle(objEl).backgroundColor).toBe('rgba(0, 0, 0, 0)')
+      expect(getComputedStyle(objEl).boxShadow).toBe('none')
+      const frameEl = objEl.querySelector<HTMLElement>('.canvas-block-frame')!
+      expect(getComputedStyle(frameEl).borderTopWidth).toBe('0px')
+
+      const imgRect = imgEl.getBoundingClientRect()
+      const cx = imgRect.left + imgRect.width / 2
+      const cy = imgRect.top + imgRect.height / 2
+      await dispatchMouse('mousePressed', cx, cy)
+      await dispatchMouse('mouseMoved', cx + 36, cy + 24)
+      await dispatchMouse('mouseReleased', cx + 36, cy + 24)
+      await waitFor(() => expect(onchange).toHaveBeenCalled())
+      const moveCall = onchange.mock.calls.at(-1)?.[0] as Array<{
+        id: string
+        values: Record<string, unknown>
+      }>
+      expect(moveCall?.[0]?.id).toBe(imgId)
+      expect(typeof moveCall?.[0]?.values.x).toBe('number')
+      expect(typeof moveCall?.[0]?.values.y).toBe('number')
+
+      const seX = imgRect.right + 4
+      const seY = imgRect.bottom + 4
+      await dispatchMouse('mousePressed', seX, seY)
+      await dispatchMouse('mouseMoved', seX + 36, seY + 24)
+      await dispatchMouse('mouseReleased', seX + 36, seY + 24)
+      await waitFor(() => expect(onchange.mock.calls.length).toBeGreaterThanOrEqual(2))
+      const resizeCall = onchange.mock.calls.at(-1)?.[0] as Array<{
+        id: string
+        values: Record<string, unknown>
+      }>
+      expect(resizeCall?.[0]?.id).toBe(imgId)
+      expect(Number(resizeCall?.[0]?.values.width)).toBeGreaterThan(180)
+      expect(Number(resizeCall?.[0]?.values.scale)).toBeGreaterThan(1)
+
+      const pinEl = view.container.querySelector<HTMLElement>('.map-canvas-pin')!
+      const pinRect = pinEl.getBoundingClientRect()
+      const pinCenter = {
+        x: pinRect.left + pinRect.width / 2,
+        y: pinRect.top + pinRect.height / 2,
+      }
+      const arrowBtn = view.container.querySelector<HTMLButtonElement>(
+        '[data-canvas-tool="arrow"]',
+      )!
+      await userEvent.click(arrowBtn)
+      await dispatchMouse('mousePressed', imgRect.right - 2, cy)
+      await dispatchMouse('mouseMoved', pinCenter.x, pinCenter.y)
+      await dispatchMouse('mouseReleased', pinCenter.x, pinCenter.y)
+      await waitFor(() => expect(oncreate).toHaveBeenCalled())
+      expect(oncreate).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          shape: 'arrow',
+          start: imgId,
+          end: pinObj.id,
+        }),
+      )
+    } finally {
+      view.unmount()
+      fetchSpy.mockRestore()
+    }
   })
 })

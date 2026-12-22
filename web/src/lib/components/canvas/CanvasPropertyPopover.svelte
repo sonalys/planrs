@@ -65,6 +65,7 @@
     type CanvasLinkConfig,
     canvasImageFit,
     canvasLinkLayout,
+    isFramelessCanvasBlock,
   } from "@/lib/models/canvas/canvasBlock";
   import {
     blockContentBox,
@@ -608,13 +609,20 @@
   const hasCorners = $derived(
     menuOpen
       ? selected.some(
-          (object) => object.shape === "rectangle" || object.shape === "block",
+          (object) =>
+            object.shape === "rectangle" ||
+            (object.shape === "block" && !isFramelessCanvasBlock(object.block)),
         )
       : tool === "rectangle",
   );
   const onlyBlocks = $derived(
     menuOpen && selected.length > 0 && selected.every(isBlockObject),
   );
+  const allSelectedFrameless = $derived(
+    selected.length > 0 &&
+      selected.every((object) => isFramelessCanvasBlock(object.block)),
+  );
+  const onlyFrameless = $derived(menuOpen && allSelectedFrameless);
   const canLinkSingle = $derived(
     menuOpen &&
       single !== null &&
@@ -622,11 +630,24 @@
       single.shape !== "pin",
   );
   const panelImage = $derived.by(() => {
-    const block = menuOpen && onImageFit && single ? single.block : null;
-    return block?.type === "image" && single
-      ? { id: single.id, fit: canvasImageFit(block) }
-      : null;
+    if (!menuOpen || !onImageFit || selected.length === 0) return null;
+    const images: Array<{ id: CanvasObjectId; fit: CanvasImageFit }> = [];
+    for (const object of selected) {
+      if (object.block?.type !== "image") return null;
+      images.push({ id: object.id, fit: canvasImageFit(object.block) });
+    }
+    const first = images[0];
+    if (!first) return null;
+    const same = images.every((entry) => entry.fit === first.fit);
+    return { images, fit: same ? first.fit : null };
   });
+  const canShowProperties = $derived(
+    !(
+      allSelectedFrameless &&
+      single === null &&
+      !(onImageFit && selected.every((object) => object.block?.type === "image"))
+    ),
+  );
   const panelLink = $derived.by(() => {
     const block = menuOpen && onLinkLayout && single ? single.block : null;
     if (block?.type !== "link" || !block.link || !single) return null;
@@ -649,7 +670,11 @@
   });
   const panelStyle = $derived(
     menuOpen && selected[0]
-      ? ((selectedShapes.find((object) => object.shape !== "pin") ??
+      ? ((selectedShapes.find(
+          (object) =>
+            object.shape !== "pin" && !isFramelessCanvasBlock(object.block),
+        ) ??
+          selectedShapes.find((object) => object.shape !== "pin") ??
           selectedShapes[0] ??
           selected[0]) as CanvasStyle)
       : style,
@@ -929,8 +954,11 @@
   }
 
   function chooseImageFit(value: string): void {
-    if (!panelImage || value === panelImage.fit) return;
-    onImageFit?.(panelImage.id, value as CanvasImageFit);
+    if (!panelImage) return;
+    const next = value as CanvasImageFit;
+    for (const entry of panelImage.images) {
+      if (entry.fit !== next) onImageFit?.(entry.id, next);
+    }
   }
 
   function chooseLinkLayout(value: string): void {
@@ -1463,10 +1491,12 @@
       </button>
       <span class="canvas-menu-divider" role="separator"></span>
     {/if}
-    <button type="button" role="menuitem" onclick={onOpenProperties}>
-      <Icon name="palette" size={14} />
-      <span>Properties…</span>
-    </button>
+    {#if canShowProperties}
+      <button type="button" role="menuitem" onclick={onOpenProperties}>
+        <Icon name="palette" size={14} />
+        <span>Properties…</span>
+      </button>
+    {/if}
     {#if singlePin?.pin?.coordinates}
       {@const pinCoords = singlePin.pin.coordinates}
       {#if onCopyPinCoordinates}
@@ -1563,11 +1593,11 @@
   </FloatingMenu>
 {/if}
 
-{#if (canWrite && (menuOpen || ((shapeTool || tool === "arrow" || tool === "pin") && !nextPanelCollapsed))) || (isMapMode && !canWrite && menuOpen && singlePin !== null)}
+{#if (canWrite && ((menuOpen && (showPinPanel || canShowProperties)) || (!menuOpen && (shapeTool || tool === "arrow" || tool === "pin") && !nextPanelCollapsed))) || (isMapMode && !canWrite && menuOpen && singlePin !== null)}
   {@const tabs = showPinPanel
     ? []
     : [
-        { id: "card", label: "Card", show: !onlyText },
+        { id: "card", label: "Card", show: !onlyText && !onlyFrameless },
         { id: "text", label: "Text", show: !onlyArrows && !onlyBlocks },
         { id: "image", label: "Image", show: panelImage !== null },
         { id: "link", label: "Link", show: panelLink !== null },
@@ -2081,7 +2111,12 @@
       {:else if tab === "image" && panelImage}
         <div class="canvas-field">
           <span class="canvas-field-name">Image</span>
-          {@render choices("fit", IMAGE_FITS, panelImage.fit, chooseImageFit)}
+          {@render choices(
+            "fit",
+            IMAGE_FITS,
+            panelImage.fit ?? "",
+            chooseImageFit,
+          )}
         </div>
       {:else if tab === "link" && panelLink}
         <div class="canvas-field">

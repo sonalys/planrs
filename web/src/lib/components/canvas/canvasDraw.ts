@@ -19,7 +19,10 @@ import {
   resolveArrowHeadHidden,
   resolveShapeTextHidden,
 } from '@/lib/models/canvas/canvas'
-import type { CanvasBlockValue } from '@/lib/models/canvas/canvasBlock'
+import {
+  type CanvasBlockValue,
+  isFramelessCanvasBlock,
+} from '@/lib/models/canvas/canvasBlock'
 import { type CanvasBlockTheme, resolveInkColor } from './canvasTheme'
 
 export type CanvasCtx =
@@ -636,7 +639,7 @@ export function drawShapeDragShadow(
       return
     }
     const baseR =
-      object.corner === 'sharp'
+      object.corner === 'sharp' || isFramelessCanvasBlock(object.block)
         ? 0
         : shape === 'block'
           ? Math.min(8 * object.scale, sw * 0.5, sh * 0.5)
@@ -1000,6 +1003,11 @@ export function drawSkeletonBlockObject(
 ): void {
   const w = object.width
   const h = object.height
+  if (isFramelessCanvasBlock(block)) {
+    applyFill(ctx, theme.skeletonBar, state)
+    ctx.fillRect(x, y, w, h)
+    return
+  }
   const scale = object.scale
   const sharp = object.corner === 'sharp'
   const r = sharp ? 0 : Math.min(8 * scale, w * 0.5, h * 0.5)

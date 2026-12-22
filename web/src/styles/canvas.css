@@ -498,6 +498,12 @@
       opacity 120ms ease-out,
       box-shadow 120ms ease-out;
   }
+
+  .canvas-object.canvas-block-object.frameless {
+    transition:
+      opacity 120ms ease-out,
+      filter 120ms ease-out;
+  }
 }
 
 .canvas-object.canvas-arrow {
@@ -1612,6 +1618,58 @@
 .canvas-block-object.sharp,
 .canvas-block-object.sharp .canvas-block-frame {
   border-radius: 0;
+}
+
+.canvas-object.canvas-block-object.frameless {
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.canvas-object.canvas-block-object.frameless.dragging-self,
+.canvas-object.canvas-block-object.frameless.dragging-remote {
+  box-shadow: none;
+}
+
+.canvas-surface:not(.dragging-many)
+  .canvas-object.canvas-block-object.frameless.dragging-self,
+.canvas-surface:not(.dragging-many)
+  .canvas-object.canvas-block-object.frameless.dragging-remote {
+  filter: drop-shadow(0 3px 6px var(--canvas-drag-shadow-key))
+    drop-shadow(0 12px 22px var(--canvas-drag-shadow-ambient));
+}
+
+.canvas-block-object.frameless .canvas-block-frame {
+  border: 0;
+  border-radius: 0;
+}
+
+.canvas-block-object.frameless .canvas-block-content {
+  cursor: grab;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.canvas-surface.dragging
+  .canvas-block-object.frameless
+  .canvas-block-content,
+.canvas-block-object.frameless.dragging-self .canvas-block-content,
+.canvas-block-object.frameless .canvas-block-content:active {
+  cursor: grabbing;
+}
+
+.canvas-root.read-only
+  .canvas-block-object.frameless
+  .canvas-block-content {
+  cursor: default;
+  touch-action: auto;
+}
+
+.canvas-block-object.frameless.dragging-self
+  :is(.canvas-image-actions, .image-block-download) {
+  opacity: 0;
+  pointer-events: none;
 }
 
 .canvas-block-bar {

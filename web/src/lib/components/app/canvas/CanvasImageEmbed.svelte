@@ -48,6 +48,7 @@
   class="canvas-image-embed"
   data-canvas-embed="image"
   data-fit={fit}
+  data-selected={ctx.selected ? "" : undefined}
   tabindex="-1"
 >
   <ImageBlock
@@ -177,6 +178,13 @@
 
   .canvas-image-embed:is(:hover, :focus-within) > .canvas-image-actions button {
     pointer-events: auto;
+  }
+
+  @media (hover: none) {
+    .canvas-image-embed[data-selected] :global(.image-block-download) {
+      opacity: 1;
+      pointer-events: auto;
+    }
   }
 
   @media (hover: none), (pointer: coarse) {

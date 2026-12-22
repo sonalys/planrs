@@ -13,6 +13,7 @@ import {
   canvasTableCopy,
   inCanvasBlockContent,
   isCanvasObjectBlock,
+  isFramelessCanvasBlock,
   readCanvasBlock,
 } from './canvasBlock'
 import {
@@ -283,5 +284,18 @@ describe('the frame of a block object', () => {
     expect(
       inCanvasBlockContent({ ...box, scale: 0.5 }, { x: 150, y: 64 }, 28),
     ).toBe(true)
+  })
+  it('treats image blocks as frameless with no reserved content area', () => {
+    const image: CanvasBlockValue = { type: 'image', image: { blob } }
+    expect(isFramelessCanvasBlock(image)).toBe(true)
+    expect(isFramelessCanvasBlock({ type: 'checklist' })).toBe(false)
+    expect(isFramelessCanvasBlock(null)).toBe(false)
+    expect(
+      inCanvasBlockContent(
+        { x: 100, y: 50, width: 200, height: 120, block: image },
+        { x: 150, y: 120 },
+        28,
+      ),
+    ).toBe(false)
   })
 })
