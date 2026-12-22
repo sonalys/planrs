@@ -25,7 +25,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.9",
-    "@storybook/addon-a11y": "10.6.9",
+    "@storybook/addon-a11y": "11.0.7",
     "@storybook/addon-docs": "10.6.9",
     "@storybook/svelte-vite": "10.6.9",
     "@sveltejs/vite-plugin-svelte": "^7.3.2",
