@@ -36,32 +36,38 @@ export function syncTableHeaderWrap(tableNode: HTMLTableElement): () => void {
     tableNode.classList.remove('headers-wrapped')
     tableNode.classList.add('measuring-headers')
     const isFixed = tableNode.classList.contains('fixed-columns')
-    let needsWrap =
+    let needsWrap = false
+    for (const cell of cells) {
+      const content = cell.querySelector<HTMLElement>('.table-column-content')
+      const actions = cell.querySelector<HTMLElement>('.table-column-actions')
+      if (!content || !actions) continue
+      const style = getComputedStyle(cell)
+      const padEnd = Number.parseFloat(style.paddingInlineEnd) || 0
+      const gap = Number.parseFloat(style.columnGap) || 0
+      const button = content.querySelector<HTMLElement>('.table-column-button')
+      const contentWidth = button ? button.scrollWidth : content.scrollWidth
+      if (
+        contentWidth + actions.offsetWidth + gap + padEnd >
+        cell.clientWidth + 1
+      ) {
+        needsWrap = true
+        break
+      }
+    }
+    if (
+      !needsWrap &&
       !isFixed &&
       availableTableWidth > 0 &&
       tableNode.offsetWidth > availableTableWidth + 1
-    if (!needsWrap) {
-      for (const cell of cells) {
-        const content = cell.querySelector<HTMLElement>('.table-column-content')
-        const actions = cell.querySelector<HTMLElement>('.table-column-actions')
-        if (!content || !actions) continue
-        const style = getComputedStyle(cell)
-        const padEnd = Number.parseFloat(style.paddingInlineEnd) || 0
-        const gap = Number.parseFloat(style.columnGap) || 0
-        const button = content.querySelector<HTMLElement>(
-          '.table-column-button',
-        )
-        const contentWidth = button ? button.scrollWidth : content.scrollWidth
-        if (
-          contentWidth + actions.offsetWidth + gap + padEnd >
-          cell.clientWidth + 1
-        ) {
-          needsWrap = true
-          break
-        }
-      }
+    ) {
+      const unwrappedWidth = tableNode.offsetWidth
+      tableNode.classList.remove('measuring-headers')
+      tableNode.classList.add('headers-wrapped')
+      needsWrap = tableNode.offsetWidth < unwrappedWidth - 1
+      tableNode.classList.remove('headers-wrapped')
+    } else {
+      tableNode.classList.remove('measuring-headers')
     }
-    tableNode.classList.remove('measuring-headers')
     tableNode.classList.toggle('headers-wrapped', needsWrap)
     lastWidth = tableNode.clientWidth
     lastContainerWidth = containerWidth()
