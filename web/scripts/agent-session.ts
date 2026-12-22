@@ -415,8 +415,8 @@ async function loadWasm(): Promise<void> {
       false,
     )
   }
-  const { initSync } = await import('@/wasm/planrs.js')
-  initSync({ module: readFileSync(wasm) })
+  const { initWasmSync } = await import('@/lib/api/wasm')
+  initWasmSync(readFileSync(wasm))
   wasmLoaded = true
 }
 
