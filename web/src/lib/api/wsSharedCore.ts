@@ -65,11 +65,14 @@ type ServerSlice =
   | { type: 'awareness_request'; document_id: string; slice: Uint8Array }
   | { type: 'access_changed'; slice: Uint8Array }
   | { type: 'notifications_changed'; slice: Uint8Array }
+  | { type: 'notifications_snapshot'; slice: Uint8Array }
+  | { type: 'recurring_tasks_changed'; slice: Uint8Array }
   | { type: 'document_reset'; document_id: string; slice: Uint8Array }
   | { type: 'error'; document_id?: string; message: string; slice: Uint8Array }
 
 const SOCKET_CONNECTING = 0
 const SOCKET_OPEN = 1
+const MAX_CACHED_NOTIFICATION_DELTAS = 64
 
 function modeKey(mode: SubscriptionMode): string {
   switch (mode.kind) {
@@ -227,6 +230,10 @@ function decodeClientSlices(frame: Uint8Array): ClientSlice[] {
         r.id()
         r.str()
         r.str()
+        slices.push({ type: 'other', slice: frame.subarray(start, r.offset) })
+        break
+      }
+      case 9: {
         slices.push({ type: 'other', slice: frame.subarray(start, r.offset) })
         break
       }
@@ -397,6 +404,25 @@ function decodeServerSlices(frame: Uint8Array): ServerSlice[] {
         })
         break
       }
+      case 14: {
+        r.list(() => r.str())
+        if (r.present()) r.str()
+        if (r.present()) r.str()
+        slices.push({
+          type: 'notifications_snapshot',
+          slice: frame.subarray(start, r.offset),
+        })
+        break
+      }
+      case 15: {
+        r.i64()
+        r.list(() => r.str())
+        slices.push({
+          type: 'recurring_tasks_changed',
+          slice: frame.subarray(start, r.offset),
+        })
+        break
+      }
       default:
         throw new Error(`Unknown ServerMessage ${tag}`)
     }
@@ -426,6 +452,9 @@ export class SharedWsMultiplexer {
   private ws: UnderlyingSocket | null = null
   private wsUrl: string | null = null
   private latestAccessFrame: ArrayBuffer | null = null
+  private latestNotificationFrames: ArrayBuffer[] = []
+  private notificationReplayOverflowed = false
+  private latestRecurringTasksFrame: ArrayBuffer | null = null
 
   constructor(private readonly createSocket: (url: string) => UnderlyingSocket) {}
 
@@ -506,6 +535,16 @@ export class SharedWsMultiplexer {
       if (this.latestAccessFrame) {
         this.postFrame(entry, this.latestAccessFrame.slice(0))
       }
+      if (this.notificationReplayOverflowed) {
+        this.ws.send(encodeClientMessage({ type: 'refresh_notifications' }))
+      } else {
+        for (const frame of this.latestNotificationFrames) {
+          this.postFrame(entry, frame.slice(0))
+        }
+        if (this.latestRecurringTasksFrame) {
+          this.postFrame(entry, this.latestRecurringTasksFrame.slice(0))
+        }
+      }
       return
     }
     if (
@@ -579,6 +618,9 @@ export class SharedWsMultiplexer {
 
   private clearSocketState(): void {
     this.latestAccessFrame = null
+    this.latestNotificationFrames = []
+    this.notificationReplayOverflowed = false
+    this.latestRecurringTasksFrame = null
     this.groupPorts.clear()
     this.docPorts.clear()
     this.pendingSubscribes.clear()
@@ -732,8 +774,35 @@ export class SharedWsMultiplexer {
           }
           break
         }
+        case 'notifications_snapshot': {
+          const buffer = copyBuffer(item.slice)
+          this.latestNotificationFrames = [buffer.slice(0)]
+          this.notificationReplayOverflowed = false
+          for (const entry of this.ports.values()) {
+            if (entry.active) this.postFrame(entry, buffer.slice(0))
+          }
+          break
+        }
         case 'notifications_changed': {
           const buffer = copyBuffer(item.slice)
+          if (this.latestNotificationFrames.length > 0) {
+            if (
+              this.latestNotificationFrames.length <=
+              MAX_CACHED_NOTIFICATION_DELTAS
+            ) {
+              this.latestNotificationFrames.push(buffer.slice(0))
+            } else {
+              this.notificationReplayOverflowed = true
+            }
+          }
+          for (const entry of this.ports.values()) {
+            if (entry.active) this.postFrame(entry, buffer.slice(0))
+          }
+          break
+        }
+        case 'recurring_tasks_changed': {
+          const buffer = copyBuffer(item.slice)
+          this.latestRecurringTasksFrame = buffer.slice(0)
           for (const entry of this.ports.values()) {
             if (entry.active) this.postFrame(entry, buffer.slice(0))
           }

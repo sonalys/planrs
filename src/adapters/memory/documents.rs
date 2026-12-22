@@ -959,6 +959,7 @@ impl InMemoryDocumentRepository {
             section_changes,
             detected_notifications,
             removed_recurring_task_ids: Vec::new(),
+            recurring_tasks_changed: false,
             folder_access_change: FolderAccessChange::None,
         };
         document.mentions = mentions_since(crdt, &document.mentions, event.created_at);
@@ -985,6 +986,11 @@ impl InMemoryDocumentRepository {
             true,
             false,
         );
+        let after_has_recurring = document
+            .triggers
+            .keys()
+            .any(|key| key.trigger_kind == RECURRING_TASK_DUE_KIND);
+        let recurring_tasks_changed = !before_recurring_tasks.is_empty() || after_has_recurring;
         let mut removed_recurring_task_ids = Vec::new();
         if !before_recurring_tasks.is_empty() {
             let after_present: HashSet<&str> = document
@@ -1002,6 +1008,7 @@ impl InMemoryDocumentRepository {
         }
         let mut event = event;
         event.removed_recurring_task_ids = removed_recurring_task_ids;
+        event.recurring_tasks_changed = recurring_tasks_changed;
         document.events.push(event.clone());
         document.author_id.get_or_insert(actor_id);
         document.updated_at = event.created_at;
@@ -1961,6 +1968,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
             section_changes: section_changes.clone(),
             detected_notifications: Vec::new(),
             removed_recurring_task_ids: Vec::new(),
+            recurring_tasks_changed: false,
             folder_access_change: FolderAccessChange::None,
         });
         document.mentions = mentions_since(&crdt, &document.mentions, now);
@@ -3633,6 +3641,7 @@ impl DocumentBatchWriter for InMemoryDocumentBatchWriter {
                         section_changes: Vec::new(),
                         detected_notifications: Vec::new(),
                         removed_recurring_task_ids: Vec::new(),
+                        recurring_tasks_changed: false,
                         folder_access_change: FolderAccessChange::None,
                     }
                 })

@@ -12,7 +12,16 @@ use crate::{
         error::HandlerError,
         events::{
             AccessEvent, AwarenessEvent, HubEvent, NotificationEvent, PublishedUpdate,
-            access_document_key, subscribe_access_events, subscribe_awareness, subscribe_updates,
+            RecurringTasksEvent, access_document_key, subscribe_access_events, subscribe_awareness,
+            subscribe_updates,
+        },
+        notifications::{
+            NotificationPageData, WS_NOTIFICATIONS_PAGE_LIMIT, drain_pending_notifications,
+            load_user_notifications_page,
+        },
+        push::{
+            DEFAULT_RECURRING_TASKS_LIMIT, KnownReadCursor, UserRecurringTasksData,
+            load_user_recurring_tasks,
         },
         router::AppState,
         session::SessionHash,
@@ -24,6 +33,7 @@ use crate::{
     crdt::CrdtDocument,
     ports::repository::{
         DocumentId, DocumentSectionChange, DocumentSummary, KnownDocumentState, LoadedDocument,
+        UserId,
     },
 };
 use axum::extract::ws::WebSocket;
@@ -157,12 +167,18 @@ pub(super) fn spawn_notifications_task(
                         break;
                     }
                 }
-                Ok(NotificationEvent::Refresh) | Err(broadcast::error::RecvError::Lagged(_)) => {
+                Ok(NotificationEvent::Refresh) => {
                     if events_tx
-                        .send(HubEvent::NotificationsChanged {
-                            notification: None,
-                            read_cursor: None,
-                        })
+                        .send(HubEvent::NotificationsRefresh { force: false })
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    if events_tx
+                        .send(HubEvent::NotificationsRefresh { force: true })
                         .await
                         .is_err()
                     {
@@ -172,6 +188,82 @@ pub(super) fn spawn_notifications_task(
                 Err(broadcast::error::RecvError::Closed) => break,
             }
         }
+    })
+}
+
+pub(super) fn spawn_recurring_tasks_task(
+    user_id: UserId,
+    mut recurring_events: broadcast::Receiver<RecurringTasksEvent>,
+    events_tx: tokio::sync::mpsc::Sender<HubEvent>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            let mut should_refresh = match recurring_events.recv().await {
+                Ok(RecurringTasksEvent::All) | Err(broadcast::error::RecvError::Lagged(_)) => true,
+                Ok(RecurringTasksEvent::Users(users)) => users.contains(&user_id),
+                Err(broadcast::error::RecvError::Closed) => break,
+            };
+            loop {
+                match recurring_events.try_recv() {
+                    Ok(RecurringTasksEvent::All)
+                    | Err(broadcast::error::TryRecvError::Lagged(_)) => {
+                        should_refresh = true;
+                    }
+                    Ok(RecurringTasksEvent::Users(users)) => {
+                        if users.contains(&user_id) {
+                            should_refresh = true;
+                        }
+                    }
+                    Err(broadcast::error::TryRecvError::Empty) => break,
+                    Err(broadcast::error::TryRecvError::Closed) => return,
+                }
+            }
+            if should_refresh
+                && events_tx
+                    .send(HubEvent::RecurringTasksRefresh)
+                    .await
+                    .is_err()
+            {
+                break;
+            }
+        }
+    })
+}
+
+pub(super) fn notifications_snapshot_message(
+    page: &NotificationPageData,
+) -> Result<WsServerMessage, String> {
+    let items = page
+        .items
+        .iter()
+        .map(serde_json::to_value)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())?;
+    let read_cursor = page
+        .read_cursor
+        .as_ref()
+        .map(serde_json::to_value)
+        .transpose()
+        .map_err(|error| error.to_string())?;
+    Ok(WsServerMessage::NotificationsSnapshot {
+        items,
+        next_cursor: page.next_cursor.clone(),
+        read_cursor,
+    })
+}
+
+pub(super) fn recurring_tasks_message(
+    data: &UserRecurringTasksData,
+) -> Result<WsServerMessage, String> {
+    let tasks = data
+        .tasks
+        .iter()
+        .map(serde_json::to_value)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())?;
+    Ok(WsServerMessage::RecurringTasksChanged {
+        checked_at_ms: data.checked_at_ms,
+        tasks,
     })
 }
 
@@ -267,6 +359,7 @@ impl WsSession<'_> {
                 document_id: None,
                 relations: Some(relations),
             } => {
+                self.last_relations.clone_from(&relations);
                 let subscribed = self
                     .subscriptions
                     .values()
@@ -290,9 +383,13 @@ impl WsSession<'_> {
                 for document_id in subscribed {
                     self.release_if_left(document_id);
                 }
-                true
+                self.sync_user_state_if_changed(socket).await
             }
             HubEvent::AccessChanged { .. } => true,
+            HubEvent::NotificationsRefresh { force } => {
+                self.handle_notifications_refresh(socket, force).await
+            }
+            HubEvent::RecurringTasksRefresh => self.handle_recurring_tasks_refresh(socket).await,
             HubEvent::Revoked => {
                 tracing::info!(
                     target: "session",
@@ -349,6 +446,9 @@ impl WsSession<'_> {
                 }
             }
             event => {
+                if matches!(event, HubEvent::NotificationsChanged { .. }) {
+                    *self.last_notifications_snapshot = None;
+                }
                 if let HubEvent::Update {
                     document_id,
                     mode,
@@ -376,6 +476,204 @@ impl WsSession<'_> {
                 }
             }
         }
+    }
+
+    pub(super) async fn send_full_user_refresh(&mut self, socket: &mut WebSocket) -> bool {
+        let Some(user_id) = self.actor_id else {
+            return true;
+        };
+        drain_pending_notifications(self.state).await;
+        let relations = match effective_relations(self.state, self.principal).await {
+            Ok(relations) => relations,
+            Err(error) => {
+                tracing::debug!(
+                    error = &error as &dyn std::error::Error,
+                    "Failed to load relations for notification refresh"
+                );
+                return true;
+            }
+        };
+        *self.last_relations = relations;
+        let (notifications_page, recurring) = match tokio::try_join!(
+            load_user_notifications_page(
+                self.state,
+                self.principal,
+                user_id,
+                Some(self.last_relations.as_slice()),
+                None,
+                WS_NOTIFICATIONS_PAGE_LIMIT,
+            ),
+            load_user_recurring_tasks(
+                self.state,
+                self.principal,
+                user_id,
+                self.user_groups,
+                self.last_relations.as_slice(),
+                KnownReadCursor::Unknown,
+                DEFAULT_RECURRING_TASKS_LIMIT,
+            ),
+        ) {
+            Ok(loaded) => loaded,
+            Err(error) => {
+                tracing::debug!(
+                    error = &error as &dyn std::error::Error,
+                    "Failed to reload notifications and recurring tasks"
+                );
+                return true;
+            }
+        };
+        let mut writer = FrameWriter::new();
+        let snapshot_msg = match notifications_snapshot_message(&notifications_page) {
+            Ok(msg) => msg,
+            Err(error) => {
+                tracing::debug!(%error, "Failed to serialize notifications snapshot");
+                return true;
+            }
+        };
+        let recurring_msg = match recurring_tasks_message(&recurring) {
+            Ok(msg) => msg,
+            Err(error) => {
+                tracing::debug!(%error, "Failed to serialize recurring tasks");
+                return true;
+            }
+        };
+        if writer.message(&snapshot_msg).is_err() || writer.message(&recurring_msg).is_err() {
+            return false;
+        }
+        *self.last_notifications_snapshot = Some(notifications_page);
+        *self.last_recurring_tasks = Some(recurring.tasks);
+        send_frame(socket, writer.finish()).await.is_ok()
+    }
+
+    async fn handle_notifications_refresh(&mut self, socket: &mut WebSocket, force: bool) -> bool {
+        let Some(user_id) = self.actor_id else {
+            return true;
+        };
+        drain_pending_notifications(self.state).await;
+        let notifications_page = match load_user_notifications_page(
+            self.state,
+            self.principal,
+            user_id,
+            Some(self.last_relations.as_slice()),
+            None,
+            WS_NOTIFICATIONS_PAGE_LIMIT,
+        )
+        .await
+        {
+            Ok(page) => page,
+            Err(error) => {
+                tracing::debug!(
+                    error = &error as &dyn std::error::Error,
+                    "Failed to reload notifications snapshot"
+                );
+                return true;
+            }
+        };
+        if !force && self.last_notifications_snapshot.as_ref() == Some(&notifications_page) {
+            return true;
+        }
+        let msg = match notifications_snapshot_message(&notifications_page) {
+            Ok(msg) => msg,
+            Err(error) => {
+                tracing::debug!(%error, "Failed to serialize notifications snapshot");
+                return true;
+            }
+        };
+        *self.last_notifications_snapshot = Some(notifications_page);
+        send_ws_message(socket, &msg).await.is_ok()
+    }
+
+    async fn handle_recurring_tasks_refresh(&mut self, socket: &mut WebSocket) -> bool {
+        let Some(user_id) = self.actor_id else {
+            return true;
+        };
+        let recurring = match load_user_recurring_tasks(
+            self.state,
+            self.principal,
+            user_id,
+            self.user_groups,
+            self.last_relations.as_slice(),
+            KnownReadCursor::Unknown,
+            DEFAULT_RECURRING_TASKS_LIMIT,
+        )
+        .await
+        {
+            Ok(data) => data,
+            Err(error) => {
+                tracing::debug!(
+                    error = &error as &dyn std::error::Error,
+                    "Failed to reload recurring tasks"
+                );
+                return true;
+            }
+        };
+        if self.last_recurring_tasks.as_ref() == Some(&recurring.tasks) {
+            return true;
+        }
+        let msg = match recurring_tasks_message(&recurring) {
+            Ok(msg) => msg,
+            Err(error) => {
+                tracing::debug!(%error, "Failed to serialize recurring tasks");
+                return true;
+            }
+        };
+        *self.last_recurring_tasks = Some(recurring.tasks);
+        send_ws_message(socket, &msg).await.is_ok()
+    }
+
+    async fn sync_user_state_if_changed(&mut self, socket: &mut WebSocket) -> bool {
+        let Some(user_id) = self.actor_id else {
+            return true;
+        };
+        let (notifications_page, recurring) = match tokio::try_join!(
+            load_user_notifications_page(
+                self.state,
+                self.principal,
+                user_id,
+                Some(self.last_relations.as_slice()),
+                None,
+                WS_NOTIFICATIONS_PAGE_LIMIT,
+            ),
+            load_user_recurring_tasks(
+                self.state,
+                self.principal,
+                user_id,
+                self.user_groups,
+                self.last_relations.as_slice(),
+                KnownReadCursor::Unknown,
+                DEFAULT_RECURRING_TASKS_LIMIT,
+            ),
+        ) {
+            Ok(loaded) => loaded,
+            Err(error) => {
+                tracing::debug!(
+                    error = &error as &dyn std::error::Error,
+                    "Failed to sync notifications and recurring tasks after access change"
+                );
+                return true;
+            }
+        };
+        let mut writer = FrameWriter::new();
+        if self.last_notifications_snapshot.as_ref() != Some(&notifications_page) {
+            if let Ok(msg) = notifications_snapshot_message(&notifications_page)
+                && writer.message(&msg).is_err()
+            {
+                return false;
+            }
+            *self.last_notifications_snapshot = Some(notifications_page);
+        }
+        if self.last_recurring_tasks.as_ref() != Some(&recurring.tasks) {
+            if let Ok(msg) = recurring_tasks_message(&recurring)
+                && writer.message(&msg).is_err()
+            {
+                return false;
+            }
+            *self.last_recurring_tasks = Some(recurring.tasks);
+        }
+        if writer.is_empty() {
+            return true;
+        }
+        send_frame(socket, writer.finish()).await.is_ok()
     }
 }
 struct SubscribeRequest {
@@ -815,7 +1113,11 @@ async fn relay_hub_event(socket: &mut WebSocket, event: HubEvent) -> Result<(), 
             },
         )
         .await?),
-        HubEvent::Resync { .. } | HubEvent::AccessChanged { .. } | HubEvent::Revoked => Ok(()),
+        HubEvent::Resync { .. }
+        | HubEvent::AccessChanged { .. }
+        | HubEvent::NotificationsRefresh { .. }
+        | HubEvent::RecurringTasksRefresh
+        | HubEvent::Revoked => Ok(()),
     }
 }
 

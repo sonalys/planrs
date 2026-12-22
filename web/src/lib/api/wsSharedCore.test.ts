@@ -705,6 +705,95 @@ describe('SharedWsMultiplexer', () => {
       },
     ])
   })
+
+  it('replays cached notifications_snapshot, deltas, and recurring_tasks_changed to joining tabs and refreshes on overflow', () => {
+    const sockets: MockSocket[] = []
+    const mux = new SharedWsMultiplexer((url) => {
+      const socket = new MockSocket(url)
+      sockets.push(socket)
+      return socket
+    })
+
+    const tab1 = new MockPort()
+    const tab2 = new MockPort()
+    const tab3 = new MockPort()
+    const id1 = mux.attach(tab1)
+    const id2 = mux.attach(tab2)
+    const id3 = mux.attach(tab3)
+
+    mux.handleMessage(id1, {
+      type: 'connect',
+      url: 'ws://localhost/api/ws?wire=13',
+    })
+    sockets[0].open()
+    sockets[0].deliver(
+      {
+        type: 'access_changed',
+        relations: [],
+      },
+      {
+        type: 'notifications_snapshot',
+        items: [{ id: 'n-1', title: 'Initial' }],
+        next_cursor: 'cur-1',
+      },
+      {
+        type: 'recurring_tasks_changed',
+        checked_at_ms: 1000,
+        tasks: [{ task_id: 't-1', title: 'Water plants' }],
+      },
+    )
+    sockets[0].deliver({
+      type: 'notifications_changed',
+      notification: { id: 'n-2', title: 'Live' },
+    })
+
+    mux.handleMessage(id2, {
+      type: 'connect',
+      url: 'ws://localhost/api/ws?wire=13',
+    })
+    expect(tab2.serverMessages()).toEqual([
+      { type: 'access_changed', relations: [] },
+      {
+        type: 'notifications_snapshot',
+        items: [{ id: 'n-1', title: 'Initial' }],
+        next_cursor: 'cur-1',
+      },
+      {
+        type: 'notifications_changed',
+        notification: { id: 'n-2', title: 'Live' },
+      },
+      {
+        type: 'recurring_tasks_changed',
+        checked_at_ms: 1000,
+        tasks: [{ task_id: 't-1', title: 'Water plants' }],
+      },
+    ])
+
+    sockets[0].sent.length = 0
+    for (let i = 0; i < 65; i += 1) {
+      sockets[0].deliver({
+        type: 'notifications_changed',
+        notification: { id: `n-extra-${i}` },
+      })
+    }
+
+    mux.handleMessage(id3, {
+      type: 'connect',
+      url: 'ws://localhost/api/ws?wire=13',
+    })
+    expect(
+      sockets[0].sent.flatMap((frame) => decodeClientFrame(frame)),
+    ).toEqual([{ type: 'refresh_notifications' }])
+
+    sockets[0].sent.length = 0
+    mux.handleMessage(id1, {
+      type: 'frame',
+      data: clientFrame({ type: 'refresh_notifications' }),
+    })
+    expect(
+      sockets[0].sent.flatMap((frame) => decodeClientFrame(frame)),
+    ).toEqual([{ type: 'refresh_notifications' }])
+  })
 })
 
 describe('openHubWebSocket fallback', () => {

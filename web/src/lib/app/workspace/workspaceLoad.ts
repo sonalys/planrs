@@ -70,8 +70,7 @@ import { clearTrashState, loadTrash } from './trash.svelte'
 import {
   clearNotificationsState,
   flushPendingMobileNotificationReads,
-  loadNotifications,
-  startOfflineNotificationScanner,
+  initNotificationsSession,
 } from './notifications.svelte'
 import { clearFavoritesState, loadFavorites } from './favorites.svelte'
 import {
@@ -172,8 +171,7 @@ export async function loadWorkspace(): Promise<void> {
     void flushPendingMobileNotificationReads()
     void loadFavorites()
     void loadViewPreferences(true)
-    void loadNotifications()
-    startOfflineNotificationScanner()
+    initNotificationsSession()
   } else {
     clearFavoritesState()
     clearNotificationsState()

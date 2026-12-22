@@ -100,8 +100,12 @@ import {
   discardUpdatesRequiring,
   documentSynced,
   replayPendingContent,
+  requestNotificationsRefresh as requestNotificationsRefreshTransport,
   subscribeAccess as subscribeAccessTransport,
   subscribeNotifications as subscribeNotificationsTransport,
+  subscribeRecurringTasks as subscribeRecurringTasksTransport,
+  type NotificationLivePayload,
+  type RecurringTasksLivePayload,
 } from './socket'
 import type { UpdateAppearancePayload } from './themes'
 import {
@@ -260,12 +264,19 @@ export class WorkspaceClient implements WorkspaceSocket {
   }
 
   subscribeNotifications(
-    handler: (payload: {
-      notification?: unknown
-      read_cursor?: unknown
-    }) => void,
+    handler: (payload: NotificationLivePayload) => void,
   ): () => void {
     return subscribeNotificationsTransport(handler)
+  }
+
+  subscribeRecurringTasks(
+    handler: (payload: RecurringTasksLivePayload) => void,
+  ): () => void {
+    return subscribeRecurringTasksTransport(handler)
+  }
+
+  requestNotificationsRefresh(): boolean {
+    return requestNotificationsRefreshTransport()
   }
 
   private async call<T>(

@@ -1,14 +1,12 @@
 use super::access::{
-    AccessPrincipal, can_manage_workspace, document_access_by_id,
-    document_access_contexts_with_relations, document_with_access, effective_access,
-    effective_relations,
+    AccessPrincipal, can_manage_workspace, document_access_by_id, document_with_access,
 };
 use super::automations::document_automations_for_principal;
 use super::blobs::{BlobReferenceError, add_blob_reference_for_principal, from_another_origin};
 use super::error::{ApiErrorCode, ApiOpError, ServiceError, api_error_response, client_message};
 use super::events::{
-    NotificationEvent, publish_document_access_change, publish_document_reset,
-    publish_notification_event,
+    NotificationEvent, RecurringTasksEvent, publish_document_access_change, publish_document_reset,
+    publish_notification_event, publish_recurring_tasks_changed,
 };
 use super::groups::{create_group_op, delete_group_op};
 use super::invitations::{
@@ -1016,183 +1014,31 @@ impl GraphqlQuery {
             ));
         };
         super::notifications::drain_pending_notifications(&context.state).await;
-        let mut cursor = match before.as_deref() {
+        let cursor = match before.as_deref() {
             Some(raw) if !raw.trim().is_empty() => {
                 Some(planrs_api::parse_notification_page_cursor(raw).map_err(graphql_message)?)
             }
             _ => None,
         };
         let page_limit = planrs_api::clamp_notifications_limit(limit);
-        let (read_cursor, relations, first_batch) = tokio::try_join!(
-            async {
-                context
-                    .state
-                    .dependencies
-                    .user_repository
-                    .get_notification_read_cursor(user.user_id)
-                    .await
-                    .map_err(graphql_repository_error)
-            },
-            async {
-                effective_relations(&context.state, &context.principal)
-                    .await
-                    .map_err(graphql_repository_error)
-            },
-            async {
-                context
-                    .state
-                    .dependencies
-                    .user_repository
-                    .list_user_notifications(user.user_id, cursor, page_limit + 1)
-                    .await
-                    .map_err(graphql_repository_error)
-            },
-        )?;
-        let mut prefetched = Some(first_batch);
-        let mut kept: Vec<crate::ports::repository::UserNotificationRecord> =
-            Vec::with_capacity(page_limit + 1);
-        let mut has_more = false;
-        let mut exhausted = false;
-        let mut last_scanned_key: Option<(chrono::DateTime<chrono::Utc>, uuid::Uuid)> = None;
-        for _ in 0..5 {
-            let batch = if let Some(first) = prefetched.take() {
-                first
-            } else {
-                context
-                    .state
-                    .dependencies
-                    .user_repository
-                    .list_user_notifications(user.user_id, cursor, page_limit + 1)
-                    .await
-                    .map_err(graphql_repository_error)?
-            };
-            if batch.is_empty() {
-                exhausted = true;
-                break;
-            }
-            let fetched_full = batch.len() > page_limit;
-            let last_batch_key = batch.last().and_then(|item| {
-                let ts = chrono::DateTime::parse_from_rfc3339(&item.created_at)
-                    .ok()?
-                    .with_timezone(&chrono::Utc);
-                let id = uuid::Uuid::parse_str(&item.id).ok()?;
-                Some((ts, id))
-            });
-            let mut doc_ids = Vec::new();
-            let mut seen_docs = HashSet::new();
-            for item in &batch {
-                if let Some(doc_id) = item.document_id
-                    && seen_docs.insert(doc_id)
-                {
-                    doc_ids.push(doc_id);
-                }
-                let crate::ports::repository::NotificationAction::Redirect {
-                    document_id: ref target_str,
-                    ..
-                } = item.action;
-                if let Ok(target_doc_id) = DocumentId::parse(target_str)
-                    && seen_docs.insert(target_doc_id)
-                {
-                    doc_ids.push(target_doc_id);
-                }
-            }
-            let readable_docs: HashSet<DocumentId> = if doc_ids.is_empty() {
-                HashSet::new()
-            } else {
-                let summaries = context
-                    .state
-                    .dependencies
-                    .document_repository
-                    .get_document_summaries(&doc_ids)
-                    .await
-                    .map_err(graphql_repository_error)?;
-                let (control, chains) = document_access_contexts_with_relations(
-                    &context.state,
-                    &context.principal,
-                    &summaries,
-                    relations.clone(),
-                )
-                .await
-                .map_err(graphql_repository_error)?;
-                summaries
-                    .iter()
-                    .zip(chains)
-                    .filter_map(|(summary, metas)| {
-                        if summary.deleted_at.is_some() {
-                            return None;
-                        }
-                        let access = effective_access(
-                            &context.principal,
-                            control.document_access(&metas[0]),
-                            false,
-                        );
-                        access.can_read().then_some(summary.id)
-                    })
-                    .collect()
-            };
-            for mut item in batch {
-                if item
-                    .document_id
-                    .is_some_and(|doc_id| !readable_docs.contains(&doc_id))
-                {
-                    continue;
-                }
-                let crate::ports::repository::NotificationAction::Redirect {
-                    document_id: ref target_str,
-                    ..
-                } = item.action;
-                if let Ok(target_doc_id) = DocumentId::parse(target_str)
-                    && Some(target_doc_id) != item.document_id
-                    && !readable_docs.contains(&target_doc_id)
-                {
-                    if let Some(owner_doc_id) = item.document_id {
-                        item.action = crate::ports::repository::NotificationAction::Redirect {
-                            document_id: owner_doc_id.to_string(),
-                            block_id: None,
-                            property: None,
-                            label: None,
-                        };
-                    } else {
-                        continue;
-                    }
-                }
-                if kept.len() == page_limit {
-                    has_more = true;
-                    break;
-                }
-                kept.push(item);
-            }
-            if has_more {
-                break;
-            }
-            if !fetched_full {
-                exhausted = true;
-                break;
-            }
-            let Some(next_key) = last_batch_key else {
-                exhausted = true;
-                break;
-            };
-            last_scanned_key = Some(next_key);
-            cursor = Some(next_key);
-        }
-        let next_cursor = if has_more {
-            kept.last().and_then(|item| {
-                let ts = chrono::DateTime::parse_from_rfc3339(&item.created_at)
-                    .ok()?
-                    .with_timezone(&chrono::Utc);
-                let id = uuid::Uuid::parse_str(&item.id).ok()?;
-                Some(planrs_api::format_notification_page_cursor(ts, id))
-            })
-        } else if !exhausted {
-            last_scanned_key.map(|(ts, id)| planrs_api::format_notification_page_cursor(ts, id))
-        } else {
-            None
-        };
+        let page = super::notifications::load_user_notifications_page(
+            &context.state,
+            &context.principal,
+            user.user_id,
+            None,
+            cursor,
+            page_limit,
+        )
+        .await
+        .map_err(graphql_repository_error)?;
         Ok(GraphqlNotificationPage {
-            items: kept.into_iter().map(graphql_user_notification).collect(),
-            next_cursor,
-            read_cursor: read_cursor.map(graphql_notification_read_cursor),
+            items: page
+                .items
+                .into_iter()
+                .map(graphql_user_notification)
+                .collect(),
+            next_cursor: page.next_cursor,
+            read_cursor: page.read_cursor.map(graphql_notification_read_cursor),
         })
     }
 
@@ -2393,6 +2239,10 @@ impl GraphqlMutation {
             user.user_id,
             NotificationEvent::CursorUpdated(saved.clone()),
         );
+        publish_recurring_tasks_changed(
+            &context.state,
+            RecurringTasksEvent::Users(vec![user.user_id]),
+        );
         Ok(graphql_notification_read_cursor(saved))
     }
 
@@ -2421,6 +2271,12 @@ impl GraphqlMutation {
                 user.user_id,
                 NotificationEvent::Created(Box::new(record.clone())),
             );
+            if record.kind == crate::ports::repository::NotificationKind::RecurringTaskDue {
+                publish_recurring_tasks_changed(
+                    &context.state,
+                    RecurringTasksEvent::Users(vec![user.user_id]),
+                );
+            }
         }
         Ok(updated.map(graphql_user_notification))
     }

@@ -210,7 +210,9 @@ import {
   closeNotifications,
   flushPendingMobileNotificationReads,
   handleLiveNotificationEvent,
-  loadNotifications,
+  handleLiveRecurringTasksEvent,
+  handleNotificationsTransportConnected,
+  handleNotificationsTransportDisconnected,
   notificationsState,
   openMobileNotificationTarget,
   openNotifications,
@@ -283,7 +285,6 @@ export function registerAppLifecycle(): () => void {
       applySyncedNotificationCursor(cursor),
     onNotificationSynced: (notification) =>
       applySyncedNotification(notification),
-    refreshNotifications: () => loadNotifications(),
 
     loadWorkspace: () => loadWorkspace(),
     loadPublicWorkspace: () => loadPublicWorkspace(),
@@ -566,6 +567,9 @@ export function startApp() {
   const unsubscribeNotifications = workspace.subscribeNotifications(
     handleLiveNotificationEvent,
   )
+  const unsubscribeRecurringTasks = workspace.subscribeRecurringTasks(
+    handleLiveRecurringTasksEvent,
+  )
   const stopUpdateWatcher = startAppUpdateWatcher()
   const stopAndroidWatcher = startAndroidAppWatcher()
   const stopIncomingShare = startIncomingShareWatcher()
@@ -632,9 +636,6 @@ export function startApp() {
     (url, id, tag) => {
       void openMobileNotificationTarget(url, id, tag)
     },
-    () => {
-      if (authState.session) void loadNotifications()
-    },
   )
   let hadOpenTransport = false
   const unsubscribeConnection = subscribeConnectionStatus((status, detail) => {
@@ -652,6 +653,7 @@ export function startApp() {
     }
     if (connectionState.connectionMenuOpen) void refreshPendingSyncCount()
     if (opened) {
+      handleNotificationsTransportConnected()
       if ((reconnected || !replayAllowed()) && authState.session) {
         void confirmAccountAfterReconnect().then((confirmed) => {
           if (!confirmed) return
@@ -659,7 +661,8 @@ export function startApp() {
             void warmUserBlobCatalog()
             void syncExistingPushSubscription()
           }
-          void flushWorkspaceQueues(false).then(() => loadNotifications())
+          void flushPendingMobileNotificationReads()
+          void flushWorkspaceQueues(false)
         })
       }
       if (reconnected) {
@@ -670,6 +673,8 @@ export function startApp() {
       }
       void replayDevicePendingUpdates()
       void refreshPluginCatalog()
+    } else if (status !== 'open') {
+      handleNotificationsTransportDisconnected()
     }
   })
 
@@ -931,6 +936,7 @@ export function startApp() {
     document.removeEventListener('drop', internalDragListener, true)
     unsubscribeAccess()
     unsubscribeNotifications()
+    unsubscribeRecurringTasks()
     stopOfflineNotificationScanner()
     unsubscribeConnection()
     if (documentsState.pageMetaRefreshTimer)

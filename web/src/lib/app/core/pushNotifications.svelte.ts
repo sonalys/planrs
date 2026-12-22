@@ -1,4 +1,3 @@
-import { parsePlanrsErrorBody } from '@/lib/api/errors'
 import {
   type AndroidNotificationOpenPayload,
   type AndroidPushReceivedPayload,
@@ -44,18 +43,6 @@ export interface PushConfigPayload {
   vapid_public_key: string | null
 }
 
-export interface UnreadServerNotificationItem {
-  id: string
-  kind: string
-  title: string
-  body: string
-  tag: string
-  url: string
-  document_id: string | null
-  block_id: string | null
-  created_at: string
-}
-
 export interface UserRecurringTaskItem {
   document_id: string
   document_title: string
@@ -80,16 +67,6 @@ export interface UserRecurringTaskItem {
   notification_body: string
   url: string
 }
-
-export type FetchUserRecurringTasksOutcome =
-  | {
-      status: 'ok'
-      checkedAtMs: number
-      tasks: UserRecurringTaskItem[]
-      unreadNotifications: UnreadServerNotificationItem[]
-    }
-  | { status: 'unauthorized' }
-  | { status: 'unreachable' }
 
 export interface MobileNotificationInput {
   title: string
@@ -1000,62 +977,6 @@ export async function cleanupPushOnSignOut(): Promise<void> {
   pushState.error = ''
   pushState.notice = ''
   await clearPushMetaDb()
-}
-
-export async function fetchUserRecurringTasks(
-  limit = 64,
-): Promise<FetchUserRecurringTasksOutcome> {
-  const controller =
-    typeof AbortController !== 'undefined' ? new AbortController() : null
-  const timer = controller
-    ? setTimeout(() => controller.abort(), VERIFY_DUE_TIMEOUT_MS)
-    : null
-  try {
-    const response = await fetch(
-      `/api/push/recurring-tasks?limit=${encodeURIComponent(String(limit))}`,
-      {
-        method: 'GET',
-        credentials: 'include',
-        cache: 'no-store',
-        signal: controller?.signal,
-      },
-    )
-    if (response.status === 401) {
-      const text = await response.text().catch(() => '')
-      const parsed = parsePlanrsErrorBody(text)
-      if (
-        parsed &&
-        (parsed.code === 'SESSION_EXPIRED' ||
-          parsed.code === 'UNAUTHENTICATED')
-      ) {
-        return { status: 'unauthorized' }
-      }
-      return { status: 'unreachable' }
-    }
-    if (!response.ok) {
-      return { status: 'unreachable' }
-    }
-    const payload = (await response.json()) as {
-      checked_at_ms?: number
-      tasks?: UserRecurringTaskItem[]
-      unread_notifications?: UnreadServerNotificationItem[]
-    }
-    return {
-      status: 'ok',
-      checkedAtMs:
-        typeof payload.checked_at_ms === 'number'
-          ? payload.checked_at_ms
-          : Date.now(),
-      tasks: Array.isArray(payload.tasks) ? payload.tasks : [],
-      unreadNotifications: Array.isArray(payload.unread_notifications)
-        ? payload.unread_notifications
-        : [],
-    }
-  } catch {
-    return { status: 'unreachable' }
-  } finally {
-    if (timer !== null) clearTimeout(timer)
-  }
 }
 
 export async function markPushNotificationReadOnServer(

@@ -77,6 +77,21 @@ export function setInternalSocketFactory(
   internalSocketFactory = factory
 }
 
+export interface NotificationLivePayload {
+  notification?: unknown
+  read_cursor?: unknown
+  snapshot?: {
+    items: unknown[]
+    next_cursor?: string
+    read_cursor?: unknown
+  }
+}
+
+export interface RecurringTasksLivePayload {
+  checked_at_ms: number
+  tasks: unknown[]
+}
+
 const NO_GROUPS: ReadonlySet<HubGroup> = new Set()
 
 class GroupIndex {
@@ -161,6 +176,17 @@ class DocumentHub {
 
   private wireMismatch = false
   private readonly onlineHandler = () => this.reconnectNow()
+  private readonly visibilityHandler = () => {
+    if (
+      typeof document !== 'undefined' &&
+      document.visibilityState === 'visible' &&
+      !this.ws &&
+      this.reconnectTimer &&
+      this.hasSubscribers()
+    ) {
+      this.reconnectNow()
+    }
+  }
   private readonly connectionHandlers = new Set<
     (status: SocketStatus, detail: string) => void
   >()
@@ -168,7 +194,10 @@ class DocumentHub {
     (relations: AccessRelation[], meta?: { livePush: boolean }) => void
   >()
   private readonly notificationHandlers = new Set<
-    (payload: { notification?: unknown; read_cursor?: unknown }) => void
+    (payload: NotificationLivePayload) => void
+  >()
+  private readonly recurringTasksHandlers = new Set<
+    (payload: RecurringTasksLivePayload) => void
   >()
 
   private receivedAccessSnapshotOnSocket = false
@@ -225,10 +254,7 @@ class DocumentHub {
   }
 
   registerNotificationHandler(
-    handler: (payload: {
-      notification?: unknown
-      read_cursor?: unknown
-    }) => void,
+    handler: (payload: NotificationLivePayload) => void,
   ): () => void {
     this.notificationHandlers.add(handler)
     this.ensureSocket()
@@ -237,6 +263,29 @@ class DocumentHub {
       if (!this.hasSubscribers()) {
         this.closeSocket()
       }
+    }
+  }
+
+  registerRecurringTasksHandler(
+    handler: (payload: RecurringTasksLivePayload) => void,
+  ): () => void {
+    this.recurringTasksHandlers.add(handler)
+    this.ensureSocket()
+    return () => {
+      this.recurringTasksHandlers.delete(handler)
+      if (!this.hasSubscribers()) {
+        this.closeSocket()
+      }
+    }
+  }
+
+  requestNotificationsRefresh(): boolean {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false
+    try {
+      this.queueMessage({ type: 'refresh_notifications' })
+      return true
+    } catch {
+      return false
     }
   }
 
@@ -272,6 +321,7 @@ class DocumentHub {
     return (
       this.accessHandlers.size > 0 ||
       this.notificationHandlers.size > 0 ||
+      this.recurringTasksHandlers.size > 0 ||
       this.connectionHandlers.size > 0
     )
   }
@@ -786,6 +836,10 @@ class DocumentHub {
       window.removeEventListener('online', this.onlineHandler)
       window.addEventListener('online', this.onlineHandler)
     }
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.visibilityHandler)
+      document.addEventListener('visibilitychange', this.visibilityHandler)
+    }
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       this.markOffline()
       return
@@ -884,7 +938,12 @@ class DocumentHub {
     this.ws = null
     this.connecting = false
     this.receivedAccessSnapshotOnSocket = false
-    if (!this.hasSubscribers()) this.reconnectedAccess = false
+    if (!this.hasSubscribers()) {
+      this.reconnectedAccess = false
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', this.visibilityHandler)
+      }
+    }
     this.forgetInFlight()
     this.replayController.closeAllOwned()
     if (
@@ -1316,6 +1375,27 @@ class DocumentHub {
         }
         break
       }
+      case 'notifications_snapshot': {
+        for (const handler of this.notificationHandlers) {
+          handler({
+            snapshot: {
+              items: message.items,
+              next_cursor: message.next_cursor,
+              read_cursor: message.read_cursor,
+            },
+          })
+        }
+        break
+      }
+      case 'recurring_tasks_changed': {
+        for (const handler of this.recurringTasksHandlers) {
+          handler({
+            checked_at_ms: message.checked_at_ms,
+            tasks: message.tasks,
+          })
+        }
+        break
+      }
       case 'error': {
         const sockets = message.document_id
           ? this.socketsForDocument(message.document_id)
@@ -1427,12 +1507,19 @@ export function subscribeAccess(
 }
 
 export function subscribeNotifications(
-  handler: (payload: {
-    notification?: unknown
-    read_cursor?: unknown
-  }) => void,
+  handler: (payload: NotificationLivePayload) => void,
 ): () => void {
   return hub.registerNotificationHandler(handler)
+}
+
+export function subscribeRecurringTasks(
+  handler: (payload: RecurringTasksLivePayload) => void,
+): () => void {
+  return hub.registerRecurringTasksHandler(handler)
+}
+
+export function requestNotificationsRefresh(): boolean {
+  return hub.requestNotificationsRefresh()
 }
 
 export function subscribeConnectionStatus(

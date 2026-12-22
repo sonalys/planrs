@@ -13,10 +13,15 @@ import {
   readCachedServerNotifications,
   readCachedState,
   readOfflineNotifications,
+  readQueuedNotificationCursor,
   readQueuedNotificationReads,
   removeQueuedNotificationRead,
   snapshotFromState,
 } from '@/lib/api/offline'
+import type {
+  NotificationLivePayload,
+  RecurringTasksLivePayload,
+} from '@/lib/api/socket'
 import { errorText } from '@/lib/api/wasm'
 import {
   evaluateRecurringTask,
@@ -79,11 +84,11 @@ import {
 } from '@/lib/app/core/pushMetaDb'
 import {
   dismissDisplayedNotifications,
-  fetchUserRecurringTasks,
   markPushNotificationReadOnServer,
   pushState,
   showMobileNotification,
   syncPeriodicRecurringCheck,
+  type UserRecurringTaskItem,
 } from '@/lib/app/core/pushNotifications.svelte'
 import {
   openDocumentReference,
@@ -103,7 +108,7 @@ const MAX_OFFLINE_NOTIFICATIONS = 200
 const MAX_OFFLINE_SCAN_DOCS = 64
 const MIN_PERIODIC_SYNC_INTERVAL_MS = 3 * 60 * 60 * 1000
 const MIN_WAKEUP_DELAY_MS = 1_000
-const RESUME_REFRESH_MIN_INTERVAL_MS = 2_000
+const WS_REFRESH_TIMEOUT_MS = 5_000
 
 class NotificationsState {
   pageOpen = $state(false)
@@ -140,7 +145,6 @@ let scannerActive = false
 let scannerListenersAttached = false
 let scanning = false
 let checkingDue = false
-let lastScheduleSyncAtMs = 0
 let scheduleWarmedForUser: string | null = null
 let persistedHydratedForUser: string | null = null
 let persistedHadSchedule = false
@@ -149,7 +153,10 @@ let persistedHydratePromise: Promise<{
   skippedAny: boolean
 }> | null = null
 let inFlightLoad: Promise<void> | null = null
-let lastServerLoadAtMs = 0
+let pendingWsNotificationEvents: NotificationLivePayload[] = []
+let pendingWsRecurringTasks: RecurringTasksLivePayload | null = null
+let pendingWsRefreshResolve: (() => void) | null = null
+let pendingWsRefreshTimer: ReturnType<typeof setTimeout> | null = null
 const scheduledByDoc = new Map<string, ScheduledRecurringTask[]>()
 const locallySyncedDocIds = new Set<string>()
 const recurringPresenceCache = new Map<
@@ -572,8 +579,21 @@ export function isUnreadNotification(notification: UserNotification): boolean {
   )
 }
 
+function resolvePendingWsRefresh(): void {
+  if (pendingWsRefreshTimer !== null) {
+    clearTimeout(pendingWsRefreshTimer)
+    pendingWsRefreshTimer = null
+  }
+  const resolve = pendingWsRefreshResolve
+  pendingWsRefreshResolve = null
+  resolve?.()
+}
+
 export function clearNotificationsState(): void {
   stopOfflineNotificationScanner()
+  resolvePendingWsRefresh()
+  pendingWsNotificationEvents = []
+  pendingWsRecurringTasks = null
   recurringPresenceCache.clear()
   scheduledByDoc.clear()
   locallySyncedDocIds.clear()
@@ -581,9 +601,7 @@ export function clearNotificationsState(): void {
   persistedHydratedForUser = null
   persistedHadSchedule = false
   persistedHydratePromise = null
-  lastScheduleSyncAtMs = 0
   inFlightLoad = null
-  lastServerLoadAtMs = 0
   notificationsState.pageOpen = false
   notificationsState.popoverOpen = false
   notificationsState.serverItems = []
@@ -690,17 +708,120 @@ export function syncNotificationsFromStorage(): void {
   dismissReadNotificationsInTray()
 }
 
-export function handleLiveNotificationEvent(payload: {
-  notification?: unknown
+function applyNotificationsSnapshot(snapshot: {
+  items: unknown[]
+  next_cursor?: string
   read_cursor?: unknown
 }): void {
-  if (!authState.session) return
+  const wasLoaded = notificationsState.loaded
+  const previousIds = new Set<string>()
+  const previousDedupKeys = new Set<string>()
+  const currentReadAtById = new Map<string, string>()
+  for (const item of notificationsState.serverItems) {
+    previousIds.add(item.id)
+    if (item.dedup_key) previousDedupKeys.add(item.dedup_key)
+    if (item.read_at) currentReadAtById.set(item.id, item.read_at)
+  }
+  const queuedReadIds = new Set(readQueuedNotificationReads())
+  const nowIso = new Date().toISOString()
+
+  const parsedItems: UserNotification[] = []
+  for (const raw of snapshot.items) {
+    const parsed = parseServerNotification(raw)
+    if (!parsed) continue
+    if (isNotificationDocumentTrashed(parsed)) {
+      dismissNotificationInTray(parsed)
+      continue
+    }
+    let item = sanitizeNotificationForTrashedTargets(parsed)
+    if (!item.read_at) {
+      const existingReadAt = currentReadAtById.get(item.id)
+      if (existingReadAt) {
+        item = { ...item, read_at: existingReadAt }
+      } else if (queuedReadIds.has(item.id)) {
+        item = { ...item, read_at: nowIso }
+      }
+    }
+    parsedItems.push(item)
+  }
+  parsedItems.sort(compareNotificationDesc)
+
+  notificationsState.serverItems = parsedItems
+  cacheServerNotifications(parsedItems)
+  pruneSupersededOfflineItems()
+  pruneTrashedNotifications()
+  notificationsState.nextCursor =
+    typeof snapshot.next_cursor === 'string' && snapshot.next_cursor !== ''
+      ? snapshot.next_cursor
+      : null
+
+  const parsedCursor = parseReadCursor(snapshot.read_cursor)
+  const queuedCursor = readQueuedNotificationCursor()?.cursor ?? null
+  const mergedCursor = mergeReadCursors(
+    mergeReadCursors(notificationsState.readCursor, queuedCursor),
+    parsedCursor,
+  )
+  notificationsState.readCursor = mergedCursor
+  if (mergedCursor) cacheNotificationCursor(mergedCursor)
+
+  notificationsState.loaded = true
+  notificationsState.loading = false
+  notificationsState.error = ''
+  resolvePendingWsRefresh()
+  pruneConfirmedReadIds()
+  dismissReadNotificationsInTray()
+  syncPendingFlag()
+
+  if (wasLoaded && isNotificationWindowUnfocused() && !hasActiveServerPush()) {
+    for (const item of parsedItems) {
+      const seenBefore =
+        previousIds.has(item.id) ||
+        (typeof item.dedup_key === 'string' &&
+          previousDedupKeys.has(item.dedup_key))
+      if (!seenBefore && isUnreadNotification(item)) {
+        void showMobileNotification(
+          {
+            title: item.title,
+            body: item.body,
+            tag: item.dedup_key ?? item.id,
+            url: notificationActionUrl(item),
+            id: item.id,
+            kind: item.kind,
+            documentId: item.document_id,
+            blockId: item.action.block_id ?? null,
+            createdAt: item.created_at,
+          },
+          (url, id, tag) => {
+            void openMobileNotificationTarget(url, id, tag)
+          },
+        )
+      }
+    }
+  }
+}
+
+export function handleLiveNotificationEvent(
+  payload: NotificationLivePayload,
+): void {
+  if (!authState.session) {
+    if (payload.snapshot) {
+      pendingWsNotificationEvents = [payload]
+    } else if (pendingWsNotificationEvents.length < 64) {
+      pendingWsNotificationEvents.push(payload)
+    }
+    return
+  }
+  if (payload.snapshot) {
+    applyNotificationsSnapshot(payload.snapshot)
+    return
+  }
   const parsedNotification = parseServerNotification(payload.notification)
   if (parsedNotification) {
     if (isNotificationDocumentTrashed(parsedNotification)) {
       dismissNotificationInTray(parsedNotification)
     } else {
-      const sanitized = sanitizeNotificationForTrashedTargets(parsedNotification)
+      const sanitized =
+        sanitizeNotificationForTrashedTargets(parsedNotification)
       const previouslySeen = notificationsState.serverItems.some(
         (item) =>
           item.id === sanitized.id ||
@@ -711,11 +832,6 @@ export function handleLiveNotificationEvent(payload: {
       if (merged.read_at) {
         pruneConfirmedReadIds()
         dismissNotificationInTray(merged)
-      }
-      if (scannerActive && merged.kind === 'recurring_task_due') {
-        void checkDueRecurringTasksWithSync(Date.now(), {
-          forceServerSync: true,
-        })
       }
       if (
         !previouslySeen &&
@@ -747,7 +863,190 @@ export function handleLiveNotificationEvent(payload: {
     applySyncedNotificationCursor(parsedCursor)
   }
   if (!parsedNotification && !parsedCursor) {
-    void loadNotifications()
+    workspace.requestNotificationsRefresh()
+  }
+}
+
+function parseRecurringTaskItem(raw: unknown): UserRecurringTaskItem | null {
+  if (!raw || typeof raw !== 'object') return null
+  const item = raw as Partial<UserRecurringTaskItem>
+  if (
+    typeof item.document_id !== 'string' ||
+    typeof item.task_id !== 'string' ||
+    typeof item.title !== 'string' ||
+    typeof item.due_at_ms !== 'number' ||
+    !Number.isFinite(item.due_at_ms) ||
+    typeof item.occurrence_key !== 'string' ||
+    typeof item.dedup_key !== 'string' ||
+    typeof item.url !== 'string'
+  ) {
+    return null
+  }
+  return {
+    document_id: item.document_id,
+    document_title:
+      typeof item.document_title === 'string'
+        ? item.document_title
+        : 'Untitled',
+    task_id: item.task_id,
+    title: item.title,
+    status: typeof item.status === 'string' ? item.status : 'upcoming',
+    due: item.due === true,
+    due_at_ms: item.due_at_ms,
+    occurrence_key: item.occurrence_key,
+    dedup_key: item.dedup_key,
+    completed_count:
+      typeof item.completed_count === 'number' ? item.completed_count : 0,
+    last_completion_id:
+      typeof item.last_completion_id === 'string'
+        ? item.last_completion_id
+        : null,
+    schedule_summary:
+      typeof item.schedule_summary === 'string'
+        ? item.schedule_summary
+        : undefined,
+    schedule_mode:
+      typeof item.schedule_mode === 'string' ? item.schedule_mode : undefined,
+    rotation_mode:
+      typeof item.rotation_mode === 'string' ? item.rotation_mode : undefined,
+    assignee_name:
+      typeof item.assignee_name === 'string' ? item.assignee_name : null,
+    next_assignee_name:
+      typeof item.next_assignee_name === 'string'
+        ? item.next_assignee_name
+        : null,
+    rotates_to_other: item.rotates_to_other === true,
+    assignee_pool: Array.isArray(item.assignee_pool)
+      ? item.assignee_pool.filter(
+          (entry): entry is string => typeof entry === 'string',
+        )
+      : undefined,
+    assignee_pool_count:
+      typeof item.assignee_pool_count === 'number'
+        ? item.assignee_pool_count
+        : undefined,
+    notification_title:
+      typeof item.notification_title === 'string'
+        ? item.notification_title
+        : RECURRING_REMINDER_TITLE,
+    notification_body:
+      typeof item.notification_body === 'string'
+        ? item.notification_body
+        : formatRecurringDueNotificationBody(item.title),
+    url: item.url,
+  }
+}
+
+export function handleLiveRecurringTasksEvent(
+  payload: RecurringTasksLivePayload,
+): void {
+  const currentUserId = authState.session?.user_id ?? null
+  if (!currentUserId) {
+    pendingWsRecurringTasks = payload
+    return
+  }
+  const checkedAtMs =
+    typeof payload.checked_at_ms === 'number' &&
+    Number.isFinite(payload.checked_at_ms)
+      ? payload.checked_at_ms
+      : Date.now()
+  const previousItems = flattenedScheduledTasks()
+  const wasLoaded = notificationsState.scheduleLoaded
+  const nextByDoc = new Map<string, ScheduledRecurringTask[]>()
+  for (const raw of payload.tasks) {
+    const task = parseRecurringTaskItem(raw)
+    if (!task) continue
+    const entry: ScheduledRecurringTask = {
+      docId: task.document_id,
+      taskId: task.task_id,
+      title: task.title,
+      dueAtMs: task.due_at_ms,
+      occurrenceKey: task.occurrence_key,
+      dedupKey: task.dedup_key,
+      url: task.url,
+      documentTitle: task.document_title,
+      status: task.status,
+      completedCount: task.completed_count,
+      ...(task.last_completion_id
+        ? { lastCompletionId: task.last_completion_id }
+        : {}),
+      ...(task.schedule_summary
+        ? { scheduleSummary: task.schedule_summary }
+        : {}),
+      ...(task.schedule_mode ? { scheduleMode: task.schedule_mode } : {}),
+      ...(task.rotation_mode ? { rotationMode: task.rotation_mode } : {}),
+      ...(task.assignee_name ? { assigneeName: task.assignee_name } : {}),
+      ...(task.next_assignee_name
+        ? { nextAssigneeName: task.next_assignee_name }
+        : {}),
+      ...(task.rotates_to_other !== undefined
+        ? { rotatesToOther: task.rotates_to_other }
+        : {}),
+      ...(Array.isArray(task.assignee_pool) && task.assignee_pool.length > 0
+        ? { assigneePool: task.assignee_pool }
+        : {}),
+      ...(typeof task.assignee_pool_count === 'number' &&
+      task.assignee_pool_count > 0
+        ? { assigneePoolCount: task.assignee_pool_count }
+        : {}),
+      syncedAtMs: checkedAtMs,
+    }
+    const list = nextByDoc.get(task.document_id) ?? []
+    list.push(entry)
+    nextByDoc.set(task.document_id, list)
+  }
+  persistedHydratedForUser = currentUserId
+  persistedHadSchedule = true
+  scheduledByDoc.clear()
+  for (const [docId, entries] of nextByDoc) {
+    scheduledByDoc.set(docId, entries)
+  }
+  const nextItems = flattenedScheduledTasks()
+  const changed = !wasLoaded || !sameScheduledTaskList(previousItems, nextItems)
+  const updatedAtMs = changed
+    ? Math.max(
+        Date.now(),
+        checkedAtMs,
+        notificationsState.scheduleUpdatedAtMs + 1,
+      )
+    : Math.max(checkedAtMs, notificationsState.scheduleUpdatedAtMs)
+  void persistRecurringSchedule(currentUserId, updatedAtMs)
+  rescheduleNextRecurringWakeup()
+}
+
+export function initNotificationsSession(): void {
+  if (!authState.session) {
+    clearNotificationsState()
+    return
+  }
+  hydrateFromCache()
+  const bufferedNotifications = pendingWsNotificationEvents
+  pendingWsNotificationEvents = []
+  for (const event of bufferedNotifications) {
+    handleLiveNotificationEvent(event)
+  }
+  const bufferedRecurring = pendingWsRecurringTasks
+  pendingWsRecurringTasks = null
+  if (bufferedRecurring) {
+    handleLiveRecurringTasksEvent(bufferedRecurring)
+  }
+  startOfflineNotificationScanner()
+  if (!connectionState.connectionOnline && !notificationsState.loaded) {
+    notificationsState.loaded = true
+    void scanOfflineDueRecurringTasks()
+  }
+}
+
+export function handleNotificationsTransportConnected(): void {
+  clearWakeupTimer()
+}
+
+export function handleNotificationsTransportDisconnected(): void {
+  resolvePendingWsRefresh()
+  if (!scannerActive || !authState.session) return
+  rescheduleNextRecurringWakeup()
+  if (!notificationsState.scheduleLoaded) {
+    void backfillRecurringScheduleFromCache(authState.session.user_id)
   }
 }
 
@@ -764,6 +1063,19 @@ export async function loadNotifications(): Promise<void> {
     try {
       if (connectionState.networkOnline) {
         await flushPendingMobileNotificationReads()
+      }
+      if (
+        connectionState.connectionOnline &&
+        workspace.requestNotificationsRefresh()
+      ) {
+        await new Promise<void>((resolve) => {
+          resolvePendingWsRefresh()
+          pendingWsRefreshResolve = resolve
+          pendingWsRefreshTimer = setTimeout(() => {
+            resolvePendingWsRefresh()
+          }, WS_REFRESH_TIMEOUT_MS)
+        })
+        return
       }
       const page = await workspace.myNotifications(null, 30)
       const currentReadAtById = new Map<string, string>()
@@ -795,9 +1107,6 @@ export async function loadNotifications(): Promise<void> {
       notificationsState.readCursor = mergedCursor
       if (mergedCursor) cacheNotificationCursor(mergedCursor)
       notificationsState.loaded = true
-      if (connectionState.networkOnline) {
-        lastServerLoadAtMs = Date.now()
-      }
       pruneConfirmedReadIds()
       dismissReadNotificationsInTray()
     } catch (error) {
@@ -1090,9 +1399,10 @@ export function toggleNotificationsPopover(): void {
   const next = !notificationsState.popoverOpen
   notificationsState.popoverOpen = next
   if (next && authState.session) {
-    if (connectionState.networkOnline || !notificationsState.loaded) {
-      void loadNotifications()
-    } else if (!connectionState.connectionOnline) {
+    if (!notificationsState.loaded) {
+      hydrateFromCache()
+    }
+    if (!connectionState.connectionOnline) {
       void scanOfflineDueRecurringTasks()
     }
   }
@@ -1126,7 +1436,12 @@ export function openNotifications(pushHistory = true): void {
   if (pushHistory) setMobileSidebarOpen(false)
   routingState.lastAppliedHash = hash
   cacheRoute(hash)
-  void loadNotifications()
+  if (!notificationsState.loaded) {
+    hydrateFromCache()
+  }
+  if (!connectionState.connectionOnline) {
+    void scanOfflineDueRecurringTasks()
+  }
 }
 
 export async function performNotificationAction(
@@ -1491,16 +1806,20 @@ function hasActiveServerPush(): boolean {
 
 function rescheduleNextRecurringWakeup(nowMs = Date.now()): void {
   clearWakeupTimer()
-  if (!scannerActive || !authState.session || typeof window === 'undefined') {
+  if (
+    !scannerActive ||
+    !authState.session ||
+    typeof window === 'undefined' ||
+    connectionState.connectionOnline
+  ) {
     return
   }
-  if (hasActiveServerPush() && isNotificationWindowUnfocused()) return
   const items = flattenedScheduledTasks()
   if (items.length === 0) return
   let earliestFuture: number | null = null
   let hasImmediateDue = false
   for (const item of items) {
-    if (isScheduledTaskHandledLocally(item)) continue
+    if (item.status === 'done' || isScheduledTaskHandledLocally(item)) continue
     if (item.dueAtMs <= nowMs) {
       hasImmediateDue = true
       break
@@ -1512,7 +1831,7 @@ function rescheduleNextRecurringWakeup(nowMs = Date.now()): void {
   if (hasImmediateDue) {
     wakeupTimer = setTimeout(() => {
       wakeupTimer = null
-      void checkDueRecurringTasksWithSync()
+      void checkOfflineDueRecurringTasks()
     }, MIN_WAKEUP_DELAY_MS)
     return
   }
@@ -1523,7 +1842,7 @@ function rescheduleNextRecurringWakeup(nowMs = Date.now()): void {
   )
   wakeupTimer = setTimeout(() => {
     wakeupTimer = null
-    void checkDueRecurringTasksWithSync()
+    void checkOfflineDueRecurringTasks()
   }, delay)
 }
 
@@ -1543,10 +1862,10 @@ function isScheduledTaskHandledLocally(item: ScheduledRecurringTask): boolean {
   return false
 }
 
-export async function checkDueRecurringTasksWithSync(
+export async function checkOfflineDueRecurringTasks(
   nowMs = Date.now(),
-  options?: { forceServerSync?: boolean },
 ): Promise<void> {
+  if (connectionState.connectionOnline) return
   const currentUserId = authState.session?.user_id ?? null
   if (!currentUserId || checkingDue) return
   checkingDue = true
@@ -1558,182 +1877,14 @@ export async function checkDueRecurringTasksWithSync(
         item.status !== 'done' &&
         !isScheduledTaskHandledLocally(item),
     )
-    const browserOnline =
-      typeof navigator === 'undefined' || navigator.onLine !== false
-    const canSyncOnline = connectionState.networkOnline && browserOnline
-    const periodicRefreshDue =
-      canSyncOnline &&
-      nowMs - lastScheduleSyncAtMs >= MIN_PERIODIC_SYNC_INTERVAL_MS
-    const shouldFetchServer =
-      canSyncOnline &&
-      (options?.forceServerSync === true ||
-        !notificationsState.scheduleLoaded ||
-        dueCandidates.length > 0 ||
-        periodicRefreshDue)
+    if (dueCandidates.length === 0) return
 
-    if (!shouldFetchServer && dueCandidates.length === 0) return
-
-    const fetchStartedAtMs = Date.now()
-    const outcome = shouldFetchServer
-      ? await fetchUserRecurringTasks()
-      : ({ status: 'unreachable' } as const)
-
-    if (outcome.status === 'unauthorized') return
-
-    const toNotify: Array<{
-      docId: string
-      taskId: string
-      title: string
-      body: string
-      dedupKey: string
-      dueIso: string
-      url: string
-    }> = []
-
-    if (outcome.status === 'ok') {
-      lastScheduleSyncAtMs = nowMs
-      const unreadServerTags = new Set(
-        outcome.unreadNotifications
-          .map((entry) => entry.tag.trim())
-          .filter(Boolean),
-      )
-      const unreadServerDueKeys = new Set<string>()
-      for (const entry of outcome.unreadNotifications) {
-        if (
-          entry.kind === 'recurring_task_due' &&
-          entry.document_id &&
-          entry.block_id
-        ) {
-          const createdMs = Date.parse(entry.created_at)
-          if (Number.isFinite(createdMs)) {
-            unreadServerDueKeys.add(
-              `${entry.document_id}:${entry.block_id}:${createdMs}`,
-            )
-          }
-        }
-      }
-
-      persistedHydratedForUser = currentUserId
-      persistedHadSchedule = true
-      scheduledByDoc.clear()
-      for (const task of outcome.tasks) {
-        const entry: ScheduledRecurringTask = {
-          docId: task.document_id,
-          taskId: task.task_id,
-          title: task.title,
-          dueAtMs: task.due_at_ms,
-          occurrenceKey: task.occurrence_key,
-          dedupKey: task.dedup_key,
-          url: task.url,
-          documentTitle: task.document_title,
-          status: task.status,
-          completedCount: task.completed_count,
-          ...(task.last_completion_id
-            ? { lastCompletionId: task.last_completion_id }
-            : {}),
-          ...(task.schedule_summary
-            ? { scheduleSummary: task.schedule_summary }
-            : {}),
-          ...(task.schedule_mode ? { scheduleMode: task.schedule_mode } : {}),
-          ...(task.rotation_mode ? { rotationMode: task.rotation_mode } : {}),
-          ...(task.assignee_name ? { assigneeName: task.assignee_name } : {}),
-          ...(task.next_assignee_name
-            ? { nextAssigneeName: task.next_assignee_name }
-            : {}),
-          ...(task.rotates_to_other !== undefined
-            ? { rotatesToOther: task.rotates_to_other }
-            : {}),
-          ...(Array.isArray(task.assignee_pool) && task.assignee_pool.length > 0
-            ? { assigneePool: task.assignee_pool }
-            : {}),
-          ...(typeof task.assignee_pool_count === 'number' &&
-          task.assignee_pool_count > 0
-            ? { assigneePoolCount: task.assignee_pool_count }
-            : {}),
-          syncedAtMs: fetchStartedAtMs,
-        }
-        const list = scheduledByDoc.get(task.document_id) ?? []
-        list.push(entry)
-        scheduledByDoc.set(task.document_id, list)
-        if (task.due) {
-          const coveredByServerUnread =
-            unreadServerTags.has(task.dedup_key) ||
-            unreadServerDueKeys.has(
-              `${task.document_id}:${task.task_id}:${task.due_at_ms}`,
-            )
-          if (!coveredByServerUnread && !isScheduledTaskHandledLocally(entry)) {
-            toNotify.push({
-              docId: task.document_id,
-              taskId: task.task_id,
-              title: task.notification_title || RECURRING_REMINDER_TITLE,
-              body:
-                task.notification_body ||
-                formatRecurringDueNotificationBody(task.title),
-              dedupKey: task.dedup_key,
-              dueIso: new Date(task.due_at_ms).toISOString(),
-              url: task.url,
-            })
-          }
-        }
-      }
-      await persistRecurringSchedule(currentUserId, fetchStartedAtMs)
-      const hasUnknownServerUnread = outcome.unreadNotifications.some(
-        (entry) =>
-          !notificationsState.serverItems.some(
-            (existing) =>
-              existing.id === entry.id ||
-              (entry.tag !== '' && existing.dedup_key === entry.tag),
-          ),
-      )
-      if (hasUnknownServerUnread) {
-        void loadNotifications()
-      }
-      if (
-        outcome.unreadNotifications.length > 0 &&
-        isNotificationWindowUnfocused() &&
-        !hasActiveServerPush()
-      ) {
-        for (const entry of outcome.unreadNotifications) {
-          void showMobileNotification(
-            {
-              title: entry.title,
-              body: entry.body,
-              tag: entry.tag,
-              url: entry.url,
-              id: entry.id,
-              kind: entry.kind,
-              documentId: entry.document_id,
-              blockId: entry.block_id,
-              createdAt: entry.created_at,
-            },
-            (url, id, tag) => {
-              void openMobileNotificationTarget(url, id, tag)
-            },
-          )
-        }
-      }
-    } else {
-      for (const item of dueCandidates) {
-        const dueIso = new Date(item.dueAtMs).toISOString()
-        toNotify.push({
-          docId: item.docId,
-          taskId: item.taskId,
-          title: RECURRING_REMINDER_TITLE,
-          body: formatRecurringDueNotificationBody(item.title),
-          dedupKey: item.dedupKey,
-          dueIso,
-          url: item.url,
-        })
-      }
-    }
-
-    if (toNotify.length === 0) return
-
-    const shouldNotifyOs =
-      isNotificationWindowUnfocused() &&
-      (outcome.status === 'unreachable' || !hasActiveServerPush())
+    const shouldNotifyOs = isNotificationWindowUnfocused()
     const offlineAdded: UserNotification[] = []
-    for (const item of toNotify) {
+    for (const item of dueCandidates) {
+      const dueIso = new Date(item.dueAtMs).toISOString()
+      const title = RECURRING_REMINDER_TITLE
+      const body = formatRecurringDueNotificationBody(item.title)
       const alreadyInServer = notificationsState.serverItems.some(
         (existing) => existing.dedup_key === item.dedupKey,
       )
@@ -1742,8 +1893,8 @@ export async function checkDueRecurringTasksWithSync(
           id: makeOfflineId('recurring'),
           kind: 'recurring_task_due',
           source: 'offline',
-          title: item.title,
-          body: item.body,
+          title,
+          body,
           actor_id: null,
           document_id: item.docId,
           action: {
@@ -1752,21 +1903,21 @@ export async function checkDueRecurringTasksWithSync(
             block_id: item.taskId,
           },
           dedup_key: item.dedupKey,
-          created_at: item.dueIso,
+          created_at: dueIso,
         })
       }
       if (shouldNotifyOs) {
         void showMobileNotification(
           {
-            title: item.title,
-            body: item.body,
+            title,
+            body,
             tag: item.dedupKey,
             url: item.url,
             id: null,
             kind: 'recurring_task_due',
             documentId: item.docId,
             blockId: item.taskId,
-            createdAt: item.dueIso,
+            createdAt: dueIso,
           },
           (url, id, tag) => {
             void openMobileNotificationTarget(url, id, tag)
@@ -1847,7 +1998,9 @@ async function backfillRecurringScheduleFromCache(
     notificationsState.scheduleUpdatedAtMs,
   )
   rescheduleNextRecurringWakeup()
-  void checkDueRecurringTasksWithSync()
+  if (!connectionState.connectionOnline) {
+    void checkOfflineDueRecurringTasks()
+  }
 }
 
 async function hydratePersistedSchedule(
@@ -1868,7 +2021,6 @@ async function hydratePersistedSchedule(
       return { hasPersisted: false, skippedAny: false }
     }
     persistedHadSchedule = true
-    lastScheduleSyncAtMs = Math.max(lastScheduleSyncAtMs, persisted.updatedAt)
     let skippedAny = false
     for (const item of persisted.items) {
       const parsedDocId = tryDocumentId(item.docId)
@@ -1923,14 +2075,13 @@ async function warmRecurringScheduleFromCache(
     }
     void syncPeriodicRecurringCheck(earliestUnhandledDueAtMs())
     rescheduleNextRecurringWakeup(nowMs)
-    void checkDueRecurringTasksWithSync(nowMs, { forceServerSync: true })
+    if (!connectionState.connectionOnline) {
+      void checkOfflineDueRecurringTasks(nowMs)
+    }
     return
   }
-  const browserOnline =
-    typeof navigator === 'undefined' || navigator.onLine !== false
-  if (connectionState.networkOnline && browserOnline) {
-    await checkDueRecurringTasksWithSync(nowMs, { forceServerSync: true })
-    if (notificationsState.scheduleLoaded) return
+  if (connectionState.connectionOnline) {
+    return
   }
   const runBackfill = () => {
     void backfillRecurringScheduleFromCache(currentUserId)
@@ -1953,7 +2104,9 @@ async function warmRecurringScheduleFromCache(
 }
 
 function handleVisibilityOrOnlineWakeup(): void {
-  if (!scannerActive || !authState.session) return
+  if (!scannerActive || !authState.session || connectionState.connectionOnline) {
+    return
+  }
   if (
     typeof document !== 'undefined' &&
     document.visibilityState === 'hidden'
@@ -1962,23 +2115,7 @@ function handleVisibilityOrOnlineWakeup(): void {
     return
   }
   rescheduleNextRecurringWakeup()
-  const browserOnline =
-    typeof navigator === 'undefined' || navigator.onLine !== false
-  const forceScheduleRefresh =
-    connectionState.networkOnline &&
-    browserOnline &&
-    Date.now() - lastScheduleSyncAtMs >= RESUME_REFRESH_MIN_INTERVAL_MS
-  void checkDueRecurringTasksWithSync(
-    Date.now(),
-    forceScheduleRefresh ? { forceServerSync: true } : undefined,
-  )
-  if (
-    connectionState.networkOnline &&
-    browserOnline &&
-    Date.now() - lastServerLoadAtMs >= RESUME_REFRESH_MIN_INTERVAL_MS
-  ) {
-    void loadNotifications()
-  }
+  void checkOfflineDueRecurringTasks()
 }
 
 export function collectDueRecurringNotificationsFromSnapshot(
@@ -2343,15 +2480,13 @@ export function watchOpenPageRecurringNotifications(): void {
       })
       rescheduleNextRecurringWakeup()
     }
-    const dueNow = collectDueRecurringNotificationsFromSnapshot(
-      id,
-      snapshot,
-      currentUserId,
-    )
     if (!connectionState.connectionOnline) {
+      const dueNow = collectDueRecurringNotificationsFromSnapshot(
+        id,
+        snapshot,
+        currentUserId,
+      )
       appendOfflineNotifications(dueNow)
-    } else if (dueNow.length > 0) {
-      void checkDueRecurringTasksWithSync()
     }
   })
 }

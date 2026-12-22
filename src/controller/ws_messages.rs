@@ -8,7 +8,7 @@ use bytes::Bytes;
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
-pub(super) const WIRE_VERSION: u32 = 12;
+pub(super) const WIRE_VERSION: u32 = 13;
 
 pub(super) const WIRE_MISMATCH_CLOSE_CODE: u16 = 4426;
 
@@ -163,6 +163,7 @@ pub(super) enum ClientMessage {
         name: String,
         sections: BTreeMap<String, SectionType>,
     },
+    RefreshNotifications,
 }
 
 impl ClientMessage {
@@ -203,6 +204,7 @@ impl ClientMessage {
                 name: r.string()?,
                 sections: r.json()?,
             }),
+            9 => Ok(Self::RefreshNotifications),
             tag => Err(format!("unknown message tag {tag}")),
         }
     }
@@ -255,6 +257,9 @@ impl ClientMessage {
                 sections,
             } => {
                 write_client_define_shape(w, document_id, name, sections)?;
+            }
+            Self::RefreshNotifications => {
+                write_client_refresh_notifications(w);
             }
         }
         Ok(())
@@ -359,6 +364,11 @@ pub(super) fn write_client_define_shape(
     Ok(())
 }
 
+#[cfg(test)]
+pub(super) fn write_client_refresh_notifications(w: &mut Writer) {
+    w.u8(9);
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(super) enum ServerMessage {
@@ -442,6 +452,17 @@ pub(super) enum ServerMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         created_at: Option<String>,
         epoch: i64,
+    },
+    NotificationsSnapshot {
+        items: Vec<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next_cursor: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        read_cursor: Option<serde_json::Value>,
+    },
+    RecurringTasksChanged {
+        checked_at_ms: i64,
+        tasks: Vec<serde_json::Value>,
     },
 }
 
@@ -558,6 +579,33 @@ impl ServerMessage {
                     None
                 },
                 epoch: r.i64()?,
+            }),
+            14 => Ok(Self::NotificationsSnapshot {
+                items: {
+                    let count = r.count()?;
+                    let mut items = Vec::new();
+                    for _ in 0..count {
+                        items.push(r.json()?);
+                    }
+                    items
+                },
+                next_cursor: if r.present()? {
+                    Some(r.string()?)
+                } else {
+                    None
+                },
+                read_cursor: if r.present()? { Some(r.json()?) } else { None },
+            }),
+            15 => Ok(Self::RecurringTasksChanged {
+                checked_at_ms: r.i64()?,
+                tasks: {
+                    let count = r.count()?;
+                    let mut items = Vec::new();
+                    for _ in 0..count {
+                        items.push(r.json()?);
+                    }
+                    items
+                },
             }),
             tag => Err(format!("unknown message tag {tag}")),
         }
@@ -676,6 +724,24 @@ impl ServerMessage {
                     created_at.as_deref(),
                     *epoch,
                 )?;
+            }
+            Self::NotificationsSnapshot {
+                items,
+                next_cursor,
+                read_cursor,
+            } => {
+                write_notifications_snapshot(
+                    w,
+                    items,
+                    next_cursor.as_deref(),
+                    read_cursor.as_ref(),
+                )?;
+            }
+            Self::RecurringTasksChanged {
+                checked_at_ms,
+                tasks,
+            } => {
+                write_recurring_tasks_changed(w, *checked_at_ms, tasks)?;
             }
         }
         Ok(())
@@ -922,5 +988,47 @@ pub(super) fn write_document_reset(
         None => w.u8(0),
     }
     w.i64(epoch);
+    Ok(())
+}
+
+pub(super) fn write_notifications_snapshot(
+    w: &mut Writer,
+    items: &[serde_json::Value],
+    next_cursor: Option<&str>,
+    read_cursor: Option<&serde_json::Value>,
+) -> Result<(), String> {
+    w.u8(14);
+    w.count(items.len())?;
+    for item1 in items {
+        w.json(item1)?;
+    }
+    match next_cursor {
+        Some(value1) => {
+            w.u8(1);
+            w.str(value1)?;
+        }
+        None => w.u8(0),
+    }
+    match read_cursor {
+        Some(value1) => {
+            w.u8(1);
+            w.json(value1)?;
+        }
+        None => w.u8(0),
+    }
+    Ok(())
+}
+
+pub(super) fn write_recurring_tasks_changed(
+    w: &mut Writer,
+    checked_at_ms: i64,
+    tasks: &[serde_json::Value],
+) -> Result<(), String> {
+    w.u8(15);
+    w.i64(checked_at_ms);
+    w.count(tasks.len())?;
+    for item1 in tasks {
+        w.json(item1)?;
+    }
     Ok(())
 }

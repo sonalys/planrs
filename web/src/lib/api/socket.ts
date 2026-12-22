@@ -26,11 +26,15 @@ export {
   reconnectAccess,
   replayDevicePendingUpdates,
   replayPendingContent,
+  requestNotificationsRefresh,
   setAppReload,
   subscribeAccess,
   subscribeConnectionStatus,
   subscribeNotifications,
+  subscribeRecurringTasks,
   syncPendingUpdates,
+  type NotificationLivePayload,
+  type RecurringTasksLivePayload,
 } from './socketTransport'
 
 export { DocumentSocket } from './documentSocket'

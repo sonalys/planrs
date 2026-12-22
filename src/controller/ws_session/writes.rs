@@ -140,7 +140,9 @@ pub(super) async fn handle_ws_command(
     actor_id: Option<UserId>,
     message: WsClientMessage,
 ) -> Result<(), HandlerError> {
-    let document_id = message.document_id();
+    let Some(document_id) = message.document_id() else {
+        return Err("Invalid command".to_string().into());
+    };
     if !subscriptions
         .values()
         .any(|subscription| subscription.document_id == document_id)
@@ -612,7 +614,7 @@ async fn process_ws_message_inner(
         WsClientMessage::Awareness { .. } | WsClientMessage::AwarenessRequest { .. } => {
             return Err("Invalid awareness command".to_string().into());
         }
-        WsClientMessage::Update { .. } => {
+        WsClientMessage::Update { .. } | WsClientMessage::RefreshNotifications => {
             return Err("Invalid update command".to_string().into());
         }
     };

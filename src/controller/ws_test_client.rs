@@ -112,4 +112,20 @@ impl ClientSocket {
     pub(super) async fn close(&mut self, frame: Option<CloseFrame>) -> Result<(), Error> {
         self.raw.close(frame).await
     }
+
+    pub(super) fn drain_initial_user_snapshots(&mut self) {
+        while let Some(Message::Text(text)) = self.pending.front() {
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
+                break;
+            };
+            if matches!(
+                value["type"].as_str(),
+                Some("notifications_snapshot" | "recurring_tasks_changed")
+            ) {
+                self.pending.pop_front();
+            } else {
+                break;
+            }
+        }
+    }
 }

@@ -57,7 +57,6 @@ export interface CoreLifecycleHooks {
   onViewPreferenceSynced: (preference: UserViewPreference) => void
   onNotificationCursorSynced: (cursor: NotificationReadCursor) => void
   onNotificationSynced: (notification: UserNotification) => void
-  refreshNotifications: () => Promise<void>
 
   loadWorkspace: () => Promise<void>
   loadPublicWorkspace: () => Promise<void>
@@ -163,7 +162,6 @@ const DEFAULT_CORE_LIFECYCLE: CoreLifecycleHooks = {
   onViewPreferenceSynced: () => {},
   onNotificationCursorSynced: () => {},
   onNotificationSynced: () => {},
-  refreshNotifications: async () => {},
 
   loadWorkspace: async () => {},
   loadPublicWorkspace: async () => {},

@@ -308,6 +308,7 @@ struct Applied {
     removed_index_folders: Vec<String>,
     detected_notifications: Vec<crate::crdt::DetectedDocumentNotification>,
     removed_recurring_task_ids: Vec<String>,
+    recurring_tasks_changed: bool,
     page_blocks_changed: bool,
 }
 #[derive(Clone, Copy)]
@@ -570,9 +571,9 @@ fn ensure_recurring_task_owner_ids(entry: &mut Entry) {
 fn update_recurring_task_owner_ids(
     entry: &mut Entry,
     after_triggers: Option<&DocumentTriggerProjection>,
-) -> Vec<String> {
+) -> (Vec<String>, bool) {
     let Some(after) = after_triggers else {
-        return Vec::new();
+        return (Vec::new(), false);
     };
     let after_ids: Vec<String> = after
         .triggers
@@ -581,10 +582,11 @@ fn update_recurring_task_owner_ids(
         .map(|trig| trig.owner.id.clone())
         .collect();
     let Some(before) = entry.recurring_task_owner_ids.replace(after_ids.clone()) else {
-        return Vec::new();
+        return (Vec::new(), !after_ids.is_empty());
     };
+    let changed = !before.is_empty() || !after_ids.is_empty();
     if before.is_empty() {
-        return Vec::new();
+        return (Vec::new(), changed);
     }
     let present: HashSet<&str> = after_ids.iter().map(String::as_str).collect();
     let mut removed = Vec::new();
@@ -594,7 +596,7 @@ fn update_recurring_task_owner_ids(
             removed.push(id);
         }
     }
-    removed
+    (removed, changed)
 }
 
 fn apply_client_update_on_entry(
@@ -646,8 +648,10 @@ fn apply_client_update_on_entry(
     if applied.properties.is_some() {
         entry.initial_sql_properties = None;
     }
-    applied.removed_recurring_task_ids =
+    let (removed_recurring_task_ids, recurring_tasks_changed) =
         update_recurring_task_owner_ids(&mut entry, applied.triggers.as_ref());
+    applied.removed_recurring_task_ids = removed_recurring_task_ids;
+    applied.recurring_tasks_changed = recurring_tasks_changed;
     if let Some(before_folders) = before_index_folders
         && applied.page_blocks_changed
     {
@@ -729,8 +733,10 @@ fn apply_local_change_on_entry(
             if applied.properties.is_some() {
                 entry.initial_sql_properties = None;
             }
-            applied.removed_recurring_task_ids =
+            let (removed_recurring_task_ids, recurring_tasks_changed) =
                 update_recurring_task_owner_ids(&mut entry, applied.triggers.as_ref());
+            applied.removed_recurring_task_ids = removed_recurring_task_ids;
+            applied.recurring_tasks_changed = recurring_tasks_changed;
             if let Some(before_folders) = before_index_folders
                 && applied.page_blocks_changed
             {
@@ -923,6 +929,7 @@ fn applied(document: &CrdtDocument, delta: Vec<u8>) -> RepositoryResult<Applied>
         removed_index_folders: Vec::new(),
         detected_notifications: Vec::new(),
         removed_recurring_task_ids: Vec::new(),
+        recurring_tasks_changed: false,
         page_blocks_changed,
     })
 }
@@ -1521,6 +1528,7 @@ impl<S: DocumentStore> DocumentCache<S> {
                 section_changes: applied.section_changes,
                 detected_notifications: applied.detected_notifications,
                 removed_recurring_task_ids: applied.removed_recurring_task_ids,
+                recurring_tasks_changed: applied.recurring_tasks_changed,
                 folder_access_change,
             }),
             run,

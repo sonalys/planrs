@@ -26,9 +26,12 @@ import {
   markTransportOnline,
   replayDevicePendingUpdates,
   replayPendingContent,
+  requestNotificationsRefresh,
   setReplayEnabled,
   type SocketHandlers,
   subscribeConnectionStatus,
+  subscribeNotifications,
+  subscribeRecurringTasks,
   type UpdateOutcome,
   type UpdatesRefused,
   updateOutcome,
@@ -2830,7 +2833,11 @@ describe('messages sent together', () => {
     expect(messages.map((message) => message.type)).toEqual(
       ids.map(() => 'subscribe'),
     )
-    expect(messages.map((message) => message.document_id)).toEqual(ids)
+    expect(
+      messages.map((message) =>
+        'document_id' in message ? message.document_id : undefined,
+      ),
+    ).toEqual(ids)
   })
   it('sends the unsubscriptions of one step in one frame', async () => {
     const transport = await connected()
@@ -2882,8 +2889,8 @@ describe('messages sent together', () => {
     open(new DocumentSocket(good[1], { kind: 'stream' }, {}))
     await waitFor(() => expect(transport.sent.length).toBe(before + 1))
     expect(
-      frameMessages(transport.sent.at(-1)).map(
-        (message) => message.document_id,
+      frameMessages(transport.sent.at(-1)).map((message) =>
+        'document_id' in message ? message.document_id : undefined,
       ),
     ).toEqual(good)
     open(new DocumentSocket(newDocumentId(), { kind: 'stream' }, {}))
@@ -3095,5 +3102,61 @@ describe('messages sent together', () => {
     } finally {
       stopRollback()
     }
+  })
+
+  it('delivers notifications_snapshot and recurring_tasks_changed and sends refresh_notifications over WS', async () => {
+    const notificationEvents: unknown[] = []
+    const recurringEvents: unknown[] = []
+    const stopNotif = subscribeNotifications((payload) => {
+      notificationEvents.push(payload)
+    })
+    const stopRecurring = subscribeRecurringTasks((payload) => {
+      recurringEvents.push(payload)
+    })
+    try {
+      const transport = await openedSocket()
+      transport.receiveJSON({
+        type: 'notifications_snapshot',
+        items: [{ id: 'n-1', title: 'Hello' }],
+        next_cursor: 'cursor-1',
+        read_cursor: { read_at: '2026-12-20T00:00:00Z' },
+      })
+      transport.receiveJSON({
+        type: 'recurring_tasks_changed',
+        checked_at_ms: 1797336000000,
+        tasks: [{ task_id: 't-1', title: 'Chores' }],
+      })
+
+      expect(notificationEvents).toEqual([
+        {
+          snapshot: {
+            items: [{ id: 'n-1', title: 'Hello' }],
+            next_cursor: 'cursor-1',
+            read_cursor: { read_at: '2026-12-20T00:00:00Z' },
+          },
+        },
+      ])
+      expect(recurringEvents).toEqual([
+        {
+          checked_at_ms: 1797336000000,
+          tasks: [{ task_id: 't-1', title: 'Chores' }],
+        },
+      ])
+
+      const sentBefore = transport.sent.length
+      expect(requestNotificationsRefresh()).toBe(true)
+      await waitFor(() =>
+        expect(transport.sent.length).toBeGreaterThan(sentBefore),
+      )
+      expect(
+        transport.sent
+          .slice(sentBefore)
+          .flatMap((frame) => frameMessages(frame)),
+      ).toEqual([{ type: 'refresh_notifications' }])
+    } finally {
+      stopNotif()
+      stopRecurring()
+    }
+    expect(requestNotificationsRefresh()).toBe(false)
   })
 })

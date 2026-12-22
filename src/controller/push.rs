@@ -29,7 +29,10 @@ use super::access::{
     effective_access, effective_relations, group_members_from_users,
 };
 use super::error::{ApiErrorCode, HandlerError, HttpApiError, client_message};
-use super::events::{NotificationEvent, publish_notification_event};
+use super::events::{
+    NotificationEvent, RecurringTasksEvent, publish_notification_event,
+    publish_recurring_tasks_changed,
+};
 use super::router::AppState;
 use super::session::AuthenticatedUser;
 use super::ws_session::{Persisted, publish_outcome};
@@ -50,7 +53,7 @@ use crate::{
 const MAX_CONCURRENT_PUSH_DELIVERIES: usize = 8;
 const MAX_PENDING_PUSH_DELIVERIES: usize = 1024;
 const MAX_VERIFY_CANDIDATES: usize = 64;
-const DEFAULT_RECURRING_TASKS_LIMIT: usize = 64;
+pub(super) const DEFAULT_RECURRING_TASKS_LIMIT: usize = 64;
 const MAX_RECURRING_TASKS_LIMIT: usize = 200;
 const MAX_INDEXED_RECURRING_SCAN: i64 = 512;
 const MAX_INDEXED_RECURRING_SCAN_BATCHES: usize = 32;
@@ -629,11 +632,15 @@ pub(super) async fn mark_push_notification_read(
         }
     }
     if let Some(record) = updated {
+        let is_recurring = record.kind == NotificationKind::RecurringTaskDue;
         publish_notification_event(
             &state,
             user.user_id,
             NotificationEvent::Created(Box::new(record)),
         );
+        if is_recurring {
+            publish_recurring_tasks_changed(&state, RecurringTasksEvent::Users(vec![user.user_id]));
+        }
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -698,8 +705,8 @@ pub(super) struct UserRecurringTasksResponse {
     unread_notifications: Vec<UnreadPushNotification>,
 }
 
-#[derive(Serialize)]
-struct UserRecurringTask {
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(super) struct UserRecurringTask {
     document_id: String,
     document_title: String,
     task_id: String,
@@ -718,8 +725,8 @@ struct UserRecurringTask {
     url: String,
 }
 
-#[derive(Serialize)]
-struct RecurringDisplayMeta {
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(super) struct RecurringDisplayMeta {
     schedule_summary: String,
     schedule_mode: String,
     rotation_mode: String,
@@ -731,6 +738,11 @@ struct RecurringDisplayMeta {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     assignee_pool: Vec<String>,
     assignee_pool_count: usize,
+}
+
+pub(super) struct UserRecurringTasksData {
+    pub(super) checked_at_ms: i64,
+    pub(super) tasks: Vec<UserRecurringTask>,
 }
 
 fn build_user_name_map(users: &[crate::ports::repository::UserSummary]) -> HashMap<String, String> {
@@ -900,55 +912,24 @@ async fn build_unread_push_notifications(
     Ok(unread_notifications)
 }
 
-#[tracing::instrument(name = "http.push_recurring_tasks", skip_all)]
-pub(super) async fn list_user_recurring_tasks(
-    State(state): State<Arc<AppState>>,
-    user: Option<Extension<AuthenticatedUser>>,
-    Query(query): Query<RecurringTasksQuery>,
-) -> Result<Json<UserRecurringTasksResponse>, HttpApiError> {
-    let Some(Extension(user)) = user else {
-        return Err(HttpApiError::unauthenticated());
-    };
+#[derive(Clone, Copy)]
+pub(super) enum KnownReadCursor<'a> {
+    Unknown,
+    Known(Option<&'a crate::ports::repository::NotificationReadCursor>),
+}
+
+pub(super) async fn load_user_recurring_tasks(
+    state: &AppState,
+    principal: &AccessPrincipal,
+    user_id: UserId,
+    user_groups: &[String],
+    relations: &[crate::auth::AccessRelation],
+    known_read_cursor: KnownReadCursor<'_>,
+    limit: usize,
+) -> Result<UserRecurringTasksData, RepositoryError> {
     let now = Utc::now();
     let now_ms = now.timestamp_millis();
-    let limit = query
-        .limit
-        .unwrap_or(DEFAULT_RECURRING_TASKS_LIMIT)
-        .clamp(1, MAX_RECURRING_TASKS_LIMIT);
-    let user_groups = user.groups.clone();
-    let principal = AccessPrincipal::authenticated(SubjectId::user(user.user_id), user.groups);
-    let user_id_str = user.user_id.to_string();
-
-    let (read_cursor, recent, relations) = tokio::try_join!(
-        state
-            .dependencies
-            .user_repository
-            .get_notification_read_cursor(user.user_id),
-        state
-            .dependencies
-            .user_repository
-            .list_user_notifications(user.user_id, None, 100),
-        effective_relations(&state, &principal),
-    )
-    .map_err(internal_error)?;
-
-    let read_cursor_ms = read_cursor
-        .as_ref()
-        .and_then(|cursor| DateTime::parse_from_rfc3339(&cursor.read_at).ok())
-        .map(|at| at.timestamp_millis());
-    let read_cursor_id = read_cursor
-        .as_ref()
-        .and_then(|cursor| cursor.notification_id.as_deref());
-    let unread_notifications = build_unread_push_notifications(
-        &state,
-        &principal,
-        &relations,
-        &recent,
-        read_cursor_ms,
-        read_cursor_id,
-    )
-    .await
-    .map_err(internal_error)?;
+    let user_id_str = user_id.to_string();
 
     let mut checked_docs: HashMap<DocumentId, Option<crate::ports::repository::DocumentSummary>> =
         HashMap::new();
@@ -970,8 +951,7 @@ pub(super) async fn list_user_recurring_tasks(
             .dependencies
             .document_repository
             .list_recurring_task_triggers(after, MAX_INDEXED_RECURRING_SCAN)
-            .await
-            .map_err(internal_error)?;
+            .await?;
         if indexed.is_empty() {
             break;
         }
@@ -991,17 +971,16 @@ pub(super) async fn list_user_recurring_tasks(
         }
         if !unchecked_summaries.is_empty() {
             let (control, chains) = document_access_contexts_with_relations(
-                &state,
-                &principal,
+                state,
+                principal,
                 &unchecked_summaries,
-                relations.clone(),
+                relations.to_vec(),
             )
-            .await
-            .map_err(internal_error)?;
-            for (summary, metas) in unchecked_summaries.into_iter().zip(chains.into_iter()) {
+            .await?;
+            for (summary, metas) in unchecked_summaries.into_iter().zip(chains) {
                 let writable = metas.first().is_some_and(|meta| {
                     let access = effective_access(
-                        &principal,
+                        principal,
                         control.document_access(meta),
                         summary.deleted_at.is_some(),
                     );
@@ -1064,14 +1043,7 @@ pub(super) async fn list_user_recurring_tasks(
                     )
                 } else {
                     if cached_users.is_none() {
-                        cached_users = Some(
-                            state
-                                .dependencies
-                                .user_repository
-                                .list_users()
-                                .await
-                                .map_err(internal_error)?,
-                        );
+                        cached_users = Some(state.dependencies.user_repository.list_users().await?);
                     }
                     if cached_group_members.is_none() {
                         cached_group_members = Some(group_members_from_users(
@@ -1082,12 +1054,11 @@ pub(super) async fn list_user_recurring_tasks(
                         cached_writers.entry(entry.document.id)
                     {
                         let writers = document_writers_for_summary_with_users(
-                            &state,
+                            state,
                             summary,
                             cached_users.as_deref().unwrap_or(&[]),
                         )
-                        .await
-                        .map_err(internal_error)?;
+                        .await?;
                         slot.insert(writers.into_iter().map(|id| id.to_string()).collect());
                     }
                     let writer_ids = cached_writers
@@ -1106,14 +1077,7 @@ pub(super) async fn list_user_recurring_tasks(
                 Some((meta.rotation_mode, eval, meta.last_completion_id))
             } else {
                 if cached_users.is_none() {
-                    cached_users = Some(
-                        state
-                            .dependencies
-                            .user_repository
-                            .list_users()
-                            .await
-                            .map_err(internal_error)?,
-                    );
+                    cached_users = Some(state.dependencies.user_repository.list_users().await?);
                 }
                 if cached_group_members.is_none() {
                     cached_group_members = Some(group_members_from_users(
@@ -1124,12 +1088,11 @@ pub(super) async fn list_user_recurring_tasks(
                     cached_writers.entry(entry.document.id)
                 {
                     let writers = document_writers_for_summary_with_users(
-                        &state,
+                        state,
                         summary,
                         cached_users.as_deref().unwrap_or(&[]),
                     )
-                    .await
-                    .map_err(internal_error)?;
+                    .await?;
                     slot.insert(writers.into_iter().map(|id| id.to_string()).collect());
                 }
                 if let std::collections::hash_map::Entry::Vacant(slot) =
@@ -1139,8 +1102,7 @@ pub(super) async fn list_user_recurring_tasks(
                         .dependencies
                         .document_repository
                         .load_document(entry.document.id)
-                        .await
-                        .map_err(internal_error)?;
+                        .await?;
                     let snap = loaded.and_then(|doc| doc.document().snapshot().ok());
                     slot.insert(snap);
                 }
@@ -1179,14 +1141,7 @@ pub(super) async fn list_user_recurring_tasks(
                 && user_names.is_none()
             {
                 if cached_users.is_none() {
-                    cached_users = Some(
-                        state
-                            .dependencies
-                            .user_repository
-                            .list_users()
-                            .await
-                            .map_err(internal_error)?,
-                    );
+                    cached_users = Some(state.dependencies.user_repository.list_users().await?);
                 }
                 user_names = Some(build_user_name_map(cached_users.as_deref().unwrap_or(&[])));
             }
@@ -1265,12 +1220,26 @@ pub(super) async fn list_user_recurring_tasks(
         }
     }
     if !due_dedup_keys.is_empty() {
+        let fetched_cursor;
+        let resolved_cursor = if let KnownReadCursor::Known(cursor) = known_read_cursor {
+            cursor
+        } else {
+            fetched_cursor = state
+                .dependencies
+                .user_repository
+                .get_notification_read_cursor(user_id)
+                .await?;
+            fetched_cursor.as_ref()
+        };
+        let read_cursor_ms = resolved_cursor
+            .and_then(|cursor| DateTime::parse_from_rfc3339(&cursor.read_at).ok())
+            .map(|at| at.timestamp_millis());
+        let read_cursor_id = resolved_cursor.and_then(|cursor| cursor.notification_id.as_deref());
         let matched = state
             .dependencies
             .user_repository
-            .list_user_notifications_by_dedup_keys(user.user_id, &due_dedup_keys)
-            .await
-            .map_err(internal_error)?;
+            .list_user_notifications_by_dedup_keys(user_id, &due_dedup_keys)
+            .await?;
         let acknowledged: HashSet<String> = matched
             .iter()
             .filter(|record| {
@@ -1291,9 +1260,72 @@ pub(super) async fn list_user_recurring_tasks(
         }
     }
 
-    Ok(Json(UserRecurringTasksResponse {
+    Ok(UserRecurringTasksData {
         checked_at_ms: now_ms,
         tasks,
+    })
+}
+
+#[tracing::instrument(name = "http.push_recurring_tasks", skip_all)]
+pub(super) async fn list_user_recurring_tasks(
+    State(state): State<Arc<AppState>>,
+    user: Option<Extension<AuthenticatedUser>>,
+    Query(query): Query<RecurringTasksQuery>,
+) -> Result<Json<UserRecurringTasksResponse>, HttpApiError> {
+    let Some(Extension(user)) = user else {
+        return Err(HttpApiError::unauthenticated());
+    };
+    let limit = query
+        .limit
+        .unwrap_or(DEFAULT_RECURRING_TASKS_LIMIT)
+        .clamp(1, MAX_RECURRING_TASKS_LIMIT);
+    let user_groups = user.groups.clone();
+    let principal = AccessPrincipal::authenticated(SubjectId::user(user.user_id), user.groups);
+
+    let (read_cursor, recent, relations) = tokio::try_join!(
+        state
+            .dependencies
+            .user_repository
+            .get_notification_read_cursor(user.user_id),
+        state
+            .dependencies
+            .user_repository
+            .list_user_notifications(user.user_id, None, 100),
+        effective_relations(&state, &principal),
+    )
+    .map_err(internal_error)?;
+
+    let read_cursor_ms = read_cursor
+        .as_ref()
+        .and_then(|cursor| DateTime::parse_from_rfc3339(&cursor.read_at).ok())
+        .map(|at| at.timestamp_millis());
+    let read_cursor_id = read_cursor
+        .as_ref()
+        .and_then(|cursor| cursor.notification_id.as_deref());
+    let (unread_notifications, recurring) = tokio::try_join!(
+        build_unread_push_notifications(
+            &state,
+            &principal,
+            &relations,
+            &recent,
+            read_cursor_ms,
+            read_cursor_id,
+        ),
+        load_user_recurring_tasks(
+            &state,
+            &principal,
+            user.user_id,
+            &user_groups,
+            &relations,
+            KnownReadCursor::Known(read_cursor.as_ref()),
+            limit,
+        ),
+    )
+    .map_err(internal_error)?;
+
+    Ok(Json(UserRecurringTasksResponse {
+        checked_at_ms: recurring.checked_at_ms,
+        tasks: recurring.tasks,
         unread_notifications,
     }))
 }

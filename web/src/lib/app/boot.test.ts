@@ -214,9 +214,8 @@ describe('startApp parallel boot waterfall', () => {
     emit('connecting')
     emit('open')
     expect(confirmAccountAfterReconnect).toHaveBeenCalledOnce()
-    await vi.waitFor(() => {
-      expect(notifSpy).toHaveBeenCalledOnce()
-    })
+    await Promise.resolve()
+    expect(notifSpy).not.toHaveBeenCalled()
   })
   it('confirms an unconfirmed offline session on the first WebSocket open', async () => {
     vi.mocked(initWasm).mockResolvedValue(undefined)

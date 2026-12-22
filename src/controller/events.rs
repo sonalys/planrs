@@ -38,6 +38,12 @@ pub(crate) enum NotificationEvent {
     CursorUpdated(NotificationReadCursor),
     Refresh,
 }
+
+#[derive(Clone)]
+pub(crate) enum RecurringTasksEvent {
+    All,
+    Users(Vec<UserId>),
+}
 pub(super) struct PublishedUpdate {
     document_id: DocumentId,
     event: DocumentUpdate,
@@ -67,6 +73,7 @@ impl PublishedUpdate {
                 section_changes: restored.section_changes,
                 detected_notifications: Vec::new(),
                 removed_recurring_task_ids: Vec::new(),
+                recurring_tasks_changed: false,
                 folder_access_change: crate::ports::repository::FolderAccessChange::None,
             },
             reset_epoch: Some(restored.snapshot_epoch),
@@ -149,6 +156,10 @@ pub(super) enum HubEvent {
         notification: Option<serde_json::Value>,
         read_cursor: Option<serde_json::Value>,
     },
+    NotificationsRefresh {
+        force: bool,
+    },
+    RecurringTasksRefresh,
     Revoked,
 }
 
@@ -163,8 +174,12 @@ pub(super) fn publish_update(
     document_id: DocumentId,
     update: DocumentUpdate,
 ) -> Arc<PublishedUpdate> {
+    let recurring_tasks_changed = update.recurring_tasks_changed;
     let published = Arc::new(PublishedUpdate::new(document_id, update));
     state.updates.publish(&document_id, published.clone());
+    if recurring_tasks_changed {
+        publish_recurring_tasks_changed(state, RecurringTasksEvent::All);
+    }
     published
 }
 
@@ -175,6 +190,7 @@ pub(super) fn publish_document_reset(
 ) -> Arc<PublishedUpdate> {
     let published = Arc::new(PublishedUpdate::new_reset(document_id, restored));
     state.updates.publish(&document_id, published.clone());
+    publish_recurring_tasks_changed(state, RecurringTasksEvent::All);
     published
 }
 
@@ -217,6 +233,24 @@ pub(crate) fn publish_notification_event(
     event: NotificationEvent,
 ) {
     state.notifications.publish(&user_id, event);
+}
+
+pub(crate) fn publish_notifications_refresh_all(state: &AppState) {
+    for user_id in state.notifications.active_keys(|_| true) {
+        state
+            .notifications
+            .publish(&user_id, NotificationEvent::Refresh);
+    }
+}
+
+pub(super) fn subscribe_recurring_tasks(
+    state: &AppState,
+) -> broadcast::Receiver<RecurringTasksEvent> {
+    state.recurring_tasks.subscribe()
+}
+
+pub(crate) fn publish_recurring_tasks_changed(state: &AppState, event: RecurringTasksEvent) {
+    let _ = state.recurring_tasks.send(event);
 }
 async fn publish_active_user_relations(
     state: &AppState,
@@ -529,6 +563,7 @@ mod tests {
                 section_changes: Vec::new(),
                 detected_notifications: Vec::new(),
                 removed_recurring_task_ids: Vec::new(),
+                recurring_tasks_changed: false,
                 folder_access_change: crate::ports::repository::FolderAccessChange::None,
             },
         );
