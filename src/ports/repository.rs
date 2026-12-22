@@ -3,7 +3,7 @@ pub mod accounts;
 pub mod batch;
 pub mod documents;
 
-pub use self::access::{AccessRepository, DeleteRelationOutcome};
+pub use self::access::{AccessRepository, ClearOwnerOutcome, DeleteRelationOutcome};
 pub use self::accounts::{
     DirectoryUserRecord, GroupDeletion, GroupSummary, Invitation, InvitationRepository,
     NewUserNotification, NotificationAction, NotificationKind, NotificationReadCursor,

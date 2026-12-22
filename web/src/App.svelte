@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte'
-  import { WORKSPACE_FOLDER_KEY } from '@/lib/models/ids'
+  import { INHERIT_SUBJECT, WORKSPACE_FOLDER_KEY } from '@/lib/models/ids'
   import {
     canCreateFolderKey,
     canWriteReference,
@@ -95,6 +95,7 @@
     cancelUserEdit,
     copyCreatedInvitation,
     createInvitation,
+    loadShareUsers,
     membersState,
     removeUser,
     saveUserEdit,
@@ -172,7 +173,20 @@
     setSettingsTab,
     settingsState,
   } from '@/lib/app/workspace/settings.svelte'
-  import { canShareFolder, shareFolder } from '@/lib/app/workspace/share.svelte'
+  import {
+    canShareFolder,
+    copyShareTargetLink,
+    discardShareChanges,
+    exitShare,
+    requestOwnerClear,
+    requestOwnerTransfer,
+    saveShareChanges,
+    setShareDraft,
+    setShareTab,
+    shareFolder,
+    shareShown,
+    shareState,
+  } from '@/lib/app/workspace/share.svelte'
   import { confirmDeleteFolder } from '@/lib/app/workspace/sidebarActions.svelte'
   import { openFolder } from '@/lib/app/workspace/sidebarSelection.svelte'
   import {
@@ -261,6 +275,7 @@
     lazyOtherAccountScreen,
     lazySettingsPage,
     lazySetupScreen,
+    lazySharePage,
     lazyTrashView,
     lazyUserProfile,
     prefetchOfflineViews,
@@ -300,7 +315,9 @@
                     ? 'notifications'
                     : routingState.profileUserId
                   ? `profile:${routingState.profileUserId}`
-                  : !routingState.selectedId &&
+                  : shareShown()
+                    ? `share:${shareState.shareTarget?.kind}:${shareState.shareTarget?.id}:${shareState.shareTab}`
+                    : !routingState.selectedId &&
                       (workspaceSeedState.empty || workspaceSeedState.seeding)
                     ? 'empty'
                     : !routingState.selectedId
@@ -429,6 +446,7 @@
     if (
       routingState.selectedId ||
       routingState.profileUserId ||
+      shareShown() ||
       settingsState.settingsOpen ||
       trashState.trashOpen ||
       notificationsState.pageOpen ||
@@ -471,6 +489,7 @@
   const folderViewShown = $derived(
     !routingState.selectedId &&
       !routingState.profileUserId &&
+      !shareShown() &&
       !settingsState.settingsOpen &&
       !trashState.trashOpen &&
       !notificationsState.pageOpen &&
@@ -896,6 +915,48 @@
           onRetry={() => void lazyUserProfile.retry()}
           onBack={() => void closeUserProfile()}
           backLabel={profileBackTitle()}
+        />
+      {/if}
+    {:else if shareState.shareTarget}
+      {@const SharePage = lazySharePage.get()}
+      {#if SharePage}
+        <SharePage
+          shareTarget={shareState.shareTarget}
+          activeTab={shareState.shareTab}
+          ancestors={shareState.shareAncestors}
+          users={membersState.userDirectory}
+          relations={shareState.shareDraft.value}
+          groups={shareState.shareGroupSummaries}
+          ownerId={shareState.shareOwnerId}
+          inherited={shareState.shareInherited}
+          currentUserId={authState.session?.user_id}
+          saving={shareState.shareSaving}
+          dirty={shareState.shareDirty}
+          loading={membersState.usersLoading || shareState.shareLoading}
+          error={shareState.shareError}
+          membersError={membersState.usersError}
+          notice={shareState.shareNotice}
+          onTabChange={setShareTab}
+          onInheritChange={(inherit) =>
+            setShareDraft(INHERIT_SUBJECT, inherit ? '' : 'none')}
+          onPublicChange={(relation) => setShareDraft('*', relation)}
+          onSubjectChange={(subject, relation) =>
+            setShareDraft(subject, relation)}
+          onOwnerChange={requestOwnerTransfer}
+          onClearOwner={requestOwnerClear}
+          onOpenUser={openUserProfile}
+          onReloadUsers={() => void loadShareUsers()}
+          onCopyLink={copyShareTargetLink}
+          onDiscard={discardShareChanges}
+          onClose={exitShare}
+          onSave={() => void saveShareChanges()}
+        />
+      {:else if lazySharePage.failed}
+        <LazyRouteFallback
+          title="Could not open Sharing"
+          online={connectionState.networkOnline}
+          onRetry={() => void lazySharePage.retry()}
+          onBack={exitShare}
         />
       {/if}
     {:else if !routingState.selectedId && (workspaceSeedState.empty || workspaceSeedState.seeding)}

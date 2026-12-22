@@ -59,6 +59,12 @@ export type AutomationsRoute =
   | { view: 'new'; mapPath?: readonly string[] }
   | { view: 'edit'; id: string; mapPath?: readonly string[] }
 
+export type ShareTab = 'permissions' | 'graph'
+
+export interface ShareRoute {
+  tab: ShareTab
+}
+
 export interface AppRoute {
   folderKey: FolderKey | null
   collectionId?: string | null
@@ -71,6 +77,7 @@ export interface AppRoute {
   plugins?: PluginsRoute | null
   appearance?: AppearanceRoute | null
   automations?: AutomationsRoute | null
+  share?: ShareRoute | null
   trash?: boolean
   notifications?: boolean
 }
@@ -292,19 +299,47 @@ export function parseRoute(hash: string): AppRoute | null {
   if (!raw.startsWith('/w/')) return null
   const rest = raw.slice(3)
   if (rest === '' || rest.includes('/p/')) return null
+  const shareMarker = rest.indexOf(SHARE_SEGMENT)
+  if (shareMarker >= 0) {
+    const share = parseShareTail(rest.slice(shareMarker + SHARE_SEGMENT.length))
+    if (!share) return null
+    const folderKey = decodeFolderKey(rest.slice(0, shareMarker))
+    return folderKey ? { folderKey, pageId: null, focus: null, share } : null
+  }
   const folderKey = decodeFolderKey(rest)
   return folderKey ? { folderKey, pageId: null, focus: null } : null
 }
 
 const AUTOMATIONS = '/automations'
+const SHARE_SEGMENT = '/share'
 const BLOCK_SEGMENT = '/b/'
 const SNAPSHOTS_SEGMENT = '/snapshots/'
+
+function parseShareTail(tail: string): ShareRoute | null {
+  if (tail === '' || tail === '/') return { tab: 'permissions' }
+  if (tail === '/graph' || tail === '/graph/') return { tab: 'graph' }
+  return null
+}
 
 function parsePageAndFocus(value: string): {
   pageId: DocumentId | null
   focus: string | null
-  extra?: { automations?: AutomationsRoute; snapshotId?: string }
+  extra?: {
+    automations?: AutomationsRoute
+    snapshotId?: string
+    share?: ShareRoute
+  }
 } {
+  const shareMarker = value.indexOf(SHARE_SEGMENT)
+  if (shareMarker >= 0) {
+    const tail = value.slice(shareMarker + SHARE_SEGMENT.length)
+    if (tail === '' || tail.startsWith('/')) {
+      const share = parseShareTail(tail)
+      if (!share) return { pageId: null, focus: null }
+      const pageId = tryDocumentId(safeDecode(value.slice(0, shareMarker)))
+      return pageId ? { pageId, focus: null, extra: { share } } : { pageId: null, focus: null }
+    }
+  }
   const snapshotMarker = value.indexOf(SNAPSHOTS_SEGMENT)
   if (snapshotMarker >= 0) {
     const pageId = tryDocumentId(safeDecode(value.slice(0, snapshotMarker)))
@@ -443,6 +478,7 @@ export function routeHash(
   automations: AutomationsRoute | null = null,
   collectionId: string | null = null,
   snapshotId: string | null = null,
+  share: ShareRoute | null = null,
 ): string {
   if (pageId) {
     if (snapshotId) {
@@ -451,6 +487,9 @@ export function routeHash(
     if (automations) {
       return `#/p/${encodeURIComponent(pageId)}${automationsSuffix(automations)}`
     }
+    if (share) {
+      return `#/p/${encodeURIComponent(pageId)}${shareSuffix(share)}`
+    }
     const blockId =
       tryUuid(focus) ?? parseTableCellReferenceSection(focus)?.rowId ?? null
     return blockId
@@ -458,8 +497,15 @@ export function routeHash(
       : `#/p/${encodeURIComponent(pageId)}`
   }
   if (collectionId) return collectionRouteHash(collectionId)
-  if (folderKey) return `#/w/${encodeFolderKey(folderKey)}`
+  if (folderKey) {
+    const base = `#/w/${encodeFolderKey(folderKey)}`
+    return share ? `${base}${shareSuffix(share)}` : base
+  }
   return '#/'
+}
+
+function shareSuffix(route: ShareRoute): string {
+  return route.tab === 'graph' ? `${SHARE_SEGMENT}/graph` : SHARE_SEGMENT
 }
 
 function automationsSuffix(route: AutomationsRoute): string {
@@ -482,15 +528,19 @@ export function cacheRoute(hash: string): void {
   try {
     const parsed = parseRoute(hash)
     const stored =
-      (parsed?.automations || parsed?.snapshotId) && parsed.pageId
+      (parsed?.automations || parsed?.snapshotId || parsed?.share) &&
+      parsed.pageId
         ? routeHash(null, parsed.pageId, null)
-        : parsed?.pageId
-          ? routeHash(null, parsed.pageId, parsed.focus)
-          : parsed
-            ? hash
-            : hash
-                .replace(/\/automations(\/.*)?$/, '')
-                .replace(/\/snapshots(\/.*)?$/, '')
+        : parsed?.share && parsed.folderKey
+          ? routeHash(parsed.folderKey, null)
+          : parsed?.pageId
+            ? routeHash(null, parsed.pageId, parsed.focus)
+            : parsed
+              ? hash
+              : hash
+                  .replace(/\/automations(\/.*)?$/, '')
+                  .replace(/\/snapshots(\/.*)?$/, '')
+                  .replace(/\/share(\/.*)?$/, '')
     localStorage.setItem(STORAGE_KEY, stored)
   } catch {}
 }

@@ -15,12 +15,18 @@ import {
   canShareFolder,
   canSharePage,
   closeShare,
+  discardShareChanges,
+  exitShare,
+  requestOwnerClear,
   requestOwnerTransfer,
   saveShareChanges,
   setShareDraft,
+  setShareTab,
   shareFolder,
   sharePageById,
+  shareRoute,
   shareState,
+  showShareRoute,
 } from './share.svelte'
 import { dialogsState, runConfirm } from '@/lib/app/core/dialogs.svelte'
 import { workspaceIndexState } from './workspaceIndex.svelte'
@@ -258,7 +264,31 @@ describe('share orchestration', () => {
         relation: 'none',
       },
     ])
+    expect(shareState.shareTarget?.id).toBe(pageId)
+    expect(shareState.shareDirty).toBe(false)
+    expect(shareState.shareAncestors).toEqual([
+      { key: WORKSPACE_FOLDER_KEY, label: 'Workspace' },
+      { key: projectsFolder, label: 'Projects' },
+    ])
+
+    setShareTab('graph')
+    expect(shareRoute()).toEqual({ tab: 'graph' })
+
+    setShareDraft(member, 'editor')
+    expect(shareState.shareDirty).toBe(true)
+    discardShareChanges()
+    expect(shareState.shareDirty).toBe(false)
+
+    exitShare()
     expect(shareState.shareTarget).toBeNull()
+    expect(shareRoute()).toBeNull()
+
+    showShareRoute(
+      { kind: 'document', id: pageId, label: 'Private plan' },
+      { tab: 'graph' },
+    )
+    expect(shareState.shareTarget?.id).toBe(pageId)
+    expect(shareState.shareTab).toBe('graph')
   })
   it('surfaces inheritedRelations failures instead of showing empty inherited access', async () => {
     authState.session = {
@@ -422,5 +452,76 @@ describe('share orchestration', () => {
     expect(relationsSpy).toHaveBeenCalledTimes(1)
     expect(objectRelationsSpy).not.toHaveBeenCalled()
     expect(shareState.shareTarget).toBeNull()
+  })
+
+  it('clears an explicit direct owner back to inherited via setRelation(inherit, owner)', async () => {
+    const admin = userId('0190a000-0000-7000-8000-000000000109')
+    const projectsFolder = folderKey(
+      `${WORKSPACE_FOLDER_KEY}/0190a000-0000-7000-8000-000000000811`,
+    )
+    authState.session = {
+      user_id: admin,
+      username: 'admin',
+      groups: ['admin', 'member'],
+    }
+    accessState.accessRelations = [
+      {
+        subject_id: admin,
+        object_type: 'folder',
+        object_id: projectsFolder,
+        relation: 'owner',
+      },
+      {
+        subject_id: 'group:admin',
+        object_type: 'system',
+        object_id: 'workspace',
+        relation: 'admin',
+      },
+    ]
+    rebuildAccessControl()
+
+    const objectRelationsSpy = vi
+      .spyOn(workspace, 'objectRelations')
+      .mockResolvedValueOnce([
+        {
+          subject_id: admin,
+          object_type: 'folder',
+          object_id: projectsFolder,
+          relation: 'owner',
+        },
+      ])
+      .mockResolvedValueOnce([])
+    vi.spyOn(workspace, 'inheritedRelations').mockResolvedValue([])
+    const setRelationSpy = vi
+      .spyOn(workspace, 'setRelation')
+      .mockResolvedValue()
+    vi.spyOn(workspace, 'relations').mockResolvedValue([
+      {
+        subject_id: 'group:admin',
+        object_type: 'system',
+        object_id: 'workspace',
+        relation: 'admin',
+      },
+    ])
+
+    const projectsNode = workspaceIndexState.pageTree[0]?.children[0]
+    expect(projectsNode).toBeDefined()
+    shareFolder(projectsNode!)
+    await vi.waitFor(() => {
+      expect(shareState.shareOwnerId).toBe(admin)
+    })
+
+    requestOwnerClear()
+    expect(dialogsState.confirmDialog).not.toBeNull()
+    await runConfirm()
+
+    expect(setRelationSpy).toHaveBeenCalledWith(
+      INHERIT_SUBJECT,
+      'folder',
+      projectsFolder,
+      'owner',
+    )
+    expect(objectRelationsSpy).toHaveBeenCalledTimes(2)
+    expect(shareState.shareOwnerId).toBeNull()
   })
 })

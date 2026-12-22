@@ -1,5 +1,5 @@
 import type { RejectedBlob } from '@/lib/api/blobQueue'
-import type { DocumentId } from '@/lib/models/ids'
+import type { DocumentId, FolderKey } from '@/lib/models/ids'
 import type { PageReference } from '@/lib/models/page/references'
 import type {
   ActivityPerson,
@@ -21,6 +21,7 @@ import type {
   AutomationsRoute,
   PluginsRoute,
   SettingsTab,
+  ShareRoute,
 } from '@/lib/navigation/router'
 
 export interface OfflinePageInputs {
@@ -117,6 +118,18 @@ export interface CoreLifecycleHooks {
   closeAutomations: () => void
   showAutomationList: () => void
 
+  getShareRoute: () => ShareRoute | null
+  showShareRoute: (
+    target: {
+      kind: 'document' | 'folder'
+      id: DocumentId | FolderKey
+      label: string
+    } | null,
+    route: ShareRoute | null,
+  ) => void
+  closeShare: () => void
+  exitShare: () => void
+
   getViewingSnapshotId: () => string | null
   getViewingSnapshotCounter: () => number | null
   openSnapshotById: (
@@ -191,6 +204,11 @@ const DEFAULT_CORE_LIFECYCLE: CoreLifecycleHooks = {
   showAutomations: () => {},
   closeAutomations: () => {},
   showAutomationList: () => {},
+
+  getShareRoute: () => null,
+  showShareRoute: () => {},
+  closeShare: () => {},
+  exitShare: () => {},
 
   getViewingSnapshotId: () => null,
   getViewingSnapshotCounter: () => null,

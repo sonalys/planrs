@@ -340,6 +340,55 @@ fn folders_support_ownership_transfer_and_protect_folder_owners() {
     assert!(stored.contains("\"user-2\""), "{stored}");
     assert!(stored.contains("\"relation\":\"owner\""), "{stored}");
 
+    let clear_to_inherited = execute(
+        &format!(
+            "mutation {{ setRelation(subjectId: \"inherit\", objectType: \"folder\", objectId: \"{projects}\", relation: \"owner\") }}"
+        ),
+        "",
+    );
+    assert!(
+        clear_to_inherited.contains("\"setRelation\":true"),
+        "{clear_to_inherited}"
+    );
+    let cleared = execute(
+        &format!(
+            "{{ relations(objectType: \"folder\", objectId: \"{projects}\") {{ subjectId relation }} }}"
+        ),
+        "",
+    );
+    assert!(!cleared.contains("\"relation\":\"owner\""), "{cleared}");
+
+    let mark_private = execute(
+        &format!(
+            "mutation {{ setRelation(subjectId: \"inherit\", objectType: \"folder\", objectId: \"{projects}\", relation: \"none\") }}"
+        ),
+        "",
+    );
+    assert!(
+        mark_private.contains("\"setRelation\":true"),
+        "{mark_private}"
+    );
+    let clear_private = execute(
+        &format!(
+            "mutation {{ setRelation(subjectId: \"inherit\", objectType: \"folder\", objectId: \"{projects}\", relation: \"owner\") }}"
+        ),
+        "",
+    );
+    assert!(
+        clear_private.contains("Private items must have an explicit owner"),
+        "{clear_private}"
+    );
+    let restore_inherit = execute(
+        &format!(
+            "mutation {{ setRelation(subjectId: \"inherit\", objectType: \"folder\", objectId: \"{projects}\", relation: \"\") }}"
+        ),
+        "",
+    );
+    assert!(
+        restore_inherit.contains("\"setRelation\":true"),
+        "{restore_inherit}"
+    );
+
     let replaced = execute(
         "mutation($relations: [RelationInput!]!) { replaceRelations(relations: $relations) }",
         &json!({

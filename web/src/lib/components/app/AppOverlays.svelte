@@ -1,15 +1,12 @@
 <script lang="ts">
-  import { lazyShareDialog } from './lazyRoutes'
   import AppContextMenu from './AppContextMenu.svelte'
   import BlobPickerHost from './BlobPickerHost.svelte'
   import IncomingShareHost from './IncomingShareHost.svelte'
   import ConfirmDialog from '@/lib/components/common/ConfirmDialog.svelte'
-  import { modalDialog } from '@/lib/components/common/modalDialog'
   import GlobalSearchDialog from '@/lib/components/navigation/GlobalSearchDialog.svelte'
   import PageSnapshotsDialog from '@/lib/components/page/PageSnapshotsDialog.svelte'
   import EmojiPickerHost from './EmojiPickerHost.svelte'
   import SelectionToolbar from '@/lib/components/editor/SelectionToolbar.svelte'
-  import { groupSubject, INHERIT_SUBJECT } from '@/lib/models/ids'
   import { contextMenuTitle } from '@/lib/models/workspace/contextTarget'
   import { activityName } from '@/lib/models/workspace/users'
   import { parseRoute } from '@/lib/navigation/router'
@@ -40,7 +37,7 @@
     setGlobalSearchQuery,
     triggerImmediateGlobalSearch,
   } from '@/lib/app/workspace/globalSearch.svelte'
-  import { loadShareUsers, membersState } from '@/lib/app/workspace/members.svelte'
+  import { membersState } from '@/lib/app/workspace/members.svelte'
   import { pageTitle } from '@/lib/app/core/documents.svelte'
   import { offlinePolicyFor, setOfflinePolicy } from '@/lib/app/core/offline.svelte'
   import { newPage, pageCreateState } from '@/lib/app/workspace/pageCreate.svelte'
@@ -66,14 +63,8 @@
   import {
     canShareFolder,
     canSharePage,
-    closeShare,
-    copyShareTargetLink,
-    requestOwnerTransfer,
-    saveShareChanges,
-    setShareDraft,
     shareFolder,
     sharePageById,
-    shareState,
   } from '@/lib/app/workspace/share.svelte'
   import {
     confirmDeleteFolder,
@@ -104,7 +95,12 @@
   function confirmRouteKey(hash: string): string {
     const noQuery = hash.split('?')[0] ?? ''
     const parsed = parseRoute(noQuery)
-    if (parsed?.pageId && !parsed.automations && !parsed.snapshotId) {
+    if (
+      parsed?.pageId &&
+      !parsed.automations &&
+      !parsed.snapshotId &&
+      !parsed.share
+    ) {
       return `#/p/${parsed.pageId}`
     }
     return noQuery
@@ -284,64 +280,4 @@
     onSelect={activateGlobalSearchItem}
     onClose={closeGlobalSearch}
   />
-{/if}
-
-{#if shareState.shareTarget}
-  {@const ShareDialog = lazyShareDialog.get()}
-  {#if ShareDialog}
-    <ShareDialog
-      shareTarget={shareState.shareTarget}
-      users={membersState.userDirectory}
-      relations={shareState.shareDraft.value}
-      groups={shareState.shareGroups}
-      ownerId={shareState.shareOwnerId}
-      inherited={shareState.shareInherited}
-      currentUserId={authState.session?.user_id}
-      saving={shareState.shareSaving}
-      dirty={shareState.shareDirty}
-      loading={membersState.usersLoading}
-      error={shareState.shareError}
-      membersError={membersState.usersError}
-      notice={shareState.shareNotice}
-      onInheritChange={(inherit) =>
-        setShareDraft(INHERIT_SUBJECT, inherit ? '' : 'none')}
-      onPublicChange={(relation) => setShareDraft('*', relation)}
-      onGroupChange={(group, relation) =>
-        setShareDraft(groupSubject(group), relation)}
-      onUserChange={(id, relation) => setShareDraft(id, relation)}
-      onOwnerChange={requestOwnerTransfer}
-      onOpenUser={openUserProfile}
-      onReloadUsers={() => void loadShareUsers()}
-      onCopyLink={copyShareTargetLink}
-      onClose={closeShare}
-      onSave={() => void saveShareChanges()}
-    />
-  {:else if lazyShareDialog.failed}
-    <dialog
-      class="confirm-dialog"
-      aria-labelledby="share-fallback-title"
-      use:modalDialog={closeShare}
-    >
-      <h2 id="share-fallback-title" class="confirm-title">
-        Could not open sharing
-      </h2>
-      <p class="confirm-message" role="status">
-        {connectionState.networkOnline
-          ? 'The sharing dialog could not be loaded right now. Try again, or reload if an update is available.'
-          : 'The sharing dialog isn’t cached on this device yet. Reconnect to open it.'}
-      </p>
-      <div class="confirm-actions">
-        <button type="button" class="secondary" onclick={closeShare}>
-          Close
-        </button>
-        <button
-          type="button"
-          class="primary"
-          onclick={() => void lazyShareDialog.retry()}
-        >
-          Try again
-        </button>
-      </div>
-    </dialog>
-  {/if}
 {/if}

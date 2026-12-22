@@ -6,7 +6,12 @@ import {
   readJsonArray,
   removeJson,
 } from './offline'
-import type { DocumentId, FolderKey, SubjectId } from '@/lib/models/ids'
+import {
+  type DocumentId,
+  type FolderKey,
+  isInheritSubject,
+  type SubjectId,
+} from '@/lib/models/ids'
 import type { AccessGrant, AccessRelation } from '@/lib/models/types'
 
 export type RelationMutation =
@@ -94,7 +99,10 @@ export function applyRelationMutation(
       relation.relation === 'owner'
     )
   })
-  if (mutation.kind === 'set_relation') {
+  if (
+    mutation.kind === 'set_relation' &&
+    !(isInheritSubject(mutation.subject_id) && mutation.relation === 'owner')
+  ) {
     next.push({
       subject_id: mutation.subject_id,
       object_type: mutation.object_type,

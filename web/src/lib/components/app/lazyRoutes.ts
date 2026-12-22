@@ -43,8 +43,8 @@ export const lazyEmptyWorkspace = createLazyComponent(
   () => import('@/lib/components/workspace/EmptyWorkspace.svelte'),
 )
 
-export const lazyShareDialog = createLazyComponent(
-  () => import('@/lib/components/auth/ShareDialog.svelte'),
+export const lazySharePage = createLazyComponent(
+  () => import('@/lib/components/auth/SharePage.svelte'),
 )
 
 export const lazyIncomingShareDialog = createLazyComponent(
@@ -66,7 +66,7 @@ const OFFLINE_PREFETCH_ROUTES: ReadonlyArray<LazyComponent<unknown>> = [
   lazyTrashView,
   lazyNotificationsView,
   lazyEmptyWorkspace,
-  lazyShareDialog,
+  lazySharePage,
   lazyIncomingShareDialog,
   lazyEmojiPicker,
   lazyViewSourceEditorPanel,
@@ -80,7 +80,7 @@ const ALL_LAZY_ROUTES: ReadonlyArray<LazyComponent<unknown>> = [
   lazyTrashView,
   lazyNotificationsView,
   lazyEmptyWorkspace,
-  lazyShareDialog,
+  lazySharePage,
   lazyIncomingShareDialog,
   lazyEmojiPicker,
   lazyViewSourceEditorPanel,
