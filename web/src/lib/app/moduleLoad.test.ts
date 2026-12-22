@@ -1,7 +1,17 @@
 import { readFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import ts from 'typescript'
+import {
+  type ExportDeclaration,
+  type ImportClause,
+  isExportDeclaration,
+  isImportDeclaration,
+  isNamespaceExport,
+  isNamespaceImport,
+  isStringLiteral,
+  SyntaxKind,
+} from 'typescript/ast'
+import { API } from 'typescript/sync'
 import { describe, expect, it, vi } from 'vitest'
 
 const modules = import.meta.glob(['./**/*.ts', '!./**/*.test.ts'])
@@ -32,52 +42,58 @@ function resolveAppTarget(
   return null
 }
 
-function hasRuntimeImportBinding(clause: ts.ImportClause | undefined): boolean {
+function hasRuntimeImportBinding(clause: ImportClause | undefined): boolean {
   if (!clause) return true
-  if (clause.phaseModifier === ts.SyntaxKind.TypeKeyword) return false
+  if (clause.phaseModifier === SyntaxKind.TypeKeyword) return false
   if (clause.name) return true
   const bindings = clause.namedBindings
   if (!bindings) return false
-  if (ts.isNamespaceImport(bindings)) return true
+  if (isNamespaceImport(bindings)) return true
   return bindings.elements.some((element) => !element.isTypeOnly)
 }
 
-function hasRuntimeExportBinding(node: ts.ExportDeclaration): boolean {
+function hasRuntimeExportBinding(node: ExportDeclaration): boolean {
   if (node.isTypeOnly) return false
   const clause = node.exportClause
-  if (!clause || ts.isNamespaceExport(clause)) return true
+  if (!clause || isNamespaceExport(clause)) return true
   return clause.elements.some((element) => !element.isTypeOnly)
 }
 
 function runtimeImportsOf(
+  api: API,
   key: string,
   knownKeys: ReadonlySet<string>,
 ): string[] {
   const absPath = resolve(APP_ROOT, key)
   const source = readFileSync(absPath, 'utf8')
-  const sf = ts.createSourceFile(absPath, source, ts.ScriptTarget.Latest, false)
-  const edges = new Set<string>()
-  for (const stmt of sf.statements) {
-    let specifier: string | null = null
-    if (
-      ts.isImportDeclaration(stmt) &&
-      ts.isStringLiteral(stmt.moduleSpecifier) &&
-      hasRuntimeImportBinding(stmt.importClause)
-    ) {
-      specifier = stmt.moduleSpecifier.text
-    } else if (
-      ts.isExportDeclaration(stmt) &&
-      stmt.moduleSpecifier &&
-      ts.isStringLiteral(stmt.moduleSpecifier) &&
-      hasRuntimeExportBinding(stmt)
-    ) {
-      specifier = stmt.moduleSpecifier.text
+  const retained = api.createSourceFile(absPath, source)
+  try {
+    const sf = retained.sourceFile
+    const edges = new Set<string>()
+    for (const stmt of sf.statements) {
+      let specifier: string | null = null
+      if (
+        isImportDeclaration(stmt) &&
+        isStringLiteral(stmt.moduleSpecifier) &&
+        hasRuntimeImportBinding(stmt.importClause)
+      ) {
+        specifier = stmt.moduleSpecifier.text
+      } else if (
+        isExportDeclaration(stmt) &&
+        stmt.moduleSpecifier &&
+        isStringLiteral(stmt.moduleSpecifier) &&
+        hasRuntimeExportBinding(stmt)
+      ) {
+        specifier = stmt.moduleSpecifier.text
+      }
+      if (!specifier) continue
+      const target = resolveAppTarget(absPath, specifier, knownKeys)
+      if (target) edges.add(target)
     }
-    if (!specifier) continue
-    const target = resolveAppTarget(absPath, specifier, knownKeys)
-    if (target) edges.add(target)
+    return [...edges].sort()
+  } finally {
+    retained.dispose()
   }
-  return [...edges].sort()
 }
 
 function computeSccs(
@@ -141,9 +157,16 @@ function isCyclicComponent(
 
 const allKeys = Object.keys(modules).sort()
 const knownKeys = new Set(allKeys)
-const graph = new Map(
-  allKeys.map((key) => [key, runtimeImportsOf(key, knownKeys)]),
-)
+const graph = (() => {
+  const api = new API()
+  try {
+    return new Map(
+      allKeys.map((key) => [key, runtimeImportsOf(api, key, knownKeys)]),
+    )
+  } finally {
+    api.close()
+  }
+})()
 const sccs = computeSccs(allKeys, graph)
 const acyclicKeys = sccs
   .filter((comp) => !isCyclicComponent(comp, graph))

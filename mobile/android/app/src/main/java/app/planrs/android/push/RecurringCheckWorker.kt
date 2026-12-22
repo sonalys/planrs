@@ -123,7 +123,7 @@ class RecurringCheckWorker(
 
             try {
                 httpClient.newCall(request).execute().use { response ->
-                    val rawBody = response.body?.string().orEmpty()
+                    val rawBody = response.body.string()
                     if (PlanrsApiError.isAcknowledgedUnauthenticated(response.code, rawBody)) {
                         handleSignedOut(context)
                         return Result.success()
@@ -346,7 +346,7 @@ class RecurringCheckWorker(
                 .build()
             return try {
                 httpClient.newCall(request).execute().use { response ->
-                    val raw = response.body?.string().orEmpty()
+                    val raw = response.body.string()
                     when {
                         response.code in 200..299 -> {
                             val parsed = try {

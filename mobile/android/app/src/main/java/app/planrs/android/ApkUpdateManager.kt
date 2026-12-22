@@ -68,10 +68,6 @@ object ApkUpdateManager {
                     return
                 }
                 val body = response.body
-                if (body == null) {
-                    onProgress("error", null, "Server returned an empty APK response.")
-                    return
-                }
                 val totalBytes = body.contentLength().takeIf { it > 0L } ?: expectedSize
                 var downloaded = 0L
                 var lastPercent = -1
@@ -93,6 +89,11 @@ object ApkUpdateManager {
                             }
                         }
                     }
+                }
+                if (downloaded == 0L) {
+                    partFile.delete()
+                    onProgress("error", null, "Server returned an empty APK response.")
+                    return
                 }
                 if (expectedSize > 0L && downloaded != expectedSize) {
                     partFile.delete()

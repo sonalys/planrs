@@ -143,7 +143,7 @@ RUN set -eu; \
     fi; \
     PLANRS_BUILD_VERSION="$version" bun run build
 
-FROM --platform=$BUILDPLATFORM eclipse-temurin:21-jdk-noble AS android
+FROM --platform=$BUILDPLATFORM eclipse-temurin:24-jdk-noble AS android
 
 ENV ANDROID_HOME=/opt/android-sdk \
     ANDROID_SDK_ROOT=/opt/android-sdk
@@ -160,7 +160,7 @@ RUN apt-get update \
     && mv "${ANDROID_HOME}/cmdline-tools/cmdline-tools" "${ANDROID_HOME}/cmdline-tools/latest" \
     && rm -f /tmp/cmdline-tools.zip \
     && (yes || true) | sdkmanager --licenses >/dev/null \
-    && sdkmanager "platforms;android-35" "build-tools;35.0.0" "build-tools;34.0.0"
+    && sdkmanager "platforms;android-37.0" "platforms;android-37.2" "build-tools;37.0.0" "build-tools;36.0.0"
 
 COPY --from=oven/bun:1 /usr/local/bin/bun /usr/local/bin/bun
 
@@ -207,7 +207,7 @@ RUN --mount=type=secret,id=android_keystore,target=/run/secrets/android_keystore
         --no-daemon; \
     mkdir -p /android-dist; \
     cp /mobile/android/app/build/outputs/apk/release/app-release.apk /android-dist/planrs.apk; \
-    "${ANDROID_HOME}/build-tools/35.0.0/apksigner" verify --min-sdk-version 26 /android-dist/planrs.apk; \
+    "${ANDROID_HOME}/build-tools/37.0.0/apksigner" verify --min-sdk-version 26 /android-dist/planrs.apk; \
     sha="$(sha256sum /android-dist/planrs.apk | awk '{print $1}')"; \
     size="$(stat -c '%s' /android-dist/planrs.apk)"; \
     published_at="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"; \
