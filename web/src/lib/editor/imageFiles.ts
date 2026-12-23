@@ -122,19 +122,20 @@ function decodeDataImageUrl(
   alt: string,
   index: number,
 ): File | null {
-  const match = /^data:(image\/[a-z0-9.+-]+)((?:;[^,]*)*),([\s\S]*)$/i.exec(
-    src.trim(),
-  )
-  if (!match) return null
-  const mediaType = normalizeMimeType(match[1])
-  if (!mediaType.startsWith('image/')) return null
-  const params = (match[2] ?? '')
-    .toLowerCase()
-    .split(';')
-    .map((part) => part.trim())
-  const isBase64 = params.includes('base64')
-  const payload = match[3] ?? ''
+  const trimmed = src.trim()
+  const comma = trimmed.indexOf(',')
+  if (comma < 0) return null
+  const header = trimmed.slice(0, comma)
+  const payload = trimmed.slice(comma + 1)
   if (payload.length === 0) return null
+  const [schemeAndType = '', ...rawParams] = header.split(';')
+  const typeMatch = /^data:(image\/[a-z0-9.+-]+)$/i.exec(schemeAndType)
+  if (!typeMatch) return null
+  const mediaType = normalizeMimeType(typeMatch[1])
+  if (!mediaType.startsWith('image/')) return null
+  const isBase64 = rawParams.some(
+    (part) => part.trim().toLowerCase() === 'base64',
+  )
   let bytes: Uint8Array<ArrayBuffer>
   try {
     if (isBase64) {

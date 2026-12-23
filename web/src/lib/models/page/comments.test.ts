@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { newSectionId, userId } from '@/lib/models/ids'
 import type { CoreBlock } from '@/lib/models/types'
 import {
@@ -27,6 +27,10 @@ const ALICE = userId('0190a000-0000-7000-8000-0000000000a1')
 const BOB = userId('0190a000-0000-7000-8000-0000000000b2')
 
 describe('comments model', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
   describe('parseCommentsConfig', () => {
     it('accepts an empty object or a trimmed title and drops invalid shapes', () => {
       expect(parseCommentsConfig({})).toEqual({})
@@ -95,6 +99,19 @@ describe('comments model', () => {
       ).toBeNull()
       expect(commentBodyPlainText('<p>Hello <strong>team</strong></p>')).toBe(
         'Hello team',
+      )
+    })
+    it('strips HTML tags safely when DOMParser is unavailable', () => {
+      vi.stubGlobal('DOMParser', undefined)
+      expect(
+        commentBodyPlainText('<p>Hello <a title="1>2">team</a></p>'),
+      ).toBe('Hello team')
+      expect(
+        commentBodyPlainText('<scr<script>ipt>alert(1)</script>'),
+      ).not.toContain('<script')
+      expect(normalizeCommentBody('<p><span></span></p>')).toBeNull()
+      expect(normalizeCommentBody('<p>Offline fallback</p>')).toBe(
+        '<p>Offline fallback</p>',
       )
     })
   })

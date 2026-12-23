@@ -50,7 +50,6 @@ jobs:
       attestations: write
     uses: ./.github/workflows/_container.yml
     with:
-      ref: ${{ needs.prepare.outputs.commit }}
       tags: ${{ needs.prepare.outputs.tags }}
       attest: false
     secrets: inherit

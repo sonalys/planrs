@@ -805,6 +805,7 @@ fn document_metadata_reads_folder_and_parent() {
 fn local_offline_credentials_are_salted_and_verifiable() {
     let salt = "device-salt";
     let verifier = planrs_auth::local_credential_verifier("correct horse", salt);
+    assert!(verifier.starts_with("$2b$"));
     assert_eq!(
         verifier,
         planrs_auth::local_credential_verifier("correct horse", salt)
@@ -823,6 +824,11 @@ fn local_offline_credentials_are_salted_and_verifiable() {
         "correct horse",
         "other-salt",
         &verifier
+    ));
+    assert!(!planrs_auth::verify_local_credential(
+        "correct horse",
+        salt,
+        ""
     ));
 }
 fn access_below(ancestors: usize) -> AccessLevel {

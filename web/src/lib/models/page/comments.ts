@@ -79,6 +79,30 @@ function parseInertHtml(value: string): HTMLElement | null {
   return new DOMParser().parseFromString(value, 'text/html').body
 }
 
+function stripHtmlTags(html: string): string {
+  let out = ''
+  let inTag = false
+  let quote = ''
+  for (let i = 0; i < html.length; i += 1) {
+    const ch = html[i] ?? ''
+    if (inTag) {
+      if (quote !== '') {
+        if (ch === quote) quote = ''
+      } else if (ch === '"' || ch === "'") {
+        quote = ch
+      } else if (ch === '>') {
+        inTag = false
+      }
+    } else if (ch === '<') {
+      inTag = true
+      quote = ''
+    } else if (ch !== '>') {
+      out += ch
+    }
+  }
+  return out.trim()
+}
+
 export function commentLikeFieldKey(userId: UserId): string {
   return `${COMMENT_LIKE_FIELD_PREFIX}${userId}`
 }
@@ -112,7 +136,7 @@ export function commentBodyPlainText(body: string): string {
   if (typeof body !== 'string') return ''
   if (!HTML_TAG_RE.test(body)) return body.trim()
   const root = parseInertHtml(body)
-  if (!root) return body.replace(/<[^>]*>/g, '').trim()
+  if (!root) return stripHtmlTags(body)
   return (root.textContent ?? '').trim()
 }
 
@@ -167,7 +191,7 @@ export function normalizeCommentBody(raw: string): string | null {
     const root = parseInertHtml(trimmed)
     const plain = root
       ? (root.textContent ?? '').trim()
-      : trimmed.replace(/<[^>]*>/g, '').trim()
+      : stripHtmlTags(trimmed)
     const hasEmbedded = Boolean(root?.querySelector('hr, img'))
     if (plain === '' && !hasEmbedded) return null
     if (plain.length > MAX_COMMENT_LENGTH) return null

@@ -28,6 +28,12 @@ import {
 
 const MAX_BODY_BYTES = 8 * 1024 * 1024
 
+class BodyTooLargeError extends Error {
+  constructor() {
+    super('OTLP request body exceeded 8 MiB limit')
+  }
+}
+
 function readBody(req: IncomingMessage): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = []
@@ -36,7 +42,7 @@ function readBody(req: IncomingMessage): Promise<Buffer> {
       total += chunk.length
       if (total > MAX_BODY_BYTES) {
         req.destroy()
-        reject(new Error('OTLP request body exceeded 8 MiB limit'))
+        reject(new BodyTooLargeError())
         return
       }
       chunks.push(chunk)
@@ -134,20 +140,21 @@ export function startOtlpServer(config: ServeConfig): Promise<{
               store.ingestMetrics(parsed as OtlpMetricRequest)
             }
           } catch (ingestError) {
-            sendJson(res, 500, {
-              error:
-                ingestError instanceof Error
-                  ? ingestError.message
-                  : String(ingestError),
-            })
+            console.error('OTLP ingest failed:', ingestError)
+            sendJson(res, 500, { error: 'Failed to ingest OTLP payload' })
             return
           }
           sendJson(res, 200, { partialSuccess: {} })
         })
         .catch((error: unknown) => {
-          sendJson(res, 413, {
-            error: error instanceof Error ? error.message : String(error),
-          })
+          if (error instanceof BodyTooLargeError) {
+            sendJson(res, 413, {
+              error: 'OTLP request body exceeded 8 MiB limit',
+            })
+            return
+          }
+          console.error('OTLP request read failed:', error)
+          sendJson(res, 400, { error: 'Failed to read OTLP request body' })
         })
       return
     }
