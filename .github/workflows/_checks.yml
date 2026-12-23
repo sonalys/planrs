@@ -299,7 +299,7 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb
         with:
-          gradle-home-cache-cleanup: true
+          cache-cleanup: on-success
 
       - name: Ensure Android SDK 37
         run: |
