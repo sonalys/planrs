@@ -1040,4 +1040,142 @@ describe('flat page routes, /b/ block segments, and folder resolution (FR-NAV-01
       dispose()
     }
   })
+
+  it('closes Settings, Share, and Automations overlays when openDocumentReference targets the already-selected page', async () => {
+    const folderId = '0190a000-0000-7000-8000-00000000f010'
+    const staleBlockId = newSectionId()
+    const targetBlockId = newSectionId()
+    authState.session = {
+      user_id: AUTHOR_ID,
+      username: 'admin',
+      groups: ['admin'],
+    }
+    routingState.initialRouteDone = true
+    routingState.selectedId = PUBLIC_PAGE
+    routingState.focusedSectionKey = staleBlockId
+    vi.spyOn(accessModule, 'canReadReference').mockReturnValue(true)
+
+    let shareOpen = false
+    let automationsOpen = false
+    const connectDocument = vi.fn(async () => {})
+    const restoreFocus = vi.fn()
+    const pushStateSpy = vi.spyOn(window.history, 'pushState')
+    const dispose = registerCoreLifecycle({
+      getPageFolderMap: () => ({ [PUBLIC_PAGE]: folderId }),
+      isSettingsOpen: () => settingsState.settingsOpen,
+      getSettingsTab: () => settingsState.settingsTab,
+      openSettings: (tab, plugins, appearance, pushHistory) => {
+        openSettings(tab, plugins, appearance, pushHistory)
+      },
+      closeSettings: () => {
+        settingsState.settingsOpen = false
+      },
+      getShareRoute: () => (shareOpen ? { tab: 'permissions' } : null),
+      closeShare: () => {
+        shareOpen = false
+      },
+      getAutomationsRoute: () => (automationsOpen ? { view: 'list' } : null),
+      showAutomations: (route) => {
+        automationsOpen = route !== null
+      },
+      connectDocument,
+      restoreFocusKey: restoreFocus,
+    })
+    try {
+      openSettings('appearance')
+      expect(settingsState.settingsOpen).toBe(true)
+      expect(location.hash).toBe('#/settings/appearance')
+      pushStateSpy.mockClear()
+
+      await openDocumentReference(PUBLIC_PAGE)
+
+      expect(settingsState.settingsOpen).toBe(false)
+      expect(routingState.selectedId).toBe(PUBLIC_PAGE)
+      expect(routingState.selectedFolderId).toBe(folderId)
+      expect(routingState.focusedSectionKey).toBeNull()
+      expect(location.hash).toBe(`#/p/${PUBLIC_PAGE}`)
+      expect(pushStateSpy).toHaveBeenCalledWith(null, '', `#/p/${PUBLIC_PAGE}`)
+      expect(connectDocument).not.toHaveBeenCalled()
+
+      shareOpen = true
+      window.history.replaceState(null, '', `#/p/${PUBLIC_PAGE}/share`)
+      routingState.lastAppliedHash = `#/p/${PUBLIC_PAGE}/share`
+      pushStateSpy.mockClear()
+
+      await openDocumentReference(PUBLIC_PAGE, targetBlockId)
+
+      expect(shareOpen).toBe(false)
+      expect(routingState.focusedSectionKey).toBe(targetBlockId)
+      expect(restoreFocus).toHaveBeenCalledWith(targetBlockId)
+      expect(location.hash).toBe(`#/p/${PUBLIC_PAGE}/b/${targetBlockId}`)
+      expect(pushStateSpy).toHaveBeenCalledWith(
+        null,
+        '',
+        `#/p/${PUBLIC_PAGE}/b/${targetBlockId}`,
+      )
+
+      automationsOpen = true
+      window.history.replaceState(null, '', `#/p/${PUBLIC_PAGE}/automations`)
+      routingState.lastAppliedHash = `#/p/${PUBLIC_PAGE}/automations`
+      pushStateSpy.mockClear()
+
+      await openDocumentReference(PUBLIC_PAGE)
+
+      expect(automationsOpen).toBe(false)
+      expect(routingState.focusedSectionKey).toBeNull()
+      expect(location.hash).toBe(`#/p/${PUBLIC_PAGE}`)
+      expect(pushStateSpy).toHaveBeenCalledWith(null, '', `#/p/${PUBLIC_PAGE}`)
+      expect(connectDocument).not.toHaveBeenCalled()
+    } finally {
+      settingsState.settingsOpen = false
+      settingsState.settingsTab = 'account'
+      pushStateSpy.mockRestore()
+      dispose()
+    }
+  })
+
+  it('reconnects the live page when openDocumentReference targets the selected page while viewing a snapshot', async () => {
+    authState.session = {
+      user_id: AUTHOR_ID,
+      username: 'admin',
+      groups: ['admin'],
+    }
+    routingState.initialRouteDone = true
+    routingState.selectedId = PUBLIC_PAGE
+    vi.spyOn(accessModule, 'canReadReference').mockReturnValue(true)
+
+    let viewingSnapshotId: string | null = '42'
+    const connectDocument = vi.fn(async (id) => {
+      routingState.selectedId = id
+    })
+    const dispose = registerCoreLifecycle({
+      isSettingsOpen: () => settingsState.settingsOpen,
+      getSettingsTab: () => settingsState.settingsTab,
+      openSettings: (tab, plugins, appearance, pushHistory) => {
+        openSettings(tab, plugins, appearance, pushHistory)
+      },
+      closeSettings: () => {
+        settingsState.settingsOpen = false
+      },
+      getViewingSnapshotId: () => viewingSnapshotId,
+      onBeforeSelectPage: () => {
+        viewingSnapshotId = null
+      },
+      connectDocument,
+      isPageInitialLoaded: () => true,
+    })
+    try {
+      openSettings('account')
+      await openDocumentReference(PUBLIC_PAGE)
+
+      expect(settingsState.settingsOpen).toBe(false)
+      expect(viewingSnapshotId).toBeNull()
+      expect(connectDocument).toHaveBeenCalledExactlyOnceWith(PUBLIC_PAGE)
+      expect(location.hash).toBe(`#/p/${PUBLIC_PAGE}`)
+    } finally {
+      settingsState.settingsOpen = false
+      settingsState.settingsTab = 'account'
+      dispose()
+    }
+  })
 })
