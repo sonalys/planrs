@@ -427,7 +427,6 @@ export function handleBrowserOnline(): void {
     await refreshAccessRelations(true)
     await coreLifecycle.refreshPropertySchemas()
     await flushWorkspaceQueues(false)
-    void coreLifecycle.refreshNotifications()
     await coreLifecycle.resolvePageTree(true)
     await cleanupExcludedOfflinePages()
     await warmOfflineCache()

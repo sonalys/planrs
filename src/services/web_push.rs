@@ -19,7 +19,7 @@ use ring::{
     aead::{AES_128_GCM, Aad, LessSafeKey, Nonce, UnboundKey},
     agreement::{ECDH_P256, EphemeralPrivateKey, UnparsedPublicKey, agree_ephemeral},
     hkdf::{HKDF_SHA256, KeyType, Salt},
-    rand::{SecureRandom as _, SystemRandom},
+    rand::{SystemRandom, generate},
     signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair as _},
 };
 use sha2::{Digest as _, Sha256};
@@ -276,8 +276,7 @@ pub fn encrypt_aes128gcm(
         return Err(PushError::PayloadTooLarge);
     }
     let rng = SystemRandom::new();
-    let mut salt = [0u8; SALT_LEN];
-    rng.fill(&mut salt).map_err(|_| PushError::Crypto)?;
+    let salt: [u8; SALT_LEN] = generate(&rng).map_err(|_| PushError::Crypto)?.expose();
 
     let as_private =
         EphemeralPrivateKey::generate(&ECDH_P256, &rng).map_err(|_| PushError::Crypto)?;
@@ -534,8 +533,7 @@ mod tests {
         let mut ua_public = [0u8; UNCOMPRESSED_P256_LEN];
         ua_public.copy_from_slice(ua_public_bytes.as_ref());
 
-        let mut auth_secret = [0u8; AUTH_SECRET_LEN];
-        rng.fill(&mut auth_secret).unwrap();
+        let auth_secret: [u8; AUTH_SECRET_LEN] = generate(&rng).unwrap().expose();
 
         let plaintext = br#"{"title":"Task due: Water plants","body":"Water plants is due."}"#;
         let encrypted = encrypt_aes128gcm(&ua_public, &auth_secret, plaintext).unwrap();

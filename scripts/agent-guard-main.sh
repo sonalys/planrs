@@ -37,14 +37,15 @@ find_git_root() {
     cur=$parent
   done
 }
-is_protected_main_checkout() {
+protected_main_checkout_branch() {
   local info kind root branch
   info=$(find_git_root "$1")
   kind=${info%%|*}
   root=${info#*|}
   [[ $kind == "dir" && -n $root ]] || return 1
   branch=$(git -C "$root" symbolic-ref --quiet --short HEAD 2>/dev/null || true)
-  [[ $branch == "main" || $branch == "master" ]]
+  [[ $branch == "main" || $branch == "master" || $branch == "develop" ]] || return 1
+  printf '%s\n' "$branch"
 }
 
 path_within() {
@@ -57,9 +58,9 @@ path_within() {
 case "$event" in
   SessionStart)
     cwd=$(printf '%s' "$payload" | jq -r '.cwd // ""')
-    if [[ -n $cwd ]] && is_protected_main_checkout "$cwd"; then
+    if [[ -n $cwd ]] && branch=$(protected_main_checkout_branch "$cwd"); then
       jq -n --arg msg \
-        "Main checkout detected (branch 'main'). Direct file edits on main are blocked. Before editing files, create a linked worktree with \`bash scripts/worktree-new.sh <slug>\` (under .worktrees/<slug>) or delegate to a subagent/swarm with \`Workspace: \"share\"\`." \
+        "Main checkout detected (branch '$branch'). Direct file edits on $branch are blocked. Before editing files, create a linked worktree with \`bash scripts/worktree-new.sh <slug>\` (under .worktrees/<slug>) or delegate to a subagent/swarm with \`Workspace: \"share\"\`." \
         '{injectSteps:[{systemMessage:{systemMessage:$msg}}]}'
     else
       printf '{}\n'
@@ -86,9 +87,9 @@ case "$event" in
     fi
     target_abs=$(realpath -m "$target")
 
-    if is_protected_main_checkout "$target_abs"; then
+    if branch=$(protected_main_checkout_branch "$target_abs"); then
       jq -n --arg reason \
-        "Blocked: never edit files directly in the main checkout (branch 'main'). Create a linked worktree first with \`bash scripts/worktree-new.sh <slug>\` (creates .worktrees/<slug>) or delegate to a subagent/swarm with \`Workspace: \"share\"\`, then edit inside that worktree." \
+        "Blocked: never edit files directly in the main checkout (branch '$branch'). Create a linked worktree first with \`bash scripts/worktree-new.sh <slug>\` (creates .worktrees/<slug>) or delegate to a subagent/swarm with \`Workspace: \"share\"\`, then edit inside that worktree." \
         '{decision:"deny",reason:$reason}'
       exit 0
     fi

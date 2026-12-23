@@ -26,7 +26,7 @@ pub(super) const MAX_CLIENT_FRAME: usize =
     UPDATE_MESSAGE_HEAD + WS_CHUNK_HEADER_SIZE + WS_CHUNK_SIZE;
 
 impl WsClientMessage {
-    pub(super) fn document_id(&self) -> DocumentId {
+    pub(super) fn document_id(&self) -> Option<DocumentId> {
         match self {
             Self::Update { document_id, .. }
             | Self::Awareness { document_id, .. }
@@ -35,7 +35,8 @@ impl WsClientMessage {
             | Self::AwarenessRequest { document_id }
             | Self::GetSection { document_id, .. }
             | Self::SetSection { document_id, .. }
-            | Self::DefineShape { document_id, .. } => *document_id,
+            | Self::DefineShape { document_id, .. } => Some(*document_id),
+            Self::RefreshNotifications => None,
         }
     }
 
@@ -52,6 +53,7 @@ impl WsClientMessage {
             Self::GetSection { .. } => "get_section",
             Self::SetSection { .. } => "set_section",
             Self::DefineShape { .. } => "define_shape",
+            Self::RefreshNotifications => "refresh_notifications",
         }
     }
 }
@@ -776,6 +778,45 @@ mod tests {
                     },
                 ],
             ),
+            (
+                "notifications_snapshot",
+                vec![WsServerMessage::NotificationsSnapshot {
+                    items: vec![json!({
+                        "id": "0194b4d2-1f00-7000-8000-000000000001",
+                        "kind": "mention",
+                        "title": "Alice mentioned you"
+                    })],
+                    next_cursor: Some(
+                        "2026-12-15T12:00:00Z|0194b4d2-1f00-7000-8000-000000000001".into(),
+                    ),
+                    read_cursor: Some(json!({
+                        "read_at": "2026-12-15T12:00:00Z",
+                        "notification_id": "0194b4d2-1f00-7000-8000-000000000001"
+                    })),
+                }],
+            ),
+            (
+                "notifications_snapshot_empty",
+                vec![WsServerMessage::NotificationsSnapshot {
+                    items: Vec::new(),
+                    next_cursor: None,
+                    read_cursor: None,
+                }],
+            ),
+            (
+                "recurring_tasks_changed",
+                vec![WsServerMessage::RecurringTasksChanged {
+                    checked_at_ms: 1_797_336_000_000,
+                    tasks: vec![json!({
+                        "document_id": DOCUMENT,
+                        "task_id": "task-1",
+                        "title": "Pay bills",
+                        "status": "due",
+                        "due": true,
+                        "due_at_ms": 1_797_335_000_000_i64
+                    })],
+                }],
+            ),
         ]
     }
     fn client_vectors() -> Vec<(&'static str, Value)> {
@@ -819,6 +860,10 @@ mod tests {
             (
                 "define_shape",
                 json!({ "type": "define_shape", "document_id": DOCUMENT, "name": "task", "sections": { "checked": "boolean" } }),
+            ),
+            (
+                "refresh_notifications",
+                json!({ "type": "refresh_notifications" }),
             ),
         ]
     }

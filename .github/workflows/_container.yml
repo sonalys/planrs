@@ -3,9 +3,6 @@ name: container
 on:
   workflow_call:
     inputs:
-      ref:
-        required: true
-        type: string
       tags:
         required: true
         type: string
@@ -57,7 +54,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ inputs.ref }}
           fetch-depth: 0
 
       - name: Resolve version metadata
@@ -208,8 +204,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ inputs.ref }}
 
       - name: Download web context
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333

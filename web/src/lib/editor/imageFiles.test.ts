@@ -300,4 +300,11 @@ describe('async clipboard image reading', () => {
     vi.stubGlobal('navigator', {})
     expect(await readClipboardImages()).toEqual({ status: 'unavailable' })
   })
+
+  it('rejects malformed data URLs with repeated semicolons in linear time', () => {
+    const adversarial = `<img src="data:image/png;${';'.repeat(5000)}">`
+    const start = performance.now()
+    expect(htmlDataImageFiles(adversarial)).toEqual([])
+    expect(performance.now() - start).toBeLessThan(200)
+  })
 })

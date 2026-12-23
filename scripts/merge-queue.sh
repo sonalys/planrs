@@ -26,6 +26,14 @@ git_abs_dir() {
   git rev-parse --absolute-git-dir 2>/dev/null
 }
 
+default_target_branch() {
+  if git rev-parse --verify --quiet "refs/heads/develop^{commit}" >/dev/null 2>&1; then
+    printf 'develop\n'
+  else
+    printf 'main\n'
+  fi
+}
+
 queue_base_dir() {
   if [[ -n ${PLANRS_MERGE_QUEUE_DIR:-} ]]; then
     printf '%s\n' "$PLANRS_MERGE_QUEUE_DIR"
@@ -236,7 +244,7 @@ run_rebase() {
 }
 
 cmd_land() {
-  local target=main ff_only=0 all_checks=0 no_cache=0 dry_run=0 do_prune=0 timeout=1800
+  local target='' ff_only=0 all_checks=0 no_cache=0 dry_run=0 do_prune=0 timeout=1800
   while (($#)); do
     case $1 in
       --target)
@@ -263,6 +271,10 @@ cmd_land() {
     esac
     shift
   done
+
+  if [[ -z $target ]]; then
+    target=$(default_target_branch)
+  fi
 
   local git_dir common_dir main_root
   git_dir=$(git_abs_dir)

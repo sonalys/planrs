@@ -1079,6 +1079,7 @@ pub struct DocumentUpdate {
     pub section_changes: Vec<DocumentSectionChange>,
     pub detected_notifications: Vec<crate::crdt::DetectedDocumentNotification>,
     pub removed_recurring_task_ids: Vec<String>,
+    pub recurring_tasks_changed: bool,
     pub folder_access_change: FolderAccessChange,
 }
 

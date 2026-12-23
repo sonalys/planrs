@@ -80,6 +80,10 @@ if (cd "$main_repo" && bash scripts/worktree-new.sh "main" >/dev/null 2>&1); the
   echo "FAIL: worktree-new should reject reserved slug 'main'" >&2
   fail=1
 fi
+if (cd "$main_repo" && bash scripts/worktree-new.sh "develop" >/dev/null 2>&1); then
+  echo "FAIL: worktree-new should reject reserved slug 'develop'" >&2
+  fail=1
+fi
 wt1=$(cd "$main_repo" && bash scripts/worktree-new.sh feat-alpha 2>/dev/null)
 assert_eq "worktree-new creates .worktrees/feat-alpha" "$wt1" "$main_repo/.worktrees/feat-alpha"
 [[ -f $wt1/.git ]] || {
@@ -165,6 +169,36 @@ res=$(
     bash "$guard"
 )
 assert_eq "PreToolUse allows isolated branch clone on feature branch" "$(printf '%s' "$res" | jq -r '.decision')" "allow"
+
+main_head=$(git -C "$main_repo" rev-parse HEAD)
+git -C "$main_repo" checkout -q -b develop
+printf 'pub fn dev_only() {}\n' >>"$main_repo/src/lib.rs"
+git -C "$main_repo" add src/lib.rs
+git -C "$main_repo" commit -q -m "develop commit"
+dev_head=$(git -C "$main_repo" rev-parse HEAD)
+
+ss_dev=$(
+  jq -n --arg cwd "$main_repo" '{hookEventName:"SessionStart",cwd:$cwd}' |
+    bash "$guard"
+)
+assert_contains "SessionStart warns on develop checkout" \
+  "$(printf '%s' "$ss_dev" | jq -r '.injectSteps[0].systemMessage.systemMessage // ""')" \
+  "branch 'develop'"
+
+res=$(run_pre "$main_repo" edit_file "$main_repo/Cargo.toml")
+assert_eq "PreToolUse denies edit_file on develop" "$(printf '%s' "$res" | jq -r '.decision')" "deny"
+assert_contains "PreToolUse deny cites branch 'develop'" "$(printf '%s' "$res" | jq -r '.reason')" "branch 'develop'"
+
+res=$(run_pre "$main_repo" write_file "$main_repo/src/new/dev_file.rs")
+assert_eq "PreToolUse denies write_file on develop" "$(printf '%s' "$res" | jq -r '.decision')" "deny"
+
+wt_dev=$(cd "$main_repo" && bash scripts/worktree-new.sh feat-dev 2>/dev/null)
+assert_eq "worktree-new defaults base ref to develop when present" \
+  "$(git -C "$wt_dev" rev-parse HEAD)" "$dev_head"
+
+wt_from_main=$(cd "$main_repo" && bash scripts/worktree-new.sh feat-from-main main 2>/dev/null)
+assert_eq "worktree-new honors explicit main base ref when develop exists" \
+  "$(git -C "$wt_from_main" rev-parse HEAD)" "$main_head"
 
 if ((fail)); then
   exit 1

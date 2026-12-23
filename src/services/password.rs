@@ -39,8 +39,11 @@ static SLOTS: LazyLock<Semaphore> = LazyLock::new(|| {
     let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
     Semaphore::new(cores.div_ceil(2))
 });
-static ABSENT_ACCOUNT_HASH: LazyLock<Option<String>> =
-    LazyLock::new(|| hash_blocking("no account has this password").ok());
+static ABSENT_ACCOUNT_HASH: LazyLock<Option<String>> = LazyLock::new(|| {
+    use rand::distr::{Alphanumeric, SampleString};
+    let secret = Alphanumeric.sample_string(&mut rand::rng(), 32);
+    hash_blocking(&secret).ok()
+});
 
 async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,

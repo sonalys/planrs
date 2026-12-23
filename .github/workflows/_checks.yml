@@ -2,10 +2,6 @@ name: checks
 
 on:
   workflow_call:
-    inputs:
-      ref:
-        required: false
-        type: string
 
 permissions:
   contents: read
@@ -37,8 +33,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ inputs.ref }}
 
       - name: Install native linker
         run: |
@@ -112,8 +106,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ inputs.ref }}
 
       - name: Set up Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
@@ -238,8 +230,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ inputs.ref }}
 
       - name: Set up Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
@@ -288,8 +278,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ inputs.ref }}
 
       - name: Set up Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
@@ -311,7 +299,7 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb
         with:
-          gradle-home-cache-cleanup: true
+          cache-cleanup: on-success
 
       - name: Ensure Android SDK 37
         run: |
@@ -329,7 +317,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ inputs.ref }}
           fetch-depth: 0
 
       - name: Set up Bun
@@ -343,14 +330,26 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-bun-
 
-      - name: Fetch main
-        run: git fetch --no-tags origin main
-
       - name: Check fixtures
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_BASE_REF: ${{ github.base_ref }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
         run: |
-          base_ref="origin/main"
-          if ! git merge-base --is-ancestor origin/main HEAD 2>/dev/null; then
-            mb="$(git merge-base HEAD origin/main 2>/dev/null || true)"
+          target_branch="main"
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ -n "$GITHUB_BASE_REF" ]; then
+            target_branch="$GITHUB_BASE_REF"
+          elif [ "$GITHUB_REF_NAME" = "develop" ]; then
+            target_branch="develop"
+          fi
+          if ! git fetch --no-tags origin "$target_branch" 2>/dev/null; then
+            target_branch="main"
+            git fetch --no-tags origin main
+          fi
+          remote_ref="origin/${target_branch}"
+          base_ref="$remote_ref"
+          if ! git merge-base --is-ancestor "$remote_ref" HEAD 2>/dev/null; then
+            mb="$(git merge-base HEAD "$remote_ref" 2>/dev/null || true)"
             if [ -n "$mb" ]; then
               base_ref="$mb"
             fi

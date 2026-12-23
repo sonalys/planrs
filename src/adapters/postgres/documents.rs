@@ -4199,6 +4199,7 @@ impl DocumentRepository for PostgresRepository {
                 section_changes: Vec::new(),
                 detected_notifications: Vec::new(),
                 removed_recurring_task_ids: Vec::new(),
+                recurring_tasks_changed: false,
                 folder_access_change: FolderAccessChange::None,
             });
         }

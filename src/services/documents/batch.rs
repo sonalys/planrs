@@ -7,7 +7,7 @@ use crate::{
     controller::{
         access::{AccessPrincipal, append_inheritance_breaks_for_metas, effective_relations},
         error::{ServiceError, service_backend},
-        events::publish_subject_relations,
+        events::{RecurringTasksEvent, publish_recurring_tasks_changed, publish_subject_relations},
         router::AppState,
     },
     ports::{
@@ -222,6 +222,9 @@ pub(crate) async fn apply_document_batch_service(
         && let Err(error) = publish_subject_relations(state, &principal.subject_id).await
     {
         tracing::error!(error = &error as &dyn std::error::Error, subject_id = %principal.subject_id, "Failed to publish batch relations");
+    }
+    if entries.iter().any(|entry| entry.update.is_some()) {
+        publish_recurring_tasks_changed(state, RecurringTasksEvent::All);
     }
     let batch_size = entries.len();
     for document in &documents {

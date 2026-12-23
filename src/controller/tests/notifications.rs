@@ -5833,3 +5833,189 @@ async fn recurring_tasks_targeting_groups_route_push_and_notifications_to_group_
     assert_eq!(results[0]["due"], json!(false));
     assert_eq!(results[1]["due"], json!(true));
 }
+
+#[tokio::test]
+async fn ws_session_pushes_initial_and_live_notifications_and_recurring_tasks() {
+    use crate::services::documents::{delete_document_service, restore_document_service};
+
+    let server = TestServer::start().await;
+    let (alice_id, alice_token) = server.session("alice", "member").await;
+    let (bob_id, bob_token) = server.session("bob", "member").await;
+
+    let doc = server
+        .document(json!({ "content_type": "page", "title": "Chores", "folder": PROJECTS_FOLDER }))
+        .await;
+    for uid in [alice_id, bob_id] {
+        server
+            .grant(
+                &SubjectId::user(uid),
+                "document",
+                &doc.id.to_string(),
+                "editor",
+            )
+            .await;
+    }
+
+    let due_created = (Utc::now() - chrono::Duration::hours(2)).to_rfc3339();
+    let task_one_id = "task-ws-1";
+    let task_two_id = "task-ws-2";
+    {
+        let mut crdt = server
+            .documents
+            .load_document(doc.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .into_document();
+        let sv = crdt.state_vector();
+        crdt.add_blocks(&[
+            crate::crdt::NewBlock {
+                block: json!({ "id": "rec-ws", "type": "recurring" }),
+                parent: None,
+                before: None,
+                label: None,
+            },
+            crate::crdt::NewBlock {
+                block: json!({
+                    "id": task_one_id,
+                    "type": "recurring_task",
+                    "title": "Water plants",
+                    "schedule": { "every_minutes": 60 },
+                    "scheduleMode": "fixed",
+                    "rotationMode": "unassigned",
+                    "assignees": [],
+                    "createdAt": due_created,
+                }),
+                parent: Some("rec-ws".to_owned()),
+                before: None,
+                label: None,
+            },
+        ])
+        .unwrap();
+        server
+            .documents
+            .append_update(doc.id, alice_id, &crdt.encode_state_since(&sv))
+            .await
+            .unwrap();
+    }
+
+    crate::controller::notifications::dispatch_document_notifications(
+        &server.state,
+        doc.id,
+        bob_id,
+        &[crate::crdt::DetectedDocumentNotification::Mention {
+            recipient_id: alice_id.to_string(),
+            block_id: None,
+            property: None,
+            excerpt: "Check chores".to_owned(),
+            dedup_key: "mention:ws-initial-1".to_owned(),
+        }],
+    )
+    .await;
+
+    let mut anon_ws = server.connect_anonymous().await;
+    let anon_frame = next_frame(&mut anon_ws).await;
+    assert_eq!(anon_frame.len(), 1);
+    assert!(matches!(
+        anon_frame[0],
+        WsServerMessage::AccessChanged { .. }
+    ));
+
+    let mut alice_ws = server.connect(&alice_token).await;
+    let (_, initial_notifs, initial_recurring) = consume_initial_session(&mut alice_ws).await;
+    assert_eq!(initial_notifs["items"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        initial_notifs["items"][0]["dedup_key"],
+        json!("mention:ws-initial-1")
+    );
+    let initial_tasks = initial_recurring["tasks"].as_array().unwrap();
+    assert_eq!(initial_tasks.len(), 1);
+    assert_eq!(initial_tasks[0]["task_id"], json!(task_one_id));
+    assert_eq!(initial_tasks[0]["due"], json!(true));
+
+    let mut bob_ws = server.connect(&bob_token).await;
+    let (_, _, bob_initial_recurring) = consume_initial_session(&mut bob_ws).await;
+    assert_eq!(bob_initial_recurring["tasks"].as_array().unwrap().len(), 1);
+
+    subscribe_outcome(&mut alice_ws, doc.id, json!({ "kind": "stream" })).await;
+    {
+        let mut crdt = server
+            .documents
+            .load_document(doc.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .into_document();
+        let sv = crdt.state_vector();
+        crdt.add_blocks(&[crate::crdt::NewBlock {
+            block: json!({
+                "id": task_two_id,
+                "type": "recurring_task",
+                "title": "Take out trash",
+                "schedule": { "every_minutes": 120 },
+                "scheduleMode": "fixed",
+                "rotationMode": "unassigned",
+                "assignees": [],
+                "createdAt": due_created,
+            }),
+            parent: Some("rec-ws".to_owned()),
+            before: None,
+            label: None,
+        }])
+        .unwrap();
+        send_update(&mut alice_ws, doc.id, &crdt.encode_state_since(&sv)).await;
+    }
+    let pushed_tasks = next_text_of_type(&mut alice_ws, "recurring_tasks_changed").await;
+    let pushed_ids: Vec<&str> = pushed_tasks["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["task_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(pushed_ids.len(), 2);
+    assert!(pushed_ids.contains(&task_one_id));
+    assert!(pushed_ids.contains(&task_two_id));
+
+    let bob_pushed = next_text_of_type(&mut bob_ws, "recurring_tasks_changed").await;
+    assert_eq!(bob_pushed["tasks"].as_array().unwrap().len(), 2);
+
+    server
+        .access
+        .delete_relation(&SubjectId::user(bob_id), "document", &doc.id.to_string())
+        .await
+        .unwrap();
+    publish_subject_relations(&server.state, &SubjectId::user(bob_id))
+        .await
+        .unwrap();
+    let _ = next_text_of_type(&mut bob_ws, "access_changed").await;
+    let bob_revoked = next_text_of_type(&mut bob_ws, "recurring_tasks_changed").await;
+    assert_eq!(bob_revoked["tasks"].as_array().unwrap().len(), 0);
+
+    delete_document_service(&server.state, &member_principal(alice_id), doc.id)
+        .await
+        .unwrap();
+    let mut saw_empty_notifs = false;
+    let mut saw_empty_tasks = false;
+    while !saw_empty_notifs || !saw_empty_tasks {
+        let msg = next_text_message(&mut alice_ws).await;
+        if msg["type"] == json!("notifications_snapshot") {
+            assert_eq!(msg["items"].as_array().unwrap().len(), 0);
+            saw_empty_notifs = true;
+        } else if msg["type"] == json!("recurring_tasks_changed") {
+            assert_eq!(msg["tasks"].as_array().unwrap().len(), 0);
+            saw_empty_tasks = true;
+        }
+    }
+
+    restore_document_service(&server.state, &member_principal(alice_id), doc.id)
+        .await
+        .unwrap();
+    let restored_tasks = next_text_of_type(&mut alice_ws, "recurring_tasks_changed").await;
+    assert_eq!(restored_tasks["tasks"].as_array().unwrap().len(), 2);
+
+    send_json(&mut alice_ws, json!({ "type": "refresh_notifications" })).await;
+    let refreshed_notifs = next_text_of_type(&mut alice_ws, "notifications_snapshot").await;
+    assert_eq!(refreshed_notifs["items"].as_array().unwrap().len(), 0);
+    let refreshed_tasks = next_text_of_type(&mut alice_ws, "recurring_tasks_changed").await;
+    assert_eq!(refreshed_tasks["tasks"].as_array().unwrap().len(), 2);
+}

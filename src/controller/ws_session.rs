@@ -9,22 +9,31 @@ pub(super) use self::writes::{
     evaluate_access_relations, persist_update, process_ws_message, write_check_batch,
 };
 
-use self::subscribe::{spawn_access_task, spawn_notifications_task};
+use self::subscribe::{
+    notifications_snapshot_message, recurring_tasks_message, spawn_access_task,
+    spawn_notifications_task, spawn_recurring_tasks_task,
+};
 use self::writes::handle_ws_command;
 use super::access::{AccessPrincipal, effective_relations};
 use super::error::HandlerError;
 use super::events::{
     HubEvent, access_subject_key, release_all_awareness, release_awareness,
-    subscribe_access_events, subscribe_notifications,
+    subscribe_access_events, subscribe_notifications, subscribe_recurring_tasks,
+};
+use super::notifications::{
+    NotificationPageData, WS_NOTIFICATIONS_PAGE_LIMIT, load_user_notifications_page,
+};
+use super::push::{
+    DEFAULT_RECURRING_TASKS_LIMIT, KnownReadCursor, UserRecurringTask, load_user_recurring_tasks,
 };
 use super::router::AppState;
 use super::session::{AuthenticatedUser, ENDED_SESSION_CLOSE_CODE, EndedSession, SessionHash};
 use super::ws_protocol::{
-    MAX_CLIENT_FRAME, UpdateAssembler, WIRE_MISMATCH_CLOSE_CODE, WIRE_VERSION, WsClientMessage,
-    WsServerMessage, WsSubscriptionMode, client_messages, send_error, send_ws_message,
+    FrameWriter, MAX_CLIENT_FRAME, UpdateAssembler, WIRE_MISMATCH_CLOSE_CODE, WIRE_VERSION,
+    WsClientMessage, WsServerMessage, WsSubscriptionMode, client_messages, send_error, send_frame,
 };
 use crate::{
-    auth::DocumentMeta,
+    auth::{AccessRelation, DocumentMeta},
     ports::{
         pool_demand::SessionDemandGuard,
         repository::{DocumentId, UserId},
@@ -224,10 +233,15 @@ pub(super) async fn websocket(
     }
     let principal = AccessPrincipal::from_extension(user.as_ref());
     let actor_id = user.as_ref().map(|Extension(user)| user.user_id);
+    let user_groups = user
+        .as_ref()
+        .map_or_default(|Extension(user)| user.groups.clone());
     let session = session.map(|Extension(session)| session);
     ws.max_message_size(MAX_CLIENT_FRAME)
         .max_frame_size(MAX_CLIENT_FRAME)
-        .on_upgrade(move |socket| websocket_session(socket, state, principal, actor_id, session))
+        .on_upgrade(move |socket| {
+            websocket_session(socket, state, principal, actor_id, user_groups, session)
+        })
         .into_response()
 }
 fn wire_version(query: Option<&str>) -> Option<u32> {
@@ -239,7 +253,7 @@ fn wire_version(query: Option<&str>) -> Option<u32> {
 
 #[tracing::instrument(
     name = "websocket.session",
-    skip(socket, state, principal, session),
+    skip(socket, state, principal, user_groups, session),
     fields(actor_id = ?actor_id, session_id = tracing::field::Empty)
 )]
 async fn websocket_session(
@@ -247,6 +261,7 @@ async fn websocket_session(
     state: Arc<AppState>,
     principal: AccessPrincipal,
     actor_id: Option<UserId>,
+    user_groups: Vec<String>,
     session: Option<SessionHash>,
 ) {
     let _pool_demand = SessionDemandGuard::acquire(state.dependencies.pool_demand.as_ref());
@@ -267,6 +282,7 @@ async fn websocket_session(
         state,
         principal.clone(),
         actor_id,
+        user_groups,
         session,
         &session_id,
     )
@@ -302,6 +318,7 @@ async fn run_websocket_session(
     state: Arc<AppState>,
     principal: AccessPrincipal,
     actor_id: Option<UserId>,
+    user_groups: Vec<String>,
     session: Option<SessionHash>,
     session_id: &str,
 ) -> Result<(), HandlerError> {
@@ -309,6 +326,8 @@ async fn run_websocket_session(
     let mut subscriptions: HashMap<(DocumentId, WsSubscriptionMode), Subscription> = HashMap::new();
     let mut assemblers: HashMap<DocumentId, UpdateAssembler> = HashMap::new();
     let access_events = subscribe_access_events(&state, access_subject_key(&principal.subject_id));
+    let notification_events = actor_id.map(|user_id| subscribe_notifications(&state, user_id));
+    let recurring_tasks_events = actor_id.map(|_| subscribe_recurring_tasks(&state));
     if let Some(SessionHash(hash)) = &session {
         let live = state
             .dependencies
@@ -329,13 +348,39 @@ async fn run_websocket_session(
         Ok(relations) => relations,
         Err(error) => return Err(error.into()),
     };
-    send_ws_message(
-        &mut socket,
-        &WsServerMessage::AccessChanged {
-            relations: initial_relations,
-        },
-    )
-    .await?;
+    let mut last_relations = initial_relations.clone();
+    let mut last_notifications_snapshot: Option<NotificationPageData> = None;
+    let mut last_recurring_tasks: Option<Vec<UserRecurringTask>> = None;
+    let mut initial_writer = FrameWriter::new();
+    initial_writer.message(&WsServerMessage::AccessChanged {
+        relations: initial_relations,
+    })?;
+    if let Some(user_id) = actor_id {
+        let (notifications_page, recurring) = tokio::try_join!(
+            load_user_notifications_page(
+                &state,
+                &principal,
+                user_id,
+                Some(&last_relations),
+                None,
+                WS_NOTIFICATIONS_PAGE_LIMIT,
+            ),
+            load_user_recurring_tasks(
+                &state,
+                &principal,
+                user_id,
+                &user_groups,
+                &last_relations,
+                KnownReadCursor::Unknown,
+                DEFAULT_RECURRING_TASKS_LIMIT,
+            ),
+        )?;
+        initial_writer.message(&notifications_snapshot_message(&notifications_page)?)?;
+        initial_writer.message(&recurring_tasks_message(&recurring)?)?;
+        last_notifications_snapshot = Some(notifications_page);
+        last_recurring_tasks = Some(recurring.tasks);
+    }
+    send_frame(&mut socket, initial_writer.finish()).await?;
     let access_task = spawn_access_task(
         state.clone(),
         &principal,
@@ -343,10 +388,11 @@ async fn run_websocket_session(
         access_events,
         events_tx.clone(),
     );
-    let notifications_task = actor_id.map(|user_id| {
-        let rx = subscribe_notifications(&state, user_id);
-        spawn_notifications_task(rx, events_tx.clone())
-    });
+    let notifications_task =
+        notification_events.map(|rx| spawn_notifications_task(rx, events_tx.clone()));
+    let recurring_tasks_task = actor_id
+        .zip(recurring_tasks_events)
+        .map(|(user_id, rx)| spawn_recurring_tasks_task(user_id, rx, events_tx.clone()));
 
     let result: Result<(), HandlerError> = loop {
         tokio::select! {
@@ -368,9 +414,13 @@ async fn run_websocket_session(
                             state_arc: &state,
                             principal: &principal,
                             actor_id,
+                            user_groups: &user_groups,
                             events_tx: &events_tx,
                             subscriptions: &mut subscriptions,
                             assemblers: &mut assemblers,
+                            last_relations: &mut last_relations,
+                            last_notifications_snapshot: &mut last_notifications_snapshot,
+                            last_recurring_tasks: &mut last_recurring_tasks,
                         };
                         let keep_open = session.handle_frame(&mut socket, frame).await;
                         if !keep_open {
@@ -395,9 +445,13 @@ async fn run_websocket_session(
                     state_arc: &state,
                     principal: &principal,
                     actor_id,
+                    user_groups: &user_groups,
                     events_tx: &events_tx,
                     subscriptions: &mut subscriptions,
                     assemblers: &mut assemblers,
+                    last_relations: &mut last_relations,
+                    last_notifications_snapshot: &mut last_notifications_snapshot,
+                    last_recurring_tasks: &mut last_recurring_tasks,
                 };
                 let keep_open = match span {
                     Some(span) => {
@@ -418,6 +472,9 @@ async fn run_websocket_session(
     if let Some(task) = notifications_task {
         task.abort();
     }
+    if let Some(task) = recurring_tasks_task {
+        task.abort();
+    }
     for subscription in subscriptions.values() {
         subscription.task.abort();
     }
@@ -431,9 +488,13 @@ struct WsSession<'a> {
     state_arc: &'a Arc<AppState>,
     principal: &'a AccessPrincipal,
     actor_id: Option<UserId>,
+    user_groups: &'a [String],
     events_tx: &'a tokio::sync::mpsc::Sender<HubEvent>,
     subscriptions: &'a mut HashMap<(DocumentId, WsSubscriptionMode), Subscription>,
     assemblers: &'a mut HashMap<DocumentId, UpdateAssembler>,
+    last_relations: &'a mut Vec<AccessRelation>,
+    last_notifications_snapshot: &'a mut Option<NotificationPageData>,
+    last_recurring_tasks: &'a mut Option<Vec<UserRecurringTask>>,
 }
 
 pub(super) fn ws_message_span(
@@ -481,7 +542,7 @@ pub(super) fn message_span(
             session_id,
             actor_id,
             message.kind_name(),
-            Some(message.document_id()),
+            message.document_id(),
             bytes,
         )
     })
@@ -497,6 +558,8 @@ pub(super) fn ws_event_span(
         HubEvent::Resync { document_id, .. } => ("resync", Some(*document_id)),
         HubEvent::AccessChanged { document_id, .. } => ("access_changed", *document_id),
         HubEvent::NotificationsChanged { .. } => ("notifications_changed", None),
+        HubEvent::NotificationsRefresh { .. } => ("notifications_refresh", None),
+        HubEvent::RecurringTasksRefresh => ("recurring_tasks_refresh", None),
         HubEvent::Revoked => ("revoked", None),
     };
     Some(tracing::info_span!(
@@ -620,6 +683,9 @@ impl WsSession<'_> {
                     release_awareness(self.state, self.session_id, document_id);
                 }
             }
+            WsClientMessage::RefreshNotifications => {
+                return self.send_full_user_refresh(socket).await;
+            }
             command => {
                 let command_document_id = command.document_id();
                 if let Err(error) = handle_ws_command(
@@ -632,13 +698,9 @@ impl WsSession<'_> {
                     command,
                 )
                 .await
-                    && send_error(
-                        socket,
-                        Some(command_document_id),
-                        error.into_client_message(),
-                    )
-                    .await
-                    .is_err()
+                    && send_error(socket, command_document_id, error.into_client_message())
+                        .await
+                        .is_err()
                 {
                     return false;
                 }

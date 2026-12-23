@@ -10,7 +10,13 @@ error() {
   fail=1
 }
 append_only="${FIXTURES_APPEND_ONLY:-1}"
-base_ref="${FIXTURES_BASE:-main}"
+if [[ -n ${FIXTURES_BASE:-} ]]; then
+  base_ref="$FIXTURES_BASE"
+elif git rev-parse --verify --quiet "refs/heads/develop^{commit}" >/dev/null 2>&1; then
+  base_ref="develop"
+else
+  base_ref="main"
+fi
 names_kept() {
   jq -n --argjson base "$1" --argjson now "$2" '
     def subset($b; $n): ($n | type) == "array" and all($b[]; . as $x | any($n[]; . == $x));

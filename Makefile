@@ -168,7 +168,8 @@ test: ## Run the Rust test suite in parallel (set PLANRS_TEST_DATABASE_URL for P
 
 fix: ## Auto-format Rust and auto-fix Biome lint on changed web files
 	cargo fmt --all
-	@mapfile -t files < <( { git diff --name-only main...HEAD 2>/dev/null; git diff --name-only; git diff --cached --name-only; git ls-files --others --exclude-standard; } | sed -n 's|^web/||p' | sort -u ); \
+	@base=main; if git rev-parse --verify --quiet 'refs/heads/develop^{commit}' >/dev/null 2>&1; then base=develop; fi; \
+	mapfile -t files < <( { git diff --name-only "$$base...HEAD" 2>/dev/null; git diff --name-only; git diff --cached --name-only; git ls-files --others --exclude-standard; } | sed -n 's|^web/||p' | sort -u ); \
 	existing=(); for f in "$${files[@]}"; do [[ -f "web/$$f" ]] && existing+=("$$f"); done; \
 	if (( $${#existing[@]} )); then (cd web && ./node_modules/.bin/biome lint --write --no-errors-on-unmatched "$${existing[@]}"); fi
 
@@ -248,7 +249,7 @@ check-web: ## Local merge gate for web-only changes (cached via check-cache.sh)
 check: ## Run the full CI check set (cached via check-cache.sh; pass NO_CACHE=1 to force re-run)
 	bash scripts/check-cache.sh run $(CHECK_CACHE_FLAGS) --checks fixtures-check,no-comments,fmt-check,clippy,clippy-wasm,machete,wire-check,web-check,web-lint,web-cache,web-deadcode,install-test,script-test,test,web-test
 
-check-affected: ## Run only checks affected since main, using the content-addressed check cache
+check-affected: ## Run only checks affected since develop, using the content-addressed check cache
 	bash scripts/check-cache.sh run
 
 check-cached: ## Run all checks, skipping those already cached for the current inputs
@@ -257,7 +258,7 @@ check-cached: ## Run all checks, skipping those already cached for the current i
 check-cache-status: ## Show check cache hit/miss status for affected checks
 	bash scripts/check-cache.sh status
 
-merge-land: ## Land this linked worktree branch onto main via the FIFO merge queue
+merge-land: ## Land this linked worktree branch onto develop via the FIFO merge queue
 	bash scripts/merge-queue.sh land
 
 merge-status: ## Show the FIFO merge queue and recent landings

@@ -224,6 +224,39 @@ function writeServerMessage(w: FrameWriter, message: ServerMessage): void {
       }
       w.i64(message.epoch)
       break
+    case 'notifications_snapshot':
+      w.u8(14)
+      w.u32(message.items.length)
+      for (const item1 of message.items) {
+        w.json(item1)
+      }
+      {
+        const value1 = message.next_cursor
+        if (value1 === undefined) {
+          w.u8(0)
+        } else {
+          w.u8(1)
+          w.str(value1)
+        }
+      }
+      {
+        const value1 = message.read_cursor
+        if (value1 === undefined) {
+          w.u8(0)
+        } else {
+          w.u8(1)
+          w.json(value1)
+        }
+      }
+      break
+    case 'recurring_tasks_changed':
+      w.u8(15)
+      w.i64(message.checked_at_ms)
+      w.u32(message.tasks.length)
+      for (const item1 of message.tasks) {
+        w.json(item1)
+      }
+      break
   }
 }
 
@@ -278,6 +311,8 @@ function readClientMessage(r: FrameReader): ClientMessage {
         name: r.str(),
         sections: r.json(),
       }
+    case 9:
+      return { type: 'refresh_notifications' }
     default:
       throw new Error(`The browser sent an unknown message ${tag}`)
   }

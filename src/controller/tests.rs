@@ -386,7 +386,18 @@ async fn next_text_of_type(socket: &mut ClientSocket, kind: &str) -> Value {
 async fn consume_initial_access(socket: &mut ClientSocket) -> Value {
     let message = next_text_of_type(socket, "access_changed").await;
     assert!(message["relations"].is_array(), "{message}");
+    socket.drain_initial_user_snapshots();
     message
+}
+
+async fn consume_initial_session(socket: &mut ClientSocket) -> (Value, Value, Value) {
+    let access = next_text_of_type(socket, "access_changed").await;
+    assert!(access["relations"].is_array(), "{access}");
+    let notifications = next_text_of_type(socket, "notifications_snapshot").await;
+    assert!(notifications["items"].is_array(), "{notifications}");
+    let recurring = next_text_of_type(socket, "recurring_tasks_changed").await;
+    assert!(recurring["tasks"].is_array(), "{recurring}");
+    (access, notifications, recurring)
 }
 
 async fn subscribe_outcome(

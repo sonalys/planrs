@@ -191,6 +191,25 @@ if output="$(FIXTURES_APPEND_ONLY=0 bash "$repo/scripts/check-fixtures.sh" 2>&1)
 elif [[ "$output" != *"stray.json is untracked"* ]]; then
   fail "an untracked file: said: $output"
 fi
+git_repo checkout --quiet --force main
+git_repo clean --quiet -fdx
+git_repo checkout --quiet -b develop
+printf '<rich-text v="1"><p>dev</p></rich-text>' > "$repo/$dir/dev.xml"
+rehash
+git_repo add --all
+git_repo commit --quiet -m "add develop fixture"
+git_repo checkout --quiet -b feat-dev
+rm "$repo/$dir/dev.xml"
+rehash
+git_repo add --all
+if output="$(bash "$repo/scripts/check-fixtures.sh" 2>&1)"; then
+  fail "default base develop: deleting develop fixture should fail, passed"
+elif [[ "$output" != *"dev.xml changed or went since 'develop'"* ]]; then
+  fail "default base develop: said: $output"
+fi
+if ! output="$(FIXTURES_BASE=main bash "$repo/scripts/check-fixtures.sh" 2>&1)"; then
+  fail "explicit FIXTURES_BASE=main with develop present: should pass, failed: $output"
+fi
 
 if ((failures)); then
   printf 'check-fixtures.test: %d failed\n' "$failures" >&2

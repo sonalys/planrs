@@ -10,18 +10,196 @@ use std::{
 use tracing::Instrument as _;
 
 use super::access::{
-    document_writers_for_summary, document_writers_for_summary_with_users,
+    AccessPrincipal, document_access_contexts_with_relations, document_writers_for_summary,
+    document_writers_for_summary_with_users, effective_access, effective_relations,
     filter_readable_users_for_document, group_members_from_users,
 };
-use super::events::{NotificationEvent, publish_notification_event};
+use super::events::{
+    NotificationEvent, RecurringTasksEvent, publish_notification_event,
+    publish_recurring_tasks_changed,
+};
 use super::router::AppState;
 use crate::{
     crdt::DetectedDocumentNotification,
     ports::repository::{
         ClaimedTrigger, DocumentId, DocumentSummary, NewUserNotification, NotificationAction,
-        NotificationKind, UserId, UserSummary,
+        NotificationKind, NotificationReadCursor, RepositoryError, UserId, UserNotificationRecord,
+        UserSummary,
     },
 };
+
+pub(super) const WS_NOTIFICATIONS_PAGE_LIMIT: usize = 30;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct NotificationPageData {
+    pub(super) items: Vec<UserNotificationRecord>,
+    pub(super) next_cursor: Option<String>,
+    pub(super) read_cursor: Option<NotificationReadCursor>,
+}
+
+pub(super) async fn load_user_notifications_page(
+    state: &AppState,
+    principal: &AccessPrincipal,
+    user_id: UserId,
+    relations: Option<&[crate::auth::AccessRelation]>,
+    before: Option<(chrono::DateTime<chrono::Utc>, uuid::Uuid)>,
+    page_limit: usize,
+) -> Result<NotificationPageData, RepositoryError> {
+    let mut cursor = before;
+    let (read_cursor, resolved_relations, first_batch) = tokio::try_join!(
+        state
+            .dependencies
+            .user_repository
+            .get_notification_read_cursor(user_id),
+        async {
+            match relations {
+                Some(existing) => Ok(existing.to_vec()),
+                None => effective_relations(state, principal).await,
+            }
+        },
+        state
+            .dependencies
+            .user_repository
+            .list_user_notifications(user_id, cursor, page_limit + 1),
+    )?;
+    let mut prefetched = Some(first_batch);
+    let mut kept: Vec<UserNotificationRecord> = Vec::with_capacity(page_limit + 1);
+    let mut has_more = false;
+    let mut exhausted = false;
+    let mut last_scanned_key: Option<(chrono::DateTime<chrono::Utc>, uuid::Uuid)> = None;
+    for _ in 0..5 {
+        let batch = if let Some(first) = prefetched.take() {
+            first
+        } else {
+            state
+                .dependencies
+                .user_repository
+                .list_user_notifications(user_id, cursor, page_limit + 1)
+                .await?
+        };
+        if batch.is_empty() {
+            exhausted = true;
+            break;
+        }
+        let fetched_full = batch.len() > page_limit;
+        let last_batch_key = batch.last().and_then(|item| {
+            let ts = chrono::DateTime::parse_from_rfc3339(&item.created_at)
+                .ok()?
+                .with_timezone(&chrono::Utc);
+            let id = uuid::Uuid::parse_str(&item.id).ok()?;
+            Some((ts, id))
+        });
+        let mut doc_ids = Vec::new();
+        let mut seen_docs = HashSet::new();
+        for item in &batch {
+            if let Some(doc_id) = item.document_id
+                && seen_docs.insert(doc_id)
+            {
+                doc_ids.push(doc_id);
+            }
+            let NotificationAction::Redirect {
+                document_id: ref target_str,
+                ..
+            } = item.action;
+            if let Ok(target_doc_id) = DocumentId::parse(target_str)
+                && seen_docs.insert(target_doc_id)
+            {
+                doc_ids.push(target_doc_id);
+            }
+        }
+        let readable_docs: HashSet<DocumentId> = if doc_ids.is_empty() {
+            HashSet::new()
+        } else {
+            let summaries = state
+                .dependencies
+                .document_repository
+                .get_document_summaries(&doc_ids)
+                .await?;
+            let (control, chains) = document_access_contexts_with_relations(
+                state,
+                principal,
+                &summaries,
+                resolved_relations.clone(),
+            )
+            .await?;
+            summaries
+                .iter()
+                .zip(chains)
+                .filter_map(|(summary, metas)| {
+                    if summary.deleted_at.is_some() {
+                        return None;
+                    }
+                    let access =
+                        effective_access(principal, control.document_access(&metas[0]), false);
+                    access.can_read().then_some(summary.id)
+                })
+                .collect()
+        };
+        for mut item in batch {
+            if item
+                .document_id
+                .is_some_and(|doc_id| !readable_docs.contains(&doc_id))
+            {
+                continue;
+            }
+            let NotificationAction::Redirect {
+                document_id: ref target_str,
+                ..
+            } = item.action;
+            if let Ok(target_doc_id) = DocumentId::parse(target_str)
+                && Some(target_doc_id) != item.document_id
+                && !readable_docs.contains(&target_doc_id)
+            {
+                if let Some(owner_doc_id) = item.document_id {
+                    item.action = NotificationAction::Redirect {
+                        document_id: owner_doc_id.to_string(),
+                        block_id: None,
+                        property: None,
+                        label: None,
+                    };
+                } else {
+                    continue;
+                }
+            }
+            if kept.len() == page_limit {
+                has_more = true;
+                break;
+            }
+            kept.push(item);
+        }
+        if has_more {
+            break;
+        }
+        if !fetched_full {
+            exhausted = true;
+            break;
+        }
+        let Some(next_key) = last_batch_key else {
+            exhausted = true;
+            break;
+        };
+        last_scanned_key = Some(next_key);
+        cursor = Some(next_key);
+    }
+    let next_cursor = if has_more {
+        kept.last().and_then(|item| {
+            let ts = chrono::DateTime::parse_from_rfc3339(&item.created_at)
+                .ok()?
+                .with_timezone(&chrono::Utc);
+            let id = uuid::Uuid::parse_str(&item.id).ok()?;
+            Some(planrs_api::format_notification_page_cursor(ts, id))
+        })
+    } else if !exhausted {
+        last_scanned_key.map(|(ts, id)| planrs_api::format_notification_page_cursor(ts, id))
+    } else {
+        None
+    };
+    Ok(NotificationPageData {
+        items: kept,
+        next_cursor,
+        read_cursor,
+    })
+}
 
 const MAX_CONCURRENT_NOTIFICATION_DISPATCHES: usize = 8;
 const MAX_PENDING_NOTIFICATION_DISPATCHES: usize = 1024;
@@ -802,7 +980,7 @@ async fn dispatch_recurring_trigger_notification(state: &AppState, item: &Claime
     let dedup_key = super::push::recurring_dedup_key(&doc_id_str, &item.owner_id, &occ);
     let created_at = chrono::DateTime::from_timestamp_millis(due_ms).unwrap_or(item.fire_at);
     let mut entries = Vec::with_capacity(recipients.len());
-    for uid in recipients {
+    for &uid in &recipients {
         entries.push(NewUserNotification {
             user_id: uid,
             kind: NotificationKind::RecurringTaskDue,
@@ -821,6 +999,7 @@ async fn dispatch_recurring_trigger_notification(state: &AppState, item: &Claime
         });
     }
     persist_and_broadcast(state, &entries).await;
+    publish_recurring_tasks_changed(state, RecurringTasksEvent::Users(recipients));
 }
 
 async fn dispatch_spec_trigger_notification(state: &AppState, item: &ClaimedTrigger) {
@@ -885,7 +1064,7 @@ async fn dispatch_spec_trigger_notification(state: &AppState, item: &ClaimedTrig
     let occ = item.occurrence_key.as_deref().unwrap_or("");
     let dedup_key = super::push::recurring_dedup_key(&doc_id_str, &item.owner_id, occ);
     let mut entries = Vec::with_capacity(recipients.len());
-    for uid in recipients {
+    for &uid in &recipients {
         entries.push(NewUserNotification {
             user_id: uid,
             kind: NotificationKind::RecurringTaskDue,
@@ -904,6 +1083,7 @@ async fn dispatch_spec_trigger_notification(state: &AppState, item: &ClaimedTrig
         });
     }
     persist_and_broadcast(state, &entries).await;
+    publish_recurring_tasks_changed(state, RecurringTasksEvent::Users(recipients));
 }
 
 pub(crate) async fn dispatch_automation_notifications(

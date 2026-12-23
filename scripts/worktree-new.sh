@@ -30,20 +30,27 @@ if ((${#positional[@]} < 1 || ${#positional[@]} > 2)); then
 fi
 
 slug=${positional[0]}
-base_ref=${positional[1]:-main}
+base_ref=${positional[1]:-}
 
 if [[ ! $slug =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
   echo "worktree-new: invalid slug '$slug' (use [A-Za-z0-9][A-Za-z0-9_.-]*, no slashes)" >&2
   exit 2
 fi
 
-if [[ $slug == "main" || $slug == "master" ]]; then
+if [[ $slug == "main" || $slug == "master" || $slug == "develop" ]]; then
   echo "worktree-new: refusing to create a worktree named '$slug'" >&2
   exit 2
 fi
 
 common_dir=$(cd "$(git rev-parse --git-common-dir)" && pwd)
 main_root=$(dirname "$common_dir")
+if [[ -z $base_ref ]]; then
+  if git -C "$main_root" rev-parse --verify --quiet "refs/heads/develop^{commit}" >/dev/null 2>&1; then
+    base_ref=develop
+  else
+    base_ref=main
+  fi
+fi
 wt_root="$main_root/.worktrees"
 wt_dir="$wt_root/$slug"
 if [[ -f $wt_dir/.git ]]; then

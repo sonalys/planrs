@@ -1,7 +1,7 @@
 import { FrameReader, type FrameSink, FrameWriter } from './wireRuntime'
 import type { AccessRelation } from '@/lib/models/types'
 
-export const WIRE_VERSION = 12
+export const WIRE_VERSION = 13
 
 export const WIRE_MISMATCH_CLOSE_CODE = 4426
 
@@ -111,6 +111,19 @@ export interface DocumentResetMessage {
   epoch: number
 }
 
+export interface NotificationsSnapshotMessage {
+  type: 'notifications_snapshot'
+  items: Array<unknown>
+  next_cursor?: string
+  read_cursor?: unknown
+}
+
+export interface RecurringTasksChangedMessage {
+  type: 'recurring_tasks_changed'
+  checked_at_ms: number
+  tasks: Array<unknown>
+}
+
 export type ServerMessage =
   | UpdateMessage
   | AwarenessMessage
@@ -125,6 +138,8 @@ export type ServerMessage =
   | ErrorMessage
   | NotificationsChangedMessage
   | DocumentResetMessage
+  | NotificationsSnapshotMessage
+  | RecurringTasksChangedMessage
 
 export type ClientMessage =
   | { type: 'update'; document_id: string; payload: Uint8Array; epoch: number }
@@ -146,6 +161,7 @@ export type ClientMessage =
       name: string
       sections: unknown
     }
+  | { type: 'refresh_notifications' }
 
 function readScope(r: FrameReader): Scope {
   const tag = r.u8()
@@ -282,6 +298,19 @@ function readServerMessage(r: FrameReader): ServerMessage {
         created_at: r.present() ? r.str() : undefined,
         epoch: r.i64(),
       }
+    case 14:
+      return {
+        type: 'notifications_snapshot',
+        items: r.list(() => r.json()),
+        next_cursor: r.present() ? r.str() : undefined,
+        read_cursor: r.present() ? r.json() : undefined,
+      }
+    case 15:
+      return {
+        type: 'recurring_tasks_changed',
+        checked_at_ms: r.i64(),
+        tasks: r.list(() => r.json()),
+      }
     default:
       throw new Error(`The server sent an unknown message ${tag}`)
   }
@@ -355,6 +384,9 @@ function writeClientMessage(w: FrameWriter, message: ClientMessage): void {
       w.id(message.document_id)
       w.str(message.name)
       w.json(message.sections)
+      break
+    case 'refresh_notifications':
+      w.u8(9)
       break
   }
 }

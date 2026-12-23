@@ -519,6 +519,67 @@ EOF
   assert_eq "fifo waiter ran checks once after acquiring head" "$(wc -l <"$fifo_runs" | tr -d ' ')" "7"
 }
 
+scenario_develop_default() {
+  local sdir=$1 main_wt=$2
+  local runner="$sdir/dev-runner.sh"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$runner"
+  chmod +x "$runner"
+
+  local main_before
+  main_before=$(git -C "$main_wt" rev-parse main)
+  git -C "$main_wt" checkout -q -b develop
+  printf 'pub fn dev_base() {}\n' >>"$main_wt/src/lib.rs"
+  git -C "$main_wt" add src/lib.rs
+  git -C "$main_wt" commit -q -m "develop base"
+
+  local wt_dev="$sdir/wt-dev"
+  git -C "$main_wt" worktree add -q -b feat/dev-change "$wt_dev" develop
+  printf 'export const devChange = 1\n' >"$wt_dev/web/src/dev.ts"
+  git -C "$wt_dev" add web/src/dev.ts
+  git -C "$wt_dev" commit -q -m "dev web change"
+
+  local dev_out
+  dev_out=$(cd "$wt_dev" && PLANRS_CHECK_RUNNER="$runner" bash scripts/merge-queue.sh land)
+  assert_contains "default target lands onto develop when develop exists" "$dev_out" "landed 'feat/dev-change' onto 'develop'"
+  git -C "$main_wt" merge-base --is-ancestor feat/dev-change develop || {
+    echo "FAIL: feat/dev-change not merged onto develop" >&2
+    fail=1
+  }
+  assert_eq "main unchanged when landing onto develop" "$(git -C "$main_wt" rev-parse main)" "$main_before"
+  [[ -f "$main_wt/web/src/dev.ts" ]] || {
+    echo "FAIL: develop checkout missing landed file" >&2
+    fail=1
+  }
+
+  git -C "$main_wt" checkout -q main
+  local wt_wrong="$sdir/wt-wrong"
+  git -C "$main_wt" worktree add -q -b feat/wrong-target "$wt_wrong" develop
+  printf 'export const wrong = 1\n' >"$wt_wrong/web/src/wrong.ts"
+  git -C "$wt_wrong" add web/src/wrong.ts
+  git -C "$wt_wrong" commit -q -m "wrong target change"
+
+  local wrong_out=""
+  if wrong_out=$(cd "$wt_wrong" && PLANRS_CHECK_RUNNER="$runner" bash scripts/merge-queue.sh land 2>&1); then
+    echo "FAIL: default land should refuse when main checkout is on main instead of develop" >&2
+    fail=1
+  fi
+  assert_contains "default land reports expected develop checkout" "$wrong_out" "expected 'develop'"
+
+  local wt_hotfix="$sdir/wt-hotfix"
+  git -C "$main_wt" worktree add -q -b feat/hotfix "$wt_hotfix" main
+  printf 'export const hotfix = 1\n' >"$wt_hotfix/web/src/hotfix.ts"
+  git -C "$wt_hotfix" add web/src/hotfix.ts
+  git -C "$wt_hotfix" commit -q -m "hotfix"
+
+  local hotfix_out
+  hotfix_out=$(cd "$wt_hotfix" && PLANRS_CHECK_RUNNER="$runner" bash scripts/merge-queue.sh land --target main)
+  assert_contains "explicit --target main still lands onto main" "$hotfix_out" "landed 'feat/hotfix' onto 'main'"
+  [[ -f "$main_wt/web/src/hotfix.ts" ]] || {
+    echo "FAIL: main checkout missing hotfix file" >&2
+    fail=1
+  }
+}
+
 declare -a scenario_pids=() scenario_names=() scenario_logs=()
 run_scenario disjoint scenario_disjoint
 run_scenario three_parallel scenario_three_parallel
@@ -528,6 +589,7 @@ run_scenario conflict scenario_conflict
 run_scenario check_failure scenario_check_failure
 run_scenario standalone_lock_interop scenario_standalone_lock_interop
 run_scenario fifo scenario_fifo
+run_scenario develop_default scenario_develop_default
 
 for i in "${!scenario_pids[@]}"; do
   if ! wait "${scenario_pids[$i]}"; then

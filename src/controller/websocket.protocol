@@ -1,5 +1,5 @@
 
-version 12
+version 13
 const WIRE_MISMATCH_CLOSE_CODE: u16 = 4426
 
 import rust "crate::crdt::SectionType"
@@ -39,6 +39,7 @@ client ClientMessage {
     name: str,
     sections: json<BTreeMap<String, SectionType>>,
   )
+  9 refresh_notifications
 }
 server ServerMessage {
   1 update (document_id: id<DocumentId>, payload: bytes)
@@ -83,5 +84,14 @@ server ServerMessage {
     actor_id: opt<id<UserId>>,
     created_at: opt<str>,
     epoch: i64,
+  )
+  14 notifications_snapshot (
+    items: list<json>,
+    next_cursor: opt<str>,
+    read_cursor: opt<json>,
+  )
+  15 recurring_tasks_changed (
+    checked_at_ms: i64,
+    tasks: list<json>,
   )
 }

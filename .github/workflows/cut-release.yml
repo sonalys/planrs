@@ -7,11 +7,6 @@ on:
         description: SemVer version to release (e.g. 1.0.0 or 1.0.0-rc.1)
         required: true
         type: string
-      ref:
-        description: Branch or commit SHA to tag
-        required: false
-        default: main
-        type: string
       draft:
         description: Create the GitHub Release as a draft
         required: false
@@ -37,7 +32,6 @@ jobs:
       - name: Checkout target ref
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ inputs.ref }}
           fetch-depth: 0
 
       - name: Validate and push SemVer tag

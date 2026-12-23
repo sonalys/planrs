@@ -549,6 +549,10 @@ pub(crate) async fn delete_document_service(
     for user_id in deleted.notified_user_ids {
         publish_notification_event(state, user_id, NotificationEvent::Refresh);
     }
+    crate::controller::events::publish_recurring_tasks_changed(
+        state,
+        crate::controller::events::RecurringTasksEvent::All,
+    );
     tracing::info!(
         target: "audit",
         event = "document.deleted",
@@ -647,6 +651,11 @@ pub(crate) async fn restore_document_service(
         "Restored document"
     );
     publish_affected_access_changes(state, affected).await;
+    crate::controller::events::publish_notifications_refresh_all(state);
+    crate::controller::events::publish_recurring_tasks_changed(
+        state,
+        crate::controller::events::RecurringTasksEvent::All,
+    );
     Ok(restored)
 }
 

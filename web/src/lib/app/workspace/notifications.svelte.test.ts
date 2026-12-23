@@ -22,12 +22,16 @@ import { documentId, newSectionId, userId } from '@/lib/models/ids'
 import type { Snapshot } from '@/lib/models/types'
 import { membersState } from './members.svelte'
 import {
-  checkDueRecurringTasksWithSync,
+  checkOfflineDueRecurringTasks,
   clearNotificationsState,
   collectDueRecurringNotificationsFromSnapshot,
   collectScheduledRecurringTasksFromSnapshot,
   flushPendingMobileNotificationReads,
   handleLiveNotificationEvent,
+  handleLiveRecurringTasksEvent,
+  handleNotificationsTransportConnected,
+  handleNotificationsTransportDisconnected,
+  initNotificationsSession,
   isUnreadNotification,
   loadNotifications,
   markAllNotificationsRead,
@@ -35,6 +39,7 @@ import {
   markNotificationReadByPushRef,
   notificationsState,
   openMobileNotificationTarget,
+  openNotifications,
   performNotificationAction,
   recordOfflineAutomationNotifications,
   removeRecurringScheduleForDocuments,
@@ -470,15 +475,16 @@ describe('notifications store', () => {
     expect(await readPendingNotificationReads()).toEqual([])
 
     notificationsState.loaded = true
+    connectionState.transportStatus = 'open'
     const loadSpy = vi.spyOn(workspace, 'myNotifications').mockResolvedValue({
       items: [],
       next_cursor: null,
       read_cursor: null,
     })
     toggleNotificationsPopover()
-    await vi.waitFor(() => {
-      expect(loadSpy).toHaveBeenCalledTimes(1)
-    })
+    await Promise.resolve()
+    expect(loadSpy).not.toHaveBeenCalled()
+    connectionState.transportStatus = 'idle'
     await clearPushMetaDb()
   })
 
@@ -758,9 +764,10 @@ describe('notifications store', () => {
     ).toBe(true)
   })
 
-  it('avoids duplicate OS notifications when server push is subscribed or verify-due overlaps unread notifications', async () => {
+  it('syncs recurring tasks and notification snapshots over WS without HTTP polling and avoids duplicate OS notifications', async () => {
     await clearPushMetaDb()
     connectionState.networkOnline = true
+    connectionState.transportStatus = 'open'
     const showSpy = vi
       .spyOn(pushNotifications, 'showMobileNotification')
       .mockResolvedValue(true)
@@ -769,6 +776,9 @@ describe('notifications store', () => {
       next_cursor: null,
       read_cursor: null,
     })
+    const refreshWsSpy = vi
+      .spyOn(workspace, 'requestNotificationsRefresh')
+      .mockReturnValue(true)
     const visibilityDescriptor = Object.getOwnPropertyDescriptor(
       document,
       'visibilityState',
@@ -796,70 +806,71 @@ describe('notifications store', () => {
 
       const taskId = newSectionId()
       const dueAtMs = Date.parse('2026-12-16T10:00:00.000Z')
-      const dedupKey = `recurring:${DOC_ID}:Task due: Take bins out:count:1@${dueAtMs}`
-      await writeRecurringSchedule({
-        userId: ALICE_ID,
-        updatedAt: dueAtMs - 60_000,
-        items: [
+      const dedupKey = `recurring:${DOC_ID}:${taskId}:count:1@${dueAtMs}`
+      startOfflineNotificationScanner()
+      handleLiveRecurringTasksEvent({
+        checked_at_ms: dueAtMs + 5_000,
+        tasks: [
           {
-            docId: DOC_ID,
-            taskId,
+            document_id: DOC_ID,
+            document_title: 'Chores',
+            task_id: taskId,
             title: 'Take bins out',
-            dueAtMs,
-            occurrenceKey: `count:1@${dueAtMs}`,
-            dedupKey,
+            status: 'overdue',
+            due: true,
+            due_at_ms: dueAtMs,
+            occurrence_key: `count:1@${dueAtMs}`,
+            dedup_key: dedupKey,
+            completed_count: 0,
+            last_completion_id: null,
+            notification_title: 'Task due: Take bins out',
+            notification_body: 'Take bins out is due.',
             url: `/#/p/${DOC_ID}/b/${taskId}`,
           },
         ],
       })
-      const fetchSpy = vi
-        .spyOn(pushNotifications, 'fetchUserRecurringTasks')
-        .mockResolvedValue({
-          status: 'ok',
-          checkedAtMs: dueAtMs + 5_000,
-          tasks: [
-            {
-              document_id: DOC_ID,
-              document_title: 'Chores',
-              task_id: taskId,
-              title: 'Take bins out',
-              status: 'overdue',
-              due: true,
-              due_at_ms: dueAtMs,
-              occurrence_key: `count:1@${dueAtMs}`,
-              dedup_key: dedupKey,
-              completed_count: 0,
-              last_completion_id: null,
-              notification_title: 'Task due: Take bins out',
-              notification_body: 'Take bins out is due.',
-              url: `/#/p/${DOC_ID}/b/${taskId}`,
-            },
-          ],
-          unreadNotifications: [
+      expect(notificationsState.scheduleLoaded).toBe(true)
+      expect(notificationsState.scheduledTasks).toHaveLength(1)
+      expect(notificationsState.scheduledTasks[0]?.taskId).toBe(taskId)
+      expect(notificationsState.offlineItems).toEqual([])
+      expect(loadSpy).not.toHaveBeenCalled()
+
+      toggleNotificationsPopover()
+      openNotifications(false)
+      window.dispatchEvent(new Event('focus'))
+      window.dispatchEvent(new Event('online'))
+      document.dispatchEvent(new Event('visibilitychange'))
+      await Promise.resolve()
+      expect(loadSpy).not.toHaveBeenCalled()
+
+      const refreshPromise = loadNotifications()
+      await vi.waitFor(() => {
+        expect(refreshWsSpy).toHaveBeenCalledOnce()
+      })
+      expect(loadSpy).not.toHaveBeenCalled()
+      pushNotifications.pushState.subscribed = false
+      notificationsState.loaded = true
+      handleLiveNotificationEvent({
+        snapshot: {
+          items: [
             {
               id: '0190a000-0000-7000-8000-000000000702',
               kind: 'recurring_task_due',
               title: 'Task due: Take bins out',
               body: 'Take bins out is due.',
-              tag: dedupKey,
-              url: `/#/p/${DOC_ID}/b/${taskId}`,
               document_id: DOC_ID,
-              block_id: taskId,
+              action: {
+                kind: 'redirect',
+                document_id: DOC_ID,
+                block_id: taskId,
+              },
+              dedup_key: dedupKey,
               created_at: new Date(dueAtMs).toISOString(),
             },
           ],
-        })
-
-      startOfflineNotificationScanner()
-      await vi.waitFor(() => {
-        expect(fetchSpy).toHaveBeenCalled()
+        },
       })
-      expect(showSpy).not.toHaveBeenCalled()
-      expect(notificationsState.offlineItems).toEqual([])
-      expect(loadSpy).toHaveBeenCalled()
-
-      pushNotifications.pushState.subscribed = false
-      await checkDueRecurringTasksWithSync(dueAtMs + 10_000)
+      await refreshPromise
       expect(showSpy).toHaveBeenCalledTimes(1)
       expect(showSpy).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -868,18 +879,46 @@ describe('notifications store', () => {
         }),
         expect.any(Function),
       )
-      expect(notificationsState.offlineItems).toEqual([])
 
-      showSpy.mockClear()
-      Object.defineProperty(document, 'visibilityState', {
-        configurable: true,
-        value: 'visible',
+      connectionState.transportStatus = 'offline'
+      connectionState.networkOnline = false
+      handleNotificationsTransportDisconnected()
+      const offlineTaskId = newSectionId()
+      const offlineDueMs = Date.parse('2026-12-16T09:00:00.000Z')
+      const offlineDedup = `recurring:${DOC_ID}:${offlineTaskId}:count:1@${offlineDueMs}`
+      handleLiveRecurringTasksEvent({
+        checked_at_ms: offlineDueMs + 1_000,
+        tasks: [
+          {
+            document_id: DOC_ID,
+            document_title: 'Chores',
+            task_id: offlineTaskId,
+            title: 'Offline chore',
+            status: 'due',
+            due: true,
+            due_at_ms: offlineDueMs,
+            occurrence_key: `count:1@${offlineDueMs}`,
+            dedup_key: offlineDedup,
+            completed_count: 0,
+            last_completion_id: null,
+            notification_title: 'Recurring task due',
+            notification_body: 'Offline chore task is due',
+            url: `/#/p/${DOC_ID}/b/${offlineTaskId}`,
+          },
+        ],
       })
-      hasFocusSpy.mockReturnValue(true)
-      await checkDueRecurringTasksWithSync(dueAtMs + 15_000)
-      expect(showSpy).not.toHaveBeenCalled()
+      showSpy.mockClear()
+      await checkOfflineDueRecurringTasks(offlineDueMs + 5_000)
+      expect(notificationsState.offlineItems).toHaveLength(1)
+      expect(notificationsState.offlineItems[0]?.dedup_key).toBe(offlineDedup)
+      expect(showSpy).toHaveBeenCalledTimes(1)
+
+      connectionState.networkOnline = true
+      connectionState.transportStatus = 'open'
+      handleNotificationsTransportConnected()
     } finally {
       stopOfflineNotificationScanner()
+      connectionState.transportStatus = 'idle'
       pushNotifications.pushState.subscribed = false
       hasFocusSpy.mockRestore()
       if (visibilityDescriptor) {
@@ -887,6 +926,75 @@ describe('notifications store', () => {
       }
       await clearPushMetaDb()
     }
+  })
+
+  it('buffers WS notifications_snapshot and recurring_tasks_changed arriving before session boot and drains on initNotificationsSession', async () => {
+    await clearPushMetaDb()
+    clearNotificationsState()
+    authState.session = null
+    connectionState.networkOnline = true
+    connectionState.transportStatus = 'open'
+    const loadSpy = vi.spyOn(workspace, 'myNotifications')
+
+    const taskId = newSectionId()
+    const dueAtMs = Date.parse('2026-12-16T10:00:00.000Z')
+    handleLiveNotificationEvent({
+      snapshot: {
+        items: [
+          {
+            id: '0190a000-0000-7000-8000-000000000790',
+            kind: 'mention',
+            title: 'Early WS mention',
+            body: 'Arrived before graphqlMe',
+            document_id: DOC_ID,
+            action: { kind: 'redirect', document_id: DOC_ID },
+            dedup_key: 'mention:early-boot-1',
+            created_at: '2026-12-16T10:00:00.000Z',
+          },
+        ],
+        next_cursor: 'cur-early',
+        read_cursor: { read_at: '2026-12-15T00:00:00.000Z' },
+      },
+    })
+    handleLiveRecurringTasksEvent({
+      checked_at_ms: dueAtMs,
+      tasks: [
+        {
+          document_id: DOC_ID,
+          document_title: 'Chores',
+          task_id: taskId,
+          title: 'Early WS task',
+          status: 'upcoming',
+          due: false,
+          due_at_ms: dueAtMs + 60_000,
+          occurrence_key: `count:1@${dueAtMs + 60_000}`,
+          dedup_key: `recurring:${DOC_ID}:${taskId}:count:1@${dueAtMs + 60_000}`,
+          completed_count: 0,
+          last_completion_id: null,
+          notification_title: 'Recurring task due',
+          notification_body: 'Early WS task task is due',
+          url: `/#/p/${DOC_ID}/b/${taskId}`,
+        },
+      ],
+    })
+    expect(notificationsState.serverItems).toEqual([])
+    expect(notificationsState.scheduledTasks).toEqual([])
+
+    authState.session = { user_id: ALICE_ID, username: 'alice' }
+    initNotificationsSession()
+
+    expect(notificationsState.loaded).toBe(true)
+    expect(notificationsState.serverItems).toHaveLength(1)
+    expect(notificationsState.serverItems[0]?.title).toBe('Early WS mention')
+    expect(notificationsState.nextCursor).toBe('cur-early')
+    expect(notificationsState.scheduleLoaded).toBe(true)
+    expect(notificationsState.scheduledTasks).toHaveLength(1)
+    expect(notificationsState.scheduledTasks[0]?.taskId).toBe(taskId)
+    expect(loadSpy).not.toHaveBeenCalled()
+
+    stopOfflineNotificationScanner()
+    connectionState.transportStatus = 'idle'
+    await clearPushMetaDb()
   })
 
   it('falls back to /api/push/read when GraphQL markMyNotificationRead only queues locally while online', async () => {
