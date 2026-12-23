@@ -88,7 +88,6 @@ use planrs_api::{
     clamp_query_limit, validate_favorites,
 };
 use serde_json::Value;
-use std::cmp::min;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::{Arc, LazyLock},
