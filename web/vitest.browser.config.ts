@@ -7,10 +7,11 @@ import { playwright } from '@vitest/browser-playwright'
 import { defineConfig } from 'vitest/config'
 
 const chromiumPath =
-  process.env.CHROMIUM_PATH ??
-  (existsSync('/usr/bin/chromium-browser')
-    ? '/usr/bin/chromium-browser'
-    : undefined)
+  process.env.CHROMIUM_PATH !== undefined
+    ? process.env.CHROMIUM_PATH || undefined
+    : !process.env.CI && existsSync('/usr/bin/chromium-browser')
+      ? '/usr/bin/chromium-browser'
+      : undefined
 const chromiumXdgDir = join(
   tmpdir(),
   `planrs-chromium-${process.getuid?.() ?? 'user'}`,
@@ -43,7 +44,9 @@ export default defineConfig({
       headless: true,
       provider: playwright({
         launchOptions: {
-          executablePath: chromiumPath,
+          ...(chromiumPath
+            ? { executablePath: chromiumPath }
+            : { channel: 'chromium' }),
           args: [
             '--no-sandbox',
             '--disable-background-timer-throttling',
