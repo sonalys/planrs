@@ -1,7 +1,6 @@
 use super::access::{
     AccessPrincipal, can_manage_workspace, document_access_by_id, document_with_access,
 };
-use std::cmp::min;
 use super::automations::document_automations_for_principal;
 use super::blobs::{BlobReferenceError, add_blob_reference_for_principal, from_another_origin};
 use super::error::{ApiErrorCode, ApiOpError, ServiceError, api_error_response, client_message};
@@ -89,6 +88,7 @@ use planrs_api::{
     clamp_query_limit, validate_favorites,
 };
 use serde_json::Value;
+use std::cmp::min;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::{Arc, LazyLock},
