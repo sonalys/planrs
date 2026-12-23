@@ -5,11 +5,11 @@ import {
   filterReadableDocuments,
 } from '@/lib/api/documentAccess'
 import {
+  activeGuideDepthOf,
   buildSidebarRows,
   buildTreeBackdropGradient,
   collapsedIdsForCollapseAll,
   collapsedIdsForExpandNextLevel,
-  computeTreeContinuations,
   findCollectionByBlockId,
   findFolderById,
   findNodeByBlockId,
@@ -526,9 +526,9 @@ describe('collapsible sidebar folders', () => {
   it('shows every folder and page when nothing is collapsed', () => {
     expect(labels(buildSidebarRows([root], null))).toEqual([
       'folder:Workspace',
-      'page:Root page',
       'folder:Public',
       'page:Public page',
+      'page:Root page',
     ])
   })
 
@@ -541,7 +541,7 @@ describe('collapsible sidebar folders', () => {
   it('collapses a nested folder without hiding its siblings', () => {
     expect(
       labels(buildSidebarRows([root], null, true, new Set(['0.0']))),
-    ).toEqual(['folder:Workspace', 'page:Root page', 'folder:Public'])
+    ).toEqual(['folder:Workspace', 'folder:Public', 'page:Root page'])
   })
 
   it('keeps an inline new-folder form visible inside a collapsed folder', () => {
@@ -554,7 +554,7 @@ describe('collapsible sidebar folders', () => {
     const rows = buildSidebarRows([root], null, true, new Set(['0']), true)
     expect(
       rows.map((row) => `${row.kind}:${row.hidden ? 'hidden' : 'shown'}`),
-    ).toEqual(['folder:shown', 'page:hidden', 'folder:hidden', 'page:hidden'])
+    ).toEqual(['folder:shown', 'folder:hidden', 'page:hidden', 'page:hidden'])
   })
 
   it('resolves collections dynamically without claiming folder ownership and emits unique composite sidebar keys', () => {
@@ -733,12 +733,12 @@ describe('collapsible sidebar folders', () => {
     )
     expect(manualBefore).toEqual([
       'ws',
-      docZ,
-      docA,
       'sub-folder',
       docSub,
       'sub-col',
       `collection:sub-col:${docZ}`,
+      docZ,
+      docA,
       'root-col',
       `collection:root-col:${docZ}`,
     ])
@@ -1010,66 +1010,23 @@ describe('collapsible sidebar folders', () => {
     expect(rows[4].ancestors).toEqual([])
     expect(rows[5].ancestors).toEqual(['collection'])
 
-    expect(buildTreeBackdropGradient([])).toBe('')
-    expect(
-      computeTreeContinuations([
-        { depth: 0 },
-        { depth: 1 },
-        { depth: 1 },
-        { depth: 2 },
-        { depth: 0 },
-      ]),
-    ).toEqual([[], [true], [false], [false, false], []])
-    expect(
-      computeTreeContinuations([
-        { depth: 0 },
-        { depth: 1 },
-        { depth: 2 },
-        { depth: 1 },
-      ]),
-    ).toEqual([[], [true], [true, false], [false]])
-
-    const folderBg = buildTreeBackdropGradient(['folder'], [true], false)
-    expect(folderBg).toContain(
-      'color-mix(in oklab, var(--sidebar-folder-color) 32%, transparent)) 13px 0 / 1px 100% no-repeat',
+    expect(buildTreeBackdropGradient(0)).toBe('')
+    expect(buildTreeBackdropGradient(1)).toBe(
+      'linear-gradient(var(--tree-guide), var(--tree-guide)) 14px 0 / 1px 100% no-repeat',
     )
-    expect(folderBg).not.toContain('4%')
-    expect(folderBg).not.toContain('--sidebar-collection-color')
-
-    const lastLeafBg = buildTreeBackdropGradient(['folder'], [false], false)
-    expect(lastLeafBg).toContain('13px 0 / 1px calc(50% + 0.5px) no-repeat')
-    expect(lastLeafBg).toContain('14px 50% / 5px 1px no-repeat')
-
-    const lastSubfolderBg = buildTreeBackdropGradient(['folder'], [false], true)
-    expect(lastSubfolderBg).toContain('13px 0 / 1px 100% no-repeat')
-    expect(lastSubfolderBg).not.toContain('5px 1px')
-
-    const collectionBg = buildTreeBackdropGradient(['collection'], [false], false)
-    expect(collectionBg).toContain('--sidebar-collection-color')
-    expect(collectionBg).toContain('36%')
-    expect(collectionBg).toContain('14px 50% / 5px 1px no-repeat')
-    expect(collectionBg).not.toContain('--sidebar-folder-color')
-
-    const nestedLastBg = buildTreeBackdropGradient(
-      ['folder', 'collection'],
-      [false, false],
-      false,
+    expect(buildTreeBackdropGradient(1, 0)).toBe(
+      'linear-gradient(var(--tree-guide-active), var(--tree-guide-active)) 14px 0 / 1px 100% no-repeat',
     )
-    expect(nestedLastBg).not.toContain('13px')
-    expect(nestedLastBg).toContain('--sidebar-collection-color')
-    expect(nestedLastBg).toContain('33px 0 / 1px calc(50% + 0.5px) no-repeat')
-    expect(nestedLastBg).toContain('34px 50% / 5px 1px no-repeat')
-
-    const nestedContinuingBg = buildTreeBackdropGradient(
-      ['folder', 'collection'],
-      [true, false],
-      false,
+    const nestedGuides = buildTreeBackdropGradient(2, 0)
+    expect(nestedGuides).toContain(
+      'linear-gradient(var(--tree-guide-active), var(--tree-guide-active)) 14px 0 / 1px 100% no-repeat',
     )
-    expect(nestedContinuingBg).toContain('13px 0 / 1px 100% no-repeat')
-    expect(nestedContinuingBg).toContain(
-      '33px 0 / 1px calc(50% + 0.5px) no-repeat',
+    expect(nestedGuides).toContain(
+      'linear-gradient(var(--tree-guide), var(--tree-guide)) 28px 0 / 1px 100% no-repeat',
     )
-    expect(nestedContinuingBg).toContain('34px 50% / 5px 1px no-repeat')
+    expect(activeGuideDepthOf([['a', 'b'], ['c']], 'a')).toBe(0)
+    expect(activeGuideDepthOf([['a', 'b'], ['c']], 'c')).toBe(1)
+    expect(activeGuideDepthOf([['a', 'b'], ['c']], 'other')).toBe(-1)
   })
 
   it('unwraps the workspace root by one level and merges stray top-level siblings inside workspace', () => {
@@ -1135,36 +1092,36 @@ describe('collapsible sidebar folders', () => {
       ancestors: [],
     })
     expect(rows[1]).toMatchObject({
-      kind: 'page',
-      id: rootDoc.id,
-      depth: 0,
-      folderId: '0',
-      ancestors: [],
-    })
-    expect(rows[2]).toMatchObject({
       kind: 'folder',
       id: '0.0',
       depth: 0,
       ancestors: [],
     })
-    expect(rows[3]).toMatchObject({
+    expect(rows[2]).toMatchObject({
       kind: 'page',
       id: nestedDoc.id,
       depth: 1,
       folderId: '0.0',
       ancestors: ['folder'],
     })
-    expect(rows[4]).toMatchObject({
+    expect(rows[3]).toMatchObject({
       kind: 'folder',
       id: '1',
       depth: 0,
       ancestors: [],
     })
-    expect(rows[5]).toMatchObject({
+    expect(rows[4]).toMatchObject({
       kind: 'page',
       depth: 1,
       fromCollection: true,
       ancestors: ['collection'],
+    })
+    expect(rows[6]).toMatchObject({
+      kind: 'page',
+      id: rootDoc.id,
+      depth: 0,
+      folderId: '0',
+      ancestors: [],
     })
 
     const byType = buildSidebarRows(
@@ -1273,5 +1230,109 @@ describe('collapsible sidebar folders', () => {
       true,
     )
     expect(afterLevel3).toEqual([])
+  })
+
+  it('compacts single-child folder chains into one row and un-compacts while renaming or creating inside them', () => {
+    const screenshot = page(
+      documentId('0190a000-0000-7000-8000-000000007001'),
+      'hero.png',
+      PUBLIC_ARCHIVE_FOLDER,
+    )
+    const { folders } = resolveFolderTree(
+      [
+        {
+          id: 'ws',
+          name: 'planrs',
+          filter: { folder: ROOT_FOLDER },
+          children: [
+            {
+              id: 'docs',
+              name: 'docs',
+              filter: { folder: PUBLIC_FOLDER },
+              children: [
+                {
+                  id: 'screenshots',
+                  name: 'screenshots',
+                  filter: { folder: PUBLIC_ARCHIVE_FOLDER },
+                  children: [],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      [screenshot],
+    )
+
+    const compacted = buildSidebarRows(
+      folders,
+      null,
+      true,
+      new Set(),
+      false,
+      null,
+      { sortBy: 'manual', sortDir: 'asc' },
+      SIDEBAR_ENTRY_LIMIT,
+      true,
+    )
+    expect(compacted).toHaveLength(2)
+    expect(compacted[0]).toMatchObject({
+      kind: 'folder',
+      id: '0.0.0',
+      depth: 0,
+    })
+    expect(
+      compacted[0].kind === 'folder'
+        ? compacted[0].compactFolders?.map((f) => f.name)
+        : [],
+    ).toEqual(['docs', 'screenshots'])
+    expect(compacted[1]).toMatchObject({
+      kind: 'page',
+      id: screenshot.id,
+      depth: 1,
+      folderId: '0.0.0',
+      ancestorScopes: [['0.0', '0.0.0']],
+    })
+
+    const allCollapsed = collapsedIdsForCollapseAll(folders, true)
+    expect(allCollapsed).toEqual(['0.0.0'])
+    expect(collapsedIdsForExpandNextLevel(folders, allCollapsed, true)).toEqual(
+      [],
+    )
+
+    const whileRenaming = buildSidebarRows(
+      folders,
+      null,
+      true,
+      new Set(),
+      false,
+      null,
+      { sortBy: 'manual', sortDir: 'asc' },
+      SIDEBAR_ENTRY_LIMIT,
+      true,
+      '0.0',
+    )
+    expect(whileRenaming.filter((r) => r.kind === 'folder')).toHaveLength(2)
+    expect(
+      whileRenaming[0].kind === 'folder' && whileRenaming[0].compactFolders,
+    ).toBeUndefined()
+
+    const whileCreating = buildSidebarRows(
+      folders,
+      '0.0',
+      true,
+      new Set(),
+      false,
+      null,
+      { sortBy: 'manual', sortDir: 'asc' },
+      SIDEBAR_ENTRY_LIMIT,
+      true,
+    )
+    expect(whileCreating.map((r) => r.kind)).toEqual([
+      'folder',
+      'new-folder',
+      'folder',
+      'page',
+    ])
   })
 })

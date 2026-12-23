@@ -271,7 +271,7 @@ describe('naming a new folder in the sidebar', () => {
     const list = pageList()
     const field = screen.getByRole('textbox', { name: 'New folder name' })
     expect(list.scrollWidth).toBeLessThanOrEqual(list.clientWidth)
-    expect(rowIndentOf(field)).toBe(26)
+    expect(rowIndentOf(field)).toBe(20)
     expect(fillsRow(field)).toBe(true)
     expect(field.getBoundingClientRect().width).toBeGreaterThan(
       eightCharacters(field),
@@ -323,22 +323,18 @@ describe('naming a new folder in the sidebar', () => {
     expect(rect.height).toBeGreaterThanOrEqual(24)
 
     const parentToggle = folderToggle.getBoundingClientRect()
-    const childPageIcon = container.querySelector('.page-row .sidebar-kind-icon')
-    const parentFolderIcon = container.querySelector(
-      '.folder-row .sidebar-kind-icon',
+    const childPageIcon = container.querySelector(
+      '.page-row .sidebar-kind-icon',
     )
+    const parentTitle = container.querySelector('.folder-row .page-list-title')
     expect(childPageIcon).not.toBeNull()
-    expect(parentFolderIcon).not.toBeNull()
+    expect(parentTitle).not.toBeNull()
+    expect(container.querySelector('.folder-row .sidebar-kind-icon')).toBeNull()
     const parentCenter = parentToggle.left + parentToggle.width / 2
-    const childLeft = (childPageIcon as HTMLElement).getBoundingClientRect().left
-    expect(childLeft - parentCenter).toBeGreaterThanOrEqual(8)
-    expect(childLeft - parentCenter).toBeLessThanOrEqual(20)
-    expect(
-      Math.abs(
-        childLeft -
-          (parentFolderIcon as HTMLElement).getBoundingClientRect().left,
-      ),
-    ).toBeLessThanOrEqual(0.5)
+    const childLeft = (childPageIcon as HTMLElement).getBoundingClientRect()
+      .left
+    expect(childLeft - parentCenter).toBeGreaterThanOrEqual(4)
+    expect(childLeft - parentCenter).toBeLessThanOrEqual(16)
   })
   it('keeps emoji-only sidebar rows at least 24px tall and preserves touch long-press dragging on row buttons only', () => {
     vi.useFakeTimers()
@@ -684,15 +680,15 @@ describe('sidebar favorite row context menu anchoring', () => {
         return el
       })
       expect(
-        (trigger as HTMLButtonElement).hasAttribute('data-floating-anchor-open'),
+        (trigger as HTMLButtonElement).hasAttribute(
+          'data-floating-anchor-open',
+        ),
       ).toBe(true)
-      const triggerRect = (
-        trigger as HTMLButtonElement
-      ).getBoundingClientRect()
+      const triggerRect = (trigger as HTMLButtonElement).getBoundingClientRect()
       const openedRect = menu.getBoundingClientRect()
-      expect(
-        Math.abs(openedRect.left - triggerRect.left),
-      ).toBeLessThanOrEqual(8)
+      expect(Math.abs(openedRect.left - triggerRect.left)).toBeLessThanOrEqual(
+        8,
+      )
       expect(openedRect.top).toBeGreaterThanOrEqual(triggerRect.bottom - 2)
 
       ;(trigger as HTMLButtonElement).style.display = 'none'
@@ -703,9 +699,9 @@ describe('sidebar favorite row context menu anchoring', () => {
       expect(
         Math.abs(afterHideRect.left - openedRect.left),
       ).toBeLessThanOrEqual(4)
-      expect(
-        Math.abs(afterHideRect.top - openedRect.top),
-      ).toBeLessThanOrEqual(4)
+      expect(Math.abs(afterHideRect.top - openedRect.top)).toBeLessThanOrEqual(
+        4,
+      )
     } finally {
       mounted.current?.unmount()
     }
@@ -747,13 +743,19 @@ describe('sidebar highlight width under horizontal scroll', () => {
     expect(list.scrollWidth).toBeGreaterThan(list.clientWidth)
     list.scrollLeft = list.scrollWidth
 
-    const expectedWidth = list.scrollWidth
-    const selectedPageRow = container.querySelector<HTMLElement>(
-      '.page-row.selected',
-    )
+    const listStyle = getComputedStyle(list)
+    const listPadX =
+      Number.parseFloat(listStyle.paddingLeft) +
+      Number.parseFloat(listStyle.paddingRight)
+    const expectedWidth = list.scrollWidth - listPadX
+    const selectedPageRow =
+      container.querySelector<HTMLElement>('.page-row.selected')
     expect(selectedPageRow).not.toBeNull()
     expect(
-      Math.abs((selectedPageRow as HTMLElement).getBoundingClientRect().width - expectedWidth),
+      Math.abs(
+        (selectedPageRow as HTMLElement).getBoundingClientRect().width -
+          expectedWidth,
+      ),
     ).toBeLessThanOrEqual(1)
 
     for (const collapse of container.querySelectorAll<HTMLElement>(
@@ -807,7 +809,11 @@ describe('mobile sidebar edge-to-edge rows', () => {
           kind: 'folder',
           id: 'projects',
           depth: 0,
-          folder: folder({ id: 'projects', blockId: 'projects', name: 'Projects' }),
+          folder: folder({
+            id: 'projects',
+            blockId: 'projects',
+            name: 'Projects',
+          }),
         },
       ],
     })
@@ -826,36 +832,30 @@ describe('mobile sidebar edge-to-edge rows', () => {
     const sidebarRect = (sidebar as HTMLElement).getBoundingClientRect()
     const borderRight = Number.parseFloat(sidebarStyle.borderRightWidth) || 0
     const innerRight = sidebarRect.right - borderRight
+    const listStyle = getComputedStyle(pageList())
+    const listPadLeft = Number.parseFloat(listStyle.paddingLeft) || 0
+    const listPadRight = Number.parseFloat(listStyle.paddingRight) || 0
     const rowRect = (row as HTMLElement).getBoundingClientRect()
     const menuRect = (menu as HTMLElement).getBoundingClientRect()
 
-    expect(Math.abs(rowRect.left - sidebarRect.left)).toBeLessThanOrEqual(1)
-    expect(Math.abs(rowRect.right - innerRight)).toBeLessThanOrEqual(1)
+    expect(
+      Math.abs(rowRect.left - (sidebarRect.left + listPadLeft)),
+    ).toBeLessThanOrEqual(1)
+    expect(
+      Math.abs(rowRect.right - (innerRight - listPadRight)),
+    ).toBeLessThanOrEqual(1)
     expect(getComputedStyle(menu as HTMLElement).display).toBe('grid')
-    expect(Math.abs(menuRect.right - innerRight)).toBeLessThanOrEqual(1)
+    expect(
+      Math.abs(menuRect.right - (innerRight - listPadRight)),
+    ).toBeLessThanOrEqual(1)
 
-    const settingsBtn = container.querySelector<HTMLElement>(
-      '.sidebar-settings-action',
-    )
     const sectionActions = container.querySelectorAll<HTMLElement>(
       '.sidebar-section-actions .sidebar-icon-action',
     )
-    const lastSectionAction = sectionActions[sectionActions.length - 1]
-    expect(settingsBtn).not.toBeNull()
-    expect(lastSectionAction).not.toBeNull()
-
-    const menuCenter = menuRect.left + menuRect.width / 2
-    const settingsRect = (settingsBtn as HTMLElement).getBoundingClientRect()
-    const actionRect = (lastSectionAction as HTMLElement).getBoundingClientRect()
-    expect(
-      Math.abs(settingsRect.left + settingsRect.width / 2 - menuCenter),
-    ).toBeLessThanOrEqual(1)
-    expect(
-      Math.abs(actionRect.left + actionRect.width / 2 - menuCenter),
-    ).toBeLessThanOrEqual(1)
+    expect(sectionActions.length).toBeGreaterThan(0)
   })
 
-  it('vertically aligns the sidebar create plus icon with the tree toggle icon', async () => {
+  it('vertically aligns the sidebar new folder icon with the tree toggle icon', async () => {
     await page.viewport(1280, 800)
     const nested = folder({
       id: 'nested',
@@ -878,7 +878,7 @@ describe('mobile sidebar edge-to-edge rows', () => {
     })
 
     const createIcon = container.querySelector<SVGSVGElement>(
-      '.sidebar-section-actions [aria-label="Create new"] svg',
+      '.sidebar-section-actions [aria-label="New folder"] svg',
     )
     const treeToggleIcon = container.querySelector<SVGSVGElement>(
       '.sidebar-tree-toggle svg',
@@ -886,7 +886,9 @@ describe('mobile sidebar edge-to-edge rows', () => {
     expect(createIcon).not.toBeNull()
     expect(treeToggleIcon).not.toBeNull()
     const createIconRect = (createIcon as SVGSVGElement).getBoundingClientRect()
-    const treeIconRect = (treeToggleIcon as SVGSVGElement).getBoundingClientRect()
+    const treeIconRect = (
+      treeToggleIcon as SVGSVGElement
+    ).getBoundingClientRect()
     expect(
       Math.abs(
         createIconRect.top +
@@ -898,7 +900,7 @@ describe('mobile sidebar edge-to-edge rows', () => {
 })
 
 describe('sidebar favorites alignment', () => {
-  it('aligns favorited documents and folders with top-level workspace rows and filled/outlined kind icons', async () => {
+  it('aligns favorited documents and folders cleanly with workspace rows in uniform regular weight', async () => {
     await page.viewport(1280, 800)
     const workspaceRoot = folder({
       id: 'workspace',
@@ -970,92 +972,66 @@ describe('sidebar favorites alignment', () => {
     const favDocIcon = favDocRow?.querySelector<HTMLElement>(
       '.favorite-kind-icon',
     )
-    const favDocTitle = favDocRow?.querySelector<HTMLElement>('.page-list-title')
+    const favDocTitle =
+      favDocRow?.querySelector<HTMLElement>('.page-list-title')
     const wsDocIcon = container.querySelector<HTMLElement>(
       '.page-row .sidebar-kind-icon',
     )
     const wsDocTitle = container.querySelector<HTMLElement>(
       '.page-row .page-list-title',
     )
-    const wsHeaderLabel = container.querySelector<HTMLElement>(
-      '.sidebar-workspace-header .sidebar-section-label',
-    )
     expect(favDocRow).not.toBeNull()
     expect(favDocIcon).not.toBeNull()
     expect(favDocTitle).not.toBeNull()
     expect(wsDocIcon).not.toBeNull()
     expect(wsDocTitle).not.toBeNull()
-    expect(wsHeaderLabel).not.toBeNull()
     expect(favDocRow?.querySelector('.folder-toggle-spacer')).toBeNull()
 
-    const favDocIconLeft = (
-      favDocIcon as HTMLElement
-    ).getBoundingClientRect().left
-    const wsDocIconLeft = (wsDocIcon as HTMLElement).getBoundingClientRect().left
+    const favDocIconLeft = (favDocIcon as HTMLElement).getBoundingClientRect()
+      .left
+    const wsDocIconLeft = (wsDocIcon as HTMLElement).getBoundingClientRect()
+      .left
     const favDocLeft = (favDocTitle as HTMLElement).getBoundingClientRect().left
     const wsDocLeft = (wsDocTitle as HTMLElement).getBoundingClientRect().left
-    const wsHeaderLeft = (
-      wsHeaderLabel as HTMLElement
-    ).getBoundingClientRect().left
     expect(Math.abs(favDocIconLeft - wsDocIconLeft)).toBeLessThanOrEqual(0.5)
-    expect(Math.abs(favDocIconLeft - wsHeaderLeft)).toBeLessThanOrEqual(0.5)
     expect(Math.abs(favDocLeft - wsDocLeft)).toBeLessThanOrEqual(0.5)
 
-    const favFolderIcons = [
-      ...container.querySelectorAll<HTMLElement>(
-        '.favorite-row.kind-folder .favorite-kind-icon',
-      ),
-    ]
-    const wsFolderIcons = [
-      ...container.querySelectorAll<HTMLElement>(
-        '.folder-row .sidebar-kind-icon',
-      ),
-    ]
     const favFolderTitles = [
       ...container.querySelectorAll<HTMLElement>(
         '.favorite-row.kind-folder .page-list-title',
       ),
     ]
     const wsFolderTitles = [
-      ...container.querySelectorAll<HTMLElement>('.folder-row .page-list-title'),
+      ...container.querySelectorAll<HTMLElement>(
+        '.folder-row .page-list-title',
+      ),
     ]
-    expect(favFolderIcons).toHaveLength(2)
-    expect(wsFolderIcons).toHaveLength(2)
     expect(favFolderTitles).toHaveLength(2)
     expect(wsFolderTitles).toHaveLength(2)
+    expect(container.querySelector('.folder-row .sidebar-kind-icon')).toBeNull()
     expect(
-      wsFolderIcons[0].querySelector('path')?.getAttribute('fill'),
-    ).toBe('currentColor')
-    expect(
-      wsFolderIcons[1].querySelector('path')?.getAttribute('fill'),
+      container.querySelector('.favorite-row.kind-folder .favorite-kind-icon'),
     ).toBeNull()
-    expect(
-      favFolderIcons[0].querySelector('path')?.getAttribute('fill'),
-    ).toBe('currentColor')
-    expect(
-      favFolderIcons[1].querySelector('path')?.getAttribute('fill'),
-    ).toBeNull()
-    expect(getComputedStyle(wsFolderTitles[0]).fontWeight).toBe('600')
-    expect(getComputedStyle(favFolderTitles[0]).fontWeight).toBe('600')
+    expect(getComputedStyle(wsFolderTitles[0]).fontWeight).toBe('400')
+    expect(getComputedStyle(favFolderTitles[0]).fontWeight).toBe('400')
     expect(getComputedStyle(wsDocTitle as HTMLElement).fontWeight).toBe('400')
     expect(getComputedStyle(favDocTitle as HTMLElement).fontWeight).toBe('400')
     for (let index = 0; index < favFolderTitles.length; index += 1) {
-      expect(
-        Math.abs(
-          favFolderIcons[index].getBoundingClientRect().left -
-            wsFolderIcons[index].getBoundingClientRect().left,
-        ),
-      ).toBeLessThanOrEqual(0.5)
       expect(
         Math.abs(
           favFolderTitles[index].getBoundingClientRect().left -
             wsFolderTitles[index].getBoundingClientRect().left,
         ),
       ).toBeLessThanOrEqual(0.5)
+      expect(
+        Math.abs(
+          wsFolderTitles[index].getBoundingClientRect().left - wsDocLeft,
+        ),
+      ).toBeLessThanOrEqual(0.5)
     }
   })
 
-  it('terminates indent guides on last children without dangling outer lines or static fills', async () => {
+  it('renders continuous straight vertical indent guides and highlights the active folder scope', async () => {
     await page.viewport(1280, 800)
     const nestedCollection: ResolvedFolder = {
       id: 'alysson.col',
@@ -1092,7 +1068,7 @@ describe('sidebar favorites alignment', () => {
       children: [nestedCollection],
     })
     const { container } = show({
-      selectedFolderId: null,
+      selectedFolderId: 'alysson',
       favorites: [
         {
           key: 'folder:alysson',
@@ -1117,14 +1093,7 @@ describe('sidebar favorites alignment', () => {
           depth: 0,
           folder: parentFolder,
           ancestors: [],
-        },
-        {
-          kind: 'page',
-          id: PAGE,
-          depth: 1,
-          folderId: 'alysson',
-          page: parentFolder.pages[0],
-          ancestors: ['folder'],
+          ancestorScopes: [],
         },
         {
           kind: 'folder',
@@ -1132,6 +1101,7 @@ describe('sidebar favorites alignment', () => {
           depth: 1,
           folder: nestedCollection,
           ancestors: ['folder'],
+          ancestorScopes: [['alysson']],
         },
         {
           kind: 'page',
@@ -1141,6 +1111,16 @@ describe('sidebar favorites alignment', () => {
           page: nestedCollection.pages[0],
           fromCollection: true,
           ancestors: ['folder', 'collection'],
+          ancestorScopes: [['alysson'], ['alysson.col']],
+        },
+        {
+          kind: 'page',
+          id: PAGE,
+          depth: 1,
+          folderId: 'alysson',
+          page: parentFolder.pages[0],
+          ancestors: ['folder'],
+          ancestorScopes: [['alysson']],
         },
       ],
     })
@@ -1160,37 +1140,28 @@ describe('sidebar favorites alignment', () => {
     expect(topFavoriteRow?.getAttribute('style')).toBeNull()
 
     const childPageCollapse = container
-      .querySelector('.page-row')
+      .querySelector('.page-row:not(.collection-page-row)')
       ?.closest<HTMLElement>('.sidebar-row-collapse')
     expect(childPageCollapse?.getAttribute('style')).toContain(
-      '13px 0 / 1px 100% no-repeat',
+      'var(--tree-guide-active)) 14px 0 / 1px 100% no-repeat',
     )
-    expect(childPageCollapse?.getAttribute('style')).not.toContain('4%')
-
-    const subfolderCollapse = container
-      .querySelector('.folder-row.collection-row')
-      ?.closest<HTMLElement>('.sidebar-row-collapse')
-    expect(subfolderCollapse?.getAttribute('style')).toContain(
-      '13px 0 / 1px 100% no-repeat',
-    )
-    expect(subfolderCollapse?.getAttribute('style')).not.toContain('5px 1px')
+    expect(childPageCollapse?.getAttribute('style')).not.toContain('5px 1px')
 
     const collectionChildCollapse = container
       .querySelector('.page-row.collection-page-row')
       ?.closest<HTMLElement>('.sidebar-row-collapse')
-    expect(collectionChildCollapse?.getAttribute('style')).not.toContain('13px')
     expect(collectionChildCollapse?.getAttribute('style')).toContain(
-      '33px 0 / 1px calc(50% + 0.5px) no-repeat',
+      'var(--tree-guide-active)) 14px 0 / 1px 100% no-repeat',
     )
     expect(collectionChildCollapse?.getAttribute('style')).toContain(
-      '34px 50% / 5px 1px no-repeat',
+      'var(--tree-guide)) 28px 0 / 1px 100% no-repeat',
     )
 
     const favSubFolder = container.querySelector<HTMLElement>(
       '.favorite-sub-row.kind-collection',
     )
     expect(favSubFolder?.getAttribute('style')).toContain(
-      '13px 0 / 1px 100% no-repeat',
+      '14px 0 / 1px 100% no-repeat',
     )
     expect(favSubFolder?.getAttribute('style')).not.toContain('5px 1px')
 
@@ -1198,7 +1169,7 @@ describe('sidebar favorites alignment', () => {
       '.favorite-sub-row.kind-document',
     )
     expect(favSubPage?.getAttribute('style')).toContain(
-      '13px 0 / 1px 100% no-repeat',
+      '14px 0 / 1px 100% no-repeat',
     )
     expect(favSubPage?.querySelector('.sidebar-kind-icon')).not.toBeNull()
   })
@@ -1212,8 +1183,9 @@ describe('sidebar favorites alignment', () => {
     })
     const onDropIntoFavorites = vi.fn()
     let currentDragging: ComponentProps<typeof Sidebar>['dragging'] = null
-    let rerenderSidebar: ((next: ComponentProps<typeof Sidebar>) => Promise<void>) | null =
-      null
+    let rerenderSidebar:
+      | ((next: ComponentProps<typeof Sidebar>) => Promise<void>)
+      | null = null
     const renderProps = (): ComponentProps<typeof Sidebar> =>
       props({
         workspaceRootFolder: workspaceRoot,
@@ -1332,5 +1304,212 @@ describe('sidebar favorites alignment', () => {
     } finally {
       window.removeEventListener('dragend', onWindowDragEnd)
     }
+  })
+
+  it('stacks add buttons into a Create new menu at 200px width without overlapping Workspace', async () => {
+    await page.viewport(1280, 800)
+    host.style.gridTemplateColumns = '200px'
+    const onNewPage = vi.fn()
+    const startCreateFolder = vi.fn()
+    const startCreateCollection = vi.fn()
+    const workspaceRoot = folder({
+      id: 'workspace',
+      blockId: 'workspace',
+      name: '🏠 Workspace',
+    })
+    const docs = folder({ id: 'docs', blockId: 'docs', name: 'docs' })
+    const screenshots = folder({
+      id: 'screenshots',
+      blockId: 'screenshots',
+      name: 'screenshots',
+      depth: 1,
+      pages: [
+        {
+          id: PAGE,
+          created_at: '2026-01-01T00:00:00Z',
+          updated_at: '2026-01-01T00:00:00Z',
+          deleted_at: null,
+          properties: {},
+        },
+      ],
+    })
+    const col: ResolvedFolder = {
+      id: 'col',
+      blockId: 'col',
+      kind: 'collection',
+      name: 'Urgent',
+      depth: 0,
+      filter: {},
+      collectionFilter: { match: 'all', rules: [] },
+      pages: [],
+      children: [],
+    }
+    const { container } = show({
+      isAdmin: true,
+      canCreatePage: true,
+      onNewPage,
+      startCreateFolder,
+      startCreateCollection,
+      onChangeWorkspaceSort: vi.fn(),
+      onCollapseAllFolders: vi.fn(),
+      onExpandNextFolderLevel: vi.fn(),
+      workspaceRootFolder: workspaceRoot,
+      sidebarWidth: 200,
+      selectedId: PAGE,
+      selectedFolderId: 'screenshots',
+      pageTitle: () => '🚀 Launch checklist with a long title',
+      sidebarRows: [
+        {
+          kind: 'folder',
+          id: 'screenshots',
+          depth: 0,
+          folder: screenshots,
+          compactFolders: [docs, screenshots],
+          ancestorScopes: [],
+        },
+        {
+          kind: 'page',
+          id: PAGE,
+          depth: 1,
+          folderId: 'screenshots',
+          page: screenshots.pages[0],
+          ancestorScopes: [['docs', 'screenshots']],
+        },
+        {
+          kind: 'folder',
+          id: 'col',
+          depth: 0,
+          folder: col,
+          ancestorScopes: [],
+        },
+      ],
+    })
+
+    const sidebar = container.querySelector<HTMLElement>('.sidebar')
+    const label = container.querySelector<HTMLElement>(
+      '.sidebar-workspace-label',
+    )
+    const actionsBox = container.querySelector<HTMLElement>(
+      '.sidebar-section-actions',
+    )
+    const inlineAddGroup = container.querySelector<HTMLElement>(
+      '.sidebar-add-inline',
+    )
+    const stackedAddTrigger = container.querySelector<HTMLElement>(
+      '.sidebar-add-menu-trigger',
+    )
+    expect(sidebar).not.toBeNull()
+    expect(label).not.toBeNull()
+    expect(actionsBox).not.toBeNull()
+    expect(inlineAddGroup).not.toBeNull()
+    expect(stackedAddTrigger).not.toBeNull()
+    expect(getComputedStyle(inlineAddGroup as HTMLElement).display).toBe('none')
+    expect(getComputedStyle(stackedAddTrigger as HTMLElement).display).toBe(
+      'grid',
+    )
+
+    const sidebarRect = (sidebar as HTMLElement).getBoundingClientRect()
+    const labelRect = (label as HTMLElement).getBoundingClientRect()
+    const actionsRect = (actionsBox as HTMLElement).getBoundingClientRect()
+    expect(labelRect.width).toBeGreaterThanOrEqual(70)
+    expect(labelRect.right).toBeLessThanOrEqual(actionsRect.left + 1)
+    expect(actionsRect.right).toBeLessThanOrEqual(sidebarRect.right)
+
+    await userEvent.click(stackedAddTrigger as HTMLElement)
+    await userEvent.click(screen.getByRole('menuitem', { name: 'New folder' }))
+    expect(startCreateFolder).toHaveBeenCalledWith('root')
+
+    await userEvent.click(stackedAddTrigger as HTMLElement)
+    await userEvent.click(
+      screen.getByRole('menuitem', { name: 'New collection' }),
+    )
+    expect(startCreateCollection).toHaveBeenCalledWith('root')
+
+    await userEvent.click(stackedAddTrigger as HTMLElement)
+    await userEvent.click(
+      screen.getByRole('menuitem', { name: 'New document' }),
+    )
+    expect(onNewPage).toHaveBeenCalledOnce()
+
+    host.style.gridTemplateColumns = '260px'
+    await new Promise((resolve) => requestAnimationFrame(resolve))
+    expect(getComputedStyle(inlineAddGroup as HTMLElement).display).toBe('flex')
+    expect(getComputedStyle(stackedAddTrigger as HTMLElement).display).toBe(
+      'none',
+    )
+    const docsLabel = container.querySelector<HTMLElement>(
+      '[data-sidebar-folder-id="docs"] .compact-folder-label',
+    )
+    expect(docsLabel).not.toBeNull()
+    expect(
+      (docsLabel as HTMLElement).scrollWidth,
+    ).toBeLessThanOrEqual((docsLabel as HTMLElement).clientWidth + 1)
+  })
+
+  it('collapses hidden child folder and page rows to 0px height with no vertical gap', async () => {
+    await page.viewport(1280, 800)
+    const nested = folder({
+      id: 'projects.sub',
+      blockId: 'sub',
+      name: 'Subfolder',
+      depth: 1,
+    })
+    const projects = folder({
+      id: 'projects',
+      blockId: 'projects',
+      name: 'Projects',
+      pages: [
+        {
+          id: PAGE,
+          created_at: '2026-01-01T00:00:00Z',
+          updated_at: '2026-01-01T00:00:00Z',
+          deleted_at: null,
+          properties: {},
+        },
+      ],
+      children: [nested],
+    })
+    const resources = folder({
+      id: 'resources',
+      blockId: 'resources',
+      name: 'Resources',
+    })
+    const { container } = show({
+      collapsedFolderIds: ['projects'],
+      sidebarRows: [
+        { kind: 'folder', id: 'projects', depth: 0, folder: projects },
+        {
+          kind: 'folder',
+          id: 'projects.sub',
+          depth: 1,
+          folder: nested,
+          hidden: true,
+        },
+        { ...pageRow(PAGE, 1), hidden: true },
+        { kind: 'folder', id: 'resources', depth: 0, folder: resources },
+      ],
+    })
+
+    const hiddenWrappers = [
+      ...container.querySelectorAll<HTMLElement>('.sidebar-row-collapse.hidden'),
+    ]
+    expect(hiddenWrappers).toHaveLength(2)
+    for (const wrapper of hiddenWrappers) {
+      expect(wrapper.getBoundingClientRect().height).toBe(0)
+    }
+    const projectsRow = container
+      .querySelector<HTMLElement>('[data-sidebar-folder-id="projects"]')
+      ?.closest<HTMLElement>('.folder-row')
+    const resourcesRow = container
+      .querySelector<HTMLElement>('[data-sidebar-folder-id="resources"]')
+      ?.closest<HTMLElement>('.folder-row')
+    expect(projectsRow).not.toBeNull()
+    expect(resourcesRow).not.toBeNull()
+    expect(
+      Math.abs(
+        (resourcesRow as HTMLElement).getBoundingClientRect().top -
+          (projectsRow as HTMLElement).getBoundingClientRect().bottom,
+      ),
+    ).toBeLessThanOrEqual(1)
   })
 })

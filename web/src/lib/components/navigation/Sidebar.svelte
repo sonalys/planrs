@@ -18,14 +18,16 @@
   } from './sidebarKeyboard'
   import type { ContextTarget } from '@/lib/models/workspace/contextTarget'
   import {
+    activeGuideDepthOf,
     buildTreeBackdropGradient,
-    computeTreeContinuations,
+    TREE_INDENT_STEP,
+    TREE_ROW_BASE_PAD,
     type FolderViewSort,
     type ResolvedFolder,
     type SidebarRow,
-    type TreeContainerKind,
     type WorkspaceSortBy,
   } from '@/lib/models/workspace/folders'
+  import { splitTitleEmoji } from '@/lib/models/page/pageModel'
   import type { DocumentId, UserId } from '@/lib/models/ids'
   import type { SettingsTab } from '@/lib/navigation/router'
   import type { SortDirection, WhoAmI } from '@/lib/models/types'
@@ -293,18 +295,8 @@
     onOpenAllNotifications,
   }: Props = $props()
 
-  function rowInset(depth: number): number {
-    return depth > 0 ? 13 + (depth - 1) * 20 : 0
-  }
-
   function rowIndent(depth: number): string {
-    return `padding-left: ${6 + depth * 20}px; --row-inset: ${rowInset(depth)}px`
-  }
-
-  function leafIndent(depth: number): string {
-    return depth === 0
-      ? '--row-inset: 0px'
-      : `padding-left: ${4 + depth * 20}px; --row-inset: ${rowInset(depth)}px`
+    return `padding-left: ${TREE_ROW_BASE_PAD + depth * TREE_INDENT_STEP}px`
   }
 
   function isRenamingRow(row: SidebarRow): boolean {
@@ -315,30 +307,34 @@
     return false
   }
 
-  const rowContinuations = $derived(computeTreeContinuations(sidebarRows))
+  let hoveredScopeId = $state<string | null>(null)
 
-  function rowBackdropStyle(row: SidebarRow, index: number): string | undefined {
+  const activeGuideFolderId = $derived(hoveredScopeId ?? selectedFolderId)
+
+  function rowBackdropStyle(row: SidebarRow): string | undefined {
     if (isRenamingRow(row)) return undefined
-    const ancestors =
-      row.ancestors && row.ancestors.length > 0
-        ? row.ancestors
-        : row.depth > 0
-          ? Array.from<TreeContainerKind>({ length: row.depth }).fill(
-              row.kind === 'page' && row.fromCollection
-                ? 'collection'
-                : 'folder',
-            )
-          : []
-    const endsAtBottom =
-      row.kind === 'folder' ||
-      row.kind === 'new-folder' ||
-      row.kind === 'new-collection'
-    const bg = buildTreeBackdropGradient(
-      ancestors,
-      rowContinuations[index],
-      endsAtBottom,
+    const depth = row.ancestorScopes ? row.ancestorScopes.length : row.depth
+    if (depth <= 0) return undefined
+    const activeDepth = activeGuideDepthOf(
+      row.ancestorScopes,
+      activeGuideFolderId,
     )
+    const bg = buildTreeBackdropGradient(depth, activeDepth)
     return bg ? `background: ${bg}` : undefined
+  }
+
+  function scopeIdForRow(row: SidebarRow): string | null {
+    if (row.kind === 'folder') return row.folder.id
+    if (row.ancestorScopes && row.ancestorScopes.length > 0) {
+      return row.ancestorScopes[row.ancestorScopes.length - 1][0] ?? null
+    }
+    return null
+  }
+
+  function handleListPointerOver(event: PointerEvent): void {
+    const target = event.target as HTMLElement | null
+    const rowEl = target?.closest<HTMLElement>('[data-tree-scope]')
+    hoveredScopeId = rowEl?.dataset.treeScope || null
   }
 
   function folderExpanded(folderId: string): boolean {
@@ -348,6 +344,7 @@
   const uid = $props.id()
   const connectionPopoverId = `${uid}-connection-popover`
   let sidebar = $state<HTMLElement | null>(null)
+  let workspaceCollapsed = $state(false)
   let sortMenuOpen = $state(false)
   let sortTrigger = $state<HTMLButtonElement | null>(null)
   let createMenuOpen = $state(false)
@@ -369,7 +366,12 @@
   })
 
   const canShowCreateDocument = $derived(canCreatePage && Boolean(onNewPage))
-  const showCreateButton = $derived(isAdmin || canShowCreateDocument)
+  const addActionCount = $derived(
+    (canShowCreateDocument ? 1 : 0) +
+      (isAdmin ? 1 : 0) +
+      (isAdmin && startCreateCollection ? 1 : 0),
+  )
+  const stackAddActionsWhenNarrow = $derived(addActionCount > 1)
   const workspaceRootName = $derived(workspaceRootFolder?.name ?? 'Workspace')
   const workspaceRootSelected = $derived(
     selectedId === null &&
@@ -649,6 +651,30 @@
         />
       {:else}
         <div class="sidebar-workspace-title-group">
+          <button
+            type="button"
+            class="folder-toggle workspace-section-toggle"
+            title={workspaceCollapsed
+              ? `Expand ${workspaceRootName}`
+              : `Collapse ${workspaceRootName}`}
+            aria-label={workspaceCollapsed
+              ? `Expand ${workspaceRootName}`
+              : `Collapse ${workspaceRootName}`}
+            aria-expanded={!workspaceCollapsed}
+            onclick={(event) => {
+              event.preventDefault()
+              event.stopPropagation()
+              workspaceCollapsed = !workspaceCollapsed
+            }}
+          >
+            <Icon
+              name="chevron-right"
+              size={13}
+              class={workspaceCollapsed
+                ? 'folder-toggle-chevron collapsed'
+                : 'folder-toggle-chevron expanded'}
+            />
+          </button>
           {#if workspaceRootFolder}
             <button
               type="button"
@@ -662,18 +688,152 @@
                 if (isAdmin) startFolderRename(workspaceRootFolder)
               }}
             >
-              <span class="sidebar-section-label">
+              <span class="sidebar-section-label sidebar-workspace-label">
                 {canDropOnWorkspaceRoot
                   ? `Drop into ${workspaceRootName}`
                   : workspaceRootName}
               </span>
             </button>
           {:else}
-            <span class="sidebar-section-label">
+            <span class="sidebar-section-label sidebar-workspace-label">
               {canDropOnWorkspaceRoot
                 ? `Drop into ${workspaceRootName}`
                 : workspaceRootName}
             </span>
+          {/if}
+        </div>
+        <div class="sidebar-section-actions">
+          {#if addActionCount > 0}
+            <span
+              class="sidebar-add-group"
+              class:sidebar-add-inline={stackAddActionsWhenNarrow}
+            >
+              {#if canShowCreateDocument && onNewPage}
+                <button
+                  type="button"
+                  class="sidebar-icon-action"
+                  title="New document"
+                  aria-label="New document"
+                  disabled={creatingPage}
+                  onclick={() => {
+                    sortMenuOpen = false
+                    createMenuOpen = false
+                    workspaceCollapsed = false
+                    onNewPage()
+                  }}
+                >
+                  <Icon name="file-plus" size={16} />
+                </button>
+              {/if}
+              {#if isAdmin}
+                <button
+                  type="button"
+                  class="sidebar-icon-action"
+                  title="New folder"
+                  aria-label="New folder"
+                  disabled={!indexReady}
+                  onclick={() => {
+                    sortMenuOpen = false
+                    createMenuOpen = false
+                    workspaceCollapsed = false
+                    startCreateFolder('root')
+                  }}
+                >
+                  <Icon name="folder-plus" size={16} />
+                </button>
+                {#if startCreateCollection}
+                  <button
+                    type="button"
+                    class="sidebar-icon-action"
+                    title="New collection"
+                    aria-label="New collection"
+                    disabled={!indexReady}
+                    onclick={() => {
+                      sortMenuOpen = false
+                      createMenuOpen = false
+                      workspaceCollapsed = false
+                      startCreateCollection('root')
+                    }}
+                  >
+                    <Icon name="collection-plus" size={16} />
+                  </button>
+                {/if}
+              {/if}
+            </span>
+          {/if}
+          {#if stackAddActionsWhenNarrow}
+            <button
+              bind:this={createTrigger}
+              type="button"
+              class="sidebar-icon-action sidebar-add-menu-trigger"
+              title="Create new"
+              aria-label="Create new"
+              aria-haspopup="menu"
+              aria-expanded={createMenuOpen}
+              disabled={isAdmin ? !indexReady && !canShowCreateDocument : creatingPage}
+              onclick={() => {
+                sortMenuOpen = false
+                createMenuOpen = !createMenuOpen
+              }}
+            >
+              <Icon name="plus" size={14} />
+            </button>
+            {#if createMenuOpen}
+              <FloatingMenu
+                anchor={createTrigger}
+                placement="bottom-end"
+                mode="menu"
+                title="Create"
+                ariaLabel="Create new"
+                onclose={() => (createMenuOpen = false)}
+              >
+                {#if canShowCreateDocument && onNewPage}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={creatingPage}
+                    onclick={() => {
+                      createMenuOpen = false
+                      workspaceCollapsed = false
+                      onNewPage()
+                    }}
+                  >
+                    <Icon name="file-plus" size={15} />
+                    New document
+                  </button>
+                {/if}
+                {#if isAdmin}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={!indexReady}
+                    onclick={() => {
+                      createMenuOpen = false
+                      workspaceCollapsed = false
+                      startCreateFolder('root')
+                    }}
+                  >
+                    <Icon name="folder-plus" size={15} />
+                    New folder
+                  </button>
+                  {#if startCreateCollection}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={!indexReady}
+                      onclick={() => {
+                        createMenuOpen = false
+                        workspaceCollapsed = false
+                        startCreateCollection('root')
+                      }}
+                    >
+                      <Icon name="collection-plus" size={15} />
+                      New collection
+                    </button>
+                  {/if}
+                {/if}
+              </FloatingMenu>
+            {/if}
           {/if}
           {#if onChangeWorkspaceSort}
             <button
@@ -695,12 +855,12 @@
                 sortMenuOpen = !sortMenuOpen
               }}
             >
-              <SortIndicator size={13} />
+              <SortIndicator size={15} />
             </button>
             {#if sortMenuOpen}
               <FloatingMenu
                 anchor={sortTrigger}
-                placement="bottom-start"
+                placement="bottom-end"
                 mode="menu"
                 title="Sort workspace"
                 ariaLabel="Sort workspace"
@@ -743,112 +903,43 @@
               </FloatingMenu>
             {/if}
           {/if}
-        </div>
-        <div class="sidebar-section-actions">
-        {#if showTreeToggle}
-          <button
-            type="button"
-            class="sidebar-icon-action sidebar-tree-toggle"
-            title={treeToggleTitle}
-            aria-label={treeToggleLabel}
-            disabled={treeToggleDisabled}
-            onclick={() => {
-              if (shouldExpandNext) {
-                onExpandNextFolderLevel?.()
-              } else {
-                onCollapseAllFolders?.()
-              }
-            }}
-          >
-            <Icon
-              name="expand-level"
-              size={13}
-              class={shouldExpandNext
-                ? 'sidebar-tree-toggle-icon'
-                : 'sidebar-tree-toggle-icon collapse'}
-            />
-          </button>
-        {/if}
-        {#if showCreateButton}
-          <button
-            bind:this={createTrigger}
-            type="button"
-            class="sidebar-icon-action"
-            title="Create new"
-            aria-label="Create new"
-            aria-haspopup="menu"
-            aria-expanded={createMenuOpen}
-            onclick={() => {
-              sortMenuOpen = false
-              createMenuOpen = !createMenuOpen
-            }}
-            disabled={isAdmin ? !indexReady && !canShowCreateDocument : creatingPage}
-          >
-            <Icon name="plus" size={12} />
-          </button>
-          {#if createMenuOpen}
-            <FloatingMenu
-              anchor={createTrigger}
-              placement="bottom-end"
-              mode="menu"
-              title="Create"
-              ariaLabel="Create new"
-              onclose={() => (createMenuOpen = false)}
+          {#if showTreeToggle}
+            <button
+              type="button"
+              class="sidebar-icon-action sidebar-tree-toggle"
+              title={treeToggleTitle}
+              aria-label={treeToggleLabel}
+              disabled={treeToggleDisabled}
+              onclick={() => {
+                workspaceCollapsed = false
+                if (shouldExpandNext) {
+                  onExpandNextFolderLevel?.()
+                } else {
+                  onCollapseAllFolders?.()
+                }
+              }}
             >
-              {#if canShowCreateDocument && onNewPage}
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={creatingPage}
-                  onclick={() => {
-                    createMenuOpen = false
-                    onNewPage()
-                  }}
-                >
-                  <Icon name="page" />
-                  New document
-                </button>
-              {/if}
-              {#if isAdmin}
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={!indexReady}
-                  onclick={() => {
-                    createMenuOpen = false
-                    startCreateFolder('root')
-                  }}
-                >
-                  <Icon name="folder-plus" />
-                  New folder
-                </button>
-                {#if startCreateCollection}
-                  <button
-                    type="button"
-                    role="menuitem"
-                    disabled={!indexReady}
-                    onclick={() => {
-                      createMenuOpen = false
-                      startCreateCollection('root')
-                    }}
-                  >
-                    <Icon name="collection" />
-                    New collection
-                  </button>
-                {/if}
-              {/if}
-            </FloatingMenu>
+              <Icon
+                name={shouldExpandNext ? 'expand-all' : 'collapse-all'}
+                size={16}
+                class={shouldExpandNext
+                  ? 'sidebar-tree-toggle-icon'
+                  : 'sidebar-tree-toggle-icon collapse'}
+              />
+            </button>
           {/if}
-        {/if}
-      </div>
+        </div>
       {/if}
     </div>
+    {#if !workspaceCollapsed}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <nav
       class="page-list"
       aria-label={workspaceRootName}
       onkeydown={(event) => handleSidebarRowsKeydown(event, sidebar)}
       onscroll={closeContextMenu}
+      onpointerover={handleListPointerOver}
+      onpointerleave={() => (hoveredScopeId = null)}
       oncontextmenu={(event) =>
         openContextMenu(event, { kind: 'root' })}
     >
@@ -863,16 +954,18 @@
             : 'The page index has no folders.'}
         </div>
       {:else}
-        {#each sidebarRows as row, rowIndex (row.id)}
+        {#each sidebarRows as row (row.id)}
           <div
             class="sidebar-row-collapse"
             class:hidden={row.hidden}
-            style={rowBackdropStyle(row, rowIndex)}
+            data-tree-scope={scopeIdForRow(row) ?? ''}
+            style={rowBackdropStyle(row)}
             inert={row.hidden}
           >
             {#if row.kind === 'folder'}
               <SidebarFolderRow
                 folder={row.folder}
+                compactFolders={row.compactFolders}
                 indentStyle={rowIndent(row.depth)}
                 expanded={folderExpanded(row.folder.id)}
                 renaming={renamingFolderId === row.folder.id}
@@ -885,6 +978,13 @@
                 dropPosition={dropTargetId === row.folder.id
                   ? dropPosition
                   : null}
+                {selectedFolderId}
+                {selectedFolderIds}
+                {selectedId}
+                draggingFolderIds={dragging?.kind === 'folders'
+                  ? dragging.ids
+                  : []}
+                {dropTargetId}
                 {isAdmin}
                 menuVisible={folderMenuVisible(row.folder)}
                 onDragStart={beginFolderDrag}
@@ -920,7 +1020,7 @@
                 oncancel={cancelFolderEdit}
               />
             {:else if row.kind === 'show-more'}
-              <div class="sidebar-show-more-row" style={leafIndent(row.depth)}>
+              <div class="sidebar-show-more-row" style={rowIndent(row.depth)}>
                 <button
                   type="button"
                   class="page-list-item more-pages"
@@ -945,6 +1045,10 @@
               />
             {:else}
               {@const title = pageTitle(row.page.id)}
+              {@const titleParts = splitTitleEmoji(title)}
+              {@const useEmojiIcon = Boolean(
+                titleParts.emoji && titleParts.text !== '',
+              )}
               {@const fromCollection = Boolean(row.fromCollection)}
               {@const writable =
                 Boolean(session) &&
@@ -965,7 +1069,7 @@
                 class:drop-after={!fromCollection &&
                   dropTargetId === row.page.id &&
                   dropPosition === 'after'}
-                style={leafIndent(row.depth)}
+                style={rowIndent(row.depth)}
                 role="group"
                 aria-label={title}
                 ondragover={fromCollection
@@ -997,11 +1101,23 @@
                       ? handlePageClick(event, row.page.id, row.folderId, true)
                       : handlePageClick(event, row.page.id, row.folderId)}
                 >
-                  <span class="sidebar-kind-icon" aria-hidden="true">
-                    <Icon name="page-filled" size={13} />
+                  <span
+                    class="sidebar-kind-icon"
+                    class:sidebar-emoji-icon={useEmojiIcon}
+                    class:sidebar-doc-icon={!useEmojiIcon}
+                    aria-hidden="true"
+                  >
+                    {#if useEmojiIcon}
+                      {titleParts.emoji}
+                    {:else}
+                      <Icon name="page" size={14} />
+                    {/if}
                   </span>
+                  {#if useEmojiIcon && titleParts.separator}
+                    <span class="visually-hidden">{titleParts.separator}</span>
+                  {/if}
                   <span class="page-list-title">
-                    {title}
+                    {useEmojiIcon ? titleParts.text : title}
                   </span>
                   {#if !fromCollection && selectedPageIds.includes(row.page.id)}
                     <span class="selection-check" aria-hidden="true">✓</span>
@@ -1024,6 +1140,7 @@
         {/if}
       {/if}
     </nav>
+    {/if}
     </section>
 
     {#if session}

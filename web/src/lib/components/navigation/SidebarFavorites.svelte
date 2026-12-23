@@ -4,16 +4,18 @@
   import type { DocumentId } from '@/lib/models/ids'
   import type { UserFavoriteTargetType } from '@/lib/models/types'
   import {
+    activeGuideDepthOf,
     buildSidebarRows,
     buildTreeBackdropGradient,
-    computeTreeContinuations,
     SIDEBAR_ENTRY_LIMIT,
+    TREE_INDENT_STEP,
+    TREE_ROW_BASE_PAD,
     type FolderViewSort,
     type ResolvedFolder,
     type SidebarRow,
-    type TreeContainerKind,
   } from '@/lib/models/workspace/folders'
   import { isCollectionNode } from '@/lib/models/workspace/indexTree'
+  import { splitTitleEmoji } from '@/lib/models/page/pageModel'
 
   export interface SidebarFavoriteItem {
     key: string
@@ -142,47 +144,18 @@
         viewSortOf: folderViewSort,
       },
       SIDEBAR_ENTRY_LIMIT,
+      false,
+      null,
+      false,
     )
     return rows.slice(1)
   }
 
-  function subBackdrop(
-    row: SidebarRow,
-    rootKind: TreeContainerKind,
-    relativeDepth: number,
-    continues: readonly boolean[] | undefined,
-    endsAtBottom: boolean,
-  ): string {
-    const ancestors =
-      row.ancestors && row.ancestors.length > 0
-        ? row.ancestors
-        : Array.from<TreeContainerKind>({ length: relativeDepth }).fill(
-            rootKind,
-          )
-    const bg = buildTreeBackdropGradient(ancestors, continues, endsAtBottom)
-    return bg ? `; --tree-guides: ${bg}` : ''
-  }
-
-  function subFolderStyle(
-    rootDepth: number,
-    rootKind: TreeContainerKind,
-    row: Extract<SidebarRow, { kind: 'folder' }>,
-    continues: readonly boolean[] | undefined,
-  ): string {
-    const relativeDepth = Math.max(1, row.depth - rootDepth)
-    const inset = 13 + (relativeDepth - 1) * 20
-    return `padding-left: ${6 + relativeDepth * 20}px; --row-inset: ${inset}px${subBackdrop(row, rootKind, relativeDepth, continues, true)}`
-  }
-
-  function subLeafStyle(
-    rootDepth: number,
-    rootKind: TreeContainerKind,
-    row: SidebarRow,
-    continues: readonly boolean[] | undefined,
-  ): string {
-    const relativeDepth = Math.max(1, row.depth - rootDepth)
-    const inset = 13 + (relativeDepth - 1) * 20
-    return `padding-left: ${4 + relativeDepth * 20}px; --row-inset: ${inset}px${subBackdrop(row, rootKind, relativeDepth, continues, false)}`
+  function subRowStyle(row: SidebarRow): string {
+    const relativeDepth = Math.max(1, row.depth)
+    const activeDepth = activeGuideDepthOf(row.ancestorScopes, selectedFolderId)
+    const bg = buildTreeBackdropGradient(relativeDepth, activeDepth)
+    return `padding-left: ${TREE_ROW_BASE_PAD + relativeDepth * TREE_INDENT_STEP}px${bg ? `; --tree-guides: ${bg}` : ''}`
   }
 
   function subPageTitle(row: Extract<SidebarRow, { kind: 'page' }>): string {
@@ -346,11 +319,12 @@
       >
         <Icon
           name="chevron-right"
+          size={13}
           class={collapsed
             ? 'folder-toggle-chevron collapsed'
             : 'folder-toggle-chevron expanded'}
         />
-        <span class="sidebar-section-label">
+        <span class="sidebar-section-label sidebar-workspace-label">
           {sectionDropActive ? 'Drop to favorite' : 'Favorites'}
         </span>
       </button>
@@ -369,12 +343,11 @@
           {@const canExpand = folderHasSubEntries(item.folder)}
           {@const expanded = canExpand && expandedKeySet.has(item.key)}
           {@const subRows = expanded ? subRowsFor(item) : []}
-          {@const rootDepth = item.folder?.depth ?? 0}
-          {@const subContinuations =
-            subRows.length > 0
-              ? computeTreeContinuations(subRows, rootDepth)
-              : []}
-          {@const rootKind = item.targetType === 'collection' ? 'collection' : 'folder'}
+          {@const favParts =
+            item.targetType === 'document' ? splitTitleEmoji(item.label) : null}
+          {@const favUseEmoji = Boolean(
+            favParts?.emoji && favParts.text !== '',
+          )}
           <div
             class="favorite-row"
             class:kind-document={item.targetType === 'document'}
@@ -407,7 +380,7 @@
                     toggleExpandedKey(item.key)
                   }}
                 >
-                  <Icon name="chevron-right" class="folder-toggle-chevron" />
+                  <Icon name="chevron-right" size={13} class="folder-toggle-chevron" />
                 </button>
               {:else}
                 <span class="folder-toggle-spacer" aria-hidden="true"></span>
@@ -428,16 +401,33 @@
               }}
               onclick={() => handleActivate(item)}
             >
-              <span class="favorite-kind-icon" aria-hidden="true">
-                {#if item.targetType === 'collection'}
-                  <Icon name="collection-filled" size={13} />
-                {:else if item.targetType === 'folder'}
-                  <Icon name={canExpand ? 'folder-filled' : 'folder'} size={13} />
-                {:else}
-                  <Icon name="page-filled" size={13} />
+              {#if item.targetType === 'collection'}
+                <span
+                  class="favorite-kind-icon sidebar-collection-icon"
+                  aria-hidden="true"
+                >
+                  <Icon name="collection" size={13} />
+                </span>
+              {:else if item.targetType === 'document'}
+                <span
+                  class="favorite-kind-icon"
+                  class:sidebar-emoji-icon={favUseEmoji}
+                  class:sidebar-doc-icon={!favUseEmoji}
+                  aria-hidden="true"
+                >
+                  {#if favUseEmoji && favParts}
+                    {favParts.emoji}
+                  {:else}
+                    <Icon name="page" size={14} />
+                  {/if}
+                </span>
+                {#if favUseEmoji && favParts?.separator}
+                  <span class="visually-hidden">{favParts.separator}</span>
                 {/if}
+              {/if}
+              <span class="page-list-title">
+                {favUseEmoji && favParts ? favParts.text : item.label}
               </span>
-              <span class="page-list-title">{item.label}</span>
             </button>
             <SidebarMenuButton
               label={`Favorite menu for ${item.label}`}
@@ -445,7 +435,7 @@
               onopen={(event) => onOpenContextMenu(event, item)}
             />
           </div>
-          {#each subRows as row, subIndex (`${item.key}:${row.id}`)}
+          {#each subRows as row (`${item.key}:${row.id}`)}
             {#if row.kind === 'folder'}
               {@const subCollection = isCollectionNode(row.folder)}
               {@const subCanExpand = folderHasSubEntries(row.folder)}
@@ -461,12 +451,7 @@
                 class:collapsed={!subExpanded}
                 class:selected-folder={subSelectedFolder}
                 class:current-folder={subCurrent}
-                style={subFolderStyle(
-                  rootDepth,
-                  rootKind,
-                  row,
-                  subContinuations[subIndex],
-                )}
+                style={subRowStyle(row)}
                 role="group"
                 aria-label={row.folder.name}
                 oncontextmenu={(event) =>
@@ -487,7 +472,7 @@
                       toggleExpandedKey(subKey)
                     }}
                   >
-                    <Icon name="chevron-right" class="folder-toggle-chevron" />
+                    <Icon name="chevron-right" size={13} class="folder-toggle-chevron" />
                   </button>
                 {:else}
                   <span class="folder-toggle-spacer" aria-hidden="true"></span>
@@ -511,28 +496,21 @@
                   }}
                   onclick={() => onOpenFolder(row.folder)}
                 >
-                  <span class="sidebar-kind-icon" aria-hidden="true">
-                    <Icon
-                      name={subCollection
-                        ? 'collection-filled'
-                        : subCanExpand
-                          ? 'folder-filled'
-                          : 'folder'}
-                      size={13}
-                    />
-                  </span>
+                  {#if subCollection}
+                    <span
+                      class="sidebar-kind-icon sidebar-collection-icon"
+                      aria-hidden="true"
+                    >
+                      <Icon name="collection" size={13} />
+                    </span>
+                  {/if}
                   <span class="page-list-title">{row.folder.name}</span>
                 </button>
               </div>
             {:else if row.kind === 'show-more'}
               <div
                 class="sidebar-show-more-row"
-                style={subLeafStyle(
-                  rootDepth,
-                  rootKind,
-                  row,
-                  subContinuations[subIndex],
-                )}
+                style={subRowStyle(row)}
               >
                 <button
                   type="button"
@@ -550,16 +528,15 @@
               </div>
             {:else if row.kind === 'page'}
               {@const title = subPageTitle(row)}
+              {@const subParts = splitTitleEmoji(title)}
+              {@const subUseEmoji = Boolean(
+                subParts.emoji && subParts.text !== '',
+              )}
               {@const pageSelected = row.page.id === selectedId}
               <div
                 class="favorite-sub-row kind-document"
                 class:selected={pageSelected}
-                style={subLeafStyle(
-                  rootDepth,
-                  rootKind,
-                  row,
-                  subContinuations[subIndex],
-                )}
+                style={subRowStyle(row)}
                 role="group"
                 aria-label={title}
                 oncontextmenu={(event) =>
@@ -572,10 +549,24 @@
                   onkeydown={onKeydown}
                   onclick={() => onOpenDocument(row.page.id)}
                 >
-                  <span class="sidebar-kind-icon" aria-hidden="true">
-                    <Icon name="page-filled" size={13} />
+                  <span
+                    class="sidebar-kind-icon"
+                    class:sidebar-emoji-icon={subUseEmoji}
+                    class:sidebar-doc-icon={!subUseEmoji}
+                    aria-hidden="true"
+                  >
+                    {#if subUseEmoji}
+                      {subParts.emoji}
+                    {:else}
+                      <Icon name="page" size={14} />
+                    {/if}
                   </span>
-                  <span class="page-list-title">{title}</span>
+                  {#if subUseEmoji && subParts.separator}
+                    <span class="visually-hidden">{subParts.separator}</span>
+                  {/if}
+                  <span class="page-list-title">
+                    {subUseEmoji ? subParts.text : title}
+                  </span>
                 </button>
               </div>
             {/if}

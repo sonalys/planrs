@@ -3,11 +3,13 @@
   import InlineForm from '@/lib/components/forms/InlineForm.svelte'
   import SidebarMenuButton from './SidebarMenuButton.svelte'
   import { handleFolderArrowKey } from './sidebarKeyboard'
+  import type { DocumentId } from '@/lib/models/ids'
   import type { ResolvedFolder } from '@/lib/models/workspace/folders'
   import { isCollectionNode } from '@/lib/models/workspace/indexTree'
 
   interface Props {
     folder: ResolvedFolder
+    compactFolders?: readonly ResolvedFolder[]
     indentStyle: string
     expanded: boolean
     renaming: boolean
@@ -16,6 +18,11 @@
     checked: boolean
     dragging: boolean
     dropPosition: 'inside' | 'before' | 'after' | null
+    selectedFolderId?: string | null
+    selectedFolderIds?: readonly string[]
+    selectedId?: DocumentId | null
+    draggingFolderIds?: readonly string[]
+    dropTargetId?: string | null
     isAdmin: boolean
     menuVisible: boolean
     onDragStart: (event: DragEvent, folderId: string) => void
@@ -31,6 +38,7 @@
 
   let {
     folder,
+    compactFolders,
     indentStyle,
     expanded,
     renaming,
@@ -39,6 +47,11 @@
     checked,
     dragging,
     dropPosition,
+    selectedFolderId = null,
+    selectedFolderIds = [],
+    selectedId = null,
+    draggingFolderIds = [],
+    dropTargetId = null,
     isAdmin,
     menuVisible,
     onDragStart,
@@ -56,6 +69,42 @@
   const kindLabel = $derived(isCollection ? 'Collection' : 'Folder')
   const kindLower = $derived(isCollection ? 'collection' : 'folder')
   const hasRows = $derived(folder.pages.length > 0 || folder.children.length > 0)
+  const segments = $derived(
+    compactFolders && compactFolders.length > 1 ? compactFolders : null,
+  )
+  const rowSelected = $derived(
+    selected ||
+      Boolean(segments?.some((segment) => segment.id === selectedFolderId)),
+  )
+  const rowCurrent = $derived(
+    current ||
+      (selectedId === null &&
+        Boolean(segments?.some((segment) => segment.id === selectedFolderId))),
+  )
+  const rowChecked = $derived(
+    checked ||
+      Boolean(
+        segments?.some((segment) => selectedFolderIds.includes(segment.id)),
+      ),
+  )
+  const rowDragging = $derived(
+    dragging ||
+      Boolean(
+        segments?.some((segment) => draggingFolderIds.includes(segment.id)),
+      ),
+  )
+  const rowDropPosition = $derived(
+    dropPosition !== null
+      ? dropPosition
+      : segments?.some((segment) => segment.id === dropTargetId)
+        ? 'inside'
+        : null,
+  )
+  const groupAriaLabel = $derived(
+    segments
+      ? `${kindLabel} ${segments.map((segment) => segment.name).join(' / ')}`
+      : `${kindLabel} ${folder.name}`,
+  )
 </script>
 
 {#if renaming}
@@ -71,17 +120,18 @@
   <div
     class="folder-row"
     class:collection-row={isCollection}
-    class:drop-target={dropPosition === 'inside'}
-    class:drop-before={dropPosition === 'before'}
-    class:drop-after={dropPosition === 'after'}
-    class:selected-folder={selected}
-    class:current-folder={current}
-    class:checked
-    class:dragging
+    class:compact-folder-row={Boolean(segments)}
+    class:drop-target={rowDropPosition === 'inside'}
+    class:drop-before={rowDropPosition === 'before'}
+    class:drop-after={rowDropPosition === 'after'}
+    class:selected-folder={rowSelected}
+    class:current-folder={rowCurrent}
+    class:checked={rowChecked}
+    class:dragging={rowDragging}
     class:collapsed={!expanded}
     style={indentStyle}
     role="group"
-    aria-label={`${kindLabel} ${folder.name}`}
+    aria-label={groupAriaLabel}
     ondragover={(event) => onDragOver(event, folder.id)}
     ondrop={(event) => onDrop(event, folder)}
     oncontextmenu={(event) => onOpenContextMenu(event, folder.id)}
@@ -103,44 +153,99 @@
           event.stopPropagation()
         }}
       >
-        <Icon name="chevron-right" class="folder-toggle-chevron" />
+        <Icon name="chevron-right" size={13} class="folder-toggle-chevron" />
       </button>
     {:else}
       <span class="folder-toggle-spacer" aria-hidden="true"></span>
     {/if}
-    <button
-      type="button"
-      class="page-list-item folder-main"
-      data-sidebar-folder-id={folder.id}
-      aria-label={`${kindLabel} ${folder.name}`}
-      aria-current={current ? 'page' : undefined}
-      draggable={isAdmin}
-      ondragstart={(event) => onDragStart(event, folder.id)}
-      onclick={(event) => onClick(event, folder)}
-      ondblclick={() => {
-        if (isAdmin) onStartRename(folder)
-      }}
-      onkeydown={(event) => {
-        handleFolderArrowKey(event, folder, expanded, onToggleCollapsed)
-      }}
-    >
-      <span class="sidebar-kind-icon" aria-hidden="true">
-        <Icon
-          name={isCollection
-            ? 'collection-filled'
-            : hasRows
-              ? 'folder-filled'
-              : 'folder'}
-          size={13}
-        />
-      </span>
-      <span class="page-list-title">
-        {folder.name}
-      </span>
-      {#if checked}
-        <span class="selection-check" aria-hidden="true">✓</span>
-      {/if}
-    </button>
+    {#if segments}
+      <div class="compact-folder-segments">
+        {#each segments as segment, segIndex (segment.id)}
+          {@const isLeaf = segIndex === segments.length - 1}
+          {@const segCurrent =
+            selectedId === null && segment.id === selectedFolderId}
+          {@const segChecked = selectedFolderIds.includes(segment.id)}
+          {#if segIndex > 0}
+            <span class="compact-folder-sep" aria-hidden="true">/</span>
+          {/if}
+          <button
+            type="button"
+            class="compact-folder-segment"
+            class:page-list-item={isLeaf}
+            class:folder-main={isLeaf}
+            class:compact-folder-leaf={isLeaf}
+            class:segment-current={segCurrent}
+            class:segment-checked={segChecked}
+            data-sidebar-folder-id={segment.id}
+            aria-label={`Folder ${segment.name}`}
+            aria-current={segCurrent ? 'page' : undefined}
+            draggable={isAdmin}
+            ondragstart={(event) => {
+              event.stopPropagation()
+              onDragStart(event, segment.id)
+            }}
+            ondragover={(event) => {
+              event.stopPropagation()
+              onDragOver(event, segment.id)
+            }}
+            ondrop={(event) => {
+              event.stopPropagation()
+              onDrop(event, segment)
+            }}
+            oncontextmenu={(event) => {
+              event.stopPropagation()
+              onOpenContextMenu(event, segment.id)
+            }}
+            onclick={(event) => onClick(event, segment)}
+            ondblclick={() => {
+              if (isAdmin) onStartRename(segment)
+            }}
+            onkeydown={(event) => {
+              if (isLeaf) {
+                handleFolderArrowKey(event, folder, expanded, onToggleCollapsed)
+              }
+            }}
+          >
+            <span class="compact-folder-label">{segment.name}</span>
+            {#if isLeaf && rowChecked}
+              <span class="selection-check" aria-hidden="true">✓</span>
+            {/if}
+          </button>
+        {/each}
+      </div>
+    {:else}
+      <button
+        type="button"
+        class="page-list-item folder-main"
+        data-sidebar-folder-id={folder.id}
+        aria-label={`${kindLabel} ${folder.name}`}
+        aria-current={current ? 'page' : undefined}
+        draggable={isAdmin}
+        ondragstart={(event) => onDragStart(event, folder.id)}
+        onclick={(event) => onClick(event, folder)}
+        ondblclick={() => {
+          if (isAdmin) onStartRename(folder)
+        }}
+        onkeydown={(event) => {
+          handleFolderArrowKey(event, folder, expanded, onToggleCollapsed)
+        }}
+      >
+        {#if isCollection}
+          <span
+            class="sidebar-kind-icon sidebar-collection-icon"
+            aria-hidden="true"
+          >
+            <Icon name="collection" size={13} />
+          </span>
+        {/if}
+        <span class="page-list-title">
+          {folder.name}
+        </span>
+        {#if checked}
+          <span class="selection-check" aria-hidden="true">✓</span>
+        {/if}
+      </button>
+    {/if}
     {#if menuVisible}
       <SidebarMenuButton
         label={`${kindLabel} menu for ${folder.name}`}
