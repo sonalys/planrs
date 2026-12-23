@@ -36,6 +36,7 @@ planrs-themes = { path = "crates/planrs-themes" }
 
 async-trait = "0.1.92"
 base64 = "0.23.1"
+bcrypt = "0.19.3"
 bytes = "1.12.2"
 chrono = "0.4.45"
 getrandom = "0.2"
@@ -106,7 +107,7 @@ planrs-themes.workspace = true
 async-trait.workspace = true
 axum = { version = "0.8.9", features = ["ws"] }
 base64.workspace = true
-bcrypt = "0.19.3"
+bcrypt.workspace = true
 bon = "3.10.3"
 bytes.workspace = true
 chrono = { workspace = true, features = ["serde"] }

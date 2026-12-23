@@ -58,7 +58,10 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
-use juniper::{EmptySubscription, FieldResult, GraphQLObject, RootNode, Variables, graphql_object};
+use juniper::{
+    EmptySubscription, FieldResult, GraphQLObject, InputValue, RootNode, Spanning, Variables,
+    graphql_object,
+};
 use opentelemetry::trace::Status as OtelStatus;
 use planrs_api::graphql::{
     AccessRelation as GraphqlAccessRelation, ActivityPerson as GraphqlActivityPerson,
@@ -2670,6 +2673,65 @@ pub(super) async fn execute_graphql(
     execute_graphql_with_session(state, user, None, None, request).await
 }
 
+const MAX_GRAPHQL_VARIABLE_DEPTH: usize = 32;
+const MAX_GRAPHQL_VARIABLE_NODES: usize = 16_384;
+
+fn json_value_to_input_value(
+    value: Value,
+    depth: usize,
+    remaining_nodes: &mut usize,
+) -> Result<InputValue, &'static str> {
+    if depth > MAX_GRAPHQL_VARIABLE_DEPTH {
+        return Err("variables nesting depth exceeded");
+    }
+    if *remaining_nodes == 0 {
+        return Err("variables size limit exceeded");
+    }
+    *remaining_nodes -= 1;
+    match value {
+        Value::Null => Ok(InputValue::null()),
+        Value::Bool(flag) => Ok(InputValue::scalar(flag)),
+        Value::Number(number) => {
+            if let Some(int) = number.as_i64().and_then(|value| i32::try_from(value).ok()) {
+                Ok(InputValue::scalar(int))
+            } else if let Some(float) = number.as_f64() {
+                Ok(InputValue::scalar(float))
+            } else {
+                Err("unsupported numeric value")
+            }
+        }
+        Value::String(text) => Ok(InputValue::scalar(text)),
+        Value::Array(items) => {
+            let mut list = Vec::with_capacity(items.len());
+            for item in items {
+                list.push(json_value_to_input_value(item, depth + 1, remaining_nodes)?);
+            }
+            Ok(InputValue::list(list))
+        }
+        Value::Object(map) => {
+            let mut entries = Vec::with_capacity(map.len());
+            for (key, item) in map {
+                let converted = json_value_to_input_value(item, depth + 1, remaining_nodes)?;
+                entries.push((Spanning::unlocated(key), Spanning::unlocated(converted)));
+            }
+            Ok(InputValue::Object(entries))
+        }
+    }
+}
+
+fn json_value_to_variables(value: Value) -> Result<Variables, &'static str> {
+    let Value::Object(map) = value else {
+        return Err("expected a JSON object");
+    };
+    let mut remaining_nodes = MAX_GRAPHQL_VARIABLE_NODES;
+    let mut variables = Variables::with_capacity(map.len());
+    for (key, item) in map {
+        let converted = json_value_to_input_value(item, 1, &mut remaining_nodes)?;
+        variables.insert(key, converted);
+    }
+    Ok(variables)
+}
+
 pub(super) async fn execute_graphql_with_session(
     State(state): State<Arc<AppState>>,
     user: Option<Extension<AuthenticatedUser>>,
@@ -2693,7 +2755,7 @@ pub(super) async fn execute_graphql_with_session(
         session_hash,
     };
     let variables: Variables = match request.variables {
-        Some(value) => match serde_json::from_value(value) {
+        Some(value) => match json_value_to_variables(value) {
             Ok(variables) => variables,
             Err(error) => {
                 span.record("graphql.errors.count", 1_u64);
@@ -2849,5 +2911,27 @@ mod error_code_tests {
         );
         assert_eq!(graphql_operation_name(None, "{ current: me { id } }"), "me");
         assert_eq!(graphql_operation_name(None, "   "), "anonymous");
+    }
+    #[test]
+    fn graphql_variables_conversion_validates_shape_and_depth() {
+        use super::{MAX_GRAPHQL_VARIABLE_DEPTH, json_value_to_variables};
+
+        assert!(json_value_to_variables(serde_json::json!(["not", "an", "object"])).is_err());
+        let parsed = json_value_to_variables(serde_json::json!({
+            "id": "abc",
+            "count": 3,
+            "ratio": 1.5,
+            "flag": true,
+            "empty": null,
+            "items": [1, {"nested": "ok"}]
+        }))
+        .unwrap();
+        assert_eq!(parsed.len(), 6);
+
+        let mut deep = serde_json::json!("leaf");
+        for _ in 0..=MAX_GRAPHQL_VARIABLE_DEPTH {
+            deep = serde_json::json!({ "next": deep });
+        }
+        assert!(json_value_to_variables(deep).is_err());
     }
 }

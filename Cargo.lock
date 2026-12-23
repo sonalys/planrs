@@ -2867,6 +2867,7 @@ name = "planrs-auth"
 version = "0.1.0"
 dependencies = [
  "authz",
+ "bcrypt",
  "planrs-api",
  "serde",
  "serde_json",

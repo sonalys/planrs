@@ -38,7 +38,6 @@ jobs:
       - name: Checkout tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ inputs.tag || github.ref_name }}
           fetch-depth: 0
 
       - name: Validate SemVer and resolve tags
@@ -57,6 +56,11 @@ jobs:
           pre_suffix="${BASH_REMATCH[4]}"
           version="${RELEASE_TAG#v}"
           commit="$(git rev-parse HEAD)"
+          tag_commit="$(git rev-parse --verify "refs/tags/${RELEASE_TAG}^{commit}")"
+          if [ "$tag_commit" != "$commit" ]; then
+            echo "::error::Tag '${RELEASE_TAG}' points to ${tag_commit}, expected checked-out commit ${commit}."
+            exit 1
+          fi
           short_sha="$(git rev-parse --short=12 HEAD)"
           image_name="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
 
@@ -102,8 +106,6 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/_checks.yml
-    with:
-      ref: ${{ needs.prepare.outputs.commit }}
 
   container:
     name: Publish release image
@@ -115,7 +117,6 @@ jobs:
       attestations: write
     uses: ./.github/workflows/_container.yml
     with:
-      ref: ${{ needs.prepare.outputs.commit }}
       version_name: ${{ needs.prepare.outputs.version }}
       tags: ${{ needs.prepare.outputs.image_tags }}
       attest: true
@@ -132,8 +133,6 @@ jobs:
     steps:
       - name: Checkout release commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ needs.prepare.outputs.commit }}
 
       - name: Download Android release assets
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
