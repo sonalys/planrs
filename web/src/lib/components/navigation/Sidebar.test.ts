@@ -423,9 +423,10 @@ describe('Sidebar', () => {
     expect(
       screen.getByRole('menuitemradio', { name: 'Manual' }),
     ).toHaveAttribute('aria-checked', 'false')
-    expect(
-      screen.getByRole('menuitemradio', { name: 'Type' }),
-    ).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByRole('menuitemradio', { name: 'Type' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    )
     expect(
       screen.getByRole('menuitemradio', { name: 'Name' }),
     ).toBeInTheDocument()
@@ -652,7 +653,7 @@ describe('Sidebar keyboard', () => {
     )
   })
 
-  it('renders collapsible Favorites above Pages for signed-in members and opens a + create menu for document, folder, and collection', async () => {
+  it('renders collapsible Favorites above Pages for signed-in members and exposes direct header actions for document, folder, and collection', async () => {
     const onToggleFavoritesCollapsed = vi.fn()
     const onOpenFavoriteDocument = vi.fn()
     const onOpenFavoriteFolder = vi.fn()
@@ -721,27 +722,14 @@ describe('Sidebar keyboard', () => {
     expect(onToggleFavoritesCollapsed).toHaveBeenCalledOnce()
 
     await userEvent.click(
-      screen.getByRole('button', { name: 'Create new' }),
-    )
-    await userEvent.click(
-      screen.getByRole('menuitem', { name: 'New collection' }),
+      screen.getByRole('button', { name: 'New collection' }),
     )
     expect(startCreateCollection).toHaveBeenCalledWith('root')
 
-    await userEvent.click(
-      screen.getByRole('button', { name: 'Create new' }),
-    )
-    await userEvent.click(
-      screen.getByRole('menuitem', { name: 'New folder' }),
-    )
+    await userEvent.click(screen.getByRole('button', { name: 'New folder' }))
     expect(startCreateFolder).toHaveBeenCalledWith('root')
 
-    await userEvent.click(
-      screen.getByRole('button', { name: 'Create new' }),
-    )
-    await userEvent.click(
-      screen.getByRole('menuitem', { name: 'New document' }),
-    )
+    await userEvent.click(screen.getByRole('button', { name: 'New document' }))
     expect(onNewPage).toHaveBeenCalledOnce()
   })
 
@@ -766,7 +754,9 @@ describe('Sidebar keyboard', () => {
 
     const favSection = container.querySelector('.sidebar-favorites')
     expect(favSection).not.toBeNull()
-    expect(screen.getByText('Drop here to add to Favorites')).toBeInTheDocument()
+    expect(
+      screen.getByText('Drop here to add to Favorites'),
+    ).toBeInTheDocument()
 
     await fireEvent.dragOver(favSection as Element)
     expect(onDragOverFavorites).toHaveBeenCalledOnce()
@@ -930,7 +920,9 @@ describe('Sidebar keyboard', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Fav Doc 1' }))
     expect(onOpenFavoriteDocument).toHaveBeenCalledWith(pages[0].id)
 
-    await userEvent.click(screen.getByRole('button', { name: 'Expand 📁 Nested' }))
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Expand 📁 Nested' }),
+    )
     expect(screen.getByRole('button', { name: 'Fav Doc 12' })).toBeVisible()
   })
 
@@ -980,6 +972,7 @@ describe('Sidebar keyboard', () => {
             folderId: '0.0',
             page: resources.pages[0],
             ancestors: ['folder'],
+            ancestorScopes: [['0.0']],
           },
         ],
       }),
@@ -998,10 +991,10 @@ describe('Sidebar keyboard', () => {
     const pageCollapse = pageRow?.closest('.sidebar-row-collapse')
     expect(folderCollapse?.getAttribute('style')).toBeNull()
     expect(pageCollapse?.getAttribute('style')).toContain(
-      '--sidebar-folder-color',
+      'var(--tree-guide-active)',
     )
     expect(pageCollapse?.getAttribute('style')).toContain(
-      '13px 0 / 1px calc(50% + 0.5px) no-repeat',
+      '14px 0 / 1px 100% no-repeat',
     )
 
     await rerender(
@@ -1173,5 +1166,55 @@ describe('Sidebar keyboard', () => {
     } finally {
       outside.remove()
     }
+  })
+
+  it('renders compact folder segments as independently clickable buttons separated by slashes', async () => {
+    const docs = folder({ id: '0.0', blockId: 'docs', name: 'docs' })
+    const screenshots = folder({
+      id: '0.0.0',
+      blockId: 'screenshots',
+      name: 'screenshots',
+      depth: 1,
+    })
+    const handleFolderClick = vi.fn()
+    const openFolderContextMenu = vi.fn()
+    const { container } = render(
+      Sidebar,
+      props({
+        handleFolderClick,
+        openFolderContextMenu,
+        selectedFolderId: '0.0',
+        selectedId: null,
+        sidebarRows: [
+          {
+            kind: 'folder',
+            id: '0.0.0',
+            depth: 0,
+            folder: screenshots,
+            compactFolders: [docs, screenshots],
+          },
+        ],
+      }),
+    )
+    expect(container.querySelector('.compact-folder-sep')?.textContent).toBe(
+      '/',
+    )
+    const docsBtn = screen.getByRole('button', { name: 'Folder docs' })
+    const shotsBtn = screen.getByRole('button', { name: 'Folder screenshots' })
+    expect(docsBtn).toHaveAttribute('aria-current', 'page')
+    expect(shotsBtn).not.toHaveAttribute('aria-current')
+
+    await userEvent.click(docsBtn)
+    expect(handleFolderClick).toHaveBeenLastCalledWith(expect.anything(), docs)
+    await userEvent.click(shotsBtn)
+    expect(handleFolderClick).toHaveBeenLastCalledWith(
+      expect.anything(),
+      screenshots,
+    )
+    await fireEvent.contextMenu(docsBtn)
+    expect(openFolderContextMenu).toHaveBeenLastCalledWith(
+      expect.anything(),
+      '0.0',
+    )
   })
 })

@@ -891,4 +891,51 @@ describe('agent-session.ts cookie-name and offline pages-file behavior', () => {
       )
     }
   })
+
+  it('captures a page screenshot with agent-shot.mjs on #/p/<id> routes without requiring /w/', async () => {
+    const pageId = '0190a000-0000-7000-8000-000000000123'
+    const blockId = '0190a000-0000-7000-8000-000000000456'
+    const server = http.createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+      res.end(
+        `<!doctype html><html><head><title>Demo · planrs</title></head><body><button class="sidebar-user" title="admin">admin</button><main><div data-page-section="${blockId}">Hello</div></main></body></html>`,
+      )
+    })
+    await new Promise<void>((resolveListen) =>
+      server.listen(0, '127.0.0.1', () => resolveListen()),
+    )
+    const dir = mkdtempSync(join(tmpdir(), 'planrs-shot-test-'))
+    const outPath = join(dir, 'page.png')
+    try {
+      const { port } = server.address() as AddressInfo
+      const target = {
+        url: `http://127.0.0.1:${port}/#/p/${pageId}`,
+        pageId,
+        blockId,
+        title: 'Demo',
+        host: '127.0.0.1',
+        cookie: 'tok-1',
+        cookieName: 'planrs_session_test',
+      }
+      const { stdout } = await execFileAsync('node', ['./scripts/agent-shot.mjs'], {
+        cwd: webRoot,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          SHOT_TARGET: JSON.stringify(target),
+          SHOT_OUT: outPath,
+          SHOT_WIDTH: '640',
+          SHOT_HEIGHT: '480',
+        },
+      })
+      assert.ok(stdout.includes('screenshot '))
+      assert.ok(stdout.includes('(Demo, 640x480)'))
+      assert.ok(readFileSync(outPath).subarray(0, 4).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47])))
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+      await new Promise<void>((resolveClose) =>
+        server.close(() => resolveClose()),
+      )
+    }
+  })
 })

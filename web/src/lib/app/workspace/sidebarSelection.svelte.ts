@@ -62,6 +62,7 @@ class SidebarSelectionState {
       },
       SIDEBAR_ENTRY_LIMIT,
       true,
+      workspaceTreeState.renamingFolderId,
     ),
   )
   sidebarRows = $derived(this.sidebarRenderRows.filter((row) => !row.hidden))
@@ -110,7 +111,11 @@ function pageOrder(): DocumentId[] {
 export function folderOrder(): string[] {
   return sidebarSelectionState.sidebarRows
     .filter((row) => row.kind === 'folder')
-    .map((row) => row.folder.id)
+    .flatMap((row) =>
+      row.compactFolders && row.compactFolders.length > 0
+        ? row.compactFolders.map((folder) => folder.id)
+        : [row.folder.id],
+    )
 }
 
 function toggleFolderSelection(id: string): void {
@@ -166,7 +171,11 @@ export function selectAllItems(): void {
     .map((row) => row.page.id)
   sidebarSelectionState.selectedFolderIds = rows
     .filter((row) => row.kind === 'folder')
-    .map((row) => row.folder.id)
+    .flatMap((row) =>
+      row.compactFolders && row.compactFolders.length > 0
+        ? row.compactFolders.map((folder) => folder.id)
+        : [row.folder.id],
+    )
   sidebarSelectionState.selectionAnchorId =
     rows.find(isOwnedPageRow)?.page.id ?? null
   sidebarSelectionState.folderSelectionAnchorId =
