@@ -2676,6 +2676,7 @@ pub(super) async fn execute_graphql(
 
 const MAX_GRAPHQL_VARIABLE_DEPTH: usize = 32;
 const MAX_GRAPHQL_VARIABLE_NODES: usize = 16_384;
+const MAX_GRAPHQL_VARIABLE_CONTAINER_CAPACITY: usize = 1_024;
 
 fn json_value_to_input_value(
     value: Value,
@@ -2703,14 +2704,22 @@ fn json_value_to_input_value(
         }
         Value::String(text) => Ok(InputValue::scalar(text)),
         Value::Array(items) => {
-            let mut list = Vec::with_capacity(min(items.len(), *remaining_nodes));
+            let capacity = min(
+                min(items.len(), *remaining_nodes),
+                MAX_GRAPHQL_VARIABLE_CONTAINER_CAPACITY,
+            );
+            let mut list = Vec::with_capacity(capacity);
             for item in items {
                 list.push(json_value_to_input_value(item, depth + 1, remaining_nodes)?);
             }
             Ok(InputValue::list(list))
         }
         Value::Object(map) => {
-            let mut entries = Vec::with_capacity(min(map.len(), *remaining_nodes));
+            let capacity = min(
+                min(map.len(), *remaining_nodes),
+                MAX_GRAPHQL_VARIABLE_CONTAINER_CAPACITY,
+            );
+            let mut entries = Vec::with_capacity(capacity);
             for (key, item) in map {
                 let converted = json_value_to_input_value(item, depth + 1, remaining_nodes)?;
                 entries.push((Spanning::unlocated(key), Spanning::unlocated(converted)));
@@ -2725,7 +2734,11 @@ fn json_value_to_variables(value: Value) -> Result<Variables, &'static str> {
         return Err("expected a JSON object");
     };
     let mut remaining_nodes = MAX_GRAPHQL_VARIABLE_NODES;
-    let mut variables = Variables::with_capacity(min(map.len(), remaining_nodes));
+    let variables_capacity = min(
+        min(map.len(), remaining_nodes),
+        MAX_GRAPHQL_VARIABLE_CONTAINER_CAPACITY,
+    );
+    let mut variables = Variables::with_capacity(variables_capacity);
     for (key, item) in map {
         let converted = json_value_to_input_value(item, 1, &mut remaining_nodes)?;
         variables.insert(key, converted);
