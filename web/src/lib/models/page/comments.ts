@@ -74,33 +74,272 @@ function validTimestamp(value: unknown): string | null {
   return trimmed
 }
 
-function parseInertHtml(value: string): HTMLElement | null {
-  if (typeof DOMParser === 'undefined') return null
-  return new DOMParser().parseFromString(value, 'text/html').body
+const NAMED_HTML_ENTITIES: Readonly<Record<string, string>> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  nbsp: '\u00a0',
+  ensp: '\u2002',
+  emsp: '\u2003',
+  thinsp: '\u2009',
+  ndash: '\u2013',
+  mdash: '\u2014',
+  hellip: '\u2026',
+  lsquo: '\u2018',
+  rsquo: '\u2019',
+  ldquo: '\u201c',
+  rdquo: '\u201d',
+  copy: '\u00a9',
+  reg: '\u00ae',
+  trade: '\u2122',
+  bull: '\u2022',
+  middot: '\u00b7',
+  times: '\u00d7',
+  divide: '\u00f7',
+  plusmn: '\u00b1',
+  larr: '\u2190',
+  rarr: '\u2192',
+  uarr: '\u2191',
+  darr: '\u2193',
+  Tab: '\t',
+  NewLine: '\n',
 }
 
-function stripHtmlTags(html: string): string {
-  let out = ''
-  let inTag = false
-  let quote = ''
-  for (let i = 0; i < html.length; i += 1) {
-    const ch = html[i] ?? ''
-    if (inTag) {
-      if (quote !== '') {
-        if (ch === quote) quote = ''
-      } else if (ch === '"' || ch === "'") {
-        quote = ch
-      } else if (ch === '>') {
-        inTag = false
-      }
-    } else if (ch === '<') {
-      inTag = true
-      quote = ''
-    } else if (ch !== '>') {
-      out += ch
+function isAsciiLetter(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+}
+
+function isAsciiWhitespace(code: number): boolean {
+  return (
+    code === 32 || code === 9 || code === 10 || code === 12 || code === 13
+  )
+}
+
+function isTagNameChar(code: number): boolean {
+  return isAsciiLetter(code) || (code >= 48 && code <= 57) || code === 45
+}
+
+function decodeHtmlEntity(entity: string): string | null {
+  if (entity.startsWith('#')) {
+    const body = entity.slice(1)
+    const hex = body.startsWith('x') || body.startsWith('X')
+    const digits = hex ? body.slice(1) : body
+    if (
+      digits.length === 0 ||
+      !(hex ? /^[0-9a-fA-F]+$/ : /^[0-9]+$/).test(digits)
+    ) {
+      return null
     }
+    const codePoint = Number.parseInt(digits, hex ? 16 : 10)
+    if (
+      !Number.isFinite(codePoint) ||
+      codePoint <= 0 ||
+      codePoint > 0x10ffff ||
+      (codePoint >= 0xd800 && codePoint <= 0xdfff)
+    ) {
+      return '\ufffd'
+    }
+    return String.fromCodePoint(codePoint)
   }
-  return out.trim()
+  return NAMED_HTML_ENTITIES[entity] ?? null
+}
+
+function decodeHtmlEntities(input: string): string {
+  if (!input.includes('&')) return input
+  let out = ''
+  let i = 0
+  const len = input.length
+  while (i < len) {
+    if (input.charCodeAt(i) === 38) {
+      const semi = input.indexOf(';', i + 1)
+      if (semi > i + 1 && semi - i <= 24) {
+        const decoded = decodeHtmlEntity(input.slice(i + 1, semi))
+        if (decoded !== null) {
+          out += decoded
+          i = semi + 1
+          continue
+        }
+      }
+    }
+    out += input[i] ?? ''
+    i += 1
+  }
+  return out
+}
+
+function findRawTextCloseEnd(
+  html: string,
+  fromIndex: number,
+  tagName: string,
+): number {
+  const len = html.length
+  const closeLen = tagName.length
+  let cursor = fromIndex
+  while (cursor < len) {
+    const lt = html.indexOf('<', cursor)
+    if (lt < 0) return len
+    if (
+      html.charCodeAt(lt + 1) === 47 &&
+      html.slice(lt + 2, lt + 2 + closeLen).toLowerCase() === tagName
+    ) {
+      const after = lt + 2 + closeLen
+      const boundary = after < len ? html.charCodeAt(after) : 0
+      if (
+        boundary === 62 ||
+        boundary === 47 ||
+        isAsciiWhitespace(boundary)
+      ) {
+        const gt = html.indexOf('>', after)
+        return gt < 0 ? len : gt + 1
+      }
+    }
+    cursor = lt + 1
+  }
+  return len
+}
+
+interface CommentHtmlSummary {
+  plainText: string
+  hasEmbedded: boolean
+  mentionIds: UserId[]
+}
+
+function inspectCommentHtml(html: string): CommentHtmlSummary {
+  const len = html.length
+  let text = ''
+  let hasEmbedded = false
+  const mentionIds = new Set<UserId>()
+  let i = 0
+
+  while (i < len) {
+    if (html.charCodeAt(i) !== 60) {
+      const nextLt = html.indexOf('<', i)
+      const end = nextLt < 0 ? len : nextLt
+      text += html.slice(i, end)
+      i = end
+      continue
+    }
+
+    if (html.startsWith('<!--', i)) {
+      if (html.charCodeAt(i + 4) === 62) {
+        i += 5
+        continue
+      }
+      if (html.charCodeAt(i + 4) === 45 && html.charCodeAt(i + 5) === 62) {
+        i += 6
+        continue
+      }
+      const commentEnd = html.indexOf('-->', i + 4)
+      i = commentEnd < 0 ? len : commentEnd + 3
+      continue
+    }
+
+    const next = i + 1 < len ? html.charCodeAt(i + 1) : 0
+    if (next === 47 || next === 33 || next === 63) {
+      const gt = html.indexOf('>', i + 2)
+      i = gt < 0 ? len : gt + 1
+      continue
+    }
+
+    if (!isAsciiLetter(next)) {
+      text += '<'
+      i += 1
+      continue
+    }
+
+    let nameEnd = i + 2
+    while (nameEnd < len && isTagNameChar(html.charCodeAt(nameEnd))) {
+      nameEnd += 1
+    }
+    const tagName = html.slice(i + 1, nameEnd).toLowerCase()
+    const boundary = nameEnd < len ? html.charCodeAt(nameEnd) : 0
+    const validBoundary =
+      boundary === 62 || boundary === 47 || isAsciiWhitespace(boundary)
+    if (validBoundary && (tagName === 'hr' || tagName === 'img')) {
+      hasEmbedded = true
+    }
+
+    let cursor = nameEnd
+    while (cursor < len) {
+      while (
+        cursor < len &&
+        (isAsciiWhitespace(html.charCodeAt(cursor)) ||
+          html.charCodeAt(cursor) === 47)
+      ) {
+        cursor += 1
+      }
+      if (cursor >= len) break
+      if (html.charCodeAt(cursor) === 62) {
+        cursor += 1
+        break
+      }
+
+      const attrStart = cursor
+      while (cursor < len) {
+        const ch = html.charCodeAt(cursor)
+        if (isAsciiWhitespace(ch) || ch === 61 || ch === 62 || ch === 47) {
+          break
+        }
+        cursor += 1
+      }
+      const attrName = html.slice(attrStart, cursor).toLowerCase()
+
+      while (cursor < len && isAsciiWhitespace(html.charCodeAt(cursor))) {
+        cursor += 1
+      }
+
+      let attrValue: string | null = null
+      if (cursor < len && html.charCodeAt(cursor) === 61) {
+        cursor += 1
+        while (cursor < len && isAsciiWhitespace(html.charCodeAt(cursor))) {
+          cursor += 1
+        }
+        if (cursor < len) {
+          const quote = html.charCodeAt(cursor)
+          if (quote === 34 || quote === 39) {
+            cursor += 1
+            const valStart = cursor
+            const valEnd = html.indexOf(quote === 34 ? '"' : "'", cursor)
+            if (valEnd < 0) {
+              attrValue = html.slice(valStart)
+              cursor = len
+            } else {
+              attrValue = html.slice(valStart, valEnd)
+              cursor = valEnd + 1
+            }
+          } else {
+            const valStart = cursor
+            while (cursor < len) {
+              const ch = html.charCodeAt(cursor)
+              if (isAsciiWhitespace(ch) || ch === 62) break
+              cursor += 1
+            }
+            attrValue = html.slice(valStart, cursor)
+          }
+        }
+      }
+
+      if (attrName === 'data-user-id' && attrValue !== null) {
+        const id = tryUserId(decodeHtmlEntities(attrValue))
+        if (id) mentionIds.add(id)
+      }
+    }
+
+    if (validBoundary && (tagName === 'script' || tagName === 'style')) {
+      i = findRawTextCloseEnd(html, cursor, tagName)
+      continue
+    }
+
+    i = cursor
+  }
+
+  return {
+    plainText: decodeHtmlEntities(text).trim(),
+    hasEmbedded,
+    mentionIds: [...mentionIds].sort(),
+  }
 }
 
 export function commentLikeFieldKey(userId: UserId): string {
@@ -135,27 +374,18 @@ export function normalizeReactionEmoji(raw: string): string | null {
 export function commentBodyPlainText(body: string): string {
   if (typeof body !== 'string') return ''
   if (!HTML_TAG_RE.test(body)) return body.trim()
-  const root = parseInertHtml(body)
-  if (!root) return stripHtmlTags(body)
-  return (root.textContent ?? '').trim()
+  return inspectCommentHtml(body).plainText
 }
 
 export function extractCommentMentionIds(html: string): UserId[] {
   if (
     typeof html !== 'string' ||
     !HTML_TAG_RE.test(html) ||
-    !html.includes('data-user-id')
+    !html.toLowerCase().includes('data-user-id')
   ) {
     return []
   }
-  const root = parseInertHtml(html)
-  if (!root) return []
-  const ids = new Set<UserId>()
-  for (const el of root.querySelectorAll('[data-user-id]')) {
-    const id = tryUserId(el.getAttribute('data-user-id'))
-    if (id) ids.add(id)
-  }
-  return [...ids].sort()
+  return inspectCommentHtml(html).mentionIds
 }
 
 export function parseCommentsConfig(
@@ -188,13 +418,9 @@ export function normalizeCommentBody(raw: string): string | null {
   const trimmed = raw.trim()
   if (trimmed === '' || trimmed.length > MAX_COMMENT_HTML_LENGTH) return null
   if (HTML_TAG_RE.test(trimmed)) {
-    const root = parseInertHtml(trimmed)
-    const plain = root
-      ? (root.textContent ?? '').trim()
-      : stripHtmlTags(trimmed)
-    const hasEmbedded = Boolean(root?.querySelector('hr, img'))
-    if (plain === '' && !hasEmbedded) return null
-    if (plain.length > MAX_COMMENT_LENGTH) return null
+    const { plainText, hasEmbedded } = inspectCommentHtml(trimmed)
+    if (plainText === '' && !hasEmbedded) return null
+    if (plainText.length > MAX_COMMENT_LENGTH) return null
     return trimmed
   }
   if (trimmed.length > MAX_COMMENT_LENGTH) return null
