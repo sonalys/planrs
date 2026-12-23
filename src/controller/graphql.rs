@@ -1,6 +1,7 @@
 use super::access::{
     AccessPrincipal, can_manage_workspace, document_access_by_id, document_with_access,
 };
+use std::cmp::min;
 use super::automations::document_automations_for_principal;
 use super::blobs::{BlobReferenceError, add_blob_reference_for_principal, from_another_origin};
 use super::error::{ApiErrorCode, ApiOpError, ServiceError, api_error_response, client_message};
@@ -2702,14 +2703,14 @@ fn json_value_to_input_value(
         }
         Value::String(text) => Ok(InputValue::scalar(text)),
         Value::Array(items) => {
-            let mut list = Vec::with_capacity(items.len());
+            let mut list = Vec::with_capacity(min(items.len(), *remaining_nodes));
             for item in items {
                 list.push(json_value_to_input_value(item, depth + 1, remaining_nodes)?);
             }
             Ok(InputValue::list(list))
         }
         Value::Object(map) => {
-            let mut entries = Vec::with_capacity(map.len());
+            let mut entries = Vec::with_capacity(min(map.len(), *remaining_nodes));
             for (key, item) in map {
                 let converted = json_value_to_input_value(item, depth + 1, remaining_nodes)?;
                 entries.push((Spanning::unlocated(key), Spanning::unlocated(converted)));
@@ -2724,7 +2725,7 @@ fn json_value_to_variables(value: Value) -> Result<Variables, &'static str> {
         return Err("expected a JSON object");
     };
     let mut remaining_nodes = MAX_GRAPHQL_VARIABLE_NODES;
-    let mut variables = Variables::with_capacity(map.len());
+    let mut variables = Variables::with_capacity(min(map.len(), remaining_nodes));
     for (key, item) in map {
         let converted = json_value_to_input_value(item, 1, &mut remaining_nodes)?;
         variables.insert(key, converted);
