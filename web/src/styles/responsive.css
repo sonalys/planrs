@@ -28,10 +28,14 @@
 
   .app-shell:not(.auth-mode):not(.booting-shell) > .main {
     padding-top: calc(
-      44px + var(--topbar-margin) + env(safe-area-inset-top, 0px)
+      44px +
+      var(--topbar-margin) +
+      env(safe-area-inset-top, 0px)
     );
     scroll-padding-top: calc(
-      52px + var(--topbar-margin) + env(safe-area-inset-top, 0px)
+      52px +
+      var(--topbar-margin) +
+      env(safe-area-inset-top, 0px)
     );
   }
 
@@ -272,6 +276,19 @@
   }
 }
 
+@media (max-width: 860px) and (pointer: coarse) {
+  .favorite-row,
+  .favorite-sub-row,
+  .page-list-item,
+  .compact-folder-segment {
+    min-block-size: 36px;
+  }
+
+  .folder-toggle {
+    height: 32px;
+  }
+}
+
 @media (max-width: 560px) and (pointer: coarse) {
   .topbar {
     padding-inline: 0;
@@ -299,7 +316,9 @@
   }
 
   .app-shell
-    > .main-scrollbar-proxy:has(> .main-scrollbar-touch-track)::-webkit-scrollbar {
+    > .main-scrollbar-proxy:has(
+      > .main-scrollbar-touch-track
+    )::-webkit-scrollbar {
     display: none;
   }
 
