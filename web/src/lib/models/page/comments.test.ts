@@ -25,6 +25,7 @@ import {
 
 const ALICE = userId('0190a000-0000-7000-8000-0000000000a1')
 const BOB = userId('0190a000-0000-7000-8000-0000000000b2')
+const CAROL = userId('0190a000-0000-7000-8000-0000000000c3')
 
 describe('comments model', () => {
   afterEach(() => {
@@ -101,7 +102,7 @@ describe('comments model', () => {
         'Hello team',
       )
     })
-    it('strips HTML tags safely when DOMParser is unavailable', () => {
+    it('strips HTML tags safely without relying on DOMParser', () => {
       vi.stubGlobal('DOMParser', undefined)
       expect(
         commentBodyPlainText('<p>Hello <a title="1>2">team</a></p>'),
@@ -113,18 +114,56 @@ describe('comments model', () => {
       expect(normalizeCommentBody('<p>Offline fallback</p>')).toBe(
         '<p>Offline fallback</p>',
       )
+      expect(normalizeCommentBody('<p><hr></p>')).toBe('<p><hr></p>')
+      expect(normalizeCommentBody('<p><img src="/api/blobs/1"></p>')).toBe(
+        '<p><img src="/api/blobs/1"></p>',
+      )
+      expect(normalizeCommentBody('<p><hrx></hrx></p>')).toBeNull()
+    })
+    it('decodes HTML entities once and ignores comments, scripts, and styles', () => {
+      expect(
+        commentBodyPlainText(
+          '<p>A &amp; B &lt; C &gt; D &quot;q&quot; &#39;s&#39; &#65; &#x42;</p>',
+        ),
+      ).toBe('A & B < C > D "q" \'s\' A B')
+      expect(
+        commentBodyPlainText('<p>&amp;lt;script&amp;gt;1 &lt; 2</p>'),
+      ).toBe('&lt;script&gt;1 < 2')
+      expect(commentBodyPlainText('<p>1 < 2 and 3 > 2</p>')).toBe(
+        '1 < 2 and 3 > 2',
+      )
+      expect(normalizeCommentBody('<p>&nbsp;</p>')).toBeNull()
+      expect(
+        commentBodyPlainText(
+          '<p>Hi<!-- hidden --> <script>alert(1)</script><style>.a{color:red}</style>there</p>',
+        ),
+      ).toBe('Hi there')
+      expect(
+        normalizeCommentBody('<script>alert(1)</script><style>body{}</style>'),
+      ).toBeNull()
+      expect(
+        normalizeCommentBody('<!-- <img src="/x"> --><p></p>'),
+      ).toBeNull()
     })
   })
   describe('extractCommentMentionIds', () => {
-    it('extracts sorted unique valid user IDs via inert HTML parsing without executing scripts', () => {
+    it('extracts sorted unique valid user IDs without DOM parsing or script execution', () => {
+      const domParserSpy = vi.fn(() => {
+        throw new Error('DOMParser must not be invoked')
+      })
+      vi.stubGlobal('DOMParser', domParserSpy)
       const html =
         `<p>Ping <span data-user-id="${BOB}">@bob</span> and ` +
-        `<span data-user-id="${ALICE}">@alice</span> and ` +
-        `<span data-user-id="${BOB}">@bob</span> ` +
+        `<span DATA-USER-ID='${ALICE}'>@alice</span> and ` +
+        `<span data-user-id=${BOB}>@bob</span> ` +
+        `<span x-data-user-id="${CAROL}">@ignored</span>` +
         `<span data-user-id="not-a-uuid">@bad</span>` +
+        `<!-- <span data-user-id="${CAROL}">@commented</span> -->` +
+        `<script>var x = '<span data-user-id="${CAROL}"></span>'</script>` +
         `<img src=x onerror="window.__commentXss=1"></p>`
       expect(extractCommentMentionIds(html)).toEqual([ALICE, BOB])
       expect(extractCommentMentionIds('plain text @alice')).toEqual([])
+      expect(domParserSpy).not.toHaveBeenCalled()
       expect(
         (globalThis as { __commentXss?: unknown }).__commentXss,
       ).toBeUndefined()
