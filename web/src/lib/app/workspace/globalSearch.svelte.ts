@@ -374,10 +374,6 @@ export function activateGlobalSearchItem(item: GlobalSearchItem): void {
   closeGlobalSearch()
   const { action } = item
   if (action.kind === 'page') {
-    if (settingsState.settingsOpen) closeSettings()
-    if (routingState.profileUserId) routingState.profileUserId = null
-    if (trashState.trashOpen) closeTrash()
-    if (notificationsState.pageOpen) closeNotifications()
     void openDocumentReference(action.id)
     return
   }

@@ -889,6 +889,17 @@ export async function selectPage(id: DocumentId): Promise<void> {
   await coreLifecycle.connectDocument(id)
 }
 
+function isPageObscuredByOverlay(): boolean {
+  return (
+    coreLifecycle.isSettingsOpen() ||
+    coreLifecycle.isTrashOpen() ||
+    coreLifecycle.isNotificationsOpen() ||
+    routingState.profileUserId !== null ||
+    coreLifecycle.getAutomationsRoute() !== null ||
+    coreLifecycle.getShareRoute() !== null
+  )
+}
+
 export async function openDocumentReference(
   id: DocumentId,
   section: string | null = null,
@@ -901,7 +912,26 @@ export async function openDocumentReference(
   const blockFocus =
     tryUuid(section) ??
     (parseTableCellReferenceSection(section) ? section : null)
-  if (id === routingState.selectedId) {
+  const folderId = coreLifecycle.getPageFolderMap()[id] ?? null
+  const focus =
+    blockFocus ?? (section ? coreLifecycle.pageSectionFocusKey(section) : null)
+  if (id === routingState.selectedId && !coreLifecycle.getViewingSnapshotId()) {
+    if (isPageObscuredByOverlay()) {
+      routeApplying = true
+      try {
+        if (folderId) routingState.selectedFolderId = folderId
+        routingState.focusedSectionKey = focus
+        pushRoute(id, folderId, focus)
+        setMobileSidebarOpen(false)
+        if (focus) coreLifecycle.restoreFocusKey(focus)
+        if (property !== null && property !== 'title') {
+          await focusPropertyReference(property)
+        }
+      } finally {
+        routeApplying = false
+      }
+      return
+    }
     setMobileSidebarOpen(false)
     if (blockFocus) openPageFocus(blockFocus)
     if (property !== null && property !== 'title') {
@@ -909,9 +939,6 @@ export async function openDocumentReference(
     }
     return
   }
-  const folderId = coreLifecycle.getPageFolderMap()[id] ?? null
-  const focus =
-    blockFocus ?? (section ? coreLifecycle.pageSectionFocusKey(section) : null)
   routeApplying = true
   try {
     pushRoute(id, folderId, focus)
