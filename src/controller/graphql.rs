@@ -88,7 +88,6 @@ use planrs_api::{
     clamp_query_limit, validate_favorites,
 };
 use serde_json::Value;
-use std::cmp::min;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::{Arc, LazyLock},
@@ -2676,7 +2675,6 @@ pub(super) async fn execute_graphql(
 
 const MAX_GRAPHQL_VARIABLE_DEPTH: usize = 32;
 const MAX_GRAPHQL_VARIABLE_NODES: usize = 16_384;
-const MAX_GRAPHQL_VARIABLE_CONTAINER_CAPACITY: usize = 1_024;
 
 fn json_value_to_input_value(
     value: Value,
@@ -2704,22 +2702,26 @@ fn json_value_to_input_value(
         }
         Value::String(text) => Ok(InputValue::scalar(text)),
         Value::Array(items) => {
-            let capacity = min(
-                min(items.len(), *remaining_nodes),
-                MAX_GRAPHQL_VARIABLE_CONTAINER_CAPACITY,
-            );
-            let mut list = Vec::with_capacity(capacity);
+            if !items.is_empty() && depth >= MAX_GRAPHQL_VARIABLE_DEPTH {
+                return Err("variables nesting depth exceeded");
+            }
+            if items.len() > *remaining_nodes {
+                return Err("variables size limit exceeded");
+            }
+            let mut list = Vec::new();
             for item in items {
                 list.push(json_value_to_input_value(item, depth + 1, remaining_nodes)?);
             }
             Ok(InputValue::list(list))
         }
         Value::Object(map) => {
-            let capacity = min(
-                min(map.len(), *remaining_nodes),
-                MAX_GRAPHQL_VARIABLE_CONTAINER_CAPACITY,
-            );
-            let mut entries = Vec::with_capacity(capacity);
+            if !map.is_empty() && depth >= MAX_GRAPHQL_VARIABLE_DEPTH {
+                return Err("variables nesting depth exceeded");
+            }
+            if map.len() > *remaining_nodes {
+                return Err("variables size limit exceeded");
+            }
+            let mut entries = Vec::new();
             for (key, item) in map {
                 let converted = json_value_to_input_value(item, depth + 1, remaining_nodes)?;
                 entries.push((Spanning::unlocated(key), Spanning::unlocated(converted)));
@@ -2734,11 +2736,10 @@ fn json_value_to_variables(value: Value) -> Result<Variables, &'static str> {
         return Err("expected a JSON object");
     };
     let mut remaining_nodes = MAX_GRAPHQL_VARIABLE_NODES;
-    let variables_capacity = min(
-        min(map.len(), remaining_nodes),
-        MAX_GRAPHQL_VARIABLE_CONTAINER_CAPACITY,
-    );
-    let mut variables = Variables::with_capacity(variables_capacity);
+    if map.len() > remaining_nodes {
+        return Err("variables size limit exceeded");
+    }
+    let mut variables = Variables::new();
     for (key, item) in map {
         let converted = json_value_to_input_value(item, 1, &mut remaining_nodes)?;
         variables.insert(key, converted);
@@ -2946,6 +2947,59 @@ mod error_code_tests {
         for _ in 0..=MAX_GRAPHQL_VARIABLE_DEPTH {
             deep = serde_json::json!({ "next": deep });
         }
-        assert!(json_value_to_variables(deep).is_err());
+        assert_eq!(
+            json_value_to_variables(deep),
+            Err("variables nesting depth exceeded")
+        );
+    }
+
+    #[test]
+    fn graphql_variables_conversion_enforces_node_limits() {
+        use super::{
+            MAX_GRAPHQL_VARIABLE_DEPTH, MAX_GRAPHQL_VARIABLE_NODES, json_value_to_variables,
+        };
+
+        let oversized_array = serde_json::json!({
+            "items": vec![serde_json::Value::Null; MAX_GRAPHQL_VARIABLE_NODES]
+        });
+        assert_eq!(
+            json_value_to_variables(oversized_array),
+            Err("variables size limit exceeded")
+        );
+
+        let mut oversized_top_level = serde_json::Map::new();
+        for index in 0..=MAX_GRAPHQL_VARIABLE_NODES {
+            oversized_top_level.insert(format!("k{index}"), serde_json::Value::Null);
+        }
+        assert_eq!(
+            json_value_to_variables(serde_json::Value::Object(oversized_top_level)),
+            Err("variables size limit exceeded")
+        );
+
+        let mut oversized_nested = serde_json::Map::new();
+        for index in 0..MAX_GRAPHQL_VARIABLE_NODES {
+            oversized_nested.insert(format!("k{index}"), serde_json::Value::Null);
+        }
+        assert_eq!(
+            json_value_to_variables(serde_json::json!({
+                "nested": serde_json::Value::Object(oversized_nested)
+            })),
+            Err("variables size limit exceeded")
+        );
+
+        let mut max_depth_empty = serde_json::json!([]);
+        for _ in 0..MAX_GRAPHQL_VARIABLE_DEPTH {
+            max_depth_empty = serde_json::json!({ "next": max_depth_empty });
+        }
+        assert!(json_value_to_variables(max_depth_empty).is_ok());
+
+        let mut deep_non_empty = serde_json::json!([1, 2]);
+        for _ in 0..MAX_GRAPHQL_VARIABLE_DEPTH {
+            deep_non_empty = serde_json::json!({ "next": deep_non_empty });
+        }
+        assert_eq!(
+            json_value_to_variables(deep_non_empty),
+            Err("variables nesting depth exceeded")
+        );
     }
 }
