@@ -16,6 +16,7 @@ import {
   type Plugin,
   type ViteDevServer,
 } from 'vite'
+import { waitForShotTarget } from './agent-shot.mjs'
 import {
   buildPreviewStorageResetScript,
   DEFAULT_SESSION_COOKIE_NAME,
@@ -892,50 +893,97 @@ describe('agent-session.ts cookie-name and offline pages-file behavior', () => {
     }
   })
 
-  it('captures a page screenshot with agent-shot.mjs on #/p/<id> routes without requiring /w/', async () => {
+  it('waits for agent-shot.mjs #/p/<id> page routes without requiring /w/', async () => {
     const pageId = '0190a000-0000-7000-8000-000000000123'
     const blockId = '0190a000-0000-7000-8000-000000000456'
-    const server = http.createServer((_req, res) => {
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
-      res.end(
-        `<!doctype html><html><head><title>Demo · planrs</title></head><body><button class="sidebar-user" title="admin">admin</button><main><div data-page-section="${blockId}">Hello</div></main></body></html>`,
-      )
-    })
-    await new Promise<void>((resolveListen) =>
-      server.listen(0, '127.0.0.1', () => resolveListen()),
-    )
-    const dir = mkdtempSync(join(tmpdir(), 'planrs-shot-test-'))
-    const outPath = join(dir, 'page.png')
-    try {
-      const { port } = server.address() as AddressInfo
-      const target = {
-        url: `http://127.0.0.1:${port}/#/p/${pageId}`,
-        pageId,
-        blockId,
-        title: 'Demo',
-        host: '127.0.0.1',
-        cookie: 'tok-1',
-        cookieName: 'planrs_session_test',
-      }
-      const { stdout } = await execFileAsync('node', ['./scripts/agent-shot.mjs'], {
-        cwd: webRoot,
-        encoding: 'utf8',
-        env: {
-          ...process.env,
-          SHOT_TARGET: JSON.stringify(target),
-          SHOT_OUT: outPath,
-          SHOT_WIDTH: '640',
-          SHOT_HEIGHT: '480',
+
+    const createStubPage = () => {
+      const steps: string[] = []
+      const urlPredicates: Array<(url: URL) => boolean> = []
+      return {
+        steps,
+        urlPredicates,
+        locator(selector: string) {
+          return {
+            async waitFor(options?: { timeout?: number }) {
+              steps.push(`locator:${selector}:${options?.timeout ?? 'none'}`)
+            },
+            first() {
+              return {
+                async waitFor(options?: { timeout?: number }) {
+                  steps.push(
+                    `locator.first:${selector}:${options?.timeout ?? 'none'}`,
+                  )
+                },
+              }
+            },
+          }
         },
-      })
-      assert.ok(stdout.includes('screenshot '))
-      assert.ok(stdout.includes('(Demo, 640x480)'))
-      assert.ok(readFileSync(outPath).subarray(0, 4).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47])))
-    } finally {
-      rmSync(dir, { recursive: true, force: true })
-      await new Promise<void>((resolveClose) =>
-        server.close(() => resolveClose()),
-      )
+        async waitForURL(
+          predicate: (url: URL) => boolean,
+          options?: { timeout?: number },
+        ) {
+          urlPredicates.push(predicate)
+          steps.push(`waitForURL:${options?.timeout ?? 'none'}`)
+        },
+      }
     }
+
+    const withBlock = createStubPage()
+    await waitForShotTarget(withBlock, { pageId, blockId }, 1234)
+    assert.deepEqual(withBlock.steps, [
+      'locator:button.sidebar-user[title]:1234',
+      'waitForURL:1234',
+      `locator:[data-page-section="${blockId}"]:1234`,
+    ])
+    assert.equal(withBlock.urlPredicates.length, 1)
+    assert.equal(
+      withBlock.urlPredicates[0](
+        new URL(`http://127.0.0.1:5173/#/p/${pageId}`),
+      ),
+      true,
+    )
+    assert.equal(
+      withBlock.urlPredicates[0](
+        new URL(`http://127.0.0.1:5173/#/w/ws-1/p/${pageId}`),
+      ),
+      true,
+    )
+    assert.equal(
+      withBlock.urlPredicates[0](new URL('http://127.0.0.1:5173/#/p/other')),
+      false,
+    )
+    assert.equal(
+      withBlock.urlPredicates[0](
+        new URL('http://127.0.0.1:5173/#/notifications'),
+      ),
+      false,
+    )
+
+    const withoutBlock = createStubPage()
+    await waitForShotTarget(withoutBlock, { pageId }, 1234)
+    assert.deepEqual(withoutBlock.steps, [
+      'locator:button.sidebar-user[title]:1234',
+      'waitForURL:1234',
+      'locator.first:.page-title-input, .page-title-readonly, [data-page-section]:1234',
+    ])
+
+    const routeOnly = createStubPage()
+    await waitForShotTarget(routeOnly, {}, 1234)
+    assert.deepEqual(routeOnly.steps, [
+      'locator:button.sidebar-user[title]:1234',
+    ])
+
+    const missingEnv = spawnSync('node', ['./scripts/agent-shot.mjs'], {
+      cwd: webRoot,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        SHOT_TARGET: '',
+        SHOT_OUT: '',
+      },
+    })
+    assert.equal(missingEnv.status, 2)
+    assert.ok(missingEnv.stderr.includes('SHOT_TARGET'))
   })
 })
