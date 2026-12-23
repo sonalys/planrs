@@ -182,3 +182,6 @@ panic = "abort"
 
 [profile.wasm-dev.package.yrs]
 overflow-checks = true
+
+[patch.crates-io]
+openidconnect = { git = "https://github.com/ramosbugs/openidconnect-rs", rev = "9edc936b331641cf3e4841bd192c9268ad70e004" }
