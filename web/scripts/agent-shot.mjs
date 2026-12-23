@@ -89,22 +89,23 @@ try {
   page.on('pageerror', (error) => log(`pageerror: ${error.message}`))
   await page.goto(target.url)
   const signedIn = page.locator('button.sidebar-user[title]')
+  await signedIn.waitFor({ timeout: TIMEOUT })
   if (target.pageId) {
     await page.waitForURL(
-      (url) =>
-        url.hash.includes('/w/') && url.hash.includes(`/p/${target.pageId}`),
+      (url) => url.hash.includes(`/p/${target.pageId}`),
       { timeout: TIMEOUT },
     )
     if (target.blockId) {
       await page
         .locator(`[data-page-section="${target.blockId}"]`)
         .waitFor({ timeout: TIMEOUT })
+    } else {
+      await page
+        .locator('.page-title-input, .page-title-readonly, [data-page-section]')
+        .first()
+        .waitFor({ timeout: TIMEOUT })
     }
-  } else {
-    await signedIn.waitFor({ timeout: TIMEOUT })
   }
-  if ((await signedIn.count()) === 0)
-    throw new Error('the app is not signed in')
   await page.waitForLoadState('networkidle', { timeout: 5_000 }).catch(() => {})
   if (full) await growToContent(page)
   await page.screenshot({ path: out, fullPage: full })

@@ -25,6 +25,7 @@ Invoke `./scripts/agent-env.sh` from repo root with `--worktree <slug>` (omit on
 - `reload [--no-cache]` — hot-rebuild and restart server+WASM while keeping Postgres, Vite, and OTel alive
 - `wait [--page TITLE]` — sandbox-safe; prints URL, credentials, and target page
 - `shot [--page TITLE | --route ROUTE] [--full]` / `blocks [--page TITLE]` — headless PNG screenshot (page or `#/...` route) / layout dump
+- **POCs & interactive UI previews:** After `up` + `wait`, open the live preview URL in the browser tool (and sign in with the printed credentials) so the user can view and interact with the live app directly alongside any `shot` captures.
 - `user <username> [--group GROUPS] [--password PASS]` — provision an invited collaborator without touching the admin session
 - `mark` · `inspect [digest|errors|sql|http|auth|ws|crdt|frontend|trace <id>] --since "$M"` · `run -- <cmd>` — per-worktree SQLite OTel
 - `status` / `down` — check or stop preview; use `scripts/agent-debugger.mjs` for source-mapped CDP breakpoints
