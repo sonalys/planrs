@@ -11,6 +11,7 @@
     onDraftLabel: (html: string, key: string) => void;
     onDraftBlur: (html: string, key: string) => void;
     onDraftNavigate: (direction: -1 | 1) => void;
+    onDraftBackspaceStart?: (html: string) => boolean;
     onDraftBackspace?: () => void;
   }
 
@@ -22,6 +23,7 @@
     onDraftLabel,
     onDraftBlur,
     onDraftNavigate,
+    onDraftBackspaceStart,
     onDraftBackspace,
   }: Props = $props();
 
@@ -52,6 +54,8 @@
     onblur={(html) => onDraftBlur(html, draft.key)}
     onNavigateSection={(direction) =>
       onDraftNavigate(direction === "previous" ? -1 : 1)}
+    onBackspaceStart={(html) =>
+      onDraftBackspaceStart ? onDraftBackspaceStart(html) : false}
     onBackspaceEmpty={() => {
       if (!onDraftBackspace) return false;
       onDraftBackspace();

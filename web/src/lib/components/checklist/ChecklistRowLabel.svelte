@@ -32,6 +32,7 @@
     onActivate: (key: string) => void;
     onDeactivate: (key: string) => void;
     onEnterItem: (item: ChecklistItemState) => "keep" | undefined;
+    onBackspaceItemStart?: (item: ChecklistItemState) => boolean;
     onBackspaceEmptyItem?: (item: ChecklistItemState) => void;
     onReferencesChange: (
       item: ChecklistItemState,
@@ -59,6 +60,7 @@
     onActivate,
     onDeactivate,
     onEnterItem,
+    onBackspaceItemStart,
     onBackspaceEmptyItem,
     onReferencesChange,
     onPasteEntries,
@@ -409,6 +411,8 @@
                 : onFocusAdjacent(row.item, direction === "previous" ? -1 : 1)}
             onchange={() => {}}
             onEnter={() => onEnterItem(row.item)}
+            onBackspaceStart={() =>
+              onBackspaceItemStart ? onBackspaceItemStart(row.item) : false}
             onBackspaceEmpty={() => {
               if (!onBackspaceEmptyItem) return false;
               onBackspaceEmptyItem(row.item);
