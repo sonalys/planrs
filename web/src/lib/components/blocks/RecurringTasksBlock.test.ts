@@ -249,12 +249,38 @@ describe('RecurringTasksBlock', () => {
     )
     expect(onUndoCompletion).toHaveBeenCalledTimes(2)
 
-    await fireEvent.click(
-      screen.getByRole('button', { name: 'Edit Clean cat bowl' }),
-    )
+    const editBowlBtn = screen.getByRole('button', {
+      name: 'Edit Clean cat bowl',
+    })
+    expect(editBowlBtn.getAttribute('aria-expanded')).toBe('false')
+    expect(editBowlBtn.getAttribute('aria-controls')).toBeNull()
+    await fireEvent.click(editBowlBtn)
+    expect(editBowlBtn.getAttribute('aria-expanded')).toBe('true')
+    const editPanelId = editBowlBtn.getAttribute('aria-controls')
+    expect(editPanelId).toBeTruthy()
+    expect(
+      screen.queryByRole('region', {
+        name: 'Completion history for Clean cat bowl',
+      }),
+    ).toBeNull()
     expect(screen.getByText('1 without write access')).toBeTruthy()
     const editForm = screen.getByRole('form', { name: 'Edit recurring task' })
     expect(within(editForm).getByText('No write access')).toBeTruthy()
+    const editRow = (bowlRow as HTMLElement).nextElementSibling
+    expect(editRow?.classList.contains('recurring-edit-row')).toBe(true)
+    expect(editRow?.contains(editForm)).toBe(true)
+    expect(
+      editRow?.querySelector(`#${CSS.escape(editPanelId as string)}`),
+    ).not.toBeNull()
+    expect(
+      [...container.querySelectorAll('tr.recurring-row')].map(
+        (row) => row.querySelector('.recurring-task-name')?.textContent,
+      ),
+    ).toEqual([
+      'Clean litterbox',
+      'Clean cat bowl',
+      'Clean cat water fountain',
+    ])
 
     await fireEvent.click(
       screen.getByRole('button', { name: 'Delete Clean litterbox' }),
@@ -988,5 +1014,79 @@ describe('RecurringTasksBlock', () => {
     )
     expect(onUpdateTask).toHaveBeenCalledTimes(1)
     expect(onUpdateTask.mock.calls[0]?.[1].assigneeGroups).toBeUndefined()
+  })
+
+  it('expands the edit form inline immediately below the edited task row and moves it when switching tasks', async () => {
+    const firstTask = makeTask({
+      title: 'Water plants',
+      schedule: { every_minutes: 3 * 1440 },
+    })
+    const secondTask = makeTask({
+      title: 'Take out trash',
+      schedule: { every_minutes: 7 * 1440 },
+    })
+    const thirdTask = makeTask({
+      title: 'Change air filter',
+      schedule: { every_minutes: 30 * 1440 },
+    })
+
+    const { container } = render(RecurringTasksBlock, {
+      tasks: [firstTask, secondTask, thirdTask],
+      canWrite: true,
+      currentUserId: ALICE_ID,
+      users: USERS,
+      writableUserIds: [ALICE_ID, BOB_ID],
+      onUpdateTask: vi.fn(),
+    })
+
+    const initialOrder = [...container.querySelectorAll('tr.recurring-row')].map(
+      (row) => row.getAttribute('data-task-id'),
+    )
+    expect(initialOrder).toHaveLength(3)
+
+    const firstRow = container.querySelector(
+      `tr.recurring-row[data-task-id="${initialOrder[0]}"]`,
+    ) as HTMLElement
+    const secondRow = container.querySelector(
+      `tr.recurring-row[data-task-id="${initialOrder[1]}"]`,
+    ) as HTMLElement
+
+    const firstEditBtn = within(firstRow).getByRole('button', {
+      name: /^Edit /,
+    })
+    const secondEditBtn = within(secondRow).getByRole('button', {
+      name: /^Edit /,
+    })
+
+    await fireEvent.click(firstEditBtn)
+    expect(firstEditBtn.getAttribute('aria-expanded')).toBe('true')
+    expect(secondEditBtn.getAttribute('aria-expanded')).toBe('false')
+    expect(firstRow.nextElementSibling?.classList.contains('recurring-edit-row')).toBe(
+      true,
+    )
+    expect(firstRow.nextElementSibling?.nextElementSibling).toBe(secondRow)
+    expect(
+      firstRow.nextElementSibling?.contains(
+        screen.getByRole('form', { name: 'Edit recurring task' }),
+      ),
+    ).toBe(true)
+
+    await fireEvent.click(secondEditBtn)
+    expect(firstEditBtn.getAttribute('aria-expanded')).toBe('false')
+    expect(secondEditBtn.getAttribute('aria-expanded')).toBe('true')
+    expect(firstRow.nextElementSibling).toBe(secondRow)
+    expect(
+      secondRow.nextElementSibling?.classList.contains('recurring-edit-row'),
+    ).toBe(true)
+    expect(
+      secondRow.nextElementSibling?.contains(
+        screen.getByRole('form', { name: 'Edit recurring task' }),
+      ),
+    ).toBe(true)
+
+    await fireEvent.click(secondEditBtn)
+    expect(secondEditBtn.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByRole('form', { name: 'Edit recurring task' })).toBeNull()
+    expect(container.querySelector('tr.recurring-edit-row')).toBeNull()
   })
 })

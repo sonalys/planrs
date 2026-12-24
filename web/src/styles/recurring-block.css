@@ -248,7 +248,9 @@
 }
 
 .recurring-table > tbody > tr.recurring-row.is-expanded > th,
-.recurring-table > tbody > tr.recurring-row.is-expanded > td {
+.recurring-table > tbody > tr.recurring-row.is-expanded > td,
+.recurring-table > tbody > tr.recurring-row.is-editing-task > th,
+.recurring-table > tbody > tr.recurring-row.is-editing-task > td {
   border-block-end: 0;
 }
 
@@ -694,6 +696,36 @@
   padding: 0;
   background: color-mix(in srgb, var(--bg) 42%, var(--page));
   border-block-start: 1px dashed var(--border);
+}
+
+.recurring-table > tbody > tr > td.recurring-edit-cell {
+  padding: 0;
+  background: color-mix(in srgb, var(--bg) 28%, var(--page));
+  border-block-start: 1px dashed var(--border);
+}
+
+.recurring-table
+  > tbody
+  > tr.recurring-edit-row:has(+ .recurring-expand-row)
+  > td.recurring-edit-cell {
+  border-block-end: 0;
+}
+
+.recurring-edit-panel {
+  position: sticky;
+  inset-inline-start: 0;
+  box-sizing: border-box;
+  inline-size: calc(100cqi - 2px);
+  max-inline-size: 100%;
+  font-size: var(--text-base);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.recurring-edit-panel .recurring-form {
+  padding: 12px 14px 14px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
 }
 
 .recurring-expand-panel {
