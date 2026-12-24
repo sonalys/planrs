@@ -447,6 +447,7 @@ export function scrollIntoContainer(
 export function focusChecklistDraftLabel(
   sectionId?: string,
   draftKey?: string,
+  direction: -1 | 1 = -1,
 ): boolean {
   const scope = sectionId
     ? document.querySelector<HTMLElement>(
@@ -459,7 +460,7 @@ export function focusChecklistDraftLabel(
   const editor = scope?.querySelector<HTMLElement>(`${row} .rich-text-content`)
   if (!editor) return false
   if (document.activeElement === editor) return true
-  focusSectionTarget(editor, -1)
+  focusSectionTarget(editor, direction)
   return true
 }
 

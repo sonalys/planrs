@@ -44,6 +44,7 @@ const {
   setChecklistList,
 } = await import('./blockChecklists.svelte')
 const {
+  backspaceChecklistEntryStart,
   backspaceEmptyChecklistEntry,
   checklistEntriesState,
   commitChecklistDraft,
@@ -869,5 +870,216 @@ describe('destroying empty checklist blocks', () => {
     const remaining = pageSectionsState.pageSections
     expect(remaining.length).toBeGreaterThanOrEqual(1)
     expect(remaining[0]?.type).toBe('text')
+  })
+})
+
+describe('converting the first checklist entry to a text block on Backspace at pos 0', () => {
+  function richChecklistPage(
+    items: Array<{
+      id: string
+      label: string
+      richText?: string
+      checked?: boolean
+      indent?: number
+    }>,
+    beforeBlocks: Array<Record<string, unknown>> = [],
+  ): Copy {
+    const document = new WasmCrdtDocument()
+    document.defineShape('page', JSON.stringify(PAGE_TEMPLATE_SECTIONS))
+    let index = 0
+    for (const block of beforeBlocks) {
+      document.insertPageBlock(index, JSON.stringify(block))
+      index += 1
+    }
+    document.insertPageBlock(
+      index,
+      JSON.stringify({ id: checklist, type: 'checklist' }),
+    )
+    document.addBlocks(
+      JSON.stringify(
+        items.map(({ id, label, richText, checked = false, indent }) => ({
+          block: {
+            id,
+            type: 'entry',
+            checked,
+            label,
+            ...(indent ? { indent } : {}),
+          },
+          parent: checklist,
+          ...(richText !== undefined ? { label: richText } : {}),
+        })),
+      ),
+    )
+    const copy = copyOf(document)
+    open(copy)
+    return copy
+  }
+
+  it('removes the first entry from a multi-entry checklist, creates a text block before it with rich text, normalizes child indents, and undoes/redoes cleanly', async () => {
+    clearPageHistory()
+    const richXml = '<rich-text v="1"><p><b>Buy</b> <i>milk</i></p></rich-text>'
+    const copy = richChecklistPage([
+      { id: 'e1', label: 'Buy milk', richText: richXml, checked: true },
+      { id: 'e2', label: 'Oat', indent: 1 },
+      { id: 'e3', label: 'Unsweetened', indent: 2 },
+      { id: 'e4', label: 'Bread', indent: 0 },
+    ])
+    const peer = secondCopy(copy)
+
+    const handled = backspaceChecklistEntryStart(checklist, row('e1'))
+    expect(handled).toBe(true)
+
+    const sectionsAfter = pageSectionsState.pageSections
+    expect(sectionsAfter).toHaveLength(2)
+    expect(sectionsAfter[0]?.type).toBe('text')
+    expect(sectionsAfter[0]?.value).toBe('<p><strong>Buy</strong> <em>milk</em></p>')
+    expect(sectionsAfter[1]?.id).toBe(checklist)
+    expect(entries(copy).map((entry) => entry.id)).toEqual(['e2', 'e3', 'e4'])
+    expect(entries(copy).map((entry) => entry.indent ?? 0)).toEqual([0, 1, 0])
+    expect(readLabelRichText(copy.document, 'e1')).toBeUndefined()
+
+    exchange(copy, peer)
+    expect(parseSnapshot(peer.document).blocks?.map((b) => b.type)).toEqual([
+      'text',
+      'checklist',
+    ])
+    expect(readBlocksInside(peer.document, checklist).map((e) => e.id)).toEqual(
+      ['e2', 'e3', 'e4'],
+    )
+
+    await stepPageHistory('undo')
+    expect(pageSectionsState.pageSections.map((section) => section.id)).toEqual([
+      checklist,
+    ])
+    expect(entries(copy).map((entry) => entry.id)).toEqual([
+      'e1',
+      'e2',
+      'e3',
+      'e4',
+    ])
+    expect(entries(copy).map((entry) => entry.indent ?? 0)).toEqual([
+      0, 1, 2, 0,
+    ])
+    expect(entries(copy)[0]?.checked).toBe(true)
+    expect(readLabelRichText(copy.document, 'e1')).toBe(richXml)
+
+    exchange(copy, peer)
+    expect(parseSnapshot(peer.document).blocks?.map((b) => b.id)).toEqual([
+      checklist,
+    ])
+    expect(readLabelRichText(peer.document, 'e1')).toBe(richXml)
+
+    await stepPageHistory('redo')
+    expect(pageSectionsState.pageSections.map((s) => s.type)).toEqual([
+      'text',
+      'checklist',
+    ])
+    expect(pageSectionsState.pageSections[0]?.value).toBe(
+      '<p><strong>Buy</strong> <em>milk</em></p>',
+    )
+    expect(entries(copy).map((entry) => entry.id)).toEqual(['e2', 'e3', 'e4'])
+    expect(entries(copy).map((entry) => entry.indent ?? 0)).toEqual([0, 1, 0])
+  })
+
+  it('removes the checklist block when the first entry is the only entry, converts it to its own text block, and undoes/redoes cleanly', async () => {
+    clearPageHistory()
+    const introId = newSectionId()
+    const richXml = '<rich-text v="1"><p><b>Only</b> task</p></rich-text>'
+    const copy = richChecklistPage(
+      [{ id: 'e1', label: 'Only task', richText: richXml, checked: true }],
+      [{ id: introId, type: 'text', value: '<p>Intro</p>' }],
+    )
+
+    expect(backspaceChecklistEntryStart(checklist, row('e1'))).toBe(true)
+    expect(readBlock(copy.document, checklist)).toBeNull()
+    expect(pageSectionsState.pageSections.map((s) => s.type)).toEqual([
+      'text',
+      'text',
+    ])
+    expect(pageSectionsState.pageSections[0]?.id).toBe(introId)
+    expect(pageSectionsState.pageSections[1]?.value).toBe(
+      '<p><strong>Only</strong> task</p>',
+    )
+
+    await stepPageHistory('undo')
+    expect(readBlock(copy.document, checklist)).not.toBeNull()
+    expect(pageSectionsState.pageSections.map((s) => s.id)).toEqual([
+      introId,
+      checklist,
+    ])
+    expect(entries(copy).map((entry) => entry.id)).toEqual(['e1'])
+    expect(entries(copy)[0]?.checked).toBe(true)
+    expect(readLabelRichText(copy.document, 'e1')).toBe(richXml)
+
+    await stepPageHistory('redo')
+    expect(readBlock(copy.document, checklist)).toBeNull()
+    expect(pageSectionsState.pageSections.map((s) => s.type)).toEqual([
+      'text',
+      'text',
+    ])
+    expect(pageSectionsState.pageSections[1]?.value).toBe(
+      '<p><strong>Only</strong> task</p>',
+    )
+  })
+
+  it('converts an empty first entry to an empty text block and restores it on undo', async () => {
+    clearPageHistory()
+    const copy = richChecklistPage([
+      { id: 'e1', label: '', richText: '<rich-text v="1"><p></p></rich-text>' },
+    ])
+
+    expect(backspaceChecklistEntryStart(checklist, row('e1'))).toBe(true)
+    expect(readBlock(copy.document, checklist)).toBeNull()
+    expect(pageSectionsState.pageSections).toHaveLength(1)
+    expect(pageSectionsState.pageSections[0]?.type).toBe('text')
+    expect(pageSectionsState.pageSections[0]?.value).toBe('')
+
+    await stepPageHistory('undo')
+    expect(readBlock(copy.document, checklist)).not.toBeNull()
+    expect(entries(copy).map((entry) => entry.id)).toEqual(['e1'])
+  })
+
+  it('converts a draft on an empty checklist to a text block and restores the checklist + draft on undo', async () => {
+    clearPageHistory()
+    const copy = checklistPage([])
+    checklistEntriesState.checklistDraft = {
+      key: 'draft:first',
+      label: '<p>Draft text</p>',
+      creating: false,
+      afterTargetId: null,
+      indent: 0,
+      sectionId: checklist,
+    }
+
+    expect(
+      backspaceChecklistEntryStart(checklist, null, '<p>Draft text</p>'),
+    ).toBe(true)
+    expect(readBlock(copy.document, checklist)).toBeNull()
+    expect(checklistEntriesState.checklistDraft).toBeNull()
+    expect(pageSectionsState.pageSections).toHaveLength(1)
+    expect(pageSectionsState.pageSections[0]?.type).toBe('text')
+    expect(pageSectionsState.pageSections[0]?.value).toBe('<p>Draft text</p>')
+
+    await stepPageHistory('undo')
+    expect(readBlock(copy.document, checklist)).not.toBeNull()
+    expect(checklistEntriesState.checklistDraft?.sectionId).toBe(checklist)
+    expect(checklistEntriesState.checklistDraft?.label).toBe('<p>Draft text</p>')
+
+    await stepPageHistory('redo')
+    expect(readBlock(copy.document, checklist)).toBeNull()
+    expect(checklistEntriesState.checklistDraft).toBeNull()
+    expect(pageSectionsState.pageSections[0]?.value).toBe('<p>Draft text</p>')
+  })
+
+  it('ignores non-first entries and read-only pages', () => {
+    clearPageHistory()
+    const copy = checklistPage(['First', 'Second'])
+
+    expect(backspaceChecklistEntryStart(checklist, row('e2'))).toBe(false)
+    expect(entries(copy).map((entry) => entry.id)).toEqual(['e1', 'e2'])
+
+    accessState.pageCanWrite = false
+    expect(backspaceChecklistEntryStart(checklist, row('e1'))).toBe(false)
+    expect(entries(copy).map((entry) => entry.id)).toEqual(['e1', 'e2'])
   })
 })
