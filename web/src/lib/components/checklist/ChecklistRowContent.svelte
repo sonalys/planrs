@@ -20,6 +20,7 @@
     onDeactivate: (key: string) => void;
     onRemove: (item: ChecklistItemState) => void;
     onEnterItem: (item: ChecklistItemState) => "keep" | undefined;
+    onBackspaceItemStart?: (item: ChecklistItemState) => boolean;
     onBackspaceEmptyItem?: (item: ChecklistItemState) => void;
     onReferencesChange: (
       item: ChecklistItemState,
@@ -48,6 +49,7 @@
     onDeactivate,
     onRemove,
     onEnterItem,
+    onBackspaceItemStart,
     onBackspaceEmptyItem,
     onReferencesChange,
     onPasteEntries,
@@ -67,6 +69,7 @@
     {onActivate}
     {onDeactivate}
     {onEnterItem}
+    {onBackspaceItemStart}
     {onBackspaceEmptyItem}
     {onReferencesChange}
     {onPasteEntries}

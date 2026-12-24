@@ -469,6 +469,11 @@
     ) => "clear" | undefined;
     navigateChecklistDraft: (direction: -1 | 1, sectionId: string) => void;
 
+    backspaceChecklistEntryStart?: (
+      sectionId: string,
+      item: ChecklistProps["items"][number] | null,
+      html?: string,
+    ) => boolean;
     backspaceEmptyChecklistEntry?: (
       sectionId: string,
       item: ChecklistProps["items"][number] | null,
@@ -679,6 +684,7 @@
     focusAdjacentPageSection,
     handleChecklistDraftEnter,
     navigateChecklistDraft,
+    backspaceChecklistEntryStart,
     backspaceEmptyChecklistEntry,
     handleChecklistReorderKeydown,
     handleNewSectionKeydown,
@@ -1244,6 +1250,7 @@
     {leaveRecurringSection}
     {handleChecklistDraftEnter}
     {navigateChecklistDraft}
+    {backspaceChecklistEntryStart}
     {backspaceEmptyChecklistEntry}
     {handleChecklistReorderKeydown}
     {removeChecklistItem}

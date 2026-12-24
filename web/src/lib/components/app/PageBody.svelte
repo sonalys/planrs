@@ -71,6 +71,7 @@
   import { canvasClipboardConfig } from '@/lib/app/canvas/canvas.svelte'
   import { mapClipboardConfig } from '@/lib/app/map/map.svelte'
   import {
+    backspaceChecklistEntryStart,
     backspaceEmptyChecklistEntry,
     beginChecklistDraft,
     checklistEntriesState,
@@ -514,6 +515,7 @@
   {focusAdjacentPageSection}
   {handleChecklistDraftEnter}
   {navigateChecklistDraft}
+  {backspaceChecklistEntryStart}
   backspaceEmptyChecklistEntry={(sectionId, item) =>
     void backspaceEmptyChecklistEntry(sectionId, item)}
   {handleChecklistReorderKeydown}

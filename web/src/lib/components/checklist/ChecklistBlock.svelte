@@ -71,7 +71,11 @@
     onDraftBlur: (html: string, key: string) => void;
     onDraftNavigate: (direction: -1 | 1) => void;
 
+    onBackspaceItemStart?: (item: ChecklistItemState) => boolean;
+
     onBackspaceEmptyItem?: (item: ChecklistItemState) => void;
+
+    onDraftBackspaceStart?: (html: string) => boolean;
 
     onDraftBackspace?: () => void;
     onDraftIndent: (direction: -1 | 1) => void;
@@ -155,8 +159,14 @@
     onDraftBlur: (html, key) => props.onDraftBlur(html, key),
     onDraftNavigate: (direction) => props.onDraftNavigate(direction),
     onDraftIndent: (direction) => props.onDraftIndent(direction),
+    get onBackspaceItemStart() {
+      return props.onBackspaceItemStart;
+    },
     get onBackspaceEmptyItem() {
       return props.onBackspaceEmptyItem;
+    },
+    get onDraftBackspaceStart() {
+      return props.onDraftBackspaceStart;
     },
     get onDraftBackspace() {
       return props.onDraftBackspace;

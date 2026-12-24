@@ -70,9 +70,13 @@ interface ChecklistDomPoolHost {
   onDraftBlur: (html: string, key: string) => void
   onDraftNavigate: (direction: -1 | 1) => void
   onDraftIndent: (direction: -1 | 1) => void
+  readonly onBackspaceItemStart?:
+    | ((item: ChecklistItemState) => boolean)
+    | undefined
   readonly onBackspaceEmptyItem:
     | ((item: ChecklistItemState) => void)
     | undefined
+  readonly onDraftBackspaceStart?: ((html: string) => boolean) | undefined
   readonly onDraftBackspace: (() => void) | undefined
   onReferencesChange: (
     item: ChecklistItemState,
@@ -498,6 +502,7 @@ export function createChecklistDomPool(
       onDeactivate: deactivateRow,
       onRemove: host.onRemove,
       onEnterItem: host.onEnterItem,
+      onBackspaceItemStart: host.onBackspaceItemStart,
       onBackspaceEmptyItem: host.onBackspaceEmptyItem,
       onReferencesChange: host.onReferencesChange,
       onPasteEntries: host.onPasteEntries,
@@ -870,6 +875,7 @@ export function createChecklistDomPool(
         onDraftLabel: host.onDraftLabel,
         onDraftBlur: host.onDraftBlur,
         onDraftNavigate: host.onDraftNavigate,
+        onDraftBackspaceStart: host.onDraftBackspaceStart,
         onDraftBackspace: host.onDraftBackspace,
       },
     })

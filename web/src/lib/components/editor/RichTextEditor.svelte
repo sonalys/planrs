@@ -2,7 +2,12 @@
   import { GapCursor } from "@tiptap/pm/gapcursor";
   import { redoDepth, undoDepth } from "@tiptap/pm/history";
   import type { ResolvedPos } from "@tiptap/pm/model";
-  import { NodeSelection, Plugin, TextSelection } from "@tiptap/pm/state";
+  import {
+    NodeSelection,
+    Plugin,
+    Selection,
+    TextSelection,
+  } from "@tiptap/pm/state";
   import type { EditorView, NodeViewConstructor } from "@tiptap/pm/view";
   import { flushSync, untrack } from "svelte";
   import type { WasmEditorBridge } from "@/lib/api/wasm";
@@ -261,6 +266,8 @@
 
     onDeleteEmptySection?: (sectionId: string) => void;
 
+    onBackspaceStart?: (html: string) => boolean;
+
     onBackspaceEmpty?: () => boolean;
 
     onRemoveCoveredSections?: (
@@ -352,6 +359,7 @@
     onDiscardEmptySection,
     onBackspaceEmptySection,
     onDeleteEmptySection,
+    onBackspaceStart,
     onBackspaceEmpty,
     onRemoveCoveredSections,
     onFlowBlur,
@@ -1492,6 +1500,19 @@
             const owningEditor = keyTarget.closest(".rich-text-content");
             if (owningEditor && owningEditor !== view.dom) return false;
           }
+          const viewInput = (
+            view as EditorView & { input?: { lastFocus?: number } }
+          ).input;
+          if (
+            viewInput &&
+            typeof viewInput.lastFocus === "number" &&
+            viewInput.lastFocus > 0 &&
+            (event.key === "Home" ||
+              event.key === "ArrowLeft" ||
+              event.key === "ArrowUp")
+          ) {
+            viewInput.lastFocus = 0;
+          }
           const undoShortcut =
             (event.metaKey || event.ctrlKey) &&
             !event.altKey &&
@@ -1610,19 +1631,34 @@
           if (
             !flowMode &&
             !readOnly &&
-            onBackspaceEmpty &&
             event.key === "Backspace" &&
             !event.shiftKey &&
             !event.ctrlKey &&
             !event.metaKey &&
             !event.altKey &&
             !event.isComposing &&
-            view.state.selection.empty &&
-            isRichTextEmpty(editor?.getHTML() ?? "") &&
-            onBackspaceEmpty()
+            event.keyCode !== 229 &&
+            !pickers.isAnyOpen() &&
+            view.state.selection.empty
           ) {
-            event.preventDefault();
-            return true;
+            if (
+              onBackspaceStart &&
+              view.state.selection instanceof TextSelection &&
+              view.state.selection.from <=
+                Selection.atStart(view.state.doc).from &&
+              onBackspaceStart(editor?.getHTML() ?? "")
+            ) {
+              event.preventDefault();
+              return true;
+            }
+            if (
+              onBackspaceEmpty &&
+              isRichTextEmpty(editor?.getHTML() ?? "") &&
+              onBackspaceEmpty()
+            ) {
+              event.preventDefault();
+              return true;
+            }
           }
           if (
             flowMode &&

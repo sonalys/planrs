@@ -8,6 +8,7 @@ import {
 import userEvent from '@testing-library/user-event'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { initWasm } from '@/lib/api/wasm'
+import { placeEditorCaret } from '@/lib/navigation/focusNavigation'
 import type { AwarenessBlockSelection } from '@/lib/collab/awareness'
 import type {
   ChecklistDraft,
@@ -52,6 +53,8 @@ function setup(
     dropActive?: boolean
     reorderable?: boolean
     remoteSelections?: Record<string, AwarenessBlockSelection[]>
+    onBackspaceItemStart?: (item: ChecklistItemState) => boolean
+    onDraftBackspaceStart?: (html: string) => boolean
   } = {},
 ) {
   const items = options.items ?? [item()]
@@ -64,7 +67,10 @@ function setup(
   const onDraftBlur = vi.fn()
   const onDraftNavigate = vi.fn()
   const onDraftIndent = vi.fn()
+  const onBackspaceItemStart = options.onBackspaceItemStart ?? vi.fn(() => false)
   const onBackspaceEmptyItem = vi.fn()
+  const onDraftBackspaceStart =
+    options.onDraftBackspaceStart ?? vi.fn(() => false)
   const onDraftBackspace = vi.fn()
   const onReorderKeydown = vi.fn()
   const onSlotDragOver = vi.fn()
@@ -102,7 +108,9 @@ function setup(
     onDraftBlur,
     onDraftNavigate,
     onDraftIndent,
+    onBackspaceItemStart,
     onBackspaceEmptyItem,
+    onDraftBackspaceStart,
     onDraftBackspace,
     onReferencesChange: vi.fn(),
     onPasteEntries: vi.fn(),
@@ -128,7 +136,9 @@ function setup(
     onDraftBlur,
     onDraftNavigate,
     onDraftIndent,
+    onBackspaceItemStart,
     onBackspaceEmptyItem,
+    onDraftBackspaceStart,
     onDraftBackspace,
     onReorderKeydown,
     onSlotDragOver,
@@ -523,6 +533,85 @@ describe('ChecklistBlock', () => {
     await userEvent.keyboard('{Backspace}')
 
     await vi.waitFor(() => expect(onDraftBackspace).toHaveBeenCalled())
+  })
+  it('reports Backspace at position 0 of a non-empty entry and suppresses empty-item fallback when handled', async () => {
+    const first = item({ loaded: true, label: 'ab' })
+    const onBackspaceItemStart = vi.fn(() => true)
+    const { onBackspaceEmptyItem } = setup({
+      items: [first],
+      onBackspaceItemStart,
+    })
+    const editor = await screen.findByRole('textbox', {
+      name: 'Checklist item',
+    })
+
+    await userEvent.click(editor)
+    await vi.waitFor(() =>
+      expect(editor.classList.contains('ProseMirror')).toBe(true),
+    )
+    const textNode = editor.querySelector('p')?.firstChild
+    if (!textNode) throw new Error('missing text node')
+    expect(placeEditorCaret(textNode, 0)).toBe(true)
+    await fireEvent.keyDown(editor, { key: 'Backspace' })
+
+    await vi.waitFor(() =>
+      expect(onBackspaceItemStart).toHaveBeenCalledWith(first),
+    )
+    expect(onBackspaceEmptyItem).not.toHaveBeenCalled()
+  })
+  it('does not trigger onBackspaceItemStart when caret is not at position 0', async () => {
+    const first = item({ loaded: true, label: 'ab' })
+    const onBackspaceItemStart = vi.fn(() => true)
+    setup({
+      items: [first],
+      onBackspaceItemStart,
+    })
+    const editor = await screen.findByRole('textbox', {
+      name: 'Checklist item',
+    })
+
+    await userEvent.click(editor)
+    await vi.waitFor(() =>
+      expect(editor.classList.contains('ProseMirror')).toBe(true),
+    )
+    const textNode = editor.querySelector('p')?.firstChild as Text | null
+    if (!textNode) throw new Error('missing text node')
+    expect(placeEditorCaret(textNode, textNode.data.length)).toBe(true)
+    await fireEvent.keyDown(editor, { key: 'Backspace' })
+
+    expect(onBackspaceItemStart).not.toHaveBeenCalled()
+  })
+  it('reports Backspace at position 0 of a draft row with its html', async () => {
+    const onDraftBackspaceStart = vi.fn(() => true)
+    const { onDraftBackspace } = setup({
+      items: [],
+      draft: {
+        key: 'draft:start',
+        label: '<p>hello</p>',
+        creating: false,
+        indent: 0,
+        afterTargetId: null,
+        sectionId: 'section-one',
+      },
+      onDraftBackspaceStart,
+    })
+    const editor = await screen.findByRole('textbox', {
+      name: 'Checklist item',
+    })
+
+    await userEvent.click(editor)
+    await vi.waitFor(() =>
+      expect(editor.classList.contains('ProseMirror')).toBe(true),
+    )
+    const textNode = editor.querySelector('p')?.firstChild
+    if (!textNode) throw new Error('missing text node')
+    expect(placeEditorCaret(textNode, 0)).toBe(true)
+    await fireEvent.keyDown(editor, { key: 'Backspace' })
+
+    await vi.waitFor(() =>
+      expect(onDraftBackspaceStart).toHaveBeenCalledWith('<p>hello</p>'),
+    )
+    expect(onDraftBackspace).not.toHaveBeenCalled()
   })
 
   it('outdents the focused row with Shift+Tab', async () => {

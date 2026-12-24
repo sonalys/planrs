@@ -179,6 +179,11 @@
       html: string,
     ) => "clear" | undefined;
     navigateChecklistDraft: (direction: -1 | 1, sectionId: string) => void;
+    backspaceChecklistEntryStart?: (
+      sectionId: string,
+      item: ChecklistProps["items"][number] | null,
+      html?: string,
+    ) => boolean;
     backspaceEmptyChecklistEntry?: (
       sectionId: string,
       item: ChecklistProps["items"][number] | null,
@@ -440,6 +445,7 @@
     leaveRecurringSection,
     handleChecklistDraftEnter,
     navigateChecklistDraft,
+    backspaceChecklistEntryStart,
     backspaceEmptyChecklistEntry,
     handleChecklistReorderKeydown,
     removeChecklistItem,
@@ -763,8 +769,17 @@
             onDraftIndent={checklistDraftIndent}
             onDraftNavigate={(direction) =>
               navigateChecklistDraft(direction, section.id)}
+            onBackspaceItemStart={readOnlyView
+              ? undefined
+              : (item) =>
+                  backspaceChecklistEntryStart?.(section.id, item) ?? false}
             onBackspaceEmptyItem={(item) =>
               backspaceEmptyChecklistEntry?.(section.id, item)}
+            onDraftBackspaceStart={readOnlyView
+              ? undefined
+              : (html) =>
+                  backspaceChecklistEntryStart?.(section.id, null, html) ??
+                  false}
             onDraftBackspace={() =>
               backspaceEmptyChecklistEntry?.(section.id, null)}
             onReferencesChange={(item, ids) =>
