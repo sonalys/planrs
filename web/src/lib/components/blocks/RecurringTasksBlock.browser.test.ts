@@ -646,6 +646,7 @@ describe('RecurringTasksBlock (browser)', () => {
       const editBtn = container.querySelector(
         'button[aria-label="Edit Clean cat bowl"]',
       ) as HTMLButtonElement
+      const editedRow = editBtn.closest('tr.recurring-row') as HTMLElement
       await userEvent.click(editBtn)
       const editForm = await waitFor(() => {
         const el = container.querySelector(
@@ -654,11 +655,70 @@ describe('RecurringTasksBlock (browser)', () => {
         if (!el) throw new Error('expected edit form')
         return el
       })
-      expect(editForm.closest('.recurring-table-wrap')).toBeNull()
+      const editRow = editedRow.nextElementSibling as HTMLElement | null
+      expect(editRow?.classList.contains('recurring-edit-row')).toBe(true)
+      expect(editRow?.contains(editForm)).toBe(true)
+      expect(editForm.closest('.recurring-table-wrap')).not.toBeNull()
+      expect(editForm.getBoundingClientRect().left).toBeGreaterThanOrEqual(
+        cardRect.left - 1,
+      )
       expect(editForm.getBoundingClientRect().right).toBeLessThanOrEqual(
         cardRect.right + 1.5,
       )
       expect(editForm.scrollWidth).toBeLessThanOrEqual(editForm.clientWidth + 1.5)
+
+      const tableWrap = container.querySelector(
+        '.recurring-table-wrap',
+      ) as HTMLElement
+      tableWrap.scrollLeft = 120
+      tableWrap.dispatchEvent(new Event('scroll'))
+      await waitFor(() => {
+        const midScrolledRect = editForm.getBoundingClientRect()
+        expect(midScrolledRect.left).toBeGreaterThanOrEqual(cardRect.left - 1)
+        expect(midScrolledRect.right).toBeLessThanOrEqual(cardRect.right + 1.5)
+      })
+
+      tableWrap.scrollLeft = tableWrap.scrollWidth
+      tableWrap.dispatchEvent(new Event('scroll'))
+      await waitFor(() => {
+        const scrolledRect = editForm.getBoundingClientRect()
+        expect(scrolledRect.left).toBeGreaterThanOrEqual(cardRect.left - 3)
+        expect(scrolledRect.right).toBeLessThanOrEqual(cardRect.right + 1.5)
+      })
+
+      for (const selector of [
+        'input[name="taskTitle"]',
+        'button[aria-label="Cancel task form"]',
+        'select[aria-label="Repeats"]',
+        'button[id$="-next-due"]',
+        'button[type="submit"]',
+      ]) {
+        const el = editForm.querySelector(selector) as HTMLElement
+        expect(el).not.toBeNull()
+        const elRect = el.getBoundingClientRect()
+        expect(elRect.left).toBeGreaterThanOrEqual(cardRect.left)
+        expect(elRect.right).toBeLessThanOrEqual(cardRect.right + 1.5)
+      }
+
+      const editNextDueTrigger = editForm.querySelector(
+        'button[id$="-next-due"]',
+      ) as HTMLButtonElement
+      await userEvent.click(editNextDueTrigger)
+      const editPickerDialog = await waitFor(() => {
+        const el = document.querySelector(
+          '.dtp-popover',
+        ) as HTMLElement | null
+        if (!el) throw new Error('expected edit date-time picker dialog')
+        return el
+      })
+      const editPickerRect = editPickerDialog.getBoundingClientRect()
+      expect(editPickerRect.left).toBeGreaterThanOrEqual(-1)
+      expect(editPickerRect.right).toBeLessThanOrEqual(window.innerWidth + 1.5)
+      await userEvent.keyboard('{Escape}')
+      await waitFor(() => {
+        expect(document.querySelector('.dtp-popover')).toBeNull()
+      })
+      expect(container.querySelector('form[aria-label="Edit recurring task"]')).not.toBeNull()
     } finally {
       host.remove()
     }
@@ -1245,6 +1305,87 @@ describe('RecurringTasksBlock (browser)', () => {
       await waitFor(() => {
         expect(shell.classList.contains('can-scroll-left')).toBe(true)
         expect(shell.classList.contains('can-scroll-right')).toBe(false)
+      })
+    } finally {
+      host.remove()
+    }
+  })
+
+  it('expands the edit panel immediately below the selected task row and restores row focus on Escape', async () => {
+    await page.viewport(1024, 768)
+    const host = document.createElement('div')
+    host.style.width = '664px'
+    document.body.append(host)
+
+    try {
+      const { container } = render(RecurringTasksBlock, {
+        target: host,
+        props: {
+          tasks: sampleTasks(),
+          canWrite: true,
+          currentUserId: ALICE_ID,
+          users: USERS,
+          writableUserIds: [ALICE_ID, BOB_ID],
+          onUpdateTask: vi.fn(),
+        },
+      })
+
+      const rows = [
+        ...container.querySelectorAll<HTMLElement>('tr.recurring-row'),
+      ]
+      expect(rows).toHaveLength(3)
+      const [row0, row1, row2] = rows as [HTMLElement, HTMLElement, HTMLElement]
+      const initialIds = rows.map((row) => row.dataset.taskId)
+
+      const row0Edit = row0.querySelector(
+        'button[aria-label^="Edit "]',
+      ) as HTMLButtonElement
+      await userEvent.click(row0Edit)
+
+      const editRow0 = await waitFor(() => {
+        const el = row0.nextElementSibling as HTMLElement | null
+        if (!el?.classList.contains('recurring-edit-row')) {
+          throw new Error('expected inline edit row directly below row 0')
+        }
+        return el
+      })
+      expect(editRow0.nextElementSibling).toBe(row1)
+      expect(
+        [...container.querySelectorAll<HTMLElement>('tr.recurring-row')].map(
+          (row) => row.dataset.taskId,
+        ),
+      ).toEqual(initialIds)
+
+      const row0Rect = row0.getBoundingClientRect()
+      const editRow0Rect = editRow0.getBoundingClientRect()
+      const row1Rect = row1.getBoundingClientRect()
+      expect(editRow0Rect.top).toBeGreaterThanOrEqual(row0Rect.bottom - 1.5)
+      expect(editRow0Rect.bottom).toBeLessThanOrEqual(row1Rect.top + 1.5)
+
+      const row1Edit = row1.querySelector(
+        'button[aria-label^="Edit "]',
+      ) as HTMLButtonElement
+      await userEvent.click(row1Edit)
+
+      const editRow1 = await waitFor(() => {
+        const el = row1.nextElementSibling as HTMLElement | null
+        if (!el?.classList.contains('recurring-edit-row')) {
+          throw new Error('expected inline edit row directly below row 1')
+        }
+        return el
+      })
+      expect(row0.nextElementSibling).toBe(row1)
+      expect(editRow1.nextElementSibling).toBe(row2)
+      const row1RectAfter = row1.getBoundingClientRect()
+      const editRow1Rect = editRow1.getBoundingClientRect()
+      const row2RectAfter = row2.getBoundingClientRect()
+      expect(editRow1Rect.top).toBeGreaterThanOrEqual(row1RectAfter.bottom - 1.5)
+      expect(editRow1Rect.bottom).toBeLessThanOrEqual(row2RectAfter.top + 1.5)
+
+      await userEvent.keyboard('{Escape}')
+      await waitFor(() => {
+        expect(container.querySelector('tr.recurring-edit-row')).toBeNull()
+        expect(row1.contains(document.activeElement)).toBe(true)
       })
     } finally {
       host.remove()

@@ -144,6 +144,7 @@
     const tableNode = tableEl;
     void visibleRows.length;
     void canWrite;
+    void editingTaskId;
     if (!wrap) return;
     let frame = 0;
     const schedule = () => {
@@ -170,6 +171,7 @@
 
   let addingTask = $state(false);
   let editingTaskId = $state<SectionId | null>(null);
+  let editingRowOrder = $state<SectionId[] | null>(null);
   let expandedTaskId = $state<SectionId | null>(null);
   let pendingDeleteTask = $state<RecurringTaskState | null>(null);
   let deleteBusy = $state(false);
@@ -198,6 +200,7 @@
   );
 
   function toggleSort(column: RecurringSortColumn): void {
+    editingRowOrder = null;
     if (!sortState || sortState.column !== column) {
       sortState = { column, direction: "asc" };
     } else if (sortState.direction === "asc") {
@@ -365,7 +368,21 @@
               matchesRecurringFilter(row, rule),
             ),
           );
-    if (editingTaskId !== null) return base;
+    if (editingTaskId !== null && editingRowOrder !== null) {
+      const orderIndex = new Map(
+        editingRowOrder.map((id, index) => [id, index]),
+      );
+      return [...base].sort((left, right) => {
+        const leftIdx = orderIndex.get(left.task.id);
+        const rightIdx = orderIndex.get(right.task.id);
+        if (leftIdx !== undefined && rightIdx !== undefined) {
+          return leftIdx - rightIdx;
+        }
+        if (leftIdx !== undefined) return -1;
+        if (rightIdx !== undefined) return 1;
+        return 0;
+      });
+    }
     if (!sortState) {
       return sortEvaluatedRecurringTasks(base, currentUserId, now);
     }
@@ -421,19 +438,23 @@
     return sorted;
   });
 
-  const editingRow = $derived(
-    editingTaskId
-      ? (evaluatedRows.find((row) => row.task.id === editingTaskId) ?? null)
-      : null,
-  );
-  const editingTask = $derived(editingRow?.task ?? null);
-
   const columnCount = $derived(canWrite ? 5 : 4);
 
   $effect(() => {
     if (!canWrite) {
       addingTask = false;
       editingTaskId = null;
+      editingRowOrder = null;
+    }
+  });
+
+  $effect(() => {
+    if (
+      editingTaskId !== null &&
+      !tasks.some((task) => task.id === editingTaskId)
+    ) {
+      editingTaskId = null;
+      editingRowOrder = null;
     }
   });
 
@@ -614,6 +635,7 @@
     if (!canWrite) return;
     actionError = "";
     editingTaskId = null;
+    editingRowOrder = null;
     addingTask = true;
   }
 
@@ -621,7 +643,18 @@
     if (!canWrite) return;
     actionError = "";
     addingTask = false;
-    editingTaskId = editingTaskId === taskId ? null : taskId;
+    if (editingTaskId === taskId) {
+      editingTaskId = null;
+      editingRowOrder = null;
+      return;
+    }
+    if (editingTaskId === null) {
+      editingRowOrder = visibleRows.map((row) => row.task.id);
+    }
+    if (expandedTaskId === taskId) {
+      expandedTaskId = null;
+    }
+    editingTaskId = taskId;
   }
 
   async function closeForm(): Promise<void> {
@@ -630,6 +663,7 @@
     actionError = "";
     addingTask = false;
     editingTaskId = null;
+    editingRowOrder = null;
     await tick();
     if (editedId) {
       focusTaskRow(editedId);
@@ -678,6 +712,7 @@
       submitBusy = false;
     }
     editingTaskId = null;
+    editingRowOrder = null;
     now = Date.now();
     announcement = `Updated recurring task ${input.title}.`;
     await tick();
@@ -733,7 +768,10 @@
     }
     deleteBusy = false;
     pendingDeleteTask = null;
-    if (editingTaskId === task.id) editingTaskId = null;
+    if (editingTaskId === task.id) {
+      editingTaskId = null;
+      editingRowOrder = null;
+    }
     if (expandedTaskId === task.id) expandedTaskId = null;
     announcement = `Removed recurring task ${task.title}.`;
   }
@@ -903,6 +941,7 @@
               ? task.completions.slice(-MAX_LEDGER_ENTRIES).reverse()
               : []}
             {@const expandId = `${uid}-details-${task.id}`}
+            {@const editId = `${uid}-edit-${task.id}`}
             <tr
               class="recurring-row"
               class:is-expanded={isExpanded}
@@ -1157,6 +1196,8 @@
                       type="button"
                       class="icon-button borderless recurring-icon-btn recurring-row-action recurring-nav-stop"
                       class:is-active={isEditingRow}
+                      aria-expanded={isEditingRow}
+                      aria-controls={isEditingRow ? editId : undefined}
                       aria-label={`Edit ${task.title}`}
                       title="Edit task (F2)"
                       onclick={() => openEditForm(task.id)}
@@ -1180,6 +1221,27 @@
                 </td>
               {/if}
             </tr>
+
+            {#if canWrite && isEditingRow}
+              <tr class="recurring-edit-row" data-editing-task-id={task.id}>
+                <td colspan={columnCount} class="recurring-edit-cell">
+                  <div id={editId} class="recurring-edit-panel">
+                    <RecurringTaskForm
+                      initial={task}
+                      initialDueAtMs={ev.dueAtMs}
+                      {users}
+                      {groups}
+                      {writableUserIds}
+                      busy={submitBusy}
+                      nextOccurrence={cachedNextOccurrence}
+                      {previewSchedule}
+                      onsubmit={(input) => void handleEditSubmit(task.id, input)}
+                      oncancel={() => void closeForm()}
+                    />
+                  </div>
+                </td>
+              </tr>
+            {/if}
 
             {#if isExpanded}
               <tr class="recurring-expand-row">
@@ -1311,22 +1373,6 @@
       onsubmit={(input) => void handleAddSubmit(input)}
       oncancel={() => void closeForm()}
     />
-  {/if}
-  {#if canWrite && editingTask}
-    {#key editingTask.id}
-      <RecurringTaskForm
-        initial={editingTask}
-        initialDueAtMs={editingRow?.evaluation.dueAtMs ?? null}
-        {users}
-        {groups}
-        {writableUserIds}
-        busy={submitBusy}
-        nextOccurrence={cachedNextOccurrence}
-        {previewSchedule}
-        onsubmit={(input) => void handleEditSubmit(editingTask.id, input)}
-        oncancel={() => void closeForm()}
-      />
-    {/key}
   {/if}
 
   {#if canWrite}
