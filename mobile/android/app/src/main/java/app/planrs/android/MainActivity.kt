@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -18,6 +19,7 @@ import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -29,6 +31,7 @@ import app.planrs.android.push.NotificationHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 
 class MainActivity : BridgeActivity() {
     private var activeServerOrigin: String? = null
@@ -84,6 +87,7 @@ class MainActivity : BridgeActivity() {
             .setAllowMixedContent(false)
             .setResolveServiceWorkerRequests(true)
             .setErrorPath("index.html")
+            .setPluginsConfiguration(buildPluginsConfiguration())
             .create()
         super.load()
         installWebViewClient(origin)
@@ -206,14 +210,49 @@ class MainActivity : BridgeActivity() {
 
     private fun configureInsets() {
         val root = findViewById<android.view.View>(android.R.id.content) ?: return
+        val decor = window.decorView
+        decor.setPadding(0, 0, 0, 0)
+        val rootLocation = IntArray(2)
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
             val bars = insets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or
                     WindowInsetsCompat.Type.displayCutout() or
                     WindowInsetsCompat.Type.ime()
             )
-            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-            WindowInsetsCompat.CONSUMED
+            view.getLocationInWindow(rootLocation)
+            val padding = computeContentPadding(
+                insetLeft = bars.left,
+                insetTop = bars.top,
+                insetRight = bars.right,
+                insetBottom = bars.bottom,
+                decorWidth = decor.width,
+                decorHeight = decor.height,
+                rootLeft = rootLocation[0],
+                rootTop = rootLocation[1],
+                rootWidth = view.width,
+                rootHeight = view.height
+            )
+            if (
+                view.paddingLeft != padding.left ||
+                view.paddingTop != padding.top ||
+                view.paddingRight != padding.right ||
+                view.paddingBottom != padding.bottom
+            ) {
+                view.setPadding(padding.left, padding.top, padding.right, padding.bottom)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                WindowInsetsCompat.Builder(insets)
+                    .setInsets(
+                        WindowInsetsCompat.Type.systemBars() or
+                            WindowInsetsCompat.Type.displayCutout() or
+                            WindowInsetsCompat.Type.ime(),
+                        Insets.NONE
+                    )
+                    .setVisible(WindowInsetsCompat.Type.ime(), false)
+                    .build()
+            } else {
+                WindowInsetsCompat.CONSUMED
+            }
         }
         ViewCompat.requestApplyInsets(root)
     }
@@ -300,6 +339,13 @@ class MainActivity : BridgeActivity() {
         }
     }
 
+    data class InsetPadding(
+        val left: Int,
+        val top: Int,
+        val right: Int,
+        val bottom: Int
+    )
+
     companion object {
         const val ACTION_OPEN_ROUTE = "app.planrs.android.OPEN_ROUTE"
         const val EXTRA_ROUTE = "planrs_route"
@@ -312,6 +358,45 @@ class MainActivity : BridgeActivity() {
         const val EXTRA_NOTIFICATION_DOC_ID = "planrs_notification_doc_id"
         const val EXTRA_NOTIFICATION_BLOCK_ID = "planrs_notification_block_id"
         const val EXTRA_NOTIFICATION_CREATED_AT = "planrs_notification_created_at"
+
+        fun buildPluginsConfiguration(): JSONObject {
+            return JSONObject().put(
+                "SystemBars",
+                JSONObject().put("disabled", true)
+            )
+        }
+
+        fun computeContentPadding(
+            insetLeft: Int,
+            insetTop: Int,
+            insetRight: Int,
+            insetBottom: Int,
+            decorWidth: Int,
+            decorHeight: Int,
+            rootLeft: Int,
+            rootTop: Int,
+            rootWidth: Int,
+            rootHeight: Int
+        ): InsetPadding {
+            if (decorWidth <= 0 || decorHeight <= 0 || rootWidth <= 0 || rootHeight <= 0) {
+                return InsetPadding(
+                    left = maxOf(0, insetLeft),
+                    top = maxOf(0, insetTop),
+                    right = maxOf(0, insetRight),
+                    bottom = maxOf(0, insetBottom)
+                )
+            }
+            val coveredLeft = maxOf(0, rootLeft)
+            val coveredTop = maxOf(0, rootTop)
+            val coveredRight = maxOf(0, decorWidth - (rootLeft + rootWidth))
+            val coveredBottom = maxOf(0, decorHeight - (rootTop + rootHeight))
+            return InsetPadding(
+                left = maxOf(0, insetLeft - coveredLeft),
+                top = maxOf(0, insetTop - coveredTop),
+                right = maxOf(0, insetRight - coveredRight),
+                bottom = maxOf(0, insetBottom - coveredBottom)
+            )
+        }
 
         fun isNetworkConnected(context: Context): Boolean {
             return try {

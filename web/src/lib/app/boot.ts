@@ -17,17 +17,6 @@ import {
 } from '@/lib/api/socket'
 import { errorText, initWasm } from '@/lib/api/wasm'
 import {
-  CARET_ACTIVATED_EVENT,
-  installCaretActivationGuard,
-} from '@/lib/collab/caretActivation'
-import { selectAllScope } from '@/lib/collab/textSelection'
-import { suppressInternalDrag } from '@/lib/drag/internalDrag'
-import { installTouchDrag } from '@/lib/drag/touchDrag'
-import { setClipboardWarningHandler } from '@/lib/editor/clipboardCommands'
-import { installScrollSelectionDismiss } from '@/lib/editor/scrollSelectionDismiss'
-import type { WhoAmI } from '@/lib/models/types'
-import { stopScrollTracking } from '@/lib/navigation/focusNavigation'
-import {
   automationBreadcrumbs,
   automationsRoute,
   closeAutomations,
@@ -42,6 +31,12 @@ import {
   refreshAccessRelations,
 } from '@/lib/app/core/access.svelte'
 import {
+  androidAppState,
+  checkForAndroidRelease,
+  isAndroidBrowser,
+  startAndroidAppWatcher,
+} from '@/lib/app/core/androidApp.svelte'
+import {
   checkForAppUpdate,
   currentBuildVersion,
   prepareAppUpdateBeforeWasm,
@@ -49,17 +44,10 @@ import {
   startAppUpdateWatcher,
 } from '@/lib/app/core/appUpdate.svelte'
 import {
-  androidAppState,
-  checkForAndroidRelease,
-  isAndroidBrowser,
-  startAndroidAppWatcher,
-} from '@/lib/app/core/androidApp.svelte'
-import { initMobileInstallPrompt } from '@/lib/app/core/mobileInstallPrompt.svelte'
-import {
   authState,
   autoRedirectToSso,
-  refreshAuthMethods,
   loadInvitation,
+  refreshAuthMethods,
   showSignInScreen,
   updateLocalAuthIdentity,
 } from '@/lib/app/core/auth.svelte'
@@ -76,32 +64,43 @@ import {
   metadataSockets,
 } from '@/lib/app/core/documents.svelte'
 import { handleWindowResize } from '@/lib/app/core/layout.svelte'
-import {
-  attachOverlayHistory,
-  handleOverlayPopState,
-} from '@/lib/navigation/overlayHistory'
 import { registerCoreLifecycle } from '@/lib/app/core/lifecycle'
-import {
-  type AndroidOidcCallbackPayload,
-  consumePendingAndroidOidcCallback,
-  isAndroidNative,
-  listenAndroidEvent,
-} from '@/lib/utils/androidBridge'
+import { initMobileInstallPrompt } from '@/lib/app/core/mobileInstallPrompt.svelte'
 import { clearNotices, showWarning } from '@/lib/app/core/notices.svelte'
 import {
   applyOfflineAccessContext,
   offlineState,
   persistOfflineSet,
 } from '@/lib/app/core/offline.svelte'
-import {
-  requestPersistentStorage,
-  startPwaWatcher,
-} from '@/lib/app/core/pwa.svelte'
+import { clearPushMetaDb } from '@/lib/app/core/pushMetaDb'
 import {
   installServiceWorkerNotificationBridge,
   syncExistingPushSubscription,
 } from '@/lib/app/core/pushNotifications.svelte'
-import { clearPushMetaDb } from '@/lib/app/core/pushMetaDb'
+import {
+  requestPersistentStorage,
+  startPwaWatcher,
+} from '@/lib/app/core/pwa.svelte'
+import { handleHashChange, routingState } from '@/lib/app/core/routing.svelte'
+import {
+  adoptSignOutFromAddress,
+  clearEndedSession,
+  confirmAccountAfterReconnect,
+  confirmSignedInAccount,
+  handleSessionEnded,
+  replayAllowed,
+  sessionState,
+  watchSignOutInOtherTabs,
+} from '@/lib/app/core/session.svelte'
+import {
+  dropSsoErrorFromAddress,
+  readSsoError,
+  ssoErrorMessage,
+} from '@/lib/app/core/sso'
+import {
+  loadThemes,
+  resetThemeStateForSignOut,
+} from '@/lib/app/core/theme.svelte'
 import {
   closeBlobPicker,
   warmUserBlobCatalog,
@@ -125,6 +124,14 @@ import {
   isFocusKeyAllowed,
   pageSectionsState,
 } from '@/lib/app/page/pageSections.svelte'
+import {
+  clearViewingSnapshot,
+  closeSnapshotsDialog,
+  exitSnapshotView,
+  openSnapshotView,
+  pageSnapshotsState,
+  resetSnapshotsState,
+} from '@/lib/app/page/pageSnapshots.svelte'
 import { pageTitleState } from '@/lib/app/page/pageTitle.svelte'
 import {
   containEscapedSelectAll,
@@ -144,17 +151,6 @@ import {
   syncReferences,
   syncReferenceValueSubscriptions,
 } from '@/lib/app/page/references.svelte'
-import { handleHashChange, routingState } from '@/lib/app/core/routing.svelte'
-import {
-  adoptSignOutFromAddress,
-  clearEndedSession,
-  confirmAccountAfterReconnect,
-  confirmSignedInAccount,
-  handleSessionEnded,
-  replayAllowed,
-  sessionState,
-  watchSignOutInOtherTabs,
-} from '@/lib/app/core/session.svelte'
 import { tableCellsState } from '@/lib/app/page/tableCells.svelte'
 import { tableColumnsState } from '@/lib/app/page/tableColumns.svelte'
 import {
@@ -162,6 +158,22 @@ import {
   tableDataState,
 } from '@/lib/app/page/tableData.svelte'
 import { pageSectionFocusKey } from '@/lib/app/page/viewSource.svelte'
+import { refreshPluginCatalog } from '@/lib/app/plugins/pluginCatalog.svelte'
+import { resetRepositoriesState } from '@/lib/app/repositories/repositories.svelte'
+import { resetThemesAdminState } from '@/lib/app/themes/themes.svelte'
+import {
+  flushAndroidWidgetSync,
+  stopAndroidWidgetSync,
+} from '@/lib/app/workspace/androidWidgets'
+import {
+  applySyncedFavorites,
+  clearFavoritesState,
+} from '@/lib/app/workspace/favorites.svelte'
+import { resetFolderQuery } from '@/lib/app/workspace/folderQuery.svelte'
+import {
+  clearIncomingShareOnSessionEnd,
+  startIncomingShareWatcher,
+} from '@/lib/app/workspace/incomingShare.svelte'
 import {
   membersState,
   mergeKnownActivityPeople,
@@ -172,37 +184,6 @@ import {
   saveProfilePassword,
   uploadProfileAvatar,
 } from '@/lib/app/workspace/members.svelte'
-import {
-  closeShare,
-  exitShare,
-  shareRoute,
-  showShareRoute,
-} from '@/lib/app/workspace/share.svelte'
-import {
-  closeSettings,
-  getSettingsBreadcrumbs,
-  openSettings,
-  settingsState,
-} from '@/lib/app/workspace/settings.svelte'
-import {
-  dropSsoErrorFromAddress,
-  readSsoError,
-  ssoErrorMessage,
-} from '@/lib/app/core/sso'
-import {
-  clearTrashState,
-  closeTrash,
-  openTrash,
-  trashState,
-} from '@/lib/app/workspace/trash.svelte'
-import {
-  clearIncomingShareOnSessionEnd,
-  startIncomingShareWatcher,
-} from '@/lib/app/workspace/incomingShare.svelte'
-import {
-  flushAndroidWidgetSync,
-  stopAndroidWidgetSync,
-} from '@/lib/app/workspace/androidWidgets'
 import {
   applySyncedNotification,
   applySyncedNotificationCursor,
@@ -220,14 +201,28 @@ import {
   syncNotificationsFromStorage,
 } from '@/lib/app/workspace/notifications.svelte'
 import {
-  applySyncedFavorites,
-  clearFavoritesState,
-} from '@/lib/app/workspace/favorites.svelte'
-import {
   clearPropertySchemasState,
   loadFolderPropertySchemas,
 } from '@/lib/app/workspace/propertySchemas.svelte'
-import { resetFolderQuery } from '@/lib/app/workspace/folderQuery.svelte'
+import {
+  closeSettings,
+  getSettingsBreadcrumbs,
+  openSettings,
+  settingsState,
+} from '@/lib/app/workspace/settings.svelte'
+import {
+  closeShare,
+  exitShare,
+  shareRoute,
+  showShareRoute,
+} from '@/lib/app/workspace/share.svelte'
+import { openFolder } from '@/lib/app/workspace/sidebarSelection.svelte'
+import {
+  clearTrashState,
+  closeTrash,
+  openTrash,
+  trashState,
+} from '@/lib/app/workspace/trash.svelte'
 import {
   applySyncedViewPreference,
   clearViewPreferencesState,
@@ -243,26 +238,32 @@ import {
   loadWorkspace,
   resetDeviceStateForSetup,
 } from '@/lib/app/workspace/workspaceLoad'
-import { openFolder } from '@/lib/app/workspace/sidebarSelection.svelte'
 import {
   folderDocuments,
   workspaceTreeState,
 } from '@/lib/app/workspace/workspaceTree.svelte'
 import {
-  loadThemes,
-  resetThemeStateForSignOut,
-} from '@/lib/app/core/theme.svelte'
-import { resetRepositoriesState } from '@/lib/app/repositories/repositories.svelte'
-import { resetThemesAdminState } from '@/lib/app/themes/themes.svelte'
-import { refreshPluginCatalog } from '@/lib/app/plugins/pluginCatalog.svelte'
+  CARET_ACTIVATED_EVENT,
+  installCaretActivationGuard,
+} from '@/lib/collab/caretActivation'
+import { selectAllScope } from '@/lib/collab/textSelection'
+import { suppressInternalDrag } from '@/lib/drag/internalDrag'
+import { installTouchDrag } from '@/lib/drag/touchDrag'
+import { setClipboardWarningHandler } from '@/lib/editor/clipboardCommands'
+import { installScrollSelectionDismiss } from '@/lib/editor/scrollSelectionDismiss'
+import type { WhoAmI } from '@/lib/models/types'
+import { stopScrollTracking } from '@/lib/navigation/focusNavigation'
+import { installGeckoViewportRepaint } from '@/lib/navigation/geckoViewportRepaint'
 import {
-  clearViewingSnapshot,
-  closeSnapshotsDialog,
-  exitSnapshotView,
-  openSnapshotView,
-  pageSnapshotsState,
-  resetSnapshotsState,
-} from '@/lib/app/page/pageSnapshots.svelte'
+  attachOverlayHistory,
+  handleOverlayPopState,
+} from '@/lib/navigation/overlayHistory'
+import {
+  type AndroidOidcCallbackPayload,
+  consumePendingAndroidOidcCallback,
+  isAndroidNative,
+  listenAndroidEvent,
+} from '@/lib/utils/androidBridge'
 
 export function registerAppLifecycle(): () => void {
   return registerCoreLifecycle({
@@ -478,6 +479,7 @@ export function startApp() {
   const uninstallTouchDrag = installTouchDrag()
   const uninstallCaretActivation = installCaretActivationGuard()
   const uninstallScrollSelectionDismiss = installScrollSelectionDismiss()
+  const uninstallGeckoViewportRepaint = installGeckoViewportRepaint()
   const onlineListener = () => {
     handleBrowserOnline()
     if (!authState.session) {
@@ -920,6 +922,7 @@ export function startApp() {
     uninstallTouchDrag()
     uninstallCaretActivation()
     uninstallScrollSelectionDismiss()
+    uninstallGeckoViewportRepaint()
     window.removeEventListener('online', onlineListener)
     window.removeEventListener('offline', offlineListener)
     window.removeEventListener('hashchange', hashListener)

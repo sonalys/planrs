@@ -237,6 +237,7 @@ describe('theme runtime cascade in real Chromium (FR-THEME-001, FR-THEME-002, FR
     expect(mobileBarStyle.borderTopLeftRadius).toBe('0px')
     expect(mobileBarStyle.borderTopRightRadius).toBe('0px')
     expect(mobileBackdropStyle.borderTopLeftRadius).toBe('0px')
+    expect(mobileBackdropStyle.backdropFilter).toBe('none')
     await page.viewport(1280, 800)
     setThemePreview(
       {
@@ -363,11 +364,7 @@ describe('theme runtime cascade in real Chromium (FR-THEME-001, FR-THEME-002, FR
     const beforeSubtleMeta = document.querySelector<HTMLMetaElement>(
       'meta[name="theme-color"]',
     )
-    setThemePreview(
-      defaultThemeManifest(),
-      { accent: 'rose' },
-      'dark',
-    )
+    setThemePreview(defaultThemeManifest(), { accent: 'rose' }, 'dark')
     const neutralRoseColor =
       document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
         ?.content ?? ''
@@ -410,7 +407,9 @@ describe('theme runtime cascade in real Chromium (FR-THEME-001, FR-THEME-002, FR
       `/manifest.webmanifest?theme_color=${encodeURIComponent(subtleDarkColor)}&background_color=${encodeURIComponent(subtleDarkColor)}`,
     )
 
-    document.querySelector('link[rel="manifest"].theme-browser-fixture')?.remove()
+    document
+      .querySelector('link[rel="manifest"].theme-browser-fixture')
+      ?.remove()
     await page.viewport(1280, 800)
   })
 })
