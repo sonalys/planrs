@@ -63,6 +63,7 @@ class PlanrsPushService : PushService() {
         val kind = payload.optString("kind", "automation").takeIf { it.isNotBlank() }
         val documentId = payload.optString("document_id", "").takeIf { it.isNotBlank() && it != "null" }
         val blockId = payload.optString("block_id", "").takeIf { it.isNotBlank() && it != "null" }
+        val occurrenceKey = payload.optString("occurrence_key", "").takeIf { it.isNotBlank() && it != "null" }
         val createdAt = payload.optString("created_at", "").takeIf { it.isNotBlank() && it != "null" }
         val forceShow = payload.optBoolean("force_show", false)
 
@@ -77,7 +78,8 @@ class PlanrsPushService : PushService() {
             documentId = documentId,
             blockId = blockId,
             createdAt = createdAt,
-            forceShow = forceShow
+            forceShow = forceShow,
+            occurrenceKey = occurrenceKey
         )
         if (kind != "test") {
             PlanrsBridgePlugin.deliverPushReceived(tag)

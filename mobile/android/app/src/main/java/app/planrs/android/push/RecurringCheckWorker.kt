@@ -60,16 +60,21 @@ class RecurringCheckWorker(
             val schedule = PlanrsPushStore.readRecurringSchedule(context)
             val snapshot = WidgetSnapshotStore.read(context)
             val pendingOps = WidgetSnapshotStore.readPendingOps(context)
+            val pendingReads = PlanrsPushStore.readPendingReads(context)
             val items = mergeKnownTasks(schedule?.items.orEmpty(), snapshot)
             val pendingCompletedKeys = pendingOps
                 .filter { it.kind == PendingTaskOpKind.COMPLETE }
                 .map { it.docId to it.taskId }
+                .toHashSet()
+            val pendingReadTags = pendingReads
+                .mapNotNull { it.dedupKey.takeIf { key -> key.isNotBlank() } }
                 .toHashSet()
             val notified = PlanrsPushStore.readNotifiedTags(context, nowMs)
             val dueCandidates = items.filter {
                 it.dueAtMs in 1..nowMs &&
                     it.status != "done" &&
                     !pendingCompletedKeys.contains(it.docId to it.taskId) &&
+                    !pendingReadTags.contains(it.dedupKey) &&
                     !notified.containsKey(it.dedupKey)
             }
 
@@ -104,6 +109,39 @@ class RecurringCheckWorker(
                         return Result.success()
                     }
                     FlushOutcome.Retry -> {
+                        notifyOfflineFallback(context, dueCandidates)
+                        WidgetSnapshotStore.setSyncing(context, false)
+                        WidgetSnapshotStore.refreshAllWidgets(context)
+                        scheduleNextDueOneShot(context, items, nowMs)
+                        enqueuePendingSync(context)
+                        return Result.retry()
+                    }
+                }
+            }
+
+            for (read in pendingReads) {
+                when (
+                    NotificationHelper.markReadNow(
+                        context = context,
+                        id = read.id.ifBlank { null },
+                        tag = read.dedupKey.ifBlank { null },
+                        kind = read.kind.ifBlank { null },
+                        title = read.title.ifBlank { null },
+                        body = read.body.ifBlank { null },
+                        documentId = read.documentId.ifBlank { null },
+                        blockId = read.blockId.ifBlank { null },
+                        createdAt = read.createdAt.ifBlank { null }
+                    )
+                ) {
+                    NotificationHelper.MarkReadOutcome.SYNCED,
+                    NotificationHelper.MarkReadOutcome.DROP -> {
+                        PlanrsPushStore.removePendingRead(context, read.id, read.dedupKey)
+                    }
+                    NotificationHelper.MarkReadOutcome.UNAUTHORIZED -> {
+                        handleSignedOut(context)
+                        return Result.success()
+                    }
+                    NotificationHelper.MarkReadOutcome.RETRY -> {
                         notifyOfflineFallback(context, dueCandidates)
                         WidgetSnapshotStore.setSyncing(context, false)
                         WidgetSnapshotStore.refreshAllWidgets(context)
@@ -165,7 +203,8 @@ class RecurringCheckWorker(
                             documentId = item.optString("document_id", "").takeIf { it.isNotBlank() && it != "null" },
                             blockId = item.optString("block_id", "").takeIf { it.isNotBlank() && it != "null" },
                             createdAt = item.optString("created_at", "").takeIf { it.isNotBlank() && it != "null" },
-                            forceShow = false
+                            forceShow = false,
+                            occurrenceKey = item.optString("occurrence_key", "").takeIf { it.isNotBlank() && it != "null" }
                         )
                     }
 
@@ -231,7 +270,8 @@ class RecurringCheckWorker(
                                 documentId = docId,
                                 blockId = taskId,
                                 createdAt = null,
-                                forceShow = false
+                                forceShow = false,
+                                occurrenceKey = occurrenceKey.ifBlank { null }
                             )
                         }
 
@@ -380,6 +420,7 @@ class RecurringCheckWorker(
 
         private suspend fun handleSignedOut(context: Context) {
             PlanrsPushStore.saveRecurringSchedule(context, null)
+            PlanrsPushStore.clearPendingReads(context)
             WidgetSnapshotStore.clear(context)
             WidgetSnapshotStore.refreshAllWidgets(context)
             cancelAll(context)
@@ -437,7 +478,8 @@ class RecurringCheckWorker(
                     documentId = item.docId,
                     blockId = item.taskId,
                     createdAt = null,
-                    forceShow = false
+                    forceShow = false,
+                    occurrenceKey = item.occurrenceKey.ifBlank { null }
                 )
             }
         }

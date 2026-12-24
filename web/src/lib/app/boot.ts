@@ -190,10 +190,12 @@ import {
   clearNotificationsState,
   closeNotifications,
   flushPendingMobileNotificationReads,
+  flushPendingMobileTaskCompletions,
   handleLiveNotificationEvent,
   handleLiveRecurringTasksEvent,
   handleNotificationsTransportConnected,
   handleNotificationsTransportDisconnected,
+  markLocalNotificationDismissed,
   notificationsState,
   openMobileNotificationTarget,
   openNotifications,
@@ -638,6 +640,10 @@ export function startApp() {
     (url, id, tag) => {
       void openMobileNotificationTarget(url, id, tag)
     },
+    undefined,
+    (id, tag) => {
+      markLocalNotificationDismissed(id, tag)
+    },
   )
   let hadOpenTransport = false
   const unsubscribeConnection = subscribeConnectionStatus((status, detail) => {
@@ -663,6 +669,7 @@ export function startApp() {
             void warmUserBlobCatalog()
             void syncExistingPushSubscription()
           }
+          void flushPendingMobileTaskCompletions()
           void flushPendingMobileNotificationReads()
           void flushWorkspaceQueues(false)
         })

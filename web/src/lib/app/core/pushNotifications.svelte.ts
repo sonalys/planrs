@@ -1,4 +1,5 @@
 import {
+  type AndroidNotificationDismissedPayload,
   type AndroidNotificationOpenPayload,
   type AndroidPushReceivedPayload,
   consumePendingAndroidNotificationOpen,
@@ -15,6 +16,7 @@ import {
 import {
   clearPushMetaDb,
   markTagNotified,
+  type PendingTaskCompletionRef,
   type PushReadFallbackMeta,
   readNotifiedTags,
   readRecurringSchedule,
@@ -77,7 +79,57 @@ export interface MobileNotificationInput {
   kind?: string
   documentId?: string | null
   blockId?: string | null
+  occurrenceKey?: string | null
   createdAt?: string | null
+}
+
+const RECURRING_TASK_DUE_KIND = 'recurring_task_due'
+
+function extractRecurringOccurrenceKey(
+  tag: string | null | undefined,
+): string | null {
+  if (typeof tag !== 'string') return null
+  const trimmed = tag.trim()
+  if (!trimmed.startsWith('recurring:')) return null
+  const idx = trimmed.lastIndexOf(':count:')
+  if (idx < 0) return null
+  const candidate = trimmed.slice(idx + 1)
+  const rest = candidate.slice('count:'.length)
+  const at = rest.indexOf('@')
+  if (at <= 0 || at >= rest.length - 1) return null
+  const countPart = rest.slice(0, at)
+  const duePart = rest.slice(at + 1)
+  if (!/^\d+$/.test(countPart) || !/^\d+$/.test(duePart)) return null
+  return candidate
+}
+
+function resolveOccurrenceKey(
+  occurrenceKey: string | null | undefined,
+  tag: string | null | undefined,
+): string | null {
+  if (typeof occurrenceKey === 'string' && occurrenceKey.trim() !== '') {
+    return occurrenceKey.trim()
+  }
+  return extractRecurringOccurrenceKey(tag)
+}
+
+function buildTaskReminderActions(
+  kind: string | undefined,
+  documentId: string | null | undefined,
+  blockId: string | null | undefined,
+): Array<{ action: string; title: string }> | undefined {
+  if (kind !== RECURRING_TASK_DUE_KIND) return undefined
+  const actions: Array<{ action: string; title: string }> = []
+  if (
+    typeof documentId === 'string' &&
+    documentId.trim() !== '' &&
+    typeof blockId === 'string' &&
+    blockId.trim() !== ''
+  ) {
+    actions.push({ action: 'complete', title: 'Complete' })
+  }
+  actions.push({ action: 'dismiss', title: 'Dismiss' })
+  return actions
 }
 
 class PushNotificationsState {
@@ -1016,6 +1068,74 @@ export async function markPushNotificationReadOnServer(
   }
 }
 
+export async function completeRecurringTaskOnServer(
+  ref: PendingTaskCompletionRef,
+): Promise<'synced' | 'drop' | 'unauthorized' | 'retry'> {
+  const documentId = ref.documentId.trim()
+  const taskId = ref.taskId.trim()
+  if (!documentId || !taskId) return 'drop'
+  const controller =
+    typeof AbortController !== 'undefined' ? new AbortController() : null
+  const timer = controller
+    ? setTimeout(() => controller.abort(), VERIFY_DUE_TIMEOUT_MS)
+    : null
+  const payload: Record<string, string | number> = {
+    document_id: documentId,
+    task_id: taskId,
+    completed_at_ms: Number.isFinite(ref.completedAtMs)
+      ? ref.completedAtMs
+      : Date.now(),
+  }
+  if (ref.occurrenceKey?.trim()) {
+    payload.occurrence_key = ref.occurrenceKey.trim()
+  }
+  try {
+    const response = await fetch('/api/push/complete-recurring', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: controller?.signal,
+    })
+    if (response.ok) return 'synced'
+    if (response.status === 401) {
+      try {
+        const parsed = (await response.json()) as {
+          planrs_error?: boolean
+          code?: string
+        }
+        if (
+          parsed?.planrs_error === true &&
+          (parsed.code === 'SESSION_EXPIRED' ||
+            parsed.code === 'UNAUTHENTICATED')
+        ) {
+          return 'unauthorized'
+        }
+      } catch {}
+    }
+    if (
+      response.status === 400 ||
+      response.status === 403 ||
+      response.status === 404
+    ) {
+      try {
+        const parsed = (await response.json()) as {
+          planrs_error?: boolean
+          code?: string
+        }
+        if (parsed?.planrs_error === true && typeof parsed.code === 'string') {
+          return 'drop'
+        }
+      } catch {}
+    }
+    return 'retry'
+  } catch {
+    return 'retry'
+  } finally {
+    if (timer !== null) clearTimeout(timer)
+  }
+}
+
 export async function showMobileNotification(
   input: MobileNotificationInput,
   onClickFallback?: (url: string, id: string | null, tag: string | null) => void,
@@ -1037,6 +1157,10 @@ export async function showMobileNotification(
           return false
         }
       }
+      const occurrenceKey =
+        input.kind === RECURRING_TASK_DUE_KIND
+          ? resolveOccurrenceKey(input.occurrenceKey, tag)
+          : null
       const shown = await showAndroidNotification({
         title: input.title,
         body: input.body,
@@ -1046,6 +1170,7 @@ export async function showMobileNotification(
         kind: input.kind ?? 'automation',
         documentId: input.documentId ?? null,
         blockId: input.blockId ?? null,
+        occurrenceKey,
         createdAt: input.createdAt ?? null,
       })
       if (shown && tag) {
@@ -1098,19 +1223,34 @@ export async function showMobileNotification(
       } catch {}
     }
     if (registration && typeof registration.showNotification === 'function') {
-      const options: NotificationOptions & { renotify?: boolean } = {
+      const kind = input.kind ?? 'automation'
+      const occurrenceKey =
+        kind === RECURRING_TASK_DUE_KIND
+          ? resolveOccurrenceKey(input.occurrenceKey, tag)
+          : null
+      const actions = buildTaskReminderActions(
+        kind,
+        input.documentId,
+        input.blockId,
+      )
+      const options: NotificationOptions & {
+        renotify?: boolean
+        actions?: Array<{ action: string; title: string }>
+      } = {
         body: input.body,
         icon: '/icon-192.png',
         badge: '/icon-192.png',
         tag: tag || undefined,
         renotify: false,
+        ...(actions ? { actions } : {}),
         data: {
           url: input.url,
           id: input.id ?? null,
           tag: tag || null,
-          kind: input.kind ?? 'automation',
+          kind,
           document_id: input.documentId ?? null,
           block_id: input.blockId ?? null,
+          ...(occurrenceKey ? { occurrence_key: occurrenceKey } : {}),
           created_at: input.createdAt ?? null,
         },
       }
@@ -1208,6 +1348,7 @@ export async function dismissDisplayedNotifications(
 export function installServiceWorkerNotificationBridge(
   onOpenUrl: (url: string, notificationId: string | null, tag: string | null) => void,
   onPushReceived?: () => void,
+  onDismissed?: (notificationId: string | null, tag: string | null) => void,
 ): () => void {
   if (isAndroidNative()) {
     const stopOpen = listenAndroidEvent<AndroidNotificationOpenPayload>(
@@ -1228,6 +1369,23 @@ export function installServiceWorkerNotificationBridge(
         onPushReceived?.()
       },
     )
+    const stopDismissed = listenAndroidEvent<AndroidNotificationDismissedPayload>(
+      'notificationDismissed',
+      (payload) => {
+        const id =
+          typeof payload?.id === 'string' && payload.id.trim() !== ''
+            ? payload.id.trim()
+            : null
+        const tag =
+          typeof payload?.tag === 'string' && payload.tag.trim() !== ''
+            ? payload.tag.trim()
+            : null
+        if (tag) {
+          inMemoryNotifiedTags.add(tag)
+        }
+        onDismissed?.(id, tag)
+      },
+    )
     void consumePendingAndroidNotificationOpen().then((pending) => {
       if (pending?.url) {
         onOpenUrl(pending.url, pending.id ?? null, pending.tag ?? null)
@@ -1236,6 +1394,7 @@ export function installServiceWorkerNotificationBridge(
     return () => {
       stopOpen()
       stopPush()
+      stopDismissed()
     }
   }
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
@@ -1269,6 +1428,22 @@ export function installServiceWorkerNotificationBridge(
         inMemoryNotifiedTags.add(pushTag)
       }
       onPushReceived?.()
+    } else if (
+      data.type === 'NOTIFICATION_DISMISSED' ||
+      data.type === 'NOTIFICATION_TASK_COMPLETED'
+    ) {
+      const id =
+        typeof data.id === 'string' && data.id.trim() !== ''
+          ? data.id.trim()
+          : null
+      const tag =
+        typeof data.tag === 'string' && data.tag.trim() !== ''
+          ? data.tag.trim()
+          : null
+      if (tag) {
+        inMemoryNotifiedTags.add(tag)
+      }
+      onDismissed?.(id, tag)
     }
   }
   navigator.serviceWorker.addEventListener('message', listener)

@@ -3,6 +3,7 @@ const PUSH_META_STORE = 'kv'
 const SCHEDULE_KEY = 'recurring-schedule'
 const NOTIFIED_TAGS_KEY = 'notified-tags'
 const PENDING_READS_KEY = 'pending-read-refs'
+const PENDING_COMPLETIONS_KEY = 'pending-task-completions'
 const LAST_SYNC_KEY = 'last-verify-sync-at'
 const VAPID_KEY = 'vapid-public-key'
 const MAX_NOTIFIED_TAGS = 200
@@ -49,6 +50,14 @@ export interface PushReadFallbackMeta {
 export interface PendingNotificationReadRef extends PushReadFallbackMeta {
   id: string | null
   dedupKey: string | null
+}
+
+export interface PendingTaskCompletionRef {
+  documentId: string
+  taskId: string
+  occurrenceKey: string | null
+  dedupKey: string | null
+  completedAtMs: number
 }
 
 let cachedPushMetaDb: Promise<IDBDatabase | null> | null = null
@@ -232,11 +241,51 @@ export function writePendingNotificationReads(
   return writeKey(PENDING_READS_KEY, refs.length > 0 ? [...refs] : null)
 }
 
+export async function readPendingTaskCompletions(): Promise<
+  PendingTaskCompletionRef[]
+> {
+  const raw = await readKey<unknown>(PENDING_COMPLETIONS_KEY)
+  if (!Array.isArray(raw)) return []
+  const out: PendingTaskCompletionRef[] = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const rec = item as {
+      documentId?: unknown
+      taskId?: unknown
+      occurrenceKey?: unknown
+      dedupKey?: unknown
+      completedAtMs?: unknown
+    }
+    const documentId = nonEmptyTrimmed(rec.documentId)
+    const taskId = nonEmptyTrimmed(rec.taskId)
+    if (!documentId || !taskId) continue
+    out.push({
+      documentId,
+      taskId,
+      occurrenceKey: nonEmptyTrimmed(rec.occurrenceKey) ?? null,
+      dedupKey: nonEmptyTrimmed(rec.dedupKey) ?? null,
+      completedAtMs:
+        typeof rec.completedAtMs === 'number' &&
+        Number.isFinite(rec.completedAtMs)
+          ? rec.completedAtMs
+          : Date.now(),
+    })
+  }
+  return out
+}
+
+export function writePendingTaskCompletions(
+  refs: readonly PendingTaskCompletionRef[],
+): Promise<void> {
+  return writeKey(PENDING_COMPLETIONS_KEY, refs.length > 0 ? [...refs] : null)
+}
+
 export async function clearPushMetaDb(): Promise<void> {
   await Promise.all([
     writeKey(SCHEDULE_KEY, null),
     writeKey(NOTIFIED_TAGS_KEY, null),
     writeKey(PENDING_READS_KEY, null),
+    writeKey(PENDING_COMPLETIONS_KEY, null),
     writeKey(LAST_SYNC_KEY, null),
     writeKey(VAPID_KEY, null),
   ])

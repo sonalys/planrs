@@ -118,6 +118,7 @@ function bootServiceWorker(options: {
   const skipWaiting = vi.fn(async () => {})
   const claim = vi.fn(async () => {})
   const showNotification = vi.fn(async () => {})
+  const syncRegister = vi.fn(async () => {})
   const openWindow = vi.fn(async () => null)
   const matchAll = vi.fn(async () => options.clientsList ?? [])
   const selfObj = {
@@ -126,6 +127,7 @@ function bootServiceWorker(options: {
     registration: {
       active: options.activeWorker ? {} : null,
       showNotification,
+      sync: { register: syncRegister },
     },
     clients: { claim, matchAll, openWindow },
     skipWaiting,
@@ -169,6 +171,7 @@ function bootServiceWorker(options: {
     skipWaiting,
     claim,
     showNotification,
+    syncRegister,
     openWindow,
     matchAll,
     dispatch,
@@ -1321,5 +1324,300 @@ describe('public/sw.js lifecycle and cache pruning', () => {
     expect(
       await shellCache.entries.get('https://planrs.test/')?.text(),
     ).toBe('<html>v1-root</html>')
+  })
+
+  it('adds Complete and Dismiss quick actions to task reminders and executes them without opening a window', async () => {
+    const {
+      clearPushMetaDb,
+      readPendingNotificationReads,
+      readPendingTaskCompletions,
+      readRecurringSchedule,
+      writeRecurringSchedule,
+    } = await import('@/lib/app/core/pushMetaDb')
+    await clearPushMetaDb()
+
+    const focus = vi.fn(async () => {})
+    const postMessage = vi.fn()
+    const tag = 'recurring:doc-1:task-1:count:1@1000'
+    await writeRecurringSchedule({
+      userId: 'user-1',
+      updatedAt: 1000,
+      items: [
+        {
+          docId: 'doc-1',
+          taskId: 'task-1',
+          title: 'Water plants',
+          dueAtMs: 1000,
+          occurrenceKey: 'count:1@1000',
+          dedupKey: tag,
+          url: '/#/p/doc-1/b/task-1',
+        },
+      ],
+    })
+
+    const completeCalls: Array<Record<string, unknown>> = []
+    const readCalls: Array<Record<string, unknown>> = []
+    const sw = bootServiceWorker({
+      version: 'v8',
+      activeWorker: true,
+      manifest: { version: 'v8', assets: [] },
+      clientsList: [
+        {
+          url: 'https://planrs.test/#/',
+          focused: false,
+          visibilityState: 'hidden',
+          focus,
+          postMessage,
+        },
+      ],
+      fetchOverride(url, init) {
+        if (url === '/api/push/complete-recurring') {
+          completeCalls.push(
+            JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>,
+          )
+          return new Response(
+            JSON.stringify({
+              completed: true,
+              already_completed: false,
+              assigned_to_user: true,
+              document_id: 'doc-1',
+              task_id: 'task-1',
+              title: 'Water plants',
+              status: 'done',
+              occurrence_key: 'count:2@5000',
+              next_due_at_ms: 5000,
+              dedup_key: 'recurring:doc-1:task-1:count:2@5000',
+              completed_count: 1,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          )
+        }
+        if (url === '/api/push/read') {
+          readCalls.push(
+            JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>,
+          )
+          return new Response(null, { status: 204 })
+        }
+        return undefined
+      },
+    })
+
+    await sw.dispatch('push', {
+      data: {
+        json: () => ({
+          id: 'notif-task-1',
+          kind: 'recurring_task_due',
+          title: 'Task Reminder',
+          body: 'Water plants task is due',
+          tag,
+          url: '/#/p/doc-1/b/task-1',
+          document_id: 'doc-1',
+          block_id: 'task-1',
+          created_at: '2026-12-24T09:00:00.000Z',
+        }),
+      },
+    })
+    expect(sw.showNotification).toHaveBeenCalledWith(
+      'Task Reminder',
+      expect.objectContaining({
+        tag,
+        actions: [
+          { action: 'complete', title: 'Complete' },
+          { action: 'dismiss', title: 'Dismiss' },
+        ],
+        data: expect.objectContaining({
+          document_id: 'doc-1',
+          block_id: 'task-1',
+          occurrence_key: 'count:1@1000',
+        }),
+      }),
+    )
+
+    await sw.dispatch('push', {
+      data: {
+        json: () => ({
+          id: 'notif-mention-2',
+          kind: 'mention',
+          title: 'Alice mentioned you',
+          body: 'Hello',
+          tag: 'mention:2',
+          url: '/#/p/doc-1',
+          document_id: 'doc-1',
+          block_id: 'blk-2',
+        }),
+      },
+    })
+    const mentionCall = (
+      sw.showNotification.mock.calls[1] as unknown[] | undefined
+    )?.[1] as { actions?: unknown } | undefined
+    expect(mentionCall?.actions).toBeUndefined()
+
+    const completeClose = vi.fn()
+    await sw.dispatch('notificationclick', {
+      action: 'complete',
+      notification: {
+        close: completeClose,
+        tag,
+        data: {
+          id: 'notif-task-1',
+          kind: 'recurring_task_due',
+          tag,
+          url: '/#/p/doc-1/b/task-1',
+          document_id: 'doc-1',
+          block_id: 'task-1',
+          occurrence_key: 'count:1@1000',
+        },
+      },
+    })
+    expect(completeClose).toHaveBeenCalledOnce()
+    expect(focus).not.toHaveBeenCalled()
+    expect(sw.openWindow).not.toHaveBeenCalled()
+    expect(completeCalls).toHaveLength(1)
+    expect(completeCalls[0]).toEqual(
+      expect.objectContaining({
+        document_id: 'doc-1',
+        task_id: 'task-1',
+        occurrence_key: 'count:1@1000',
+        completed_at_ms: expect.any(Number),
+      }),
+    )
+    expect(postMessage).toHaveBeenCalledWith({
+      type: 'NOTIFICATION_TASK_COMPLETED',
+      documentId: 'doc-1',
+      taskId: 'task-1',
+      id: 'notif-task-1',
+      tag,
+    })
+    const updatedSchedule = await readRecurringSchedule()
+    expect(updatedSchedule?.items[0]?.dueAtMs).toBe(5000)
+    expect(updatedSchedule?.items[0]?.occurrenceKey).toBe('count:2@5000')
+
+    const dismissClose = vi.fn()
+    await sw.dispatch('notificationclick', {
+      action: 'dismiss',
+      notification: {
+        close: dismissClose,
+        title: 'Task Reminder',
+        body: 'Water plants task is due',
+        tag,
+        data: {
+          id: 'notif-task-1',
+          kind: 'recurring_task_due',
+          tag,
+          url: '/#/p/doc-1/b/task-1',
+          document_id: 'doc-1',
+          block_id: 'task-1',
+          created_at: '2026-12-24T09:00:00.000Z',
+        },
+      },
+    })
+    expect(dismissClose).toHaveBeenCalledOnce()
+    expect(focus).not.toHaveBeenCalled()
+    expect(sw.openWindow).not.toHaveBeenCalled()
+    expect(readCalls).toHaveLength(1)
+    expect(readCalls[0]).toEqual(
+      expect.objectContaining({
+        id: 'notif-task-1',
+        dedup_key: tag,
+        kind: 'recurring_task_due',
+        document_id: 'doc-1',
+        block_id: 'task-1',
+      }),
+    )
+    expect(postMessage).toHaveBeenCalledWith({
+      type: 'NOTIFICATION_DISMISSED',
+      id: 'notif-task-1',
+      tag,
+    })
+
+    let failNetwork = true
+    const offlineSw = bootServiceWorker({
+      version: 'v8',
+      activeWorker: true,
+      manifest: { version: 'v8', assets: [] },
+      fetchOverride(url, init) {
+        if (failNetwork) {
+          return Promise.reject(new TypeError('offline'))
+        }
+        if (url === '/api/push/complete-recurring') {
+          completeCalls.push(
+            JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>,
+          )
+          return new Response(
+            JSON.stringify({
+              completed: true,
+              already_completed: false,
+              assigned_to_user: false,
+              document_id: 'doc-2',
+              task_id: 'task-2',
+              title: 'Feed cat',
+              status: 'done',
+              completed_count: 1,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          )
+        }
+        if (url === '/api/push/read') {
+          readCalls.push(
+            JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>,
+          )
+          return new Response(null, { status: 204 })
+        }
+        return undefined
+      },
+    })
+
+    await offlineSw.dispatch('notificationclick', {
+      action: 'complete',
+      notification: {
+        close: vi.fn(),
+        tag: 'recurring:doc-2:task-2:count:1@2000',
+        data: {
+          id: null,
+          kind: 'recurring_task_due',
+          tag: 'recurring:doc-2:task-2:count:1@2000',
+          url: '/#/p/doc-2/b/task-2',
+          document_id: 'doc-2',
+          block_id: 'task-2',
+        },
+      },
+    })
+    await offlineSw.dispatch('notificationclick', {
+      action: 'dismiss',
+      notification: {
+        close: vi.fn(),
+        title: 'Task Reminder',
+        body: 'Check mail task is due',
+        tag: 'recurring:doc-3:task-3:count:1@3000',
+        data: {
+          id: 'notif-offline-3',
+          kind: 'recurring_task_due',
+          tag: 'recurring:doc-3:task-3:count:1@3000',
+          url: '/#/p/doc-3/b/task-3',
+          document_id: 'doc-3',
+          block_id: 'task-3',
+        },
+      },
+    })
+    expect(offlineSw.syncRegister).toHaveBeenCalledWith('planrs-complete-recurring')
+    expect(offlineSw.syncRegister).toHaveBeenCalledWith('planrs-notification-read')
+    expect(await readPendingTaskCompletions()).toHaveLength(1)
+    expect(await readPendingNotificationReads()).toHaveLength(1)
+
+    failNetwork = false
+    await offlineSw.dispatch('sync', { tag: 'planrs-complete-recurring' })
+    await offlineSw.dispatch('sync', { tag: 'planrs-notification-read' })
+    expect(await readPendingTaskCompletions()).toHaveLength(0)
+    expect(await readPendingNotificationReads()).toHaveLength(0)
+    expect(completeCalls).toHaveLength(2)
+    expect(completeCalls[1]).toEqual(
+      expect.objectContaining({
+        document_id: 'doc-2',
+        task_id: 'task-2',
+        occurrence_key: 'count:1@2000',
+      }),
+    )
+    expect(readCalls).toHaveLength(2)
+    await clearPushMetaDb()
   })
 })

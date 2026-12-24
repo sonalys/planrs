@@ -49,6 +49,7 @@ import androidx.glance.text.TextDecoration
 import androidx.glance.text.TextStyle
 import app.planrs.android.MainActivity
 import app.planrs.android.R
+import app.planrs.android.push.PlanrsPushStore
 import app.planrs.android.push.RecurringCheckWorker
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -96,7 +97,8 @@ class DueTasksWidgetReceiver : GlanceAppWidgetReceiver() {
         RecurringCheckWorker.scheduleFromStored(context)
         val snapshot = WidgetSnapshotStore.read(context)
         val hasSession = RecurringCheckWorker.hasSessionCookie(context)
-        val hasPendingOps = WidgetSnapshotStore.readPendingOps(context).isNotEmpty()
+        val hasPendingOps = WidgetSnapshotStore.readPendingOps(context).isNotEmpty() ||
+            PlanrsPushStore.readPendingReads(context).isNotEmpty()
         if (
             RecurringCheckWorker.shouldRefreshOnWidgetUpdate(
                 snapshot = snapshot,

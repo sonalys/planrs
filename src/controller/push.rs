@@ -67,6 +67,25 @@ pub(crate) fn recurring_dedup_key(doc_id: &str, task_id: &str, occurrence_key: &
     format!("recurring:{doc_id}:{task_id}:{occurrence_key}")
 }
 
+pub(crate) fn extract_recurring_occurrence_key(dedup_key: &str) -> Option<&str> {
+    let trimmed = dedup_key.trim();
+    if !trimmed.starts_with("recurring:") {
+        return None;
+    }
+    let idx = trimmed.rfind(":count:")?;
+    let candidate = &trimmed[idx + 1..];
+    let rest = candidate.strip_prefix("count:")?;
+    let (count_part, due_part) = rest.split_once('@')?;
+    if count_part.is_empty()
+        || due_part.is_empty()
+        || !count_part.bytes().all(|b| b.is_ascii_digit())
+        || !due_part.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    Some(candidate)
+}
+
 fn legacy_recurring_dedup_key(doc_id: &str, task_title: &str, occurrence_key: &str) -> String {
     format!("recurring:{doc_id}:Task due: {task_title}:{occurrence_key}")
 }
@@ -675,6 +694,8 @@ struct UnreadPushNotification {
     url: String,
     document_id: Option<String>,
     block_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    occurrence_key: Option<String>,
     created_at: String,
 }
 
@@ -894,6 +915,15 @@ async fn build_unread_push_notifications(
             .dedup_key
             .clone()
             .unwrap_or_else(|| record.id.clone());
+        let occurrence_key = (record.kind == NotificationKind::RecurringTaskDue)
+            .then(|| {
+                record
+                    .dedup_key
+                    .as_deref()
+                    .and_then(extract_recurring_occurrence_key)
+                    .map(str::to_owned)
+            })
+            .flatten();
         unread_notifications.push(UnreadPushNotification {
             id: record.id.clone(),
             kind: record.kind.as_str().to_owned(),
@@ -903,6 +933,7 @@ async fn build_unread_push_notifications(
             url: notification_target_url(&action),
             document_id: record.document_id.map(|id| id.to_string()),
             block_id,
+            occurrence_key,
             created_at: record.created_at.clone(),
         });
         if unread_notifications.len() >= 15 {
@@ -1782,7 +1813,9 @@ pub(super) async fn complete_recurring_task(
     }
     let was_stored = matches!(persisted, Persisted::Stored(_));
 
-    if was_stored && let Some(old_occ) = effective_requested_occurrence_key.as_deref() {
+    if (was_stored || requested_occurrence_key.is_some())
+        && let Some(old_occ) = effective_requested_occurrence_key.as_deref()
+    {
         let old_dedup_key = recurring_dedup_key(&doc_str, &task_id, old_occ);
         let mut marked = state
             .dependencies
@@ -2130,7 +2163,12 @@ fn push_urgency(kind: NotificationKind) -> &'static str {
     }
 }
 
-fn build_push_payload(record: &UserNotificationRecord) -> Vec<u8> {
+#[cfg(test)]
+pub(crate) fn build_push_payload(record: &UserNotificationRecord) -> Vec<u8> {
+    build_push_payload_bytes(record)
+}
+
+fn build_push_payload_bytes(record: &UserNotificationRecord) -> Vec<u8> {
     let url = notification_target_url(&record.action);
     let block_id = match &record.action {
         NotificationAction::Redirect { block_id, .. } => block_id.clone(),
@@ -2139,7 +2177,15 @@ fn build_push_payload(record: &UserNotificationRecord) -> Vec<u8> {
         .dedup_key
         .clone()
         .unwrap_or_else(|| record.id.clone());
-    let payload = serde_json::json!({
+    let occurrence_key = (record.kind == NotificationKind::RecurringTaskDue)
+        .then(|| {
+            record
+                .dedup_key
+                .as_deref()
+                .and_then(extract_recurring_occurrence_key)
+        })
+        .flatten();
+    let mut payload = serde_json::json!({
         "id": record.id,
         "kind": record.kind.as_str(),
         "title": truncate_utf8(&record.title, 200),
@@ -2150,6 +2196,14 @@ fn build_push_payload(record: &UserNotificationRecord) -> Vec<u8> {
         "block_id": block_id,
         "created_at": record.created_at,
     });
+    if let Some(occ) = occurrence_key
+        && let Some(obj) = payload.as_object_mut()
+    {
+        obj.insert(
+            "occurrence_key".to_owned(),
+            serde_json::Value::String(occ.to_owned()),
+        );
+    }
     let bytes = payload.to_string().into_bytes();
     if bytes.len() <= MAX_PUSH_PLAINTEXT_BYTES {
         bytes
@@ -2287,7 +2341,7 @@ async fn deliver_web_pushes(
         };
 
         for record in user_records {
-            let payload = build_push_payload(record);
+            let payload = build_push_payload_bytes(record);
             let urgency = push_urgency(record.kind);
             let tag_str = record
                 .dedup_key

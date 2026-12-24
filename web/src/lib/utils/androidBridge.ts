@@ -157,6 +157,7 @@ export interface AndroidNotificationInput {
   kind?: string
   documentId?: string | null
   blockId?: string | null
+  occurrenceKey?: string | null
   createdAt?: string | null
 }
 
@@ -174,6 +175,11 @@ export interface AndroidNotificationOpenPayload {
 }
 
 export interface AndroidPushReceivedPayload {
+  tag?: string | null
+}
+
+export interface AndroidNotificationDismissedPayload {
+  id?: string | null
   tag?: string | null
 }
 

@@ -32,6 +32,18 @@ data class StoredRecurringSchedule(
     val items: List<RecurringScheduleItem>
 )
 
+data class PendingNotificationRead(
+    val id: String = "",
+    val dedupKey: String = "",
+    val kind: String = "",
+    val title: String = "",
+    val body: String = "",
+    val documentId: String = "",
+    val blockId: String = "",
+    val createdAt: String = "",
+    val createdAtMs: Long = 0L
+)
+
 object PlanrsPushStore {
     const val PUSH_INSTANCE = "planrs-default"
 
@@ -40,9 +52,12 @@ object PlanrsPushStore {
     private const val KEY_VAPID = "vapid_public_key"
     private const val KEY_SCHEDULE = "recurring_schedule"
     private const val KEY_NOTIFIED_TAGS = "notified_tags"
+    private const val KEY_PENDING_READS = "pending_notification_reads"
     private const val KEY_LAST_SYNC = "last_verify_sync_at"
     private const val MAX_NOTIFIED_TAGS = 200
+    private const val MAX_PENDING_READS = 64
     private const val NOTIFIED_TAG_TTL_MS = 30L * 24L * 60L * 60L * 1000L
+    private val pendingReadsLock = Any()
 
     fun getEndpoint(context: Context): String? {
         return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -244,6 +259,119 @@ object PlanrsPushStore {
             .edit()
             .putLong(KEY_LAST_SYNC, timestampMs)
             .apply()
+    }
+
+    fun parsePendingReads(raw: String?): List<PendingNotificationRead> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            val out = mutableListOf<PendingNotificationRead>()
+            for (i in 0 until minOf(arr.length(), MAX_PENDING_READS)) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = cleanJsonString(obj.optString("id", ""))
+                val dedupKey = cleanJsonString(obj.optString("dedupKey", ""))
+                if (id.isEmpty() && dedupKey.isEmpty()) continue
+                out.add(
+                    PendingNotificationRead(
+                        id = id,
+                        dedupKey = dedupKey,
+                        kind = cleanJsonString(obj.optString("kind", "")),
+                        title = cleanJsonString(obj.optString("title", "")),
+                        body = cleanJsonString(obj.optString("body", "")),
+                        documentId = cleanJsonString(obj.optString("documentId", "")),
+                        blockId = cleanJsonString(obj.optString("blockId", "")),
+                        createdAt = cleanJsonString(obj.optString("createdAt", "")),
+                        createdAtMs = obj.optLong("createdAtMs", 0L).coerceAtLeast(0L)
+                    )
+                )
+            }
+            out
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun serializePendingReads(items: List<PendingNotificationRead>): String {
+        val arr = JSONArray()
+        for (item in items.take(MAX_PENDING_READS)) {
+            if (item.id.isBlank() && item.dedupKey.isBlank()) continue
+            arr.put(
+                JSONObject().apply {
+                    if (item.id.isNotBlank()) put("id", item.id.trim())
+                    if (item.dedupKey.isNotBlank()) put("dedupKey", item.dedupKey.trim())
+                    if (item.kind.isNotBlank()) put("kind", item.kind.trim())
+                    if (item.title.isNotBlank()) put("title", item.title.trim())
+                    if (item.body.isNotBlank()) put("body", item.body.trim())
+                    if (item.documentId.isNotBlank()) put("documentId", item.documentId.trim())
+                    if (item.blockId.isNotBlank()) put("blockId", item.blockId.trim())
+                    if (item.createdAt.isNotBlank()) put("createdAt", item.createdAt.trim())
+                    if (item.createdAtMs > 0L) put("createdAtMs", item.createdAtMs)
+                }
+            )
+        }
+        return arr.toString()
+    }
+
+    fun upsertPendingRead(
+        existing: List<PendingNotificationRead>,
+        incoming: PendingNotificationRead
+    ): List<PendingNotificationRead> {
+        val normId = incoming.id.trim()
+        val normKey = incoming.dedupKey.trim()
+        if (normId.isEmpty() && normKey.isEmpty()) return existing
+        val normalized = incoming.copy(id = normId, dedupKey = normKey)
+        val filtered = existing.filterNot {
+            it.id == normId && it.dedupKey == normKey
+        }
+        return (filtered + normalized).takeLast(MAX_PENDING_READS)
+    }
+
+    fun readPendingReads(context: Context): List<PendingNotificationRead> = synchronized(pendingReadsLock) {
+        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_PENDING_READS, null)
+        parsePendingReads(raw)
+    }
+
+    fun addPendingRead(context: Context, read: PendingNotificationRead) {
+        synchronized(pendingReadsLock) {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val existing = parsePendingReads(prefs.getString(KEY_PENDING_READS, null))
+            val next = upsertPendingRead(existing, read)
+            prefs.edit()
+                .putString(KEY_PENDING_READS, serializePendingReads(next))
+                .apply()
+        }
+    }
+
+    fun removePendingRead(context: Context, id: String?, dedupKey: String?) {
+        val normId = id?.trim().orEmpty()
+        val normKey = dedupKey?.trim().orEmpty()
+        if (normId.isEmpty() && normKey.isEmpty()) return
+        synchronized(pendingReadsLock) {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val existing = parsePendingReads(prefs.getString(KEY_PENDING_READS, null))
+            if (existing.isEmpty()) return
+            val remaining = existing.filterNot { entry ->
+                (normId.isNotEmpty() && entry.id == normId) ||
+                    (normKey.isNotEmpty() && entry.dedupKey == normKey)
+            }
+            val editor = prefs.edit()
+            if (remaining.isEmpty()) {
+                editor.remove(KEY_PENDING_READS)
+            } else {
+                editor.putString(KEY_PENDING_READS, serializePendingReads(remaining))
+            }
+            editor.apply()
+        }
+    }
+
+    fun clearPendingReads(context: Context) {
+        synchronized(pendingReadsLock) {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .remove(KEY_PENDING_READS)
+                .apply()
+        }
     }
 
     fun clearAll(context: Context) {

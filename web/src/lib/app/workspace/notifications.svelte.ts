@@ -75,14 +75,18 @@ import { pushHistoryRoute } from '@/lib/navigation/overlayHistory'
 import { coreLifecycle } from '@/lib/app/core/lifecycle'
 import {
   type PendingNotificationReadRef,
+  type PendingTaskCompletionRef,
   type PushReadFallbackMeta,
   readPendingNotificationReads,
+  readPendingTaskCompletions,
   readRecurringSchedule,
   type ScheduledRecurringTask,
   writePendingNotificationReads,
+  writePendingTaskCompletions,
   writeRecurringSchedule,
 } from '@/lib/app/core/pushMetaDb'
 import {
+  completeRecurringTaskOnServer,
   dismissDisplayedNotifications,
   markPushNotificationReadOnServer,
   pushState,
@@ -1062,6 +1066,7 @@ export async function loadNotifications(): Promise<void> {
     notificationsState.error = ''
     try {
       if (connectionState.networkOnline) {
+        await flushPendingMobileTaskCompletions()
         await flushPendingMobileNotificationReads()
       }
       if (
@@ -1346,6 +1351,107 @@ export async function markNotificationReadByPushRef(
         effectiveMeta,
       )
     : markPushNotificationReadOnServer(normalizedId, normalizedDedup)
+}
+
+export function markLocalNotificationDismissed(
+  id: string | null,
+  dedupKey: string | null,
+): void {
+  if (!authState.session) return
+  const normalizedId = id?.trim() || null
+  const normalizedDedup = dedupKey?.trim() || null
+  if (!normalizedId && !normalizedDedup) return
+
+  const matching = notificationsState.items.filter(
+    (item) =>
+      (normalizedId !== null && item.id === normalizedId) ||
+      (normalizedDedup !== null && item.dedup_key === normalizedDedup),
+  )
+
+  const nextIds = new Set(notificationsState.readIds)
+  let idsChanged = false
+  if (normalizedId && !nextIds.has(normalizedId)) {
+    nextIds.add(normalizedId)
+    idsChanged = true
+  }
+  for (const item of matching) {
+    if (!nextIds.has(item.id)) {
+      nextIds.add(item.id)
+      idsChanged = true
+    }
+  }
+  if (idsChanged) {
+    notificationsState.readIds = nextIds
+    cacheNotificationReadIds(nextIds)
+  }
+
+  const readAtNow = new Date().toISOString()
+  if (matching.some((item) => item.source === 'server')) {
+    let serverUpdated = false
+    const updatedServer = notificationsState.serverItems.map((item) => {
+      const matched =
+        (normalizedId !== null && item.id === normalizedId) ||
+        (normalizedDedup !== null && item.dedup_key === normalizedDedup)
+      if (!matched || item.read_at) return item
+      serverUpdated = true
+      return { ...item, read_at: readAtNow }
+    })
+    if (serverUpdated) {
+      notificationsState.serverItems = updatedServer
+      cacheServerNotifications(updatedServer)
+    }
+  }
+
+  if (matching.some((item) => item.source === 'offline')) {
+    let offlineUpdated = false
+    const updatedOffline = notificationsState.offlineItems.map((item) => {
+      const matched =
+        (normalizedId !== null && item.id === normalizedId) ||
+        (normalizedDedup !== null && item.dedup_key === normalizedDedup)
+      if (!matched || item.read_at) return item
+      offlineUpdated = true
+      return { ...item, read_at: readAtNow }
+    })
+    if (offlineUpdated) {
+      notificationsState.offlineItems = updatedOffline
+      cacheOfflineNotifications(updatedOffline)
+    }
+  }
+
+  void dismissDisplayedNotifications((entry) => {
+    if (normalizedId !== null && entry.id === normalizedId) return true
+    if (
+      entry.tag !== null &&
+      ((normalizedId !== null && entry.tag === normalizedId) ||
+        (normalizedDedup !== null && entry.tag === normalizedDedup))
+    ) {
+      return true
+    }
+    return false
+  })
+}
+
+export async function flushPendingMobileTaskCompletions(): Promise<void> {
+  if (!authState.session) return
+  const pending = await readPendingTaskCompletions()
+  if (pending.length === 0) return
+  const remaining: PendingTaskCompletionRef[] = []
+  for (let i = 0; i < pending.length; i += 1) {
+    const ref = pending[i]
+    const status = await completeRecurringTaskOnServer(ref)
+    if (status === 'unauthorized') {
+      await writePendingTaskCompletions([])
+      return
+    }
+    if (status === 'retry') {
+      remaining.push(...pending.slice(i))
+      break
+    }
+    if (status === 'synced' && ref.dedupKey) {
+      markLocalNotificationDismissed(null, ref.dedupKey)
+    }
+  }
+  await writePendingTaskCompletions(remaining)
 }
 
 export async function flushPendingMobileNotificationReads(): Promise<void> {
@@ -1917,6 +2023,7 @@ export async function checkOfflineDueRecurringTasks(
             kind: 'recurring_task_due',
             documentId: item.docId,
             blockId: item.taskId,
+            occurrenceKey: item.occurrenceKey,
             createdAt: dueIso,
           },
           (url, id, tag) => {

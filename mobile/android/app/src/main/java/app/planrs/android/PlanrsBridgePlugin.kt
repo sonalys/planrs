@@ -321,7 +321,8 @@ class PlanrsBridgePlugin : Plugin() {
                 documentId = call.getString("documentId"),
                 blockId = call.getString("blockId"),
                 createdAt = call.getString("createdAt"),
-                forceShow = false
+                forceShow = false,
+                occurrenceKey = call.getString("occurrenceKey")
             )
             call.resolve(JSObject().put("shown", shown))
         }
@@ -402,7 +403,10 @@ class PlanrsBridgePlugin : Plugin() {
                         preserveDueTasks = preserveDueTasks
                     )
                     RecurringCheckWorker.scheduleFromStored(context)
-                    if (WidgetSnapshotStore.readPendingOps(context).isNotEmpty()) {
+                    if (
+                        WidgetSnapshotStore.readPendingOps(context).isNotEmpty() ||
+                        PlanrsPushStore.readPendingReads(context).isNotEmpty()
+                    ) {
                         RecurringCheckWorker.enqueuePendingSync(context)
                     }
                 }
@@ -719,6 +723,17 @@ class PlanrsBridgePlugin : Plugin() {
             val instance = activeInstance ?: return
             instance.bridge?.execute {
                 instance.notifyListeners("pushReceived", payload)
+            }
+        }
+
+        fun deliverNotificationDismissed(id: String?, tag: String?) {
+            val payload = JSObject().apply {
+                if (!id.isNullOrBlank()) put("id", id)
+                if (!tag.isNullOrBlank()) put("tag", tag)
+            }
+            val instance = activeInstance ?: return
+            instance.bridge?.execute {
+                instance.notifyListeners("notificationDismissed", payload)
             }
         }
 
