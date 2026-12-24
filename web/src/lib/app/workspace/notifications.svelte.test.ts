@@ -12,7 +12,9 @@ import { documentsState } from '@/lib/app/core/documents.svelte'
 import {
   clearPushMetaDb,
   readPendingNotificationReads,
+  readPendingTaskCompletions,
   readRecurringSchedule,
+  writePendingTaskCompletions,
   writeRecurringSchedule,
 } from '@/lib/app/core/pushMetaDb'
 import * as pushNotifications from '@/lib/app/core/pushNotifications.svelte'
@@ -27,6 +29,7 @@ import {
   collectDueRecurringNotificationsFromSnapshot,
   collectScheduledRecurringTasksFromSnapshot,
   flushPendingMobileNotificationReads,
+  flushPendingMobileTaskCompletions,
   handleLiveNotificationEvent,
   handleLiveRecurringTasksEvent,
   handleNotificationsTransportConnected,
@@ -35,6 +38,7 @@ import {
   isUnreadNotification,
   loadNotifications,
   markAllNotificationsRead,
+  markLocalNotificationDismissed,
   markNotificationRead,
   markNotificationReadByPushRef,
   notificationsState,
@@ -1485,5 +1489,77 @@ describe('notifications store', () => {
     expect(bobDue).toEqual([])
 
     membersState.userDirectory = []
+  })
+
+  it('marks locally dismissed OS notifications read and flushes queued task completions', async () => {
+    await clearPushMetaDb()
+    const tag = `recurring:${DOC_ID}:task-dismiss-1:count:1@1000`
+    handleLiveNotificationEvent({
+      notification: {
+        id: '0190a000-0000-7000-8000-0000000000b1',
+        kind: 'recurring_task_due',
+        title: 'Task Reminder',
+        body: 'Water plants task is due',
+        actor_id: null,
+        document_id: DOC_ID,
+        action: {
+          kind: 'redirect',
+          document_id: DOC_ID,
+          block_id: 'task-dismiss-1',
+        },
+        dedup_key: tag,
+        created_at: '2026-12-24T09:00:00.000Z',
+      },
+    })
+    expect(notificationsState.unreadCount).toBe(1)
+
+    markLocalNotificationDismissed(null, tag)
+    expect(notificationsState.unreadCount).toBe(0)
+    expect(notificationsState.serverItems[0]?.read_at).toBeTruthy()
+
+    const queuedTag = `recurring:${DOC_ID}:task-complete-1:count:1@2000`
+    handleLiveNotificationEvent({
+      notification: {
+        id: '0190a000-0000-7000-8000-0000000000b2',
+        kind: 'recurring_task_due',
+        title: 'Task Reminder',
+        body: 'Feed cat task is due',
+        actor_id: null,
+        document_id: DOC_ID,
+        action: {
+          kind: 'redirect',
+          document_id: DOC_ID,
+          block_id: 'task-complete-1',
+        },
+        dedup_key: queuedTag,
+        created_at: '2026-12-24T09:05:00.000Z',
+      },
+    })
+    expect(notificationsState.unreadCount).toBe(1)
+
+    await writePendingTaskCompletions([
+      {
+        documentId: DOC_ID,
+        taskId: 'task-complete-1',
+        occurrenceKey: 'count:1@2000',
+        dedupKey: queuedTag,
+        completedAtMs: 1_798_000_000_000,
+      },
+    ])
+    const completeSpy = vi
+      .spyOn(pushNotifications, 'completeRecurringTaskOnServer')
+      .mockResolvedValue('synced')
+    await flushPendingMobileTaskCompletions()
+    expect(completeSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        documentId: DOC_ID,
+        taskId: 'task-complete-1',
+        occurrenceKey: 'count:1@2000',
+      }),
+    )
+    expect(await readPendingTaskCompletions()).toEqual([])
+    expect(notificationsState.unreadCount).toBe(0)
+    completeSpy.mockRestore()
+    await clearPushMetaDb()
   })
 })

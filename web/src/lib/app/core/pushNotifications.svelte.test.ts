@@ -759,4 +759,79 @@ describe('pushNotifications', () => {
       vi.useRealTimers()
     }
   })
+
+  it('attaches Complete and Dismiss actions only to task reminders and bridges dismissal messages', async () => {
+    const browser = installMockPushBrowser({ permission: 'granted' })
+    const shown = await showMobileNotification({
+      title: 'Task Reminder',
+      body: 'Water plants task is due',
+      tag: 'recurring:doc-1:task-1:count:1@1000',
+      url: '/#/p/doc-1/b/task-1',
+      id: 'notif-rem-1',
+      kind: 'recurring_task_due',
+      documentId: 'doc-1',
+      blockId: 'task-1',
+      occurrenceKey: 'count:1@1000',
+    })
+    expect(shown).toBe(true)
+    expect(browser.showNotification).toHaveBeenCalledWith(
+      'Task Reminder',
+      expect.objectContaining({
+        actions: [
+          { action: 'complete', title: 'Complete' },
+          { action: 'dismiss', title: 'Dismiss' },
+        ],
+        data: expect.objectContaining({
+          document_id: 'doc-1',
+          block_id: 'task-1',
+          occurrence_key: 'count:1@1000',
+        }),
+      }),
+    )
+
+    await showMobileNotification({
+      title: 'Mention',
+      body: 'Hello',
+      tag: 'mention:doc-1:1',
+      url: '/#/p/doc-1',
+      id: 'notif-mention-1',
+      kind: 'mention',
+      documentId: 'doc-1',
+      blockId: 'blk-1',
+    })
+    const secondCallOpts = (
+      browser.showNotification.mock.calls[1] as unknown[] | undefined
+    )?.[1] as { actions?: unknown } | undefined
+    expect(secondCallOpts?.actions).toBeUndefined()
+
+    const onOpen = vi.fn()
+    const onPush = vi.fn()
+    const onDismissed = vi.fn()
+    const stop = installServiceWorkerNotificationBridge(
+      onOpen,
+      onPush,
+      onDismissed,
+    )
+    browser.emitSwMessage({
+      type: 'NOTIFICATION_DISMISSED',
+      id: 'notif-rem-1',
+      tag: 'recurring:doc-1:task-1:count:1@1000',
+    })
+    browser.emitSwMessage({
+      type: 'NOTIFICATION_TASK_COMPLETED',
+      id: 'notif-rem-2',
+      tag: 'recurring:doc-1:task-2:count:1@2000',
+    })
+    expect(onDismissed).toHaveBeenNthCalledWith(
+      1,
+      'notif-rem-1',
+      'recurring:doc-1:task-1:count:1@1000',
+    )
+    expect(onDismissed).toHaveBeenNthCalledWith(
+      2,
+      'notif-rem-2',
+      'recurring:doc-1:task-2:count:1@2000',
+    )
+    stop()
+  })
 })
