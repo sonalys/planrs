@@ -19,21 +19,30 @@ const PUSH_META_STORE = 'kv'
 const SCHEDULE_KEY = 'recurring-schedule'
 const NOTIFIED_TAGS_KEY = 'notified-tags'
 const PENDING_READS_KEY = 'pending-read-refs'
+const PENDING_COMPLETIONS_KEY = 'pending-task-completions'
 const LAST_SYNC_KEY = 'last-verify-sync-at'
 const VAPID_KEY = 'vapid-public-key'
 const PERIODIC_SYNC_TAG = 'planrs-recurring-check'
+const COMPLETE_SYNC_TAG = 'planrs-complete-recurring'
+const READ_SYNC_TAG = 'planrs-notification-read'
 const VERIFY_DUE_URL = '/api/push/verify-due'
 const MARK_READ_URL = '/api/push/read'
+const COMPLETE_RECURRING_URL = '/api/push/complete-recurring'
 const VERIFY_TIMEOUT_MS = 5000
+const ACTION_TIMEOUT_MS = 8000
 const NAVIGATE_NETWORK_TIMEOUT_MS = 2500
 const MIN_PERIODIC_REFRESH_MS = 3 * 60 * 60 * 1000
 const MAX_VERIFY_CANDIDATES = 64
 const MAX_NOTIFIED_TAGS = 200
+const MAX_PENDING_COMPLETIONS = 64
 const NOTIFIED_TAG_TTL_MS = 30 * 24 * 60 * 60 * 1000
 const PRECACHE_CONCURRENCY = 6
 const PRECACHE_ATTEMPTS = 2
 const MATCH_OPTIONS = { ignoreVary: true }
 const RECURRING_REMINDER_TITLE = 'Task Reminder'
+const RECURRING_TASK_DUE_KIND = 'recurring_task_due'
+const ACTION_COMPLETE = 'complete'
+const ACTION_DISMISS = 'dismiss'
 
 function formatRecurringDueBody(taskTitle) {
   const trimmed = typeof taskTitle === 'string' ? taskTitle.trim() : ''
@@ -581,6 +590,78 @@ function sanitizeNotificationUrl(raw) {
   return '/#/notifications'
 }
 
+function extractRecurringOccurrenceKey(tag) {
+  if (typeof tag !== 'string') return null
+  const trimmed = tag.trim()
+  if (!trimmed.startsWith('recurring:')) return null
+  const idx = trimmed.lastIndexOf(':count:')
+  if (idx < 0) return null
+  const candidate = trimmed.slice(idx + 1)
+  const rest = candidate.slice('count:'.length)
+  const at = rest.indexOf('@')
+  if (at <= 0 || at >= rest.length - 1) return null
+  const countPart = rest.slice(0, at)
+  const duePart = rest.slice(at + 1)
+  if (!/^\d+$/.test(countPart) || !/^\d+$/.test(duePart)) return null
+  return candidate
+}
+
+function resolveOccurrenceKey(occurrenceKey, tag) {
+  if (
+    typeof occurrenceKey === 'string' &&
+    occurrenceKey.trim() !== '' &&
+    occurrenceKey.trim() !== 'null'
+  ) {
+    return occurrenceKey.trim()
+  }
+  return extractRecurringOccurrenceKey(tag)
+}
+
+function buildTaskReminderActions(kind, documentId, blockId) {
+  if (kind !== RECURRING_TASK_DUE_KIND) return undefined
+  const actions = []
+  if (
+    typeof documentId === 'string' &&
+    documentId.trim() !== '' &&
+    typeof blockId === 'string' &&
+    blockId.trim() !== ''
+  ) {
+    actions.push({ action: ACTION_COMPLETE, title: 'Complete' })
+  }
+  actions.push({ action: ACTION_DISMISS, title: 'Dismiss' })
+  return actions
+}
+
+function buildNotificationOptions(item) {
+  const occurrenceKey =
+    item.kind === RECURRING_TASK_DUE_KIND
+      ? resolveOccurrenceKey(item.occurrence_key, item.tag)
+      : null
+  const actions = buildTaskReminderActions(
+    item.kind,
+    item.document_id,
+    item.block_id,
+  )
+  return {
+    body: item.body,
+    icon: '/icon-192.png',
+    badge: '/icon-192.png',
+    tag: item.tag,
+    renotify: false,
+    ...(actions ? { actions } : {}),
+    data: {
+      url: item.url,
+      id: item.id,
+      tag: item.tag,
+      kind: item.kind,
+      document_id: item.document_id,
+      block_id: item.block_id,
+      ...(occurrenceKey ? { occurrence_key: occurrenceKey } : {}),
+      created_at: item.created_at ?? null,
+    },
+  }
+}
+
 function parsePushPayload(data) {
   if (!data) {
     return {
@@ -592,6 +673,7 @@ function parsePushPayload(data) {
       url: '/#/notifications',
       document_id: null,
       block_id: null,
+      occurrence_key: null,
     }
   }
   try {
@@ -608,9 +690,10 @@ function parsePushPayload(data) {
           : typeof parsed.id === 'string' && parsed.id.trim() !== ''
             ? parsed.id.trim()
             : `planrs:${Date.now()}`
+      const kind = typeof parsed.kind === 'string' ? parsed.kind : 'automation'
       return {
         id: typeof parsed.id === 'string' ? parsed.id : null,
-        kind: typeof parsed.kind === 'string' ? parsed.kind : 'automation',
+        kind,
         title,
         body,
         tag,
@@ -618,6 +701,10 @@ function parsePushPayload(data) {
         document_id:
           typeof parsed.document_id === 'string' ? parsed.document_id : null,
         block_id: typeof parsed.block_id === 'string' ? parsed.block_id : null,
+        occurrence_key:
+          kind === RECURRING_TASK_DUE_KIND
+            ? resolveOccurrenceKey(parsed.occurrence_key, tag)
+            : null,
         created_at:
           typeof parsed.created_at === 'string' ? parsed.created_at : null,
         force_show: parsed.force_show === true || parsed.kind === 'test',
@@ -636,6 +723,7 @@ function parsePushPayload(data) {
         url: '/#/notifications',
         document_id: null,
         block_id: null,
+        occurrence_key: null,
       }
     }
   } catch {}
@@ -648,6 +736,7 @@ function parsePushPayload(data) {
     url: '/#/notifications',
     document_id: null,
     block_id: null,
+    occurrence_key: null,
   }
 }
 
@@ -682,22 +771,10 @@ self.addEventListener('push', (event) => {
       }
       if (!focused || payload.force_show) {
         if (typeof self.registration?.showNotification === 'function') {
-          await self.registration.showNotification(payload.title, {
-            body: payload.body,
-            icon: '/icon-192.png',
-            badge: '/icon-192.png',
-            tag: payload.tag,
-            renotify: false,
-            data: {
-              url: payload.url,
-              id: payload.id,
-              tag: payload.tag,
-              kind: payload.kind,
-              document_id: payload.document_id,
-              block_id: payload.block_id,
-              created_at: payload.created_at ?? null,
-            },
-          })
+          await self.registration.showNotification(
+            payload.title,
+            buildNotificationOptions(payload),
+          )
         }
       }
     })(),
@@ -751,8 +828,109 @@ async function recordPendingNotificationRead(id, dedupKey, meta) {
   }
 }
 
-async function markNotificationReadOnServer(id, dedupKey, meta) {
-  if (!id && !dedupKey) return false
+async function removePendingNotificationRead(id, dedupKey) {
+  if (!id && !dedupKey) return
+  const existing = await readPushMeta(PENDING_READS_KEY)
+  if (!Array.isArray(existing) || existing.length === 0) return
+  const remaining = existing.filter(
+    (entry) =>
+      entry &&
+      !(
+        (id && entry.id === id) ||
+        (dedupKey && entry.dedupKey === dedupKey)
+      ),
+  )
+  if (remaining.length !== existing.length) {
+    await writePushMeta(
+      PENDING_READS_KEY,
+      remaining.length > 0 ? remaining : null,
+    )
+  }
+}
+
+async function readPendingTaskCompletions() {
+  const raw = await readPushMeta(PENDING_COMPLETIONS_KEY)
+  if (!Array.isArray(raw)) return []
+  return raw.filter(
+    (entry) =>
+      entry &&
+      typeof entry.documentId === 'string' &&
+      entry.documentId.trim() !== '' &&
+      typeof entry.taskId === 'string' &&
+      entry.taskId.trim() !== '',
+  )
+}
+
+async function recordPendingTaskCompletion(entry) {
+  if (!entry?.documentId || !entry?.taskId) return
+  const existing = await readPendingTaskCompletions()
+  const filtered = existing.filter(
+    (item) =>
+      !(
+        item.documentId === entry.documentId && item.taskId === entry.taskId
+      ),
+  )
+  filtered.push({
+    documentId: entry.documentId,
+    taskId: entry.taskId,
+    occurrenceKey: entry.occurrenceKey ?? null,
+    dedupKey: entry.dedupKey ?? null,
+    completedAtMs:
+      typeof entry.completedAtMs === 'number' &&
+      Number.isFinite(entry.completedAtMs)
+        ? entry.completedAtMs
+        : Date.now(),
+  })
+  await writePushMeta(
+    PENDING_COMPLETIONS_KEY,
+    filtered.slice(-MAX_PENDING_COMPLETIONS),
+  )
+}
+
+async function removePendingTaskCompletion(documentId, taskId) {
+  if (!documentId || !taskId) return
+  const existing = await readPendingTaskCompletions()
+  if (existing.length === 0) return
+  const remaining = existing.filter(
+    (item) => !(item.documentId === documentId && item.taskId === taskId),
+  )
+  if (remaining.length !== existing.length) {
+    await writePushMeta(
+      PENDING_COMPLETIONS_KEY,
+      remaining.length > 0 ? remaining : null,
+    )
+  }
+}
+
+async function registerBackgroundSync(tag) {
+  try {
+    if (typeof self.registration?.sync?.register === 'function') {
+      await self.registration.sync.register(tag)
+    }
+  } catch {}
+}
+
+async function postMessageToClients(message) {
+  if (!self.clients || typeof self.clients.matchAll !== 'function') return
+  try {
+    const list = await self.clients.matchAll({
+      type: 'window',
+      includeUncontrolled: true,
+    })
+    for (const client of list) {
+      if (
+        typeof client.url === 'string' &&
+        new URL(client.url).origin === self.location.origin &&
+        typeof client.postMessage === 'function'
+      ) {
+        client.postMessage(message)
+      }
+    }
+  } catch {}
+}
+
+async function markNotificationReadOnServerWithStatus(id, dedupKey, meta) {
+  if (!id && !dedupKey) return 'drop'
   const payload = {
     id: id ?? null,
     dedup_key: dedupKey ?? null,
@@ -774,14 +952,232 @@ async function markNotificationReadOnServer(id, dedupKey, meta) {
       },
       VERIFY_TIMEOUT_MS,
     )
-    return response.ok
+    if (response.ok) return 'synced'
+    if (await isAcknowledgedUnauthenticated(response)) return 'unauthorized'
+    if (await isAcknowledgedClientRejection(response)) return 'drop'
+    return 'retry'
   } catch {
-    return false
+    return 'retry'
+  }
+}
+
+async function markNotificationReadOnServer(id, dedupKey, meta) {
+  return (await markNotificationReadOnServerWithStatus(id, dedupKey, meta)) === 'synced'
+}
+
+async function completeRecurringTaskOnServer({
+  documentId,
+  taskId,
+  occurrenceKey,
+  completedAtMs,
+}) {
+  if (!documentId || !taskId) return { status: 'drop', json: null }
+  const payload = {
+    document_id: documentId,
+    task_id: taskId,
+    completed_at_ms:
+      typeof completedAtMs === 'number' && Number.isFinite(completedAtMs)
+        ? completedAtMs
+        : Date.now(),
+  }
+  if (typeof occurrenceKey === 'string' && occurrenceKey.trim() !== '') {
+    payload.occurrence_key = occurrenceKey.trim()
+  }
+  try {
+    const response = await fetchWithTimeout(
+      COMPLETE_RECURRING_URL,
+      {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      ACTION_TIMEOUT_MS,
+    )
+    if (response.ok) {
+      let json = null
+      try {
+        json = await response.json()
+      } catch {}
+      return { status: 'synced', json }
+    }
+    if (await isAcknowledgedUnauthenticated(response)) {
+      return { status: 'unauthorized', json: null }
+    }
+    if (await isAcknowledgedClientRejection(response)) {
+      return { status: 'drop', json: null }
+    }
+    return { status: 'retry', json: null }
+  } catch {
+    return { status: 'retry', json: null }
+  }
+}
+
+async function applyCompletedTaskToStoredSchedule(documentId, taskId, json) {
+  const schedule = await readPushMeta(SCHEDULE_KEY)
+  if (!schedule || !Array.isArray(schedule.items)) return
+  const nextDueAtMs =
+    typeof json?.next_due_at_ms === 'number' && json.next_due_at_ms > 0
+      ? json.next_due_at_ms
+      : null
+  const assignedToUser = json?.assigned_to_user !== false
+  let changed = false
+  const nextItems = []
+  for (const item of schedule.items) {
+    if (item && item.docId === documentId && item.taskId === taskId) {
+      changed = true
+      if (assignedToUser && nextDueAtMs !== null) {
+        nextItems.push({
+          ...item,
+          title:
+            typeof json?.title === 'string' && json.title.trim() !== ''
+              ? json.title.trim()
+              : item.title,
+          dueAtMs: nextDueAtMs,
+          occurrenceKey:
+            typeof json?.occurrence_key === 'string'
+              ? json.occurrence_key
+              : '',
+          dedupKey:
+            typeof json?.dedup_key === 'string' && json.dedup_key
+              ? json.dedup_key
+              : item.dedupKey,
+          status:
+            typeof json?.status === 'string' && json.status
+              ? json.status
+              : 'done',
+          completedCount:
+            typeof json?.completed_count === 'number'
+              ? json.completed_count
+              : item.completedCount,
+        })
+      }
+    } else if (item) {
+      nextItems.push(item)
+    }
+  }
+  if (changed) {
+    await writePushMeta(SCHEDULE_KEY, {
+      ...schedule,
+      updatedAt: Date.now(),
+      items: nextItems,
+    })
+  }
+}
+
+async function flushPendingTaskCompletions() {
+  const pending = await readPendingTaskCompletions()
+  if (pending.length === 0) return true
+  const remaining = []
+  let hadRetry = false
+  for (let i = 0; i < pending.length; i += 1) {
+    const entry = pending[i]
+    const result = await completeRecurringTaskOnServer(entry)
+    if (result.status === 'synced') {
+      await applyCompletedTaskToStoredSchedule(
+        entry.documentId,
+        entry.taskId,
+        result.json,
+      )
+      if (entry.dedupKey) {
+        await removePendingNotificationRead(null, entry.dedupKey)
+      }
+      await postMessageToClients({
+        type: 'NOTIFICATION_TASK_COMPLETED',
+        documentId: entry.documentId,
+        taskId: entry.taskId,
+        id: null,
+        tag: entry.dedupKey ?? null,
+      })
+    } else if (result.status === 'unauthorized') {
+      await writePushMeta(PENDING_COMPLETIONS_KEY, null)
+      await writePushMeta(PENDING_READS_KEY, null)
+      await writePushMeta(SCHEDULE_KEY, null)
+      await writePushMeta(LAST_SYNC_KEY, null)
+      return false
+    } else if (result.status === 'retry') {
+      hadRetry = true
+      remaining.push(...pending.slice(i))
+      break
+    }
+  }
+  await writePushMeta(
+    PENDING_COMPLETIONS_KEY,
+    remaining.length > 0 ? remaining : null,
+  )
+  return !hadRetry
+}
+
+async function flushPendingNotificationReads() {
+  const existing = await readPushMeta(PENDING_READS_KEY)
+  if (!Array.isArray(existing) || existing.length === 0) return true
+  const remaining = []
+  let hadRetry = false
+  for (let i = 0; i < existing.length; i += 1) {
+    const entry = existing[i]
+    if (!entry || (!entry.id && !entry.dedupKey)) continue
+    const status = await markNotificationReadOnServerWithStatus(
+      entry.id ?? null,
+      entry.dedupKey ?? null,
+      entry,
+    )
+    if (status === 'unauthorized') {
+      await writePushMeta(PENDING_READS_KEY, null)
+      return false
+    }
+    if (status === 'retry') {
+      hadRetry = true
+      remaining.push(...existing.slice(i))
+      break
+    }
+  }
+  await writePushMeta(
+    PENDING_READS_KEY,
+    remaining.length > 0 ? remaining : null,
+  )
+  return !hadRetry
+}
+
+async function handleDismissNotificationAction(
+  notificationId,
+  notificationTag,
+  isTestNotification,
+  fallbackMeta,
+) {
+  if (isTestNotification) return
+  if (notificationTag) {
+    await markTagsNotified([notificationTag]).catch(() => {})
+  }
+  const status = await markNotificationReadOnServerWithStatus(
+    notificationId,
+    notificationTag,
+    fallbackMeta,
+  )
+  if (status === 'synced' || status === 'drop') {
+    await removePendingNotificationRead(notificationId, notificationTag)
+    await postMessageToClients({
+      type: 'NOTIFICATION_DISMISSED',
+      id: notificationId,
+      tag: notificationTag,
+    })
+  } else if (status === 'retry') {
+    await recordPendingNotificationRead(
+      notificationId,
+      notificationTag,
+      fallbackMeta,
+    )
+    await registerBackgroundSync(READ_SYNC_TAG)
+    await postMessageToClients({
+      type: 'NOTIFICATION_DISMISSED',
+      id: notificationId,
+      tag: notificationTag,
+    })
   }
 }
 
 self.addEventListener('notificationclick', (event) => {
   event.notification?.close?.()
+  const action = typeof event.action === 'string' ? event.action.trim() : ''
   const targetUrl = sanitizeNotificationUrl(event.notification?.data?.url)
   const notificationId =
     typeof event.notification?.data?.id === 'string' &&
@@ -804,6 +1200,92 @@ self.addEventListener('notificationclick', (event) => {
   const fallbackMeta = isTestNotification
     ? null
     : extractNotificationReadFallback(event.notification)
+
+  if (action === ACTION_DISMISS) {
+    event.waitUntil(
+      handleDismissNotificationAction(
+        notificationId,
+        notificationTag,
+        isTestNotification,
+        fallbackMeta,
+      ),
+    )
+    return
+  }
+
+  if (action === ACTION_COMPLETE) {
+    const documentId =
+      typeof event.notification?.data?.document_id === 'string' &&
+      event.notification.data.document_id.trim() !== ''
+        ? event.notification.data.document_id.trim()
+        : null
+    const blockId =
+      typeof event.notification?.data?.block_id === 'string' &&
+      event.notification.data.block_id.trim() !== ''
+        ? event.notification.data.block_id.trim()
+        : null
+    const occurrenceKey = resolveOccurrenceKey(
+      event.notification?.data?.occurrence_key,
+      notificationTag,
+    )
+    event.waitUntil(
+      (async () => {
+        if (!documentId || !blockId) {
+          await handleDismissNotificationAction(
+            notificationId,
+            notificationTag,
+            isTestNotification,
+            fallbackMeta,
+          )
+          return
+        }
+        if (notificationTag) {
+          await markTagsNotified([notificationTag]).catch(() => {})
+        }
+        const completedAtMs = Date.now()
+        const result = await completeRecurringTaskOnServer({
+          documentId,
+          taskId: blockId,
+          occurrenceKey,
+          completedAtMs,
+        })
+        if (result.status === 'synced') {
+          await applyCompletedTaskToStoredSchedule(
+            documentId,
+            blockId,
+            result.json,
+          )
+          await removePendingTaskCompletion(documentId, blockId)
+          await removePendingNotificationRead(notificationId, notificationTag)
+          await postMessageToClients({
+            type: 'NOTIFICATION_TASK_COMPLETED',
+            documentId,
+            taskId: blockId,
+            id: notificationId,
+            tag: notificationTag,
+          })
+        } else if (result.status === 'retry') {
+          await recordPendingTaskCompletion({
+            documentId,
+            taskId: blockId,
+            occurrenceKey,
+            dedupKey: notificationTag,
+            completedAtMs,
+          })
+          await registerBackgroundSync(COMPLETE_SYNC_TAG)
+          await postMessageToClients({
+            type: 'NOTIFICATION_DISMISSED',
+            id: notificationId,
+            tag: notificationTag,
+          })
+        } else {
+          await removePendingTaskCompletion(documentId, blockId)
+        }
+      })(),
+    )
+    return
+  }
+
   event.waitUntil(
     (async () => {
       if (!isTestNotification) {
@@ -859,6 +1341,22 @@ self.addEventListener('notificationclick', (event) => {
   )
 })
 
+async function isAcknowledgedClientRejection(response) {
+  if (
+    response.status !== 400 &&
+    response.status !== 403 &&
+    response.status !== 404
+  ) {
+    return false
+  }
+  try {
+    const parsed = await response.clone().json()
+    return parsed?.planrs_error === true && typeof parsed.code === 'string'
+  } catch {
+    return false
+  }
+}
+
 async function isAcknowledgedUnauthenticated(response) {
   if (response.status !== 401) return false
   try {
@@ -900,6 +1398,12 @@ function checkDueRecurringTasks(nowMs = Date.now()) {
 }
 
 async function runCheckDueRecurringTasks(nowMs = Date.now()) {
+  const browserOffline =
+    typeof self.navigator !== 'undefined' && self.navigator.onLine === false
+  if (!browserOffline) {
+    await flushPendingTaskCompletions()
+    await flushPendingNotificationReads()
+  }
   const schedule = await readPushMeta(SCHEDULE_KEY)
   const validItems = Array.isArray(schedule?.items)
     ? schedule.items.filter(
@@ -912,15 +1416,20 @@ async function runCheckDueRecurringTasks(nowMs = Date.now()) {
       )
     : []
 
+  const pendingCompletions = await readPendingTaskCompletions()
+  const pendingCompletedKeys = new Set(
+    pendingCompletions.map((entry) => `${entry.documentId}:${entry.taskId}`),
+  )
   const notified = pruneNotifiedTags(
     await readPushMeta(NOTIFIED_TAGS_KEY),
     nowMs,
   )
   const dueCandidates = validItems.filter(
-    (item) => item.dueAtMs <= nowMs && !notified[item.dedupKey],
+    (item) =>
+      item.dueAtMs <= nowMs &&
+      !pendingCompletedKeys.has(`${item.docId}:${item.taskId}`) &&
+      !notified[item.dedupKey],
   )
-  const browserOffline =
-    typeof self.navigator !== 'undefined' && self.navigator.onLine === false
   const storedLastSync = await readPushMeta(LAST_SYNC_KEY)
   const lastSyncMs =
     typeof storedLastSync === 'number'
@@ -1000,7 +1509,7 @@ async function runCheckDueRecurringTasks(nowMs = Date.now()) {
           seenNotifyTags.add(tag)
           toNotify.push({
             id: null,
-            kind: 'recurring_task_due',
+            kind: RECURRING_TASK_DUE_KIND,
             title:
               typeof verified.title === 'string' && verified.title
                 ? verified.title
@@ -1013,6 +1522,10 @@ async function runCheckDueRecurringTasks(nowMs = Date.now()) {
             url: sanitizeNotificationUrl(verified.url ?? item.url),
             document_id: item.docId,
             block_id: item.taskId,
+            occurrence_key: resolveOccurrenceKey(
+              verified.occurrence_key ?? item.occurrenceKey,
+              tag,
+            ),
             created_at: new Date(
               typeof verified.next_due_at_ms === 'number'
                 ? verified.next_due_at_ms
@@ -1056,9 +1569,11 @@ async function runCheckDueRecurringTasks(nowMs = Date.now()) {
               : ''
         if (!tag || notified[tag] || seenNotifyTags.has(tag)) continue
         seenNotifyTags.add(tag)
+        const entryKind =
+          typeof entry.kind === 'string' ? entry.kind : 'automation'
         toNotify.push({
           id: typeof entry.id === 'string' ? entry.id : null,
-          kind: typeof entry.kind === 'string' ? entry.kind : 'automation',
+          kind: entryKind,
           title: entry.title,
           body: typeof entry.body === 'string' ? entry.body : '',
           tag,
@@ -1066,6 +1581,10 @@ async function runCheckDueRecurringTasks(nowMs = Date.now()) {
           document_id:
             typeof entry.document_id === 'string' ? entry.document_id : null,
           block_id: typeof entry.block_id === 'string' ? entry.block_id : null,
+          occurrence_key:
+            entryKind === RECURRING_TASK_DUE_KIND
+              ? resolveOccurrenceKey(entry.occurrence_key, tag)
+              : null,
           created_at:
             typeof entry.created_at === 'string' ? entry.created_at : null,
         })
@@ -1077,13 +1596,14 @@ async function runCheckDueRecurringTasks(nowMs = Date.now()) {
       seenNotifyTags.add(item.dedupKey)
       toNotify.push({
         id: null,
-        kind: 'recurring_task_due',
+        kind: RECURRING_TASK_DUE_KIND,
         title: RECURRING_REMINDER_TITLE,
         body: formatRecurringDueBody(item.title),
         tag: item.dedupKey,
         url: sanitizeNotificationUrl(item.url),
         document_id: item.docId,
         block_id: item.taskId,
+        occurrence_key: resolveOccurrenceKey(item.occurrenceKey, item.dedupKey),
         created_at: new Date(item.dueAtMs).toISOString(),
       })
     }
@@ -1110,25 +1630,35 @@ async function runCheckDueRecurringTasks(nowMs = Date.now()) {
       } catch {}
     }
     if (typeof self.registration?.showNotification === 'function') {
-      await self.registration.showNotification(item.title, {
-        body: item.body,
-        icon: '/icon-192.png',
-        badge: '/icon-192.png',
-        tag: item.tag,
-        renotify: false,
-        data: {
-          url: item.url,
-          id: item.id,
-          tag: item.tag,
-          kind: item.kind,
-          document_id: item.document_id,
-          block_id: item.block_id,
-          created_at: item.created_at ?? null,
-        },
-      })
+      await self.registration.showNotification(
+        item.title,
+        buildNotificationOptions(item),
+      )
     }
   }
 }
+
+self.addEventListener('sync', (event) => {
+  if (event.tag === COMPLETE_SYNC_TAG) {
+    event.waitUntil(
+      (async () => {
+        const flushed = await flushPendingTaskCompletions()
+        if (!flushed) {
+          throw new Error('Retry pending task completions')
+        }
+      })(),
+    )
+  } else if (event.tag === READ_SYNC_TAG) {
+    event.waitUntil(
+      (async () => {
+        const flushed = await flushPendingNotificationReads()
+        if (!flushed) {
+          throw new Error('Retry pending notification reads')
+        }
+      })(),
+    )
+  }
+})
 
 self.addEventListener('periodicsync', (event) => {
   if (event.tag === PERIODIC_SYNC_TAG) {

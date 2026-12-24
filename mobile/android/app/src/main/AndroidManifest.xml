@@ -91,6 +91,10 @@
         </service>
 
         <receiver
+            android:name=".push.NotificationActionReceiver"
+            android:exported="false" />
+
+        <receiver
             android:name=".widget.DueTasksWidgetReceiver"
             android:exported="true"
             android:label="@string/widget_due_tasks_label">

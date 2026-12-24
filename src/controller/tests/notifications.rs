@@ -6019,3 +6019,190 @@ async fn ws_session_pushes_initial_and_live_notifications_and_recurring_tasks() 
     let refreshed_tasks = next_text_of_type(&mut alice_ws, "recurring_tasks_changed").await;
     assert_eq!(refreshed_tasks["tasks"].as_array().unwrap().len(), 2);
 }
+
+#[tokio::test]
+async fn recurring_push_payload_includes_occurrence_key_and_completing_stale_occurrence_marks_read()
+{
+    use crate::controller::push::{build_push_payload, extract_recurring_occurrence_key};
+
+    assert_eq!(
+        extract_recurring_occurrence_key("recurring:doc-1:task-1:count:3@1797523600000"),
+        Some("count:3@1797523600000")
+    );
+    assert_eq!(
+        extract_recurring_occurrence_key("recurring:doc-1:Task due: Check :count:foo:count:2@999"),
+        Some("count:2@999")
+    );
+    assert_eq!(
+        extract_recurring_occurrence_key("mention:doc-1:blk-1:user-1"),
+        None
+    );
+    assert_eq!(
+        extract_recurring_occurrence_key("recurring:doc-1:task-1:count:abc@123"),
+        None
+    );
+
+    let server = TestServer::start().await;
+    let (alice_id, alice_token) = server.session("alice", "member").await;
+    let (bob_id, bob_token) = server.session("bob", "member").await;
+    let doc = server
+        .document(json!({ "content_type": "page", "title": "Chores", "folder": PROJECTS_FOLDER }))
+        .await;
+    for uid in [alice_id, bob_id] {
+        server
+            .grant(
+                &SubjectId::user(uid),
+                "document",
+                &doc.id.to_string(),
+                "editor",
+            )
+            .await;
+    }
+
+    let due_created = (Utc::now() - chrono::Duration::hours(2)).to_rfc3339();
+    let task_id = "task-quick-action-1";
+    {
+        let mut crdt = server
+            .documents
+            .load_document(doc.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .into_document();
+        let sv = crdt.state_vector();
+        crdt.add_blocks(&[
+            crate::crdt::NewBlock {
+                block: json!({ "id": "rec-quick", "type": "recurring" }),
+                parent: None,
+                before: None,
+                label: None,
+            },
+            crate::crdt::NewBlock {
+                block: json!({
+                    "id": task_id,
+                    "type": "recurring_task",
+                    "title": "Water plants",
+                    "schedule": { "every_minutes": 60 },
+                    "scheduleMode": "fixed",
+                    "rotationMode": "unassigned",
+                    "assignees": [],
+                    "createdAt": due_created,
+                }),
+                parent: Some("rec-quick".to_owned()),
+                before: None,
+                label: None,
+            },
+        ])
+        .unwrap();
+        server
+            .documents
+            .append_update(doc.id, alice_id, &crdt.encode_state_since(&sv))
+            .await
+            .unwrap();
+    }
+
+    let claimed = ClaimedTrigger {
+        document_id: doc.id,
+        owner_kind: TriggerOwnerKind::Block,
+        owner_id: task_id.to_owned(),
+        trigger_kind: planrs_automation::RECURRING_TASK_DUE_KIND.to_owned(),
+        slot_key: String::new(),
+        parent_block_id: Some("rec-quick".to_owned()),
+        fire_at: Utc::now() - chrono::Duration::minutes(5),
+        occurrence_key: None,
+        dependencies: Vec::new(),
+        notification: None,
+        automations: Vec::new(),
+    };
+    dispatch_trigger_notification(&server.state, &claimed).await;
+
+    let initial_notifs = server
+        .state
+        .dependencies
+        .user_repository
+        .list_user_notifications(alice_id, None, 10)
+        .await
+        .unwrap();
+    assert_eq!(initial_notifs.len(), 1);
+    let push_json: serde_json::Value =
+        serde_json::from_slice(&build_push_payload(&initial_notifs[0])).unwrap();
+    assert_eq!(push_json["kind"], json!("recurring_task_due"));
+    assert_eq!(push_json["document_id"], json!(doc.id.to_string()));
+    assert_eq!(push_json["block_id"], json!(task_id));
+    let push_occ = push_json["occurrence_key"].as_str().unwrap().to_owned();
+    assert!(push_occ.starts_with("count:1@"));
+
+    let app = app_with_state(server.state.clone());
+    let list_res = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("GET")
+            .uri("/api/push/recurring-tasks")
+            .header("cookie", format!("session={alice_token}"))
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(list_res.status(), StatusCode::OK);
+    let list_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(list_res.into_body(), usize::MAX).await.unwrap()).unwrap();
+    let unread = list_json["unread_notifications"].as_array().unwrap();
+    assert_eq!(unread.len(), 1);
+    let occ_key = unread[0]["occurrence_key"].as_str().unwrap().to_owned();
+    assert!(occ_key.starts_with("count:1@"));
+
+    let complete_body = serde_json::to_vec(&json!({
+        "document_id": doc.id.to_string(),
+        "task_id": task_id,
+        "occurrence_key": occ_key,
+    }))
+    .unwrap();
+
+    let bob_res = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/push/complete-recurring")
+            .header("cookie", format!("session={bob_token}"))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(complete_body.clone()))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(bob_res.status(), StatusCode::OK);
+    let bob_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(bob_res.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(bob_json["already_completed"], json!(false));
+
+    let alice_res = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/push/complete-recurring")
+            .header("cookie", format!("session={alice_token}"))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(complete_body))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(alice_res.status(), StatusCode::OK);
+    let alice_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(alice_res.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert_eq!(alice_json["completed"], json!(true));
+    assert_eq!(alice_json["already_completed"], json!(true));
+    assert_eq!(alice_json["completed_count"], json!(1));
+
+    let alice_notifs = server
+        .state
+        .dependencies
+        .user_repository
+        .list_user_notifications(alice_id, None, 10)
+        .await
+        .unwrap();
+    assert_eq!(alice_notifs.len(), 1);
+    assert!(alice_notifs[0].read_at.is_some());
+}
