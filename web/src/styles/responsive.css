@@ -61,6 +61,10 @@
     grid-column: 1;
   }
 
+  .app-shell > .main-backdrop {
+    backdrop-filter: none;
+  }
+
   .sidebar {
     --sidebar-action-center: 14px;
     position: fixed;
