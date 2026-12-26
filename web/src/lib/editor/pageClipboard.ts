@@ -650,6 +650,16 @@ function parseRecurringClipboard(
         : nextDueAt
           ? 1
           : undefined
+    const nextAssignee = tryUserId(raw.nextAssignee) ?? undefined
+    const nextAssigneeCount =
+      nextAssignee &&
+      typeof raw.nextAssigneeCount === 'number' &&
+      Number.isInteger(raw.nextAssigneeCount) &&
+      raw.nextAssigneeCount >= 1
+        ? raw.nextAssigneeCount
+        : nextAssignee
+          ? 1
+          : undefined
     const assigneeGroups = parseAssigneeGroups(raw.assigneeGroups)
     tasks.push({
       title,
@@ -665,6 +675,7 @@ function parseRecurringClipboard(
       rotationSeed,
       createdAt,
       ...(nextDueAt ? { nextDueAt, nextDueCount } : {}),
+      ...(nextAssignee ? { nextAssignee, nextAssigneeCount } : {}),
       completions,
     })
   }
@@ -1177,6 +1188,12 @@ export async function pageSectionsFromClipboard(
               ? {
                   nextDueAt: task.nextDueAt,
                   nextDueCount: task.nextDueCount ?? 1,
+                }
+              : {}),
+            ...(task.nextAssignee
+              ? {
+                  nextAssignee: task.nextAssignee,
+                  nextAssigneeCount: task.nextAssigneeCount ?? 1,
                 }
               : {}),
           },

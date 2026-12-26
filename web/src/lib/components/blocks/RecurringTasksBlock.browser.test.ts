@@ -1482,4 +1482,124 @@ describe('RecurringTasksBlock (browser)', () => {
       host.remove()
     }
   })
+
+  it('edits the next assignee inline for a done task and updates the row without clipping on desktop or mobile', async () => {
+    await initWasm()
+    await page.viewport(390, 844)
+    const now = Date.now()
+    const initialTask: RecurringTaskState = {
+      id: newSectionId(),
+      title: 'Clean cat bowl',
+      schedule: { every_minutes: 7 * 1440 },
+      scheduleMode: 'after_completion',
+      rotationMode: 'rotate',
+      poolMode: 'include',
+      assignees: [ALICE_ID, BOB_ID, CAROL_ID],
+      rotateAfter: 1,
+      rotationSeed: 12,
+      createdAt: new Date(now - 10 * 86_400_000).toISOString(),
+      createdAtMs: now - 10 * 86_400_000,
+      completions: [
+        {
+          id: newSectionId(),
+          count: 1,
+          completedBy: ALICE_ID,
+          completedAt: new Date(now - 60_000).toISOString(),
+          completedAtMs: now - 60_000,
+          conflictCount: 0,
+        },
+      ],
+    }
+
+    const host = document.createElement('div')
+    host.style.width = '358px'
+    document.body.append(host)
+
+    try {
+      const { container, rerender } = render(RecurringTasksBlock, {
+        target: host,
+        props: {
+          tasks: [initialTask],
+          canWrite: true,
+          currentUserId: ALICE_ID,
+          users: USERS,
+          writableUserIds: [ALICE_ID, BOB_ID, CAROL_ID],
+          onUpdateTask: async (_taskId, input) => {
+            await rerender({
+              tasks: [
+                {
+                  ...initialTask,
+                  nextAssignee: input.nextAssignee ?? undefined,
+                  nextAssigneeCount: input.nextAssignee ? 2 : null,
+                },
+              ],
+              canWrite: true,
+              currentUserId: ALICE_ID,
+              users: USERS,
+              writableUserIds: [ALICE_ID, BOB_ID, CAROL_ID],
+            })
+          },
+        },
+      })
+
+      const card = container.querySelector('.recurring-card') as HTMLElement
+      const row = container.querySelector('tr.recurring-row') as HTMLElement
+      expect(
+        row.querySelector('.recurring-assignee-name')?.textContent?.trim(),
+      ).toBe('Alice')
+      expect(
+        row.querySelector('.recurring-rotation-meta')?.textContent?.trim(),
+      ).toBe('Next: Bob')
+
+      await userEvent.click(
+        row.querySelector(
+          'button[aria-label="Edit Clean cat bowl"]',
+        ) as HTMLButtonElement,
+      )
+      const editForm = await waitFor(() => {
+        const el = container.querySelector(
+          'form[aria-label="Edit recurring task"]',
+        ) as HTMLElement | null
+        if (!el) throw new Error('expected edit form')
+        return el
+      })
+      const nextAssigneeSelect = editForm.querySelector(
+        'select[name="nextAssignee"]',
+      ) as HTMLSelectElement
+      expect(nextAssigneeSelect).not.toBeNull()
+      expect(nextAssigneeSelect.value).toBe(BOB_ID)
+
+      const cardRect = card.getBoundingClientRect()
+      expect(nextAssigneeSelect.getBoundingClientRect().right).toBeLessThanOrEqual(
+        cardRect.right + 1.5,
+      )
+
+      await userEvent.selectOptions(nextAssigneeSelect, CAROL_ID)
+      const resetBtn = await waitFor(() => {
+        const el = editForm.querySelector(
+          'button[aria-label="Reset next assignee to rotation"]',
+        ) as HTMLButtonElement | null
+        if (!el) throw new Error('expected reset button')
+        return el
+      })
+      expect(resetBtn.getBoundingClientRect().right).toBeLessThanOrEqual(
+        cardRect.right + 1.5,
+      )
+
+      await userEvent.click(
+        editForm.querySelector('button[type="submit"]') as HTMLButtonElement,
+      )
+      await waitFor(() => {
+        expect(container.querySelector('.recurring-form')).toBeNull()
+        expect(
+          row.querySelector('.recurring-assignee-name')?.textContent?.trim(),
+        ).toBe('Alice')
+        expect(
+          row.querySelector('.recurring-rotation-meta')?.textContent?.trim(),
+        ).toBe('Next: Carol')
+      })
+    } finally {
+      host.remove()
+    }
+  })
 })

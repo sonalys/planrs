@@ -433,4 +433,99 @@ describe('blockRecurring', () => {
       'member',
     ])
   })
+
+  it('persists custom nextAssignee on create/edit, resets to rotation, clears on unassigned, and supports undo/redo and completion expiry', async () => {
+    makeRecurringPage()
+    const CAROL = userId('0190a000-0000-7000-8000-0000000000c3')
+    const taskId = (await addRecurringTask(sectionId, {
+      title: 'Clean cat bowl',
+      schedule: { every_minutes: 1440 },
+      scheduleMode: 'after_completion',
+      rotationMode: 'rotate',
+      assignees: [ALICE, BOB, CAROL],
+      rotateAfter: 1,
+      nextAssignee: CAROL,
+    })) as SectionId
+    expect(taskId).not.toBeNull()
+
+    const created = blockRecurringTasks(sectionId)[0]!
+    expect(created.nextAssignee).toBe(CAROL)
+    expect(created.nextAssigneeCount).toBe(1)
+    expect(
+      evaluateRecurringTask(created, Date.now(), [ALICE, BOB, CAROL])
+        .currentAssignee,
+    ).toBe(CAROL)
+
+    const completionId = (await completeRecurringTask(sectionId, taskId, {
+      nowMs: Date.parse('2026-12-26T09:00:00.000Z'),
+    })) as SectionId
+    const afterComplete = blockRecurringTasks(sectionId)[0]!
+    expect(
+      evaluateRecurringTask(
+        afterComplete,
+        Date.parse('2026-12-26T09:05:00.000Z'),
+        [ALICE, BOB, CAROL],
+      ).currentAssignee,
+    ).toBe(BOB)
+
+    expect(
+      await updateRecurringTask(sectionId, taskId, {
+        title: 'Clean cat bowl',
+        schedule: { every_minutes: 1440 },
+        scheduleMode: 'after_completion',
+        rotationMode: 'rotate',
+        assignees: [ALICE, BOB, CAROL],
+        rotateAfter: 1,
+        nextAssignee: CAROL,
+      }),
+    ).toBe(true)
+    expect(blockRecurringTasks(sectionId)[0]).toMatchObject({
+      nextAssignee: CAROL,
+      nextAssigneeCount: 2,
+    })
+    expect(
+      evaluateRecurringTask(
+        blockRecurringTasks(sectionId)[0]!,
+        Date.parse('2026-12-26T09:05:00.000Z'),
+        [ALICE, BOB, CAROL],
+      ).currentAssignee,
+    ).toBe(CAROL)
+
+    expect(
+      await updateRecurringTask(sectionId, taskId, {
+        title: 'Clean cat bowl',
+        schedule: { every_minutes: 1440 },
+        scheduleMode: 'after_completion',
+        rotationMode: 'rotate',
+        assignees: [ALICE, BOB, CAROL],
+        rotateAfter: 1,
+        nextAssignee: null,
+      }),
+    ).toBe(true)
+    expect(blockRecurringTasks(sectionId)[0]?.nextAssignee).toBeUndefined()
+    expect(blockRecurringTasks(sectionId)[0]?.nextAssigneeCount).toBeNull()
+
+    await stepPageHistory('undo')
+    expect(blockRecurringTasks(sectionId)[0]).toMatchObject({
+      nextAssignee: CAROL,
+      nextAssigneeCount: 2,
+    })
+
+    await stepPageHistory('undo')
+    expect(blockRecurringTasks(sectionId)[0]).toMatchObject({
+      nextAssignee: CAROL,
+      nextAssigneeCount: 1,
+    })
+
+    expect(await undoRecurringCompletion(sectionId, taskId, completionId)).toBe(
+      true,
+    )
+    expect(
+      evaluateRecurringTask(
+        blockRecurringTasks(sectionId)[0]!,
+        Date.parse('2026-12-26T09:05:00.000Z'),
+        [ALICE, BOB, CAROL],
+      ).currentAssignee,
+    ).toBe(CAROL)
+  })
 })

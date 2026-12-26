@@ -62,6 +62,8 @@ export interface RecurringTaskState {
   nextDueAt?: string
   nextDueAtMs?: number | null
   nextDueCount?: number | null
+  nextAssignee?: UserId | null
+  nextAssigneeCount?: number | null
   completions: RecurringCompletionState[]
 }
 
@@ -76,6 +78,7 @@ export interface RecurringTaskInput {
   rotateAfter: number
   rotationSeed?: number
   nextDueAt?: string | null
+  nextAssignee?: UserId | null
 }
 
 export interface RecurringClipboardCompletion {
@@ -98,6 +101,8 @@ export interface RecurringClipboardTask {
   createdAt: string
   nextDueAt?: string
   nextDueCount?: number
+  nextAssignee?: UserId
+  nextAssigneeCount?: number
   completions: RecurringClipboardCompletion[]
 }
 
@@ -307,6 +312,14 @@ export function normalizeRecurringTaskInput(
     if (!parsed) return null
     nextDueAt = new Date(parsed.ms).toISOString()
   }
+  let nextAssignee: UserId | null | undefined
+  if (raw.nextAssignee === null) {
+    nextAssignee = null
+  } else if (raw.nextAssignee !== undefined) {
+    const parsed = tryUserId(raw.nextAssignee)
+    if (!parsed) return null
+    nextAssignee = rotationMode === 'unassigned' ? null : parsed
+  }
   return {
     title,
     schedule,
@@ -318,6 +331,7 @@ export function normalizeRecurringTaskInput(
     rotateAfter,
     ...(rotationSeed !== undefined ? { rotationSeed } : {}),
     ...(nextDueAt !== undefined ? { nextDueAt } : {}),
+    ...(nextAssignee !== undefined ? { nextAssignee } : {}),
   }
 }
 

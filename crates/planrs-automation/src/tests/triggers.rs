@@ -734,6 +734,29 @@ fn indexed_recurring_metadata_matches_full_evaluation() {
         ),
         (
             json!({
+                "id": "t-custom-next-assignee",
+                "type": "recurring_task",
+                "title": "Clean cat bowl",
+                "schedule": { "every_minutes": 1440 },
+                "scheduleMode": "after_completion",
+                "rotationMode": "rotate",
+                "poolMode": "include",
+                "assignees": [alice, bob, carol],
+                "rotateAfter": 1,
+                "createdAt": "2026-12-16T08:00:00.000Z",
+                "nextAssignee": carol,
+                "nextAssigneeCount": 2
+            }),
+            vec![json!({
+                "id": "c-next-assignee-1",
+                "type": "recurring_completion",
+                "count": 1,
+                "completedBy": alice,
+                "completedAt": "2026-12-16T08:15:00.000Z"
+            })],
+        ),
+        (
+            json!({
                 "id": "t-group-admin-shared",
                 "type": "recurring_task",
                 "title": "Audit access",

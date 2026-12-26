@@ -4,7 +4,7 @@ use planrs_automation::{
     RecurringCompletionRecord, RecurringGroupUser, RecurringTaskRecord, Schedule,
     deterministic_hash, evaluate_recurring_task_with_groups, format_recurring_due_body,
     format_recurring_schedule_summary, group_members_from_users, recurring_eval_targets_user,
-    resolve_completions, resolve_eligible_assignees, resolve_task_assignee,
+    resolve_completions, resolve_eligible_assignees, resolve_task_assignee_with_override,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -147,6 +147,10 @@ struct AssigneeInput {
     writable_user_ids: Option<Vec<String>>,
     #[serde(default)]
     users: Option<Vec<JsUser>>,
+    #[serde(default)]
+    next_assignee: Option<String>,
+    #[serde(default)]
+    next_assignee_count: Option<u64>,
 }
 
 const fn default_rotate_after() -> u64 {
@@ -195,6 +199,10 @@ struct JsTaskInput {
     next_due_at_ms: Option<i64>,
     #[serde(default)]
     next_due_count: Option<u64>,
+    #[serde(default)]
+    next_assignee: Option<String>,
+    #[serde(default)]
+    next_assignee_count: Option<u64>,
     #[serde(default)]
     completions: Vec<JsCompletion>,
 }
@@ -289,7 +297,14 @@ pub fn resolve_recurring_task_assignee_wasm(input_json: &str) -> Result<String, 
     let input: AssigneeInput = serde_json::from_str(input_json).map_err(js_error)?;
     let group_members = convert_users(input.users);
     let pool_mode = input.pool_mode.as_deref().unwrap_or("include");
-    let res = resolve_task_assignee(
+    let next_count = input.completed_count.saturating_add(1);
+    let active_override = input
+        .next_assignee
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .filter(|_| input.next_assignee_count.unwrap_or(1) == next_count);
+    let res = resolve_task_assignee_with_override(
         &input.id,
         &input.rotation_mode,
         pool_mode,
@@ -304,6 +319,7 @@ pub fn resolve_recurring_task_assignee_wasm(input_json: &str) -> Result<String, 
             .map(|entry| entry.completed_by.as_str()),
         input.writable_user_ids.as_deref(),
         group_members.as_ref(),
+        active_override,
     );
     let out = JsAssigneeOutput {
         current_assignee: res.current_assignee,
@@ -339,6 +355,20 @@ pub fn evaluate_recurring_task_wasm(input_json: &str) -> Result<String, JsValue>
         .map(RecurringCompletionRecord::from)
         .collect();
     let last_completion = completions.last().cloned().map(JsCompletion::from);
+    let next_assignee = input
+        .task
+        .next_assignee
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    let next_assignee_count = next_assignee.as_ref().map(|_| {
+        input
+            .task
+            .next_assignee_count
+            .filter(|c| *c >= 1)
+            .unwrap_or(1)
+    });
     let record = RecurringTaskRecord {
         id: input.task.id,
         block_id: String::new(),
@@ -356,6 +386,8 @@ pub fn evaluate_recurring_task_wasm(input_json: &str) -> Result<String, JsValue>
         next_due_at: input.task.next_due_at,
         next_due_at_ms: input.task.next_due_at_ms,
         next_due_count: input.task.next_due_count,
+        next_assignee,
+        next_assignee_count,
         completions,
     };
     #[expect(

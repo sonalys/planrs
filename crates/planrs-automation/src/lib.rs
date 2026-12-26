@@ -57,8 +57,8 @@ pub use recurring::{
     format_recurring_schedule_summary, format_utc_millis, group_members_from_users,
     parse_completion_block, parse_recurring_task_block, recurring_eval_targets_user,
     recurring_task_crdt_field, resolve_completions, resolve_eligible_assignees,
-    resolve_task_assignee, serialize_recurring_schedule, validate_recurring_task_append,
-    validate_recurring_task_field_write,
+    resolve_task_assignee, resolve_task_assignee_with_override, serialize_recurring_schedule,
+    validate_recurring_task_append, validate_recurring_task_field_write,
 };
 pub use rules::{
     Lookup, MAX_RULES, TableColumn, automation_trigger_subscriptions, checklist_handle,

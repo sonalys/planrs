@@ -1402,4 +1402,141 @@ describe('RecurringTasksBlock', () => {
       vi.useRealTimers()
     }
   })
+
+  it('allows selecting, preserving, and resetting the next assignee on create and edit forms', async () => {
+    const now = Date.now()
+    const onAddTask = vi.fn<(input: RecurringTaskInput) => void>()
+    const onUpdateTask =
+      vi.fn<(taskId: SectionId, input: RecurringTaskInput) => void>()
+    const doneRotating = makeTask({
+      title: 'Clean cat bowl',
+      schedule: { every_minutes: 1440 },
+      scheduleMode: 'after_completion',
+      rotationMode: 'rotate',
+      assignees: [ALICE_ID, BOB_ID, CAROL_ID],
+      rotateAfter: 1,
+      completions: [
+        {
+          id: newSectionId(),
+          count: 1,
+          completedBy: ALICE_ID,
+          completedAt: new Date(now - 60_000).toISOString(),
+          completedAtMs: now - 60_000,
+          conflictCount: 0,
+        },
+      ],
+    })
+    const overriddenDone = makeTask({
+      title: 'Water plants',
+      schedule: { every_minutes: 1440 },
+      scheduleMode: 'after_completion',
+      rotationMode: 'rotate',
+      assignees: [ALICE_ID, BOB_ID, CAROL_ID],
+      rotateAfter: 1,
+      nextAssignee: CAROL_ID,
+      nextAssigneeCount: 2,
+      completions: [
+        {
+          id: newSectionId(),
+          count: 1,
+          completedBy: ALICE_ID,
+          completedAt: new Date(now - 60_000).toISOString(),
+          completedAtMs: now - 60_000,
+          conflictCount: 0,
+        },
+      ],
+    })
+
+    render(RecurringTasksBlock, {
+      tasks: [doneRotating, overriddenDone],
+      canWrite: true,
+      currentUserId: ALICE_ID,
+      users: USERS,
+      writableUserIds: [ALICE_ID, BOB_ID, CAROL_ID],
+      onAddTask,
+      onUpdateTask,
+    })
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Add task' }))
+    const addForm = screen.getByRole('form', { name: 'Add recurring task' })
+    await fireEvent.input(within(addForm).getByLabelText('Task name'), {
+      target: { value: 'Take out trash' },
+    })
+    expect(within(addForm).queryByLabelText('Next assignee')).toBeNull()
+
+    await fireEvent.click(within(addForm).getByRole('button', { name: 'Random' }))
+    const randomNextSelect = within(addForm).getByLabelText(
+      'Next assignee',
+    ) as HTMLSelectElement
+    expect(randomNextSelect.value).toBe('')
+    await fireEvent.change(randomNextSelect, { target: { value: CAROL_ID } })
+    expect(
+      within(addForm).getByRole('button', {
+        name: 'Reset next assignee to rotation',
+      }),
+    ).toBeTruthy()
+    await fireEvent.click(within(addForm).getByRole('button', { name: 'Add task' }))
+    expect(onAddTask).toHaveBeenCalledTimes(1)
+    expect(onAddTask.mock.calls[0]?.[0]).toMatchObject({
+      title: 'Take out trash',
+      rotationMode: 'random',
+      nextAssignee: CAROL_ID,
+    })
+
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Edit Clean cat bowl' }),
+    )
+    const editDoneForm = screen.getByRole('form', { name: 'Edit recurring task' })
+    const editDoneSelect = within(editDoneForm).getByLabelText(
+      'Next assignee',
+    ) as HTMLSelectElement
+    expect(editDoneSelect.value).toBe(BOB_ID)
+    expect(
+      within(editDoneForm).queryByRole('button', {
+        name: 'Reset next assignee to rotation',
+      }),
+    ).toBeNull()
+
+    await fireEvent.change(editDoneSelect, { target: { value: CAROL_ID } })
+    expect(
+      within(editDoneForm).getByRole('button', {
+        name: 'Reset next assignee to rotation',
+      }),
+    ).toBeTruthy()
+    await fireEvent.click(
+      within(editDoneForm).getByRole('button', { name: 'Save task' }),
+    )
+    expect(onUpdateTask).toHaveBeenCalledTimes(1)
+    expect(onUpdateTask.mock.calls[0]?.[0]).toBe(doneRotating.id)
+    expect(onUpdateTask.mock.calls[0]?.[1]).toMatchObject({
+      title: 'Clean cat bowl',
+      nextAssignee: CAROL_ID,
+    })
+
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Edit Water plants' }),
+    )
+    const editOverriddenForm = screen.getByRole('form', {
+      name: 'Edit recurring task',
+    })
+    const overriddenSelect = within(editOverriddenForm).getByLabelText(
+      'Next assignee',
+    ) as HTMLSelectElement
+    expect(overriddenSelect.value).toBe(CAROL_ID)
+    await fireEvent.click(
+      within(editOverriddenForm).getByRole('button', {
+        name: 'Reset next assignee to rotation',
+      }),
+    )
+    expect(overriddenSelect.value).toBe(BOB_ID)
+    await fireEvent.click(
+      within(editOverriddenForm).getByRole('button', { name: 'Save task' }),
+    )
+    expect(onUpdateTask).toHaveBeenCalledTimes(2)
+    expect(onUpdateTask.mock.calls[1]?.[0]).toBe(overriddenDone.id)
+    expect(onUpdateTask.mock.calls[1]?.[1]).toMatchObject({
+      title: 'Water plants',
+      nextAssignee: null,
+    })
+  })
 })

@@ -786,4 +786,67 @@ describe('recurring task model', () => {
       ),
     ).toEqual(['Audit keys', 'Bobs own task'])
   })
+
+  it('normalizes, applies, expires, and falls back for custom nextAssignee overrides', () => {
+    const normalized = normalizeRecurringTaskInput({
+      title: 'Clean cat bowl',
+      schedule: { every_minutes: 1440 },
+      scheduleMode: 'after_completion',
+      rotationMode: 'rotate',
+      assignees: [ALICE, BOB, CAROL],
+      rotateAfter: 1,
+      nextAssignee: CAROL,
+    })
+    expect(normalized?.nextAssignee).toBe(CAROL)
+
+    const unassignedNormalized = normalizeRecurringTaskInput({
+      title: 'Shared task',
+      schedule: { every_minutes: 1440 },
+      scheduleMode: 'after_completion',
+      rotationMode: 'unassigned',
+      assignees: [],
+      rotateAfter: 1,
+      nextAssignee: CAROL,
+    })
+    expect(unassignedNormalized?.nextAssignee).toBeNull()
+
+    const { block } = newRecurringTaskBlock(normalized!, T0)
+    const parsed = normalizeRecurringTask(block, [])
+    expect(parsed?.nextAssignee).toBe(CAROL)
+    expect(parsed?.nextAssigneeCount).toBe(1)
+
+    const evalFirst = evaluateRecurringTask(parsed!, T0 + 60_000, [
+      ALICE,
+      BOB,
+      CAROL,
+    ])
+    expect(evalFirst.currentAssignee).toBe(CAROL)
+    expect(evalFirst.nextAssignee).toBe(ALICE)
+
+    const evalIneligible = evaluateRecurringTask(parsed!, T0 + 60_000, [
+      ALICE,
+      BOB,
+    ])
+    expect(evalIneligible.currentAssignee).toBe(ALICE)
+
+    const afterComplete = evaluateRecurringTask(
+      {
+        ...parsed!,
+        completions: [
+          {
+            id: newSectionId(),
+            count: 1,
+            completedBy: CAROL,
+            completedAt: new Date(T0 + 120_000).toISOString(),
+            completedAtMs: T0 + 120_000,
+            conflictCount: 0,
+          },
+        ],
+      },
+      T0 + 180_000,
+      [ALICE, BOB, CAROL],
+    )
+    expect(afterComplete.currentAssignee).toBe(ALICE)
+    expect(afterComplete.nextAssignee).toBe(BOB)
+  })
 })
