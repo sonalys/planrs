@@ -1089,4 +1089,317 @@ describe('RecurringTasksBlock', () => {
     expect(screen.queryByRole('form', { name: 'Edit recurring task' })).toBeNull()
     expect(container.querySelector('tr.recurring-edit-row')).toBeNull()
   })
+
+  it('shows who completed a done task and displays the upcoming due assignee as Next across rotation, takeover, multi-turn, random, fixed, and unassigned modes', async () => {
+    vi.useFakeTimers()
+    try {
+      const baseNow = Date.parse('2026-12-26T10:00:00.000Z')
+      vi.setSystemTime(baseNow)
+      const onOpenUser = vi.fn()
+      const groupUsers: UserDirectoryEntry[] = [
+        {
+          id: ALICE_ID,
+          username: 'alice',
+          first_name: 'Alice',
+          last_name: null,
+          groups: ['admin', 'member'],
+        },
+        {
+          id: BOB_ID,
+          username: 'bob',
+          first_name: 'Bob',
+          last_name: null,
+          groups: ['member'],
+        },
+        {
+          id: CAROL_ID,
+          username: 'carol',
+          first_name: 'Carol',
+          last_name: null,
+          groups: ['member'],
+        },
+      ]
+
+      const rotatingDone = makeTask({
+        title: 'Rotate 3-way',
+        schedule: { every_minutes: 2 },
+        scheduleMode: 'after_completion',
+        rotationMode: 'rotate',
+        assignees: [ALICE_ID, BOB_ID, CAROL_ID],
+        rotateAfter: 1,
+        completions: [
+          {
+            id: newSectionId(),
+            count: 1,
+            completedBy: ALICE_ID,
+            completedAt: new Date(baseNow - 60_000).toISOString(),
+            completedAtMs: baseNow - 60_000,
+            conflictCount: 0,
+          },
+        ],
+      })
+
+      const takeoverDone = makeTask({
+        title: 'Takeover task',
+        schedule: { every_minutes: 1440 },
+        scheduleMode: 'after_completion',
+        rotationMode: 'rotate',
+        assignees: [ALICE_ID, BOB_ID, CAROL_ID],
+        rotateAfter: 1,
+        completions: [
+          {
+            id: newSectionId(),
+            count: 1,
+            completedBy: BOB_ID,
+            completedAt: new Date(baseNow - 60_000).toISOString(),
+            completedAtMs: baseNow - 60_000,
+            conflictCount: 0,
+          },
+        ],
+      })
+
+      const multiTurnSameNext = makeTask({
+        title: 'Two-turn first',
+        schedule: { every_minutes: 1440 },
+        scheduleMode: 'after_completion',
+        rotationMode: 'rotate',
+        assignees: [ALICE_ID, BOB_ID],
+        rotateAfter: 2,
+        completions: [
+          {
+            id: newSectionId(),
+            count: 1,
+            completedBy: ALICE_ID,
+            completedAt: new Date(baseNow - 60_000).toISOString(),
+            completedAtMs: baseNow - 60_000,
+            conflictCount: 0,
+          },
+        ],
+      })
+
+      const multiTurnRotated = makeTask({
+        title: 'Two-turn second',
+        schedule: { every_minutes: 1440 },
+        scheduleMode: 'after_completion',
+        rotationMode: 'rotate',
+        assignees: [ALICE_ID, BOB_ID],
+        rotateAfter: 2,
+        completions: [
+          {
+            id: newSectionId(),
+            count: 1,
+            completedBy: ALICE_ID,
+            completedAt: new Date(baseNow - 2 * 86_400_000).toISOString(),
+            completedAtMs: baseNow - 2 * 86_400_000,
+            conflictCount: 0,
+          },
+          {
+            id: newSectionId(),
+            count: 2,
+            completedBy: ALICE_ID,
+            completedAt: new Date(baseNow - 60_000).toISOString(),
+            completedAtMs: baseNow - 60_000,
+            conflictCount: 0,
+          },
+        ],
+      })
+
+      const fixedTakeoverDone = makeTask({
+        title: 'Fixed task',
+        schedule: { every_minutes: 1440 },
+        scheduleMode: 'after_completion',
+        rotationMode: 'rotate',
+        assignees: [ALICE_ID],
+        rotateAfter: 1,
+        completions: [
+          {
+            id: newSectionId(),
+            count: 1,
+            completedBy: BOB_ID,
+            completedAt: new Date(baseNow - 60_000).toISOString(),
+            completedAtMs: baseNow - 60_000,
+            conflictCount: 0,
+          },
+        ],
+      })
+
+      const randomDone = makeTask({
+        title: 'Random task',
+        schedule: { every_minutes: 2 },
+        scheduleMode: 'after_completion',
+        rotationMode: 'random',
+        assignees: [ALICE_ID, BOB_ID, CAROL_ID],
+        rotateAfter: 1,
+        rotationSeed: 7,
+        completions: [
+          {
+            id: newSectionId(),
+            count: 1,
+            completedBy: ALICE_ID,
+            completedAt: new Date(baseNow - 60_000).toISOString(),
+            completedAtMs: baseNow - 60_000,
+            conflictCount: 0,
+          },
+        ],
+      })
+
+      const unassignedDone = makeTask({
+        title: 'Unassigned task',
+        schedule: { every_minutes: 2 },
+        scheduleMode: 'after_completion',
+        rotationMode: 'unassigned',
+        assignees: [],
+        completions: [
+          {
+            id: newSectionId(),
+            count: 1,
+            completedBy: CAROL_ID,
+            completedAt: new Date(baseNow - 60_000).toISOString(),
+            completedAtMs: baseNow - 60_000,
+            conflictCount: 0,
+          },
+        ],
+      })
+
+      const groupDone = makeTask({
+        title: 'Admin group task',
+        schedule: { every_minutes: 1440 },
+        scheduleMode: 'after_completion',
+        rotationMode: 'unassigned',
+        assignees: [],
+        assigneeGroups: ['admin'],
+        completions: [
+          {
+            id: newSectionId(),
+            count: 1,
+            completedBy: BOB_ID,
+            completedAt: new Date(baseNow - 60_000).toISOString(),
+            completedAtMs: baseNow - 60_000,
+            conflictCount: 0,
+          },
+        ],
+      })
+
+      const { container } = render(RecurringTasksBlock, {
+        tasks: [
+          rotatingDone,
+          takeoverDone,
+          multiTurnSameNext,
+          multiTurnRotated,
+          fixedTakeoverDone,
+          randomDone,
+          unassignedDone,
+          groupDone,
+        ],
+        canWrite: true,
+        currentUserId: ALICE_ID,
+        users: groupUsers,
+        groups: [
+          { name: 'admin', builtin: true },
+          { name: 'member', builtin: true },
+        ],
+        writableUserIds: [ALICE_ID, BOB_ID, CAROL_ID],
+        onOpenUser,
+      })
+
+      const assigneeParts = (taskId: SectionId) => {
+        const row = container.querySelector(
+          `tr.recurring-row[data-task-id="${taskId}"]`,
+        ) as HTMLElement
+        return {
+          status: row.getAttribute('data-status'),
+          primaryRow: row.querySelector('.recurring-assignee-row'),
+          primaryButton: row.querySelector(
+            '.recurring-assignee-cell .recurring-member-link',
+          ) as HTMLButtonElement | null,
+          meta: row
+            .querySelector('.recurring-assignee-cell .recurring-rotation-meta')
+            ?.textContent?.trim(),
+        }
+      }
+
+      const rot = assigneeParts(rotatingDone.id)
+      expect(rot.status).toBe('done')
+      expect(rot.primaryButton?.textContent?.trim()).toBe('Alice')
+      expect(rot.primaryRow?.getAttribute('title')).toBe('Completed by Alice')
+      expect(rot.meta).toBe('Next: Bob')
+      await fireEvent.click(rot.primaryButton as HTMLButtonElement)
+      expect(onOpenUser).toHaveBeenCalledWith(ALICE_ID)
+
+      const takeover = assigneeParts(takeoverDone.id)
+      expect(takeover.primaryButton?.textContent?.trim()).toBe('Bob')
+      expect(takeover.meta).toBe('Next: Alice')
+
+      const turn1 = assigneeParts(multiTurnSameNext.id)
+      expect(turn1.primaryButton?.textContent?.trim()).toBe('Alice')
+      expect(turn1.meta).toBe('Next: Alice · 2/2')
+
+      const turn2 = assigneeParts(multiTurnRotated.id)
+      expect(turn2.primaryButton?.textContent?.trim()).toBe('Alice')
+      expect(turn2.meta).toBe('Next: Bob · 1/2')
+
+      const fixed = assigneeParts(fixedTakeoverDone.id)
+      expect(fixed.primaryButton?.textContent?.trim()).toBe('Bob')
+      expect(fixed.meta).toBe('Next: Alice')
+
+      const rand = assigneeParts(randomDone.id)
+      expect(rand.primaryButton?.textContent?.trim()).toBe('Alice')
+      expect(rand.meta).toMatch(/^Next: (Alice|Bob|Carol) · Random$/)
+      const expectedRandomNext = rand.meta?.match(
+        /^Next: (Alice|Bob|Carol) · Random$/,
+      )?.[1]
+
+      const unassigned = assigneeParts(unassignedDone.id)
+      expect(unassigned.primaryButton?.textContent?.trim()).toBe('Carol')
+      expect(unassigned.meta).toBe('Next: Unassigned')
+
+      const group = assigneeParts(groupDone.id)
+      expect(group.primaryButton?.textContent?.trim()).toBe('Bob')
+      expect(group.meta).toBe('Next: Admin')
+
+      await fireEvent.click(
+        screen.getByRole('button', { name: 'Sort by Assignee' }),
+      )
+      const sortedNames = [
+        ...container.querySelectorAll(
+          'tr.recurring-row .recurring-assignee-cell .recurring-member-link',
+        ),
+      ].map((el) => el.textContent?.trim())
+      expect(sortedNames).toEqual([
+        'Alice',
+        'Alice',
+        'Alice',
+        'Alice',
+        'Bob',
+        'Bob',
+        'Bob',
+        'Carol',
+      ])
+
+      await vi.advanceTimersByTimeAsync(60_000)
+
+      const rotDue = assigneeParts(rotatingDone.id)
+      expect(rotDue.status).toBe('due')
+      expect(rotDue.primaryButton?.textContent?.trim()).toBe('Bob')
+      expect(rotDue.primaryRow?.getAttribute('title')).toBeNull()
+      expect(rotDue.meta).toBe('Next: Carol')
+
+      const randDue = assigneeParts(randomDone.id)
+      expect(randDue.status).toBe('due')
+      expect(randDue.primaryButton?.textContent?.trim()).toBe(expectedRandomNext)
+
+      const unassignedDue = assigneeParts(unassignedDone.id)
+      expect(unassignedDue.status).toBe('due')
+      expect(unassignedDue.primaryButton).toBeNull()
+      expect(
+        container
+          .querySelector(
+            `tr.recurring-row[data-task-id="${unassignedDone.id}"] .recurring-assignee-cell`,
+          )
+          ?.textContent?.trim(),
+      ).toBe('Unassigned')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
