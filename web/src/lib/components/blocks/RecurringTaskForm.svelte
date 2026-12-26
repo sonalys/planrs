@@ -76,6 +76,7 @@
     recurringWasmVersion,
     waitForRecurringWasm,
   } from "@/lib/api/recurringWasm.svelte";
+  import { isWasmLoaded } from "@/lib/api/wasm";
   import {
     evaluateRecurringTask,
     nextRecurringScheduleOccurrence,
@@ -287,10 +288,23 @@
     return targetCount === nextCount ? source.nextDueAtMs : null;
   }
 
+  function activeCustomNextAssignee(
+    source: RecurringTaskState | null,
+  ): UserId | null {
+    if (!source || !source.nextAssignee) return null;
+    const nextCount = (source.completions.at(-1)?.count ?? 0) + 1;
+    const targetCount = source.nextAssigneeCount ?? 1;
+    return targetCount === nextCount ? source.nextAssignee : null;
+  }
+
   const formNowMs = Date.now();
   const init = untrack(() => buildInitialDraft(initial));
   const initialCustomDueAtMs = untrack(() => activeCustomDueMs(initial));
   const initialHasCustomNextDue = initialCustomDueAtMs !== null;
+  const initialCustomNextAssignee = untrack(() =>
+    activeCustomNextAssignee(initial),
+  );
+  const initialHasCustomNextAssignee = initialCustomNextAssignee !== null;
   const initialNextDueZone =
     init.preset === "interval"
       ? defaultTimeZone()
@@ -328,6 +342,10 @@
   let assignees = $state<UserId[]>(init.assignees);
   let assigneeGroups = $state<string[]>(init.assigneeGroups);
   let rotateAfter = $state(init.rotateAfter);
+  let nextAssigneeId = $state<UserId | "">(initialCustomNextAssignee ?? "");
+  let customNextAssignee = $state(initialHasCustomNextAssignee);
+  let nextAssigneeEditedInSession = $state(false);
+  let clearedNextAssignee = $state(false);
   let addTargetValue = $state("");
   type FormErrorField =
     | "title"
@@ -835,6 +853,122 @@
     }
   }
 
+  const autoAssigneeEval = $derived.by(() => {
+    void recurringWasmVersion();
+    if (rotationMode === "unassigned") return null;
+    const parsedRotate = Number(rotateAfter);
+    const validRotate =
+      Number.isInteger(parsedRotate) &&
+      parsedRotate >= 1 &&
+      parsedRotate <= MAX_ROTATE_AFTER
+        ? parsedRotate
+        : 1;
+    const previewTask: RecurringTaskState = initial
+      ? {
+          ...initial,
+          rotationMode,
+          poolMode,
+          assignees: [...assignees],
+          assigneeGroups: [...assigneeGroups],
+          rotateAfter: validRotate,
+          nextAssignee: undefined,
+          nextAssigneeCount: null,
+        }
+      : {
+          id: "01900000-0000-7000-8000-000000000000" as RecurringTaskState["id"],
+          title: title.trim() || "Task",
+          schedule: builtSchedule ?? { cron: "0 9 * * 1,4", time_zone: "UTC" },
+          scheduleMode,
+          rotationMode,
+          poolMode,
+          assignees: [...assignees],
+          assigneeGroups: [...assigneeGroups],
+          rotateAfter: validRotate,
+          rotationSeed: 0,
+          createdAt: new Date(formNowMs).toISOString(),
+          createdAtMs: formNowMs,
+          completions: [],
+        };
+    return evaluateRecurringTask(previewTask, formNowMs, writableUserIds, users);
+  });
+
+  const nextAssigneePool = $derived<UserId[]>(
+    autoAssigneeEval?.eligibleAssignees ?? [],
+  );
+
+  const autoNextAssigneeId = $derived<UserId | "">(
+    !isEditing && rotationMode === "random"
+      ? ""
+      : (autoAssigneeEval?.currentAssignee ?? ""),
+  );
+
+  const showNextAssigneeControl = $derived(
+    rotationMode !== "unassigned" && nextAssigneePool.length > 1,
+  );
+
+  const nextAssigneeOptions = $derived.by<SelectOption[]>(() => {
+    const opts: SelectOption[] = [];
+    if (!isEditing && rotationMode === "random") {
+      opts.push({ value: "", label: "Random (automatic)" });
+    }
+    for (const id of nextAssigneePool) {
+      opts.push({ value: id, label: memberInfo(id).name });
+    }
+    return opts;
+  });
+
+  $effect(() => {
+    void recurringWasmVersion();
+    const pool = nextAssigneePool;
+    const autoId = autoNextAssigneeId;
+    if (rotationMode === "unassigned") {
+      if (customNextAssignee) {
+        customNextAssignee = false;
+        nextAssigneeEditedInSession = false;
+        clearedNextAssignee = initialHasCustomNextAssignee;
+      }
+      nextAssigneeId = "";
+      return;
+    }
+    if (!isWasmLoaded()) return;
+    if (
+      customNextAssignee &&
+      (pool.length <= 1 ||
+        nextAssigneeId === "" ||
+        !pool.includes(nextAssigneeId))
+    ) {
+      customNextAssignee = false;
+      nextAssigneeEditedInSession = false;
+      clearedNextAssignee = initialHasCustomNextAssignee;
+      nextAssigneeId = autoId;
+      return;
+    }
+    if (!customNextAssignee) {
+      nextAssigneeId = autoId;
+    }
+  });
+
+  function handleNextAssigneeChange(next: string): void {
+    interacted = true;
+    const autoId = autoNextAssigneeId;
+    if (next === "" || next === autoId) {
+      resetNextAssigneeToRotation();
+      return;
+    }
+    nextAssigneeId = next as UserId;
+    customNextAssignee = true;
+    nextAssigneeEditedInSession = true;
+    clearedNextAssignee = false;
+  }
+
+  function resetNextAssigneeToRotation(): void {
+    interacted = true;
+    customNextAssignee = false;
+    nextAssigneeEditedInSession = false;
+    clearedNextAssignee = initialHasCustomNextAssignee;
+    nextAssigneeId = autoNextAssigneeId;
+  }
+
   function shouldIgnoreUntouchedEmptySubmit(): boolean {
     return !isEditing && title.trim() === "" && !interacted;
   }
@@ -1000,6 +1134,18 @@
     } else if (clearedNextDue) {
       nextDueAt = null;
     }
+    let nextAssignee: UserId | null | undefined;
+    if (rotationMode === "unassigned") {
+      if (initialHasCustomNextAssignee) nextAssignee = null;
+    } else if (
+      customNextAssignee &&
+      nextAssigneeEditedInSession &&
+      nextAssigneeId !== ""
+    ) {
+      nextAssignee = nextAssigneeId;
+    } else if (clearedNextAssignee) {
+      nextAssignee = null;
+    }
     formError = "";
     formErrorField = null;
     onsubmit({
@@ -1014,6 +1160,7 @@
         : {}),
       rotateAfter: rotationMode === "unassigned" ? 1 : parsedRotateAfter,
       ...(nextDueAt !== undefined ? { nextDueAt } : {}),
+      ...(nextAssignee !== undefined ? { nextAssignee } : {}),
     });
   }
 
@@ -1645,6 +1792,48 @@
             </span>
           {/if}
         </div>
+
+        {#if showNextAssigneeControl}
+          <label class="recurring-form-label" for={`${uid}-next-assignee`}>
+            Next assignee
+          </label>
+          <div class="recurring-form-control recurring-form-stack">
+            <div class="recurring-form-inline">
+              <Select
+                id={`${uid}-next-assignee`}
+                name="nextAssignee"
+                ariaDescribedby={`${uid}-next-assignee-hint`}
+                value={nextAssigneeId}
+                options={nextAssigneeOptions}
+                onchange={handleNextAssigneeChange}
+              />
+              {#if customNextAssignee}
+                <button
+                  type="button"
+                  class="secondary small"
+                  aria-label="Reset next assignee to rotation"
+                  onclick={resetNextAssigneeToRotation}
+                >
+                  Reset
+                </button>
+              {/if}
+            </div>
+            <span class="recurring-field-hint" id={`${uid}-next-assignee-hint`}>
+              {#if customNextAssignee}
+                Applies to the next completion, then resumes {rotationMode ===
+                "random"
+                  ? "random selection"
+                  : "rotation"}.
+              {:else if rotationMode === "random"}
+                {isEditing
+                  ? "Selected automatically for the next occurrence."
+                  : "Picked automatically unless you choose who goes first."}
+              {:else}
+                Follows the rotation order unless changed for the next occurrence.
+              {/if}
+            </span>
+          </div>
+        {/if}
       {/if}
     </div>
   </div>

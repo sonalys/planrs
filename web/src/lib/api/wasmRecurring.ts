@@ -12,6 +12,7 @@ import {
   newSectionId,
   type SectionId,
   trySectionId,
+  tryUserId,
   type UserId,
 } from '@/lib/models/ids'
 import {
@@ -147,6 +148,10 @@ export function normalizeRecurringTask(
   const nextDueCount = nextDue
     ? (parseNextDueCount(block.nextDueCount) ?? 1)
     : null
+  const nextAssignee = tryUserId(block.nextAssignee)
+  const nextAssigneeCount = nextAssignee
+    ? (parseNextDueCount(block.nextAssigneeCount) ?? 1)
+    : null
   const completions = resolveRecurringCompletions(completionBlocks)
   return {
     id,
@@ -164,6 +169,8 @@ export function normalizeRecurringTask(
     ...(nextDue ? { nextDueAt: nextDue.iso } : {}),
     nextDueAtMs: nextDue ? nextDue.ms : null,
     nextDueCount,
+    ...(nextAssignee ? { nextAssignee } : {}),
+    nextAssigneeCount,
     completions,
   }
 }
@@ -216,6 +223,9 @@ export function newRecurringTaskBlock(
       ...(typeof input.nextDueAt === 'string'
         ? { nextDueAt: input.nextDueAt, nextDueCount: 1 }
         : {}),
+      ...(typeof input.nextAssignee === 'string'
+        ? { nextAssignee: input.nextAssignee, nextAssigneeCount: 1 }
+        : {}),
     },
   }
 }
@@ -250,6 +260,8 @@ export function resolveTaskAssignee(
   > & {
     poolMode?: RecurringPoolMode
     assigneeGroups?: readonly string[]
+    nextAssignee?: UserId | null
+    nextAssigneeCount?: number | null
     completions?: readonly Pick<RecurringCompletionState, 'completedBy'>[]
   },
   completedCount: number,
@@ -269,6 +281,12 @@ export function resolveTaskAssignee(
         rotationSeed: task.rotationSeed,
         completedCount: Math.max(0, Math.floor(completedCount)),
         completions: task.completions ?? [],
+        ...(task.nextAssignee != null
+          ? {
+              nextAssignee: task.nextAssignee,
+              nextAssigneeCount: task.nextAssigneeCount ?? 1,
+            }
+          : {}),
         ...(writableUserIds != null ? { writableUserIds } : {}),
         ...(users != null ? { users } : {}),
       }),

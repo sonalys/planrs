@@ -32,6 +32,7 @@ import {
   type DocumentId,
   newSectionId,
   type SectionId,
+  tryUserId,
   type UserId,
 } from '@/lib/models/ids'
 import {
@@ -298,24 +299,56 @@ export async function updateRecurringTask(
       existing.nextDueCount >= 1
         ? existing.nextDueCount
         : null
+    let existingNextCount: number | null = null
+    const resolveCurrentNextCount = (): number => {
+      if (existingNextCount === null) {
+        const existingCompletions = resolveRecurringCompletions(
+          readBlocksInside(document, taskId),
+        )
+        existingNextCount = (existingCompletions.at(-1)?.count ?? 0) + 1
+      }
+      return existingNextCount
+    }
     let nextDueAtValue: string | null = prevNextDueAt
     let nextDueCountValue: number | null = prevNextDueCount
     if (normalized.nextDueAt === null) {
       nextDueAtValue = null
       nextDueCountValue = null
     } else if (typeof normalized.nextDueAt === 'string') {
-      const existingCompletions = resolveRecurringCompletions(
-        readBlocksInside(document, taskId),
-      )
-      const currentNextCount = (existingCompletions.at(-1)?.count ?? 0) + 1
       nextDueAtValue = normalized.nextDueAt
-      nextDueCountValue = currentNextCount
+      nextDueCountValue = resolveCurrentNextCount()
     }
     const includeNextDueFields =
       prevNextDueAt !== null ||
       prevNextDueCount !== null ||
       nextDueAtValue !== null ||
       nextDueCountValue !== null
+    const prevNextAssignee = tryUserId(existing.nextAssignee)
+    const prevNextAssigneeCount =
+      typeof existing.nextAssigneeCount === 'number' &&
+      Number.isInteger(existing.nextAssigneeCount) &&
+      existing.nextAssigneeCount >= 1
+        ? existing.nextAssigneeCount
+        : prevNextAssignee !== null
+          ? 1
+          : null
+    let nextAssigneeValue: UserId | null = prevNextAssignee
+    let nextAssigneeCountValue: number | null = prevNextAssigneeCount
+    if (
+      normalized.rotationMode === 'unassigned' ||
+      normalized.nextAssignee === null
+    ) {
+      nextAssigneeValue = null
+      nextAssigneeCountValue = null
+    } else if (typeof normalized.nextAssignee === 'string') {
+      nextAssigneeValue = normalized.nextAssignee
+      nextAssigneeCountValue = resolveCurrentNextCount()
+    }
+    const includeNextAssigneeFields =
+      prevNextAssignee !== null ||
+      prevNextAssigneeCount !== null ||
+      nextAssigneeValue !== null ||
+      nextAssigneeCountValue !== null
     const prevAssigneeGroups = parseAssigneeGroups(existing.assigneeGroups)
     const nextAssigneeGroups = parseAssigneeGroups(normalized.assigneeGroups)
     const includeAssigneeGroups =
@@ -337,6 +370,12 @@ export async function updateRecurringTask(
       ...(includeNextDueFields
         ? { nextDueAt: nextDueAtValue, nextDueCount: nextDueCountValue }
         : {}),
+      ...(includeNextAssigneeFields
+        ? {
+            nextAssignee: nextAssigneeValue,
+            nextAssigneeCount: nextAssigneeCountValue,
+          }
+        : {}),
     }
     previousFields = {
       title: existing.title ?? '',
@@ -352,6 +391,12 @@ export async function updateRecurringTask(
       ...(prevSeed !== undefined ? { rotationSeed: prevSeed } : {}),
       ...(includeNextDueFields
         ? { nextDueAt: prevNextDueAt, nextDueCount: prevNextDueCount }
+        : {}),
+      ...(includeNextAssigneeFields
+        ? {
+            nextAssignee: prevNextAssignee,
+            nextAssigneeCount: prevNextAssigneeCount,
+          }
         : {}),
     }
     if (sameValue(previousFields, fields)) {

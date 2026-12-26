@@ -1243,6 +1243,8 @@ describe('DR-0099 rich opaque blocks in page clipboard', () => {
             rotateAfter: 1,
             rotationSeed: 42,
             createdAt: '2026-12-01T08:00:00.000Z',
+            nextAssignee: bob,
+            nextAssigneeCount: 2,
             completions: [
               {
                 count: 1,
@@ -1293,6 +1295,10 @@ describe('DR-0099 rich opaque blocks in page clipboard', () => {
         (item.block as CoreBlock).type === 'recurring_task',
     )
     expect(taskBlocks).toHaveLength(2)
+    expect(taskBlocks[0]?.block).toMatchObject({
+      nextAssignee: bob,
+      nextAssigneeCount: 2,
+    })
     expect(taskBlocks[1]?.block).toMatchObject({
       assigneeGroups: ['admin'],
       nextDueAt: '2026-12-20T09:00:00.000Z',

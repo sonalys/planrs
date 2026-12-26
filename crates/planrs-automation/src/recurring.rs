@@ -64,6 +64,8 @@ pub struct RecurringTaskRecord {
     pub next_due_at: Option<String>,
     pub next_due_at_ms: Option<i64>,
     pub next_due_count: Option<u64>,
+    pub next_assignee: Option<String>,
+    pub next_assignee_count: Option<u64>,
     pub completions: Vec<RecurringCompletionRecord>,
 }
 
@@ -92,6 +94,10 @@ pub struct RecurringTaskIndexMetadata {
     pub last_completion_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_completed_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_assignee: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_assignee_count: Option<u64>,
 }
 
 impl RecurringTaskIndexMetadata {
@@ -130,6 +136,8 @@ impl RecurringTaskIndexMetadata {
             actor_order,
             last_completion_id: task.completions.last().map(|entry| entry.id.clone()),
             last_completed_by: eval.last_completed_by.clone(),
+            next_assignee: task.next_assignee.clone(),
+            next_assignee_count: task.next_assignee_count,
         }
     }
 }
@@ -585,6 +593,22 @@ pub fn parse_recurring_task_block(
         }
         None => (None, None, None),
     };
+    let (next_assignee, next_assignee_count) = match object
+        .get("nextAssignee")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        Some(user_id) => {
+            let count = object
+                .get("nextAssigneeCount")
+                .and_then(Value::as_u64)
+                .filter(|count| *count >= 1)
+                .unwrap_or(1);
+            (Some(user_id.to_owned()), Some(count))
+        }
+        None => (None, None),
+    };
     let completions = resolve_completions(completion_blocks);
     Some(RecurringTaskRecord {
         id,
@@ -603,6 +627,8 @@ pub fn parse_recurring_task_block(
         next_due_at,
         next_due_at_ms,
         next_due_count,
+        next_assignee,
+        next_assignee_count,
         completions,
     })
 }
@@ -791,6 +817,42 @@ pub fn resolve_task_assignee<'a>(
         completion_actors,
         writable_user_ids,
         group_members,
+        None,
+    )
+}
+
+#[must_use]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "evaluates recurring rotation and random selection with an optional next-assignee override"
+)]
+pub fn resolve_task_assignee_with_override<'a>(
+    task_id: &str,
+    rotation_mode: &str,
+    pool_mode: &str,
+    assignees: &[String],
+    assignee_groups: &[String],
+    rotate_after: u64,
+    rotation_seed: u32,
+    completed_count: u64,
+    completion_actors: impl Iterator<Item = &'a str>,
+    writable_user_ids: Option<&[String]>,
+    group_members: Option<&BTreeMap<String, Vec<String>>>,
+    override_assignee: Option<&str>,
+) -> RecurringAssigneeResolution {
+    resolve_assignees_from_parts(
+        task_id,
+        rotation_mode,
+        pool_mode,
+        assignees,
+        assignee_groups,
+        rotate_after,
+        rotation_seed,
+        completed_count,
+        completion_actors,
+        writable_user_ids,
+        group_members,
+        override_assignee,
     )
 }
 
@@ -810,6 +872,7 @@ fn resolve_assignees_from_parts<'a>(
     completion_actors: impl Iterator<Item = &'a str>,
     writable_user_ids: Option<&[String]>,
     group_members: Option<&BTreeMap<String, Vec<String>>>,
+    override_assignee: Option<&str>,
 ) -> RecurringAssigneeResolution {
     let EligibleAssignees {
         eligible: pool,
@@ -835,7 +898,7 @@ fn resolve_assignees_from_parts<'a>(
     let rotate_after = rotate_after.max(1);
     if rotation_mode == "rotate" {
         let mut completion_actors = completion_actors.peekable();
-        if completion_actors.peek().is_some() {
+        let (mut queue, mut streak) = if completion_actors.peek().is_some() {
             let mut queue = pool;
             let mut streak: u64 = 0;
             for actor_id in completion_actors {
@@ -864,40 +927,41 @@ fn resolve_assignees_from_parts<'a>(
                     }
                 }
             }
-            let current = queue.first().cloned();
-            let next = if streak.saturating_add(1) < rotate_after {
-                current.clone()
-            } else {
-                queue.get(1).or_else(|| queue.first()).cloned()
-            };
-            return RecurringAssigneeResolution {
-                current_assignee: current,
-                next_assignee: next,
-                turn_index: streak.saturating_add(1),
-                turn_total: rotate_after,
-                eligible_assignees: queue,
-                ineligible_assignees: ineligible,
-            };
+            (queue, streak)
+        } else {
+            let len = pool.len() as u64;
+            let slot = completed_count / rotate_after;
+            let streak = completed_count % rotate_after;
+            let start = usize::try_from(slot % len).unwrap_or(0);
+            let mut ordered = Vec::with_capacity(pool.len());
+            ordered.extend_from_slice(&pool[start..]);
+            ordered.extend_from_slice(&pool[..start]);
+            (ordered, streak)
+        };
+        if let Some(target_id) = override_assignee
+            && let Some(pos) = queue.iter().position(|id| id == target_id)
+            && pos > 0
+        {
+            let target = queue.remove(pos);
+            if streak > 0 {
+                let interrupted = queue.remove(0);
+                queue.push(interrupted);
+            }
+            queue.insert(0, target);
+            streak = 0;
         }
-        let len = pool.len() as u64;
-        let slot = completed_count / rotate_after;
-        let next_slot = completed_count.saturating_add(1) / rotate_after;
-        let turn_index = (completed_count % rotate_after).saturating_add(1);
-        let start = usize::try_from(slot % len).unwrap_or(0);
-        let current = pool.get(start).cloned();
-        let next = usize::try_from(next_slot % len)
-            .ok()
-            .and_then(|i| pool.get(i))
-            .cloned();
-        let mut ordered = Vec::with_capacity(pool.len());
-        ordered.extend_from_slice(&pool[start..]);
-        ordered.extend_from_slice(&pool[..start]);
+        let current = queue.first().cloned();
+        let next = if streak.saturating_add(1) < rotate_after {
+            current.clone()
+        } else {
+            queue.get(1).or_else(|| queue.first()).cloned()
+        };
         return RecurringAssigneeResolution {
             current_assignee: current,
             next_assignee: next,
-            turn_index,
+            turn_index: streak.saturating_add(1),
             turn_total: rotate_after,
-            eligible_assignees: ordered,
+            eligible_assignees: queue,
             ineligible_assignees: ineligible,
         };
     }
@@ -913,8 +977,11 @@ fn resolve_assignees_from_parts<'a>(
             .and_then(|i| pool.get(i))
             .cloned()
     };
+    let current_assignee = override_assignee
+        .and_then(|target_id| pool.iter().find(|id| id.as_str() == target_id).cloned())
+        .or_else(|| pick(slot));
     RecurringAssigneeResolution {
-        current_assignee: pick(slot),
+        current_assignee,
         next_assignee: pick(next_slot),
         turn_index,
         turn_total: rotate_after,
@@ -929,6 +996,11 @@ fn resolve_assignees(
     writable_user_ids: Option<&[String]>,
     group_members: Option<&BTreeMap<String, Vec<String>>>,
 ) -> RecurringAssigneeResolution {
+    let next_count = completed_count.saturating_add(1);
+    let active_override = task
+        .next_assignee
+        .as_deref()
+        .filter(|_| task.next_assignee_count.unwrap_or(1) == next_count);
     resolve_assignees_from_parts(
         &task.id,
         &task.rotation_mode,
@@ -943,6 +1015,7 @@ fn resolve_assignees(
             .map(|entry| entry.completed_by.as_str()),
         writable_user_ids,
         group_members,
+        active_override,
     )
 }
 
@@ -995,6 +1068,10 @@ pub fn evaluate_indexed_recurring_task_with_groups(
 ) -> RecurringTaskEvaluation {
     const MINUTE_MS: i64 = 60_000;
     let next_count = meta.completed_count.saturating_add(1);
+    let active_override = meta
+        .next_assignee
+        .as_deref()
+        .filter(|_| meta.next_assignee_count.unwrap_or(1) == next_count);
     let resolution = resolve_assignees_from_parts(
         task_id,
         &meta.rotation_mode,
@@ -1014,6 +1091,7 @@ pub fn evaluate_indexed_recurring_task_with_groups(
             .map(String::as_str),
         writable_user_ids,
         group_members,
+        active_override,
     );
     let ms = meta.due_at_ms.unwrap_or(fire_at_ms);
     let status = if now_ms < ms {
@@ -1640,6 +1718,8 @@ mod tests {
             actor_order: vec![],
             last_completion_id: None,
             last_completed_by: None,
+            next_assignee: None,
+            next_assignee_count: None,
         };
         let eval1 = evaluate_indexed_recurring_task("t1", "b1", 1_000_000, &meta, 2_000_000, None);
         assert_eq!(eval1.next_count, u64::MAX);
@@ -1670,6 +1750,8 @@ mod tests {
             next_due_at: None,
             next_due_at_ms: None,
             next_due_count: None,
+            next_assignee: None,
+            next_assignee_count: None,
             completions: vec![],
         };
         let eval3 = evaluate_recurring_task(&rec, i64::MAX, None);
@@ -2309,5 +2391,129 @@ mod tests {
         assert_eq!(single_res.next_assignee.as_deref(), Some("alice"));
         assert_eq!(single_res.turn_index, 3);
         assert_eq!(single_res.turn_total, 3);
+    }
+
+    #[test]
+    fn next_assignee_override_applies_across_modes_and_expires_on_completion() {
+        let writers = vec!["alice".to_owned(), "bob".to_owned(), "carol".to_owned()];
+        let created = "2026-12-01T09:00:00.000Z";
+        let now_ms = chrono::DateTime::parse_from_rfc3339("2026-12-01T10:00:00.000Z")
+            .unwrap()
+            .timestamp_millis();
+
+        let initial_override = json!({
+            "id": "t-override-1",
+            "type": "recurring_task",
+            "title": "Clean bowl",
+            "schedule": { "every_minutes": 1440 },
+            "scheduleMode": "after_completion",
+            "rotationMode": "rotate",
+            "assignees": ["alice", "bob", "carol"],
+            "rotateAfter": 1,
+            "createdAt": created,
+            "nextAssignee": "carol",
+            "nextAssigneeCount": 1
+        });
+        let parsed = parse_recurring_task_block(&initial_override, "r-1", &[]).unwrap();
+        let eval_first = evaluate_recurring_task(&parsed, now_ms, Some(&writers));
+        assert_eq!(eval_first.assignee.as_deref(), Some("carol"));
+        assert_eq!(eval_first.next_assignee.as_deref(), Some("alice"));
+        assert_eq!(eval_first.eligible_assignees, vec!["carol", "alice", "bob"]);
+
+        let comp_1 = vec![json!({
+            "id": "c-1",
+            "type": "recurring_completion",
+            "count": 1,
+            "completedBy": "carol",
+            "completedAt": "2026-12-02T09:00:00.000Z"
+        })];
+        let after_first = parse_recurring_task_block(&initial_override, "r-1", &comp_1).unwrap();
+        let eval_after_first = evaluate_recurring_task(&after_first, now_ms, Some(&writers));
+        assert_eq!(eval_after_first.assignee.as_deref(), Some("alice"));
+        assert_eq!(eval_after_first.next_assignee.as_deref(), Some("bob"));
+
+        let done_override = json!({
+            "id": "t-override-2",
+            "type": "recurring_task",
+            "title": "Clean bowl",
+            "schedule": { "every_minutes": 1440 },
+            "scheduleMode": "after_completion",
+            "rotationMode": "rotate",
+            "assignees": ["alice", "bob", "carol"],
+            "rotateAfter": 2,
+            "createdAt": created,
+            "nextAssignee": "carol",
+            "nextAssigneeCount": 2
+        });
+        let comp_alice = vec![json!({
+            "id": "c-1",
+            "type": "recurring_completion",
+            "count": 1,
+            "completedBy": "alice",
+            "completedAt": "2026-12-01T09:30:00.000Z"
+        })];
+        let parsed_multi = parse_recurring_task_block(&done_override, "r-1", &comp_alice).unwrap();
+        let eval_multi = evaluate_recurring_task(&parsed_multi, now_ms, Some(&writers));
+        assert_eq!(eval_multi.status, "done");
+        assert_eq!(eval_multi.assignee.as_deref(), Some("carol"));
+        assert_eq!(eval_multi.next_assignee.as_deref(), Some("carol"));
+        assert_eq!(eval_multi.turn_index, 1);
+        assert_eq!(eval_multi.turn_total, 2);
+
+        let comp_two = vec![
+            comp_alice[0].clone(),
+            json!({
+                "id": "c-2",
+                "type": "recurring_completion",
+                "count": 2,
+                "completedBy": "carol",
+                "completedAt": "2026-12-02T09:30:00.000Z"
+            }),
+        ];
+        let after_multi = parse_recurring_task_block(&done_override, "r-1", &comp_two).unwrap();
+        let eval_after_multi = evaluate_recurring_task(&after_multi, now_ms, Some(&writers));
+        assert_eq!(eval_after_multi.assignee.as_deref(), Some("carol"));
+        assert_eq!(eval_after_multi.next_assignee.as_deref(), Some("bob"));
+        assert_eq!(eval_after_multi.turn_index, 2);
+        assert_eq!(eval_after_multi.turn_total, 2);
+
+        let restricted_writers = vec!["alice".to_owned(), "bob".to_owned()];
+        let eval_ineligible = evaluate_recurring_task(&parsed, now_ms, Some(&restricted_writers));
+        assert_eq!(eval_ineligible.assignee.as_deref(), Some("alice"));
+
+        let random_base = json!({
+            "id": "t-override-random",
+            "type": "recurring_task",
+            "title": "Random chore",
+            "schedule": { "every_minutes": 1440 },
+            "scheduleMode": "after_completion",
+            "rotationMode": "random",
+            "assignees": ["alice", "bob", "carol"],
+            "rotateAfter": 1,
+            "rotationSeed": 99,
+            "createdAt": created
+        });
+        let random_auto = parse_recurring_task_block(&random_base, "r-1", &[]).unwrap();
+        let eval_random_auto = evaluate_recurring_task(&random_auto, now_ms, Some(&writers));
+        let different_user = writers
+            .iter()
+            .find(|id| Some(id.as_str()) != eval_random_auto.assignee.as_deref())
+            .unwrap()
+            .clone();
+        let mut random_override_json = random_base;
+        random_override_json["nextAssignee"] = json!(different_user);
+        random_override_json["nextAssigneeCount"] = json!(1);
+        let random_override =
+            parse_recurring_task_block(&random_override_json, "r-1", &[]).unwrap();
+        let eval_random_override =
+            evaluate_recurring_task(&random_override, now_ms, Some(&writers));
+        assert_eq!(
+            eval_random_override.assignee.as_deref(),
+            Some(different_user.as_str())
+        );
+        assert_eq!(
+            eval_random_override.next_assignee,
+            eval_random_auto.next_assignee
+        );
     }
 }
