@@ -1391,4 +1391,95 @@ describe('RecurringTasksBlock (browser)', () => {
       host.remove()
     }
   })
+
+  it('shows the completer and upcoming next assignee on done rows without horizontal overflow and transitions cleanly on undo', async () => {
+    await initWasm()
+    await page.viewport(1024, 768)
+    const now = Date.now()
+    const completionId = newSectionId()
+    const doneTask: RecurringTaskState = {
+      id: newSectionId(),
+      title: 'Clean cat bowl',
+      schedule: { every_minutes: 7 * 1440 },
+      scheduleMode: 'after_completion',
+      rotationMode: 'rotate',
+      poolMode: 'include',
+      assignees: [ALICE_ID, BOB_ID, CAROL_ID],
+      rotateAfter: 1,
+      rotationSeed: 12,
+      createdAt: new Date(now - 10 * 86_400_000).toISOString(),
+      createdAtMs: now - 10 * 86_400_000,
+      completions: [
+        {
+          id: completionId,
+          count: 1,
+          completedBy: BOB_ID,
+          completedAt: new Date(now - 60_000).toISOString(),
+          completedAtMs: now - 60_000,
+          conflictCount: 0,
+        },
+      ],
+    }
+
+    const host = document.createElement('div')
+    host.style.width = '664px'
+    document.body.append(host)
+
+    try {
+      const { container, rerender } = render(RecurringTasksBlock, {
+        target: host,
+        props: {
+          tasks: [doneTask],
+          canWrite: true,
+          currentUserId: ALICE_ID,
+          users: USERS,
+          writableUserIds: [ALICE_ID, BOB_ID, CAROL_ID],
+          onUndoCompletion: async () => {
+            await rerender({
+              tasks: [{ ...doneTask, completions: [] }],
+              canWrite: true,
+              currentUserId: ALICE_ID,
+              users: USERS,
+              writableUserIds: [ALICE_ID, BOB_ID, CAROL_ID],
+            })
+          },
+        },
+      })
+
+      const wrap = container.querySelector('.recurring-table-wrap') as HTMLElement
+      const row = container.querySelector('tr.recurring-row') as HTMLElement
+      const assigneeRow = row.querySelector(
+        '.recurring-assignee-row',
+      ) as HTMLElement
+      const assigneeName = row.querySelector(
+        '.recurring-assignee-name',
+      ) as HTMLElement
+      const rotationMeta = row.querySelector(
+        '.recurring-rotation-meta',
+      ) as HTMLElement
+
+      expect(row.dataset.status).toBe('done')
+      expect(assigneeName.textContent?.trim()).toBe('Bob')
+      expect(rotationMeta.textContent?.trim()).toBe('Next: Alice')
+      expect(wrap.scrollWidth).toBeLessThanOrEqual(wrap.clientWidth + 2)
+      expect(assigneeRow.getBoundingClientRect().height).toBeLessThanOrEqual(24)
+      expect(rotationMeta.getBoundingClientRect().height).toBeLessThanOrEqual(24)
+
+      const checkBtn = row.querySelector(
+        '.recurring-check-btn',
+      ) as HTMLButtonElement
+      await userEvent.click(checkBtn)
+      await waitFor(() => {
+        expect(row.dataset.status).toBe('overdue')
+        expect(
+          row.querySelector('.recurring-assignee-name')?.textContent?.trim(),
+        ).toBe('Alice')
+        expect(
+          row.querySelector('.recurring-rotation-meta')?.textContent?.trim(),
+        ).toBe('Next: Bob')
+      })
+    } finally {
+      host.remove()
+    }
+  })
 })
