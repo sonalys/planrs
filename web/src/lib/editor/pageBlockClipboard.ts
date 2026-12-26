@@ -359,6 +359,12 @@ export function createPageBlockClipboard(deps: PageBlockClipboardDeps) {
                     nextDueCount: task.nextDueCount ?? 1,
                   }
                 : {}),
+              ...(task.nextAssignee
+                ? {
+                    nextAssignee: task.nextAssignee,
+                    nextAssigneeCount: task.nextAssigneeCount ?? 1,
+                  }
+                : {}),
               completions: task.completions.map((completion) => ({
                 count: completion.count,
                 completedBy: completion.completedBy,
