@@ -10,10 +10,10 @@
     "android:release": "bash ../scripts/android-build.sh release"
   },
   "dependencies": {
-    "@capacitor/android": "^9.2.0",
-    "@capacitor/core": "^9.2.0"
+    "@capacitor/android": "^9.2.1",
+    "@capacitor/core": "^9.2.1"
   },
   "devDependencies": {
-    "@capacitor/cli": "^9.2.0"
+    "@capacitor/cli": "^9.2.1"
   }
 }
