@@ -6206,3 +6206,149 @@ async fn recurring_push_payload_includes_occurrence_key_and_completing_stale_occ
     assert_eq!(alice_notifs.len(), 1);
     assert!(alice_notifs[0].read_at.is_some());
 }
+
+#[tokio::test]
+async fn recurring_task_display_omits_next_assignee_when_same_as_current_assignee() {
+    let server = TestServer::start().await;
+    let (alice_id, alice_token) = server.session("alice", "member").await;
+    let (bob_id, _bob_token) = server.session("bob", "member").await;
+    let doc = server
+        .document(json!({ "content_type": "page", "title": "Chores", "folder": PROJECTS_FOLDER }))
+        .await;
+    for uid in [alice_id, bob_id] {
+        server
+            .grant(
+                &SubjectId::user(uid),
+                "document",
+                &doc.id.to_string(),
+                "editor",
+            )
+            .await;
+    }
+
+    let due_created = (Utc::now() - chrono::Duration::hours(2)).to_rfc3339();
+    let task_id = "task-multi-turn-1";
+    {
+        let mut crdt = server
+            .documents
+            .load_document(doc.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .into_document();
+        let sv = crdt.state_vector();
+        crdt.add_blocks(&[
+            crate::crdt::NewBlock {
+                block: json!({ "id": "rec-multi", "type": "recurring" }),
+                parent: None,
+                before: None,
+                label: None,
+            },
+            crate::crdt::NewBlock {
+                block: json!({
+                    "id": task_id,
+                    "type": "recurring_task",
+                    "title": "Clean kitchen",
+                    "schedule": { "every_minutes": 1440 },
+                    "scheduleMode": "after_completion",
+                    "rotationMode": "rotate",
+                    "assignees": [alice_id.to_string(), bob_id.to_string()],
+                    "rotateAfter": 2,
+                    "createdAt": due_created,
+                }),
+                parent: Some("rec-multi".to_owned()),
+                before: None,
+                label: None,
+            },
+        ])
+        .unwrap();
+        server
+            .documents
+            .append_update(doc.id, alice_id, &crdt.encode_state_since(&sv))
+            .await
+            .unwrap();
+    }
+
+    let app = app_with_state(server.state.clone());
+
+    let list_res = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("GET")
+            .uri("/api/push/recurring-tasks")
+            .header("cookie", format!("session={alice_token}"))
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(list_res.status(), StatusCode::OK);
+    let list_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(list_res.into_body(), usize::MAX).await.unwrap()).unwrap();
+    let tasks = list_json["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0]["assignee_name"], json!("alice"));
+    assert!(tasks[0].get("next_assignee_name").is_none());
+    assert_eq!(tasks[0]["rotates_to_other"], json!(false));
+    assert_eq!(tasks[0]["assignee_pool_count"], json!(2));
+
+    let occ = tasks[0]["occurrence_key"].as_str().unwrap().to_owned();
+    let complete_res = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/push/complete-recurring")
+            .header("cookie", format!("session={alice_token}"))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                json!({
+                    "document_id": doc.id.to_string(),
+                    "task_id": task_id,
+                    "occurrence_key": occ,
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(complete_res.status(), StatusCode::OK);
+    let complete_json: serde_json::Value = serde_json::from_slice(
+        &to_bytes(complete_res.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(complete_json["assigned_to_user"], json!(true));
+    assert_eq!(complete_json["assignee_name"], json!("alice"));
+    assert_eq!(complete_json["next_assignee_name"], json!("bob"));
+    assert_eq!(complete_json["rotates_to_other"], json!(true));
+    let completion_id = complete_json["completion_id"].as_str().unwrap().to_owned();
+
+    let undo_res = tower::ServiceExt::oneshot(
+        app,
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/push/undo-recurring")
+            .header("cookie", format!("session={alice_token}"))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                json!({
+                    "document_id": doc.id.to_string(),
+                    "task_id": task_id,
+                    "completion_id": completion_id,
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(undo_res.status(), StatusCode::OK);
+    let undo_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(undo_res.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(undo_json["assigned_to_user"], json!(true));
+    assert_eq!(undo_json["assignee_name"], json!("alice"));
+    assert!(undo_json.get("next_assignee_name").is_none());
+    assert_eq!(undo_json["rotates_to_other"], json!(false));
+}

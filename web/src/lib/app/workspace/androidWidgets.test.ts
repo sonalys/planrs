@@ -294,4 +294,42 @@ describe('syncAndroidWidgets', () => {
       { preserveDueTasks: false },
     )
   })
+
+  it('omits nextAssigneeName from widget snapshots when the current assignee keeps the next turn', () => {
+    vi.spyOn(androidBridge, 'isAndroidNative').mockReturnValue(true)
+    const updateSpy = vi
+      .spyOn(androidBridge, 'updateAndroidWidgetSnapshot')
+      .mockResolvedValue()
+
+    authState.session = { user_id: ALICE_ID, username: 'alice' }
+    notificationsState.scheduleLoaded = true
+    notificationsState.scheduleUpdatedAtMs = 1_700_000_100_000
+    notificationsState.scheduledTasks = [
+      {
+        docId: '0190a000-0000-7000-8000-000000000020',
+        taskId: '0190a000-0000-7000-8000-000000000101',
+        title: 'Clean kitchen',
+        dueAtMs: 1_700_000_090_000,
+        occurrenceKey: 'count:1@1700000090000',
+        dedupKey: 'recurring:0190a000-0000-7000-8000-000000000020:0190a000-0000-7000-8000-000000000101:count:1@1700000090000',
+        url: '/#/p/0190a000-0000-7000-8000-000000000020/b/0190a000-0000-7000-8000-000000000101',
+        status: 'overdue',
+        completedCount: 0,
+        rotationMode: 'rotate',
+        assigneeName: 'alice',
+        nextAssigneeName: 'alice',
+        rotatesToOther: false,
+        assigneePool: ['alice', 'bob'],
+        assigneePoolCount: 2,
+      },
+    ]
+
+    syncAndroidWidgets()
+    vi.runAllTimers()
+    expect(updateSpy).toHaveBeenCalledTimes(1)
+    const sentTask = updateSpy.mock.calls[0]?.[0]?.dueTasks[0]
+    expect(sentTask?.assigneeName).toBe('alice')
+    expect(sentTask?.nextAssigneeName).toBeUndefined()
+    expect(sentTask?.rotatesToOther).toBeUndefined()
+  })
 })

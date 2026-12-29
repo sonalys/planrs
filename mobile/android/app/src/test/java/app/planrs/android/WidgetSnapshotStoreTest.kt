@@ -999,4 +999,90 @@ class WidgetSnapshotStoreTest {
             resolveTasksWidgetBodyMode(withTask, nowMs)
         )
     }
+
+    @Test
+    fun widgetNeverShowsCurrentAssigneeAsNextOnMultiTurnOrStaleSnapshots() {
+        val nowMs = 1_797_590_000_000L
+        val multiTurnFirst = WidgetDueTask(
+            docId = "doc-1",
+            taskId = "task-multi",
+            title = "Clean kitchen",
+            dueAtMs = nowMs - 5L * 60_000L,
+            url = "/#/p/doc-1/b/task-multi",
+            documentTitle = "Home",
+            status = "overdue",
+            scheduleSummary = "Every day",
+            scheduleMode = "fixed",
+            rotationMode = "rotate",
+            assigneeName = "alice",
+            nextAssigneeName = "alice",
+            rotatesToOther = false,
+            assigneePool = listOf("alice", "bob"),
+            assigneePoolCount = 2
+        )
+        assertEquals("", formatNextAssigneeForWidget(multiTurnFirst))
+        assertEquals("Pooled · Home", formatTaskMetaLine(multiTurnFirst, WidgetTaskVisualState.OVERDUE))
+        assertEquals("Pooled · Home", formatTaskMetaLine(multiTurnFirst, WidgetTaskVisualState.UPCOMING))
+        assertEquals("Pooled · Home", formatTaskMetaLine(multiTurnFirst, WidgetTaskVisualState.DONE))
+        val pendingSameUser = formatTaskScheduleLine(
+            multiTurnFirst.copy(dueAtMs = nowMs + 3_600_000L, pendingAction = PendingTaskOpKind.COMPLETE),
+            WidgetTaskVisualState.PENDING_COMPLETE,
+            false,
+            nowMs
+        )
+        assertFalse(pendingSameUser.contains("Next: alice"))
+
+        val inconsistentFlag = multiTurnFirst.copy(
+            nextAssigneeName = "Alice",
+            rotatesToOther = true
+        )
+        assertEquals("", formatNextAssigneeForWidget(inconsistentFlag))
+        assertEquals("Pooled · Home", formatTaskMetaLine(inconsistentFlag, WidgetTaskVisualState.OVERDUE))
+        val pendingInconsistent = formatTaskScheduleLine(
+            inconsistentFlag.copy(pendingAction = PendingTaskOpKind.COMPLETE),
+            WidgetTaskVisualState.PENDING_COMPLETE,
+            false,
+            nowMs
+        )
+        assertEquals("Next: other · Every day", pendingInconsistent)
+
+        val multiTurnSecond = multiTurnFirst.copy(
+            nextAssigneeName = "bob",
+            rotatesToOther = true
+        )
+        assertEquals("bob", formatNextAssigneeForWidget(multiTurnSecond))
+        assertEquals("Next: bob · Pooled · Home", formatTaskMetaLine(multiTurnSecond, WidgetTaskVisualState.OVERDUE))
+
+        val snap = WidgetSnapshot(
+            serverOrigin = "https://notes.example.com",
+            updatedAtMs = nowMs,
+            unreadCount = 0,
+            dueTasks = listOf(multiTurnSecond.copy(status = "done", completedCount = 1L, lastCompletionId = "c-1", dueAtMs = nowMs + 86_400_000L)),
+            pinnedPages = emptyList(),
+            recentNotifications = emptyList()
+        )
+        val undoneBackToFirstTurn = WidgetSnapshotStore.applyTaskUndo(
+            snapshot = snap,
+            docId = "doc-1",
+            taskId = "task-multi",
+            nextDueAtMs = nowMs - 5L * 60_000L,
+            nextOccurrenceKey = "count:1@1797589700000",
+            nextDedupKey = "d-1",
+            title = "Clean kitchen",
+            nowMs = nowMs + 1_000L,
+            assignedToUser = true,
+            nextStatus = "overdue",
+            completedCount = 0L,
+            lastCompletionId = "",
+            assigneeName = "alice",
+            nextAssigneeName = "",
+            rotatesToOther = false,
+            assigneePool = listOf("alice", "bob"),
+            assigneePoolCount = 2
+        )
+        val reverted = undoneBackToFirstTurn.dueTasks.single()
+        assertEquals("", reverted.nextAssigneeName)
+        assertFalse(reverted.rotatesToOther)
+        assertEquals("Pooled · Home", formatTaskMetaLine(reverted, WidgetTaskVisualState.OVERDUE))
+    }
 }
