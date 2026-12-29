@@ -786,6 +786,7 @@ fn build_recurring_display_meta(
     let next_assignee_name = eval
         .next_assignee
         .as_deref()
+        .filter(|next_id| eval.assignee.as_deref() != Some(*next_id))
         .and_then(|id| usernames.get(id).cloned());
     let rotates_to_other = rotation_mode != "unassigned"
         && eval

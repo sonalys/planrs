@@ -980,7 +980,8 @@ export function handleLiveRecurringTasksEvent(
       ...(task.schedule_mode ? { scheduleMode: task.schedule_mode } : {}),
       ...(task.rotation_mode ? { rotationMode: task.rotation_mode } : {}),
       ...(task.assignee_name ? { assigneeName: task.assignee_name } : {}),
-      ...(task.next_assignee_name
+      ...(task.next_assignee_name &&
+      task.next_assignee_name !== task.assignee_name
         ? { nextAssigneeName: task.next_assignee_name }
         : {}),
       ...(task.rotates_to_other !== undefined
@@ -1763,9 +1764,11 @@ export function collectScheduledRecurringTasksFromSnapshot(
       const assigneeName = evaluated.currentAssignee
         ? userNameById.get(evaluated.currentAssignee)
         : undefined
-      const nextAssigneeName = evaluated.nextAssignee
-        ? userNameById.get(evaluated.nextAssignee)
-        : undefined
+      const nextAssigneeName =
+        evaluated.nextAssignee &&
+        evaluated.nextAssignee !== evaluated.currentAssignee
+          ? userNameById.get(evaluated.nextAssignee)
+          : undefined
       const rotatesToOther =
         task.rotationMode !== 'unassigned' &&
         evaluated.nextAssignee !== null &&
