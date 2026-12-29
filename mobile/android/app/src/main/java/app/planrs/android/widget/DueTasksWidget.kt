@@ -330,7 +330,7 @@ private fun DueTasksWidgetContent(
                         val state = classifyTaskVisualState(item, nowMs)
                         val busy = item.isCompleting &&
                             (item.completingAtMs <= 0L || nowMs - item.completingAtMs < WidgetSnapshotStore.STALE_COMPLETING_MS)
-                        "$renderVersion:${item.docId}:${item.taskId}:${item.occurrenceKey}:${item.dueAtMs}:$state:$busy:${item.completedCount}:${item.scheduleSummary}:${item.nextAssigneeName}:${item.assigneePoolCount}".hashCode().toLong()
+                        "$renderVersion:${item.docId}:${item.taskId}:${item.occurrenceKey}:${item.dueAtMs}:$state:$busy:${item.completedCount}:${item.scheduleSummary}:${item.assigneeName}:${item.nextAssigneeName}:${item.rotatesToOther}:${item.assigneePoolCount}".hashCode().toLong()
                     }
                 ) { index, task ->
                     val state = classifyTaskVisualState(task, nowMs)
@@ -585,7 +585,7 @@ internal fun formatTaskScheduleLine(
         WidgetTaskVisualState.PENDING_COMPLETE -> {
             val parts = mutableListOf<String>()
             if (task.rotatesToOther) {
-                val nextWho = task.nextAssigneeName.ifBlank { "other" }
+                val nextWho = formatNextAssigneeForWidget(task).ifBlank { "other" }
                 parts.add("Next: $nextWho")
             } else if (dueDateLabel.isNotEmpty()) {
                 parts.add("Next $dueDateLabel")
@@ -628,6 +628,15 @@ internal fun formatTaskScheduleLine(
     }
 }
 
+internal fun formatNextAssigneeForWidget(task: WidgetDueTask): String {
+    if (!task.rotatesToOther) return ""
+    val next = task.nextAssigneeName.trim()
+    if (next.isEmpty()) return ""
+    val current = task.assigneeName.trim()
+    if (current.isNotEmpty() && next.equals(current, ignoreCase = true)) return ""
+    return next
+}
+
 internal fun formatTaskMetaLine(
     task: WidgetDueTask,
     state: WidgetTaskVisualState
@@ -635,6 +644,7 @@ internal fun formatTaskMetaLine(
     val parts = mutableListOf<String>()
     val poolSize = maxOf(task.assigneePoolCount, task.assigneePool.size)
     val isPooled = poolSize > 1 || task.rotatesToOther
+    val nextAssignee = formatNextAssigneeForWidget(task)
     when (task.rotationMode) {
         "unassigned" -> parts.add("Anyone")
         "random" -> {
@@ -642,8 +652,8 @@ internal fun formatTaskMetaLine(
         }
         else -> {
             if (isPooled) {
-                if (state != WidgetTaskVisualState.PENDING_COMPLETE && task.nextAssigneeName.isNotEmpty()) {
-                    parts.add("Next: ${task.nextAssigneeName}")
+                if (state != WidgetTaskVisualState.PENDING_COMPLETE && nextAssignee.isNotEmpty()) {
+                    parts.add("Next: $nextAssignee")
                 }
                 parts.add("Pooled")
             }

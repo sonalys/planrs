@@ -130,7 +130,7 @@ class WidgetCompleteTaskAction : ActionCallback {
             WidgetSnapshotStore.refreshDueTasksWidgets(context)
 
             val offlineCompleteBanner = if (!isUndo && existingTask?.rotatesToOther == true) {
-                val nextWho = existingTask.nextAssigneeName.ifBlank { "other" }
+                val nextWho = formatNextAssigneeForWidget(existingTask).ifBlank { "other" }
                 "Offline · Next: $nextWho · Tap to undo"
             } else if (isUndo) {
                 "Undo saved offline · Will sync when online"
@@ -269,11 +269,16 @@ class WidgetCompleteTaskAction : ActionCallback {
             val scheduleSummary = json.optString("schedule_summary", "").takeIf { it.isNotBlank() && it != "null" }
             val scheduleMode = json.optString("schedule_mode", "").takeIf { it.isNotBlank() && it != "null" }
             val rotationMode = json.optString("rotation_mode", "").takeIf { it.isNotBlank() && it != "null" }
+            val hasDisplayMeta = json.has("rotates_to_other") ||
+                json.has("rotation_mode") ||
+                json.has("assignee_pool_count")
             val responseAssigneeName = json.optString("assignee_name", "").takeIf { it.isNotBlank() && it != "null" }.orEmpty()
             val responseNextAssigneeName = json.optString("next_assignee_name", "").takeIf { it.isNotBlank() && it != "null" }.orEmpty()
             val responseRotatesToOther = if (json.has("rotates_to_other")) json.optBoolean("rotates_to_other", false) else null
+            val updatedAssigneeName = if (json.has("assignee_name") || hasDisplayMeta) responseAssigneeName else null
+            val updatedNextAssigneeName = if (json.has("next_assignee_name") || hasDisplayMeta) responseNextAssigneeName else null
             val poolArr = json.optJSONArray("assignee_pool")
-            val responsePool: List<String>? = if (json.has("assignee_pool")) {
+            val responsePool: List<String>? = if (json.has("assignee_pool") || hasDisplayMeta) {
                 buildList<String> {
                     if (poolArr != null) {
                         for (i in 0 until minOf(poolArr.length(), 8)) {
@@ -308,8 +313,8 @@ class WidgetCompleteTaskAction : ActionCallback {
                                 scheduleSummary = scheduleSummary ?: item.scheduleSummary,
                                 scheduleMode = scheduleMode ?: item.scheduleMode,
                                 rotationMode = rotationMode ?: item.rotationMode,
-                                assigneeName = if (json.has("assignee_name")) responseAssigneeName else item.assigneeName,
-                                nextAssigneeName = if (json.has("next_assignee_name")) responseNextAssigneeName else item.nextAssigneeName,
+                                assigneeName = updatedAssigneeName ?: item.assigneeName,
+                                nextAssigneeName = updatedNextAssigneeName ?: item.nextAssigneeName,
                                 rotatesToOther = responseRotatesToOther ?: item.rotatesToOther,
                                 assigneePool = responsePool ?: item.assigneePool,
                                 assigneePoolCount = responsePoolCount ?: item.assigneePoolCount
@@ -344,8 +349,8 @@ class WidgetCompleteTaskAction : ActionCallback {
                     scheduleSummary = scheduleSummary,
                     scheduleMode = scheduleMode,
                     rotationMode = rotationMode,
-                    assigneeName = if (json.has("assignee_name")) responseAssigneeName else null,
-                    nextAssigneeName = if (json.has("next_assignee_name")) responseNextAssigneeName else null,
+                    assigneeName = updatedAssigneeName,
+                    nextAssigneeName = updatedNextAssigneeName,
                     rotatesToOther = responseRotatesToOther,
                     assigneePool = responsePool,
                     assigneePoolCount = responsePoolCount,
@@ -378,8 +383,8 @@ class WidgetCompleteTaskAction : ActionCallback {
                     scheduleSummary = scheduleSummary,
                     scheduleMode = scheduleMode,
                     rotationMode = rotationMode,
-                    assigneeName = if (json.has("assignee_name")) responseAssigneeName else null,
-                    nextAssigneeName = if (json.has("next_assignee_name")) responseNextAssigneeName else null,
+                    assigneeName = updatedAssigneeName,
+                    nextAssigneeName = updatedNextAssigneeName,
                     rotatesToOther = responseRotatesToOther,
                     assigneePool = responsePool,
                     assigneePoolCount = responsePoolCount,

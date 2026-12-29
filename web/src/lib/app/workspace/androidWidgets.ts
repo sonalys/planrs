@@ -78,7 +78,9 @@ function buildWidgetSnapshot(): AndroidWidgetSnapshot | null {
       ...(task.scheduleMode ? { scheduleMode: task.scheduleMode } : {}),
       ...(task.rotationMode ? { rotationMode: task.rotationMode } : {}),
       ...(task.assigneeName ? { assigneeName: task.assigneeName } : {}),
-      ...(task.nextAssigneeName
+      ...(task.nextAssigneeName &&
+      task.rotatesToOther &&
+      task.nextAssigneeName !== task.assigneeName
         ? { nextAssigneeName: task.nextAssigneeName }
         : {}),
       ...(task.rotatesToOther ? { rotatesToOther: true } : {}),

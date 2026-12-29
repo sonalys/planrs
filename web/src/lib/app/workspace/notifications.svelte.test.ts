@@ -1562,4 +1562,116 @@ describe('notifications store', () => {
     completeSpy.mockRestore()
     await clearPushMetaDb()
   })
+
+  it('omits nextAssigneeName when the current assignee keeps the next turn', () => {
+    const recurringSectionId = newSectionId()
+    const multiTurnTaskId = newSectionId()
+    const nowMs = Date.parse('2026-12-16T10:00:00.000Z')
+    membersState.userDirectory = [
+      { id: ALICE_ID, username: 'alice', groups: ['member'] },
+      { id: BOB_ID, username: 'bob', groups: ['member'] },
+    ]
+    const firstTurnSnapshot: Snapshot = {
+      shape: null,
+      properties: { title: 'Home' },
+      sections: {},
+      blocks: [
+        {
+          id: recurringSectionId,
+          type: 'recurring',
+          recurring: { title: 'Chores' },
+        },
+      ],
+      inside: {
+        [recurringSectionId]: [
+          {
+            id: multiTurnTaskId,
+            type: 'recurring_task',
+            parent: recurringSectionId,
+            title: 'Clean kitchen',
+            schedule: { every_minutes: 1440 },
+            scheduleMode: 'after_completion',
+            rotationMode: 'rotate',
+            assignees: [ALICE_ID, BOB_ID],
+            rotateAfter: 2,
+            createdAt: '2026-12-15T08:00:00.000Z',
+          },
+        ],
+      },
+    }
+
+    const firstTurn = collectScheduledRecurringTasksFromSnapshot(
+      DOC_ID,
+      firstTurnSnapshot,
+      ALICE_ID,
+      nowMs,
+    )
+    expect(firstTurn).toHaveLength(1)
+    expect(firstTurn[0]?.assigneeName).toBe('alice')
+    expect(firstTurn[0]?.nextAssigneeName).toBeUndefined()
+    expect(firstTurn[0]?.rotatesToOther).toBe(false)
+    expect(firstTurn[0]?.assigneePoolCount).toBe(2)
+
+    const secondTurnSnapshot: Snapshot = {
+      ...firstTurnSnapshot,
+      inside: {
+        ...firstTurnSnapshot.inside,
+        [multiTurnTaskId]: [
+          {
+            id: newSectionId(),
+            type: 'recurring_completion',
+            parent: multiTurnTaskId,
+            count: 1,
+            completedBy: ALICE_ID,
+            completedAt: '2026-12-15T09:00:00.000Z',
+          },
+        ],
+      },
+    }
+    const secondTurn = collectScheduledRecurringTasksFromSnapshot(
+      DOC_ID,
+      secondTurnSnapshot,
+      ALICE_ID,
+      nowMs,
+    )
+    expect(secondTurn).toHaveLength(1)
+    expect(secondTurn[0]?.assigneeName).toBe('alice')
+    expect(secondTurn[0]?.nextAssigneeName).toBe('bob')
+    expect(secondTurn[0]?.rotatesToOther).toBe(true)
+
+    handleLiveRecurringTasksEvent({
+      checked_at_ms: nowMs,
+      tasks: [
+        {
+          document_id: DOC_ID,
+          document_title: 'Home',
+          task_id: multiTurnTaskId,
+          title: 'Clean kitchen',
+          status: 'overdue',
+          due: true,
+          due_at_ms: nowMs - 60_000,
+          occurrence_key: `count:1@${nowMs - 60_000}`,
+          dedup_key: `recurring:${DOC_ID}:${multiTurnTaskId}:count:1@${nowMs - 60_000}`,
+          completed_count: 0,
+          last_completion_id: null,
+          schedule_summary: 'Every day',
+          schedule_mode: 'after_completion',
+          rotation_mode: 'rotate',
+          assignee_name: 'alice',
+          next_assignee_name: 'alice',
+          rotates_to_other: false,
+          assignee_pool: ['alice', 'bob'],
+          assignee_pool_count: 2,
+          notification_title: 'Task Reminder',
+          notification_body: 'Clean kitchen task is due',
+          url: `/#/p/${DOC_ID}/b/${multiTurnTaskId}`,
+        },
+      ],
+    })
+    expect(notificationsState.scheduledTasks).toHaveLength(1)
+    expect(notificationsState.scheduledTasks[0]?.assigneeName).toBe('alice')
+    expect(notificationsState.scheduledTasks[0]?.nextAssigneeName).toBeUndefined()
+
+    membersState.userDirectory = []
+  })
 })
