@@ -24,7 +24,7 @@
     "build:storybook": "storybook build"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.11",
+    "@biomejs/biome": "2.6.12",
     "@storybook/addon-a11y": "11.1.0",
     "@storybook/addon-docs": "11.1.0",
     "@storybook/svelte-vite": "11.1.0",
@@ -39,21 +39,21 @@
     "@vitest/browser-playwright": "5.1.2",
     "fake-indexeddb": "^6.2.9",
     "jsdom": "^31.3.0",
-    "knip": "6.57.0",
+    "knip": "6.58.0",
     "storybook": "11.1.0",
     "svelte": "^5.63.0",
     "svelte-check": "^4.8.2",
     "typescript": "^7.1.2",
-    "vite": "^8.4.5",
+    "vite": "^8.4.6",
     "vitest": "^5.1.2"
   },
   "dependencies": {
-    "@tanstack/svelte-table": "9.3.2",
-    "@tanstack/table-core": "9.3.1",
+    "@tanstack/svelte-table": "9.3.8",
+    "@tanstack/table-core": "9.3.8",
     "@tiptap/pm": "^3.35.3",
     "emoji-picker-element": "^1.30.2",
     "emoji-picker-element-data": "^1.9.0",
-    "katex": "^0.19.1",
+    "katex": "^0.19.2",
     "maplibre-gl": "^6.23.1"
   }
 }
